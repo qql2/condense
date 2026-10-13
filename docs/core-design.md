@@ -248,6 +248,20 @@ edges:
 
 > 📌 **实测教训（来自 Cortex，别重复踩）**：Cortex 默认用 `mimo-v2.5`，实测「12 次里 3 次超时」，是所有测过的模型里**稳定性最差**的。本项目默认模型必须重新选型并实测。
 
+### 6.1 选型结论（2026-10-13 P0-1 关账）
+
+**质量优先链路默认 `deepseek-flash`（DeepSeek-V4.1-Flash）+ `max_tokens: 65536`。** 实测：15/15 零截断、缺引文 0/348、引文逐字率 98.1%、行号 99.8%、边 0 空话（findings §7.5）。qql2 拍板，替代同日早先的 qwen3.8-flash 定档。
+
+**模型配置是按模型给的，不是全局常数**：
+
+| 配置项 | 值 | 原因 |
+|---|---|---|
+| `max_tokens` | **65536** | 推理型 thinking 默认开（effort=high），reasoning 与正文共享预算；16384 必截断 |
+| thinking | 默认开；P0-3 待测 `"thinking": {"type": "disabled"}` / `reasoning_effort: low` | 机械提取可能不需要 high 思考，reasoning 占了 completion 的 67% |
+| schema | json_schema strict 可用 | 旧「deepseek 400」结论针对已退役 V4 Flash，已失效 |
+
+**弃用**：`mimo-v2.5`（超时 ~20%）。**qwen3.8-flash**：引文纪律不达标（缺引文 34%），降为省钱环节候选（若用，须配缺引文校验重试）。省钱环节小模型未选型（P0-3/P2 再定）。
+
 ---
 
 ## 七、核心判据（做完怎么证明）
