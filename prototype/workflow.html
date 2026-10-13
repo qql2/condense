@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>凝结 · 工作流原型</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#fafaf8; --card:#fff; --line:#e6e4dd; --line-soft:#f0eee8;
+  --ink:#16181d; --ink2:#3d4250; --muted:#83807a;
+  --green:#2f6f5e; --green-s:rgba(47,111,94,.09);
+  --amber:#b7791f; --amber-s:rgba(183,121,31,.10);
+  --rose:#b06367; --rose-s:rgba(176,99,103,.09);
+  --shadow:0 2px 8px rgba(0,0,0,.04);
+  --shadow-lg:0 8px 28px -6px rgba(0,0,0,.14);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:var(--bg);color:var(--ink);
+  font-family:'Outfit','PingFang SC','Hiragino Sans GB',sans-serif;
+  font-size:14.5px;line-height:1.6;padding-bottom:70px;
+}
+button{font-family:inherit;font-size:inherit;cursor:pointer;border:none;background:none;color:inherit}
+code{font-family:'JetBrains Mono',monospace;font-size:.92em}
+h1,h2,h3{font-weight:600;letter-spacing:-.01em}
+.wrap{max-width:1180px;margin:0 auto;padding:0 22px}
+
+/* ── top ── */
+.top{
+  position:sticky;top:0;z-index:50;background:rgba(250,250,248,.93);
+  backdrop-filter:blur(10px);border-bottom:1px solid var(--line);
+  margin-bottom:22px;
+}
+.top-in{max-width:1180px;margin:0 auto;padding:11px 22px;display:flex;align-items:center;gap:20px}
+.brand{font-weight:700;font-size:16px;letter-spacing:-.02em;display:flex;align-items:center;gap:8px}
+.brand svg{color:var(--green)}
+.tabs{display:flex;gap:3px;background:var(--line-soft);padding:3px;border-radius:9px;margin-left:6px}
+.tab{padding:5px 13px;border-radius:7px;font-size:13.5px;color:var(--muted);font-weight:500;
+  display:flex;align-items:center;gap:6px;transition:all .18s}
+.tab:hover{color:var(--ink2)}
+.tab.on{background:var(--card);color:var(--ink);box-shadow:var(--shadow)}
+.pill{font-size:11px;font-weight:600;padding:1px 6px;border-radius:20px;background:var(--amber-s);color:var(--amber)}
+.top-r{margin-left:auto;display:flex;align-items:center;gap:14px;font-size:12.5px;color:var(--muted)}
+
+h1{font-size:22px;margin-bottom:4px}
+.lede{color:var(--muted);font-size:13.5px;margin-bottom:20px;max-width:760px}
+
+/* ── layout ── */
+.split{display:grid;grid-template-columns:1fr 400px;gap:18px;align-items:start}
+@media(max-width:1000px){.split{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:13px;box-shadow:var(--shadow)}
+.card-hd{padding:12px 16px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;justify-content:space-between;gap:10px}
+.card-hd h3{font-size:14px}
+.card-bd{padding:15px 16px}
+
+/* ── graph ── */
+.gwrap{position:relative}
+svg.graph{width:100%;height:auto;display:block;border-radius:0 0 13px 13px}
+.nlabel{font-family:'Outfit','PingFang SC',sans-serif;font-size:12px;font-weight:500;fill:var(--ink2);pointer-events:none}
+.nlabel.sel{fill:var(--ink);font-weight:600}
+.elabel{font-family:'JetBrains Mono',monospace;font-size:9px;fill:var(--muted);pointer-events:none}
+.gnode{cursor:pointer}
+.gnode:hover circle{stroke-width:2.5}
+
+/* ── sentence with source ── */
+.sent{margin-bottom:11px}
+.sent:last-child{margin-bottom:0}
+.mark{
+  display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:600;
+  padding:1.5px 7px;border-radius:5px;margin-right:7px;vertical-align:1.5px;
+  letter-spacing:.02em;white-space:nowrap;
+}
+.m-src{background:var(--green-s);color:var(--green)}
+.m-ai{background:var(--amber-s);color:var(--amber)}
+.m-me{background:var(--rose-s);color:var(--rose)}
+.m-thin{background:var(--line-soft);color:var(--muted);font-weight:500}
+.txt{font-size:14.5px;line-height:1.7;color:var(--ink)}
+.sent.pending{background:var(--amber-s);border-radius:8px;padding:8px 10px;margin-left:-10px}
+
+.quote{
+  font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.65;
+  background:#fbfaf7;border:1px solid var(--line-soft);border-radius:8px;padding:9px 11px;margin-top:7px;
+}
+.quote .from{display:block;font-family:'Outfit',sans-serif;font-size:10.5px;color:var(--green);margin-bottom:4px}
+
+details>summary{
+  cursor:pointer;font-size:12px;color:var(--muted);padding:7px 0;
+  list-style:none;display:flex;align-items:center;gap:6px;user-select:none;
+}
+details>summary:hover{color:var(--ink2)}
+details>summary::-webkit-details-marker{display:none}
+details[open]>summary{color:var(--ink2)}
+
+/* ── edges ── */
+.edge{
+  border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin-bottom:8px;
+  transition:all .18s;
+}
+.edge:hover{border-color:#d6d3ca}
+.edge-top{display:flex;align-items:center;gap:7px;margin-bottom:5px;flex-wrap:wrap}
+.et{font-family:'JetBrains Mono',monospace;font-size:10.5px;font-weight:500;padding:2px 7px;border-radius:5px;
+  background:var(--green-s);color:var(--green)}
+.et.un{background:var(--amber-s);color:var(--amber)}
+.arw{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--muted)}
+.en{font-weight:500;font-size:13px}
+.edesc{font-size:13px;color:var(--ink2);line-height:1.6;margin-top:4px}
+.st{font-size:10.5px;font-weight:600;padding:1.5px 7px;border-radius:20px;margin-left:auto;white-space:nowrap}
+.st.ok{background:var(--green-s);color:var(--green)}
+.st.no{background:var(--amber-s);color:var(--amber)}
+.edge-acts{display:flex;gap:6px;margin-top:9px}
+.btn{
+  padding:5px 11px;border-radius:7px;font-size:12.5px;font-weight:500;
+  border:1px solid var(--line);background:var(--card);color:var(--ink2);transition:all .18s;
+  display:inline-flex;align-items:center;gap:5px;
+}
+.btn:hover{border-color:#cdcac0;background:#fbfaf7}
+.btn-p{background:var(--green);color:#fff;border-color:var(--green)}
+.btn-p:hover{background:#275c4d;border-color:#275c4d}
+.btn-d{color:var(--rose);border-color:var(--rose-s)}
+.btn-d:hover{background:var(--rose-s);border-color:var(--rose)}
+.btn-sm{padding:3px 9px;font-size:11.5px}
+
+/* ── acts ── */
+.acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+.act{
+  padding:11px;border:1px solid var(--line);border-radius:10px;text-align:left;
+  display:flex;gap:9px;align-items:flex-start;transition:all .18s;background:var(--card);
+}
+.act:hover{border-color:var(--green);transform:translateY(-1px);box-shadow:0 4px 12px -3px rgba(47,111,94,.16)}
+.act .ic{color:var(--green);flex-shrink:0;margin-top:1px}
+.act b{font-size:13px;display:block;margin-bottom:1px}
+.act span{font-size:11.5px;color:var(--muted);line-height:1.45;display:block}
+
+/* ── review ── */
+.qitem{border:1px solid var(--line);border-radius:11px;padding:13px 15px;margin-bottom:10px;background:var(--card)}
+.qitem-hd{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.qitem-hd b{font-size:13px}
+.qitem-hd .x{margin-left:auto;font-size:11px;color:var(--muted)}
+.qgrid{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+@media(max-width:900px){.qgrid{grid-template-columns:1fr}}
+.prog{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+.ptrack{flex:1;height:8px;background:var(--line-soft);border-radius:5px;overflow:hidden}
+.pfill{height:100%;background:var(--green);border-radius:5px;transition:width .4s}
+
+/* ── dialogue ── */
+.ov{
+  position:fixed;inset:0;background:rgba(20,22,26,.5);backdrop-filter:blur(3px);
+  z-index:100;display:flex;align-items:center;justify-content:center;padding:24px;
+}
+.ov[hidden]{display:none}
+.dlg{
+  background:var(--bg);border-radius:16px;box-shadow:var(--shadow-lg);
+  width:100%;max-width:1080px;height:min(760px,90vh);display:flex;flex-direction:column;overflow:hidden;
+}
+.dlg-hd{padding:13px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;background:var(--card)}
+.dlg-hd b{font-size:14.5px}
+.dlg-hd .cl{margin-left:auto}
+.dlg-bd{display:grid;grid-template-columns:250px 1fr 300px;flex:1;min-height:0}
+@media(max-width:900px){.dlg-bd{grid-template-columns:1fr}.side-src{display:none}.draft-col{display:none}}
+.pane{overflow-y:auto;padding:15px 17px;min-height:0}
+.side-src{background:#f5f4f0;border-right:1px solid var(--line)}
+.draft-col{background:#f5f4f0;border-left:1px solid var(--line)}
+.pane-lb{font-size:10.5px;font-weight:600;letter-spacing:.06em;color:var(--muted);margin-bottom:10px}
+.msg{margin-bottom:13px;max-width:92%}
+.msg.ai{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:11px 13px;font-size:13.5px;line-height:1.65}
+.msg.me{margin-left:auto;background:var(--green);color:#fff;border-radius:11px;padding:11px 13px;font-size:13.5px;line-height:1.65}
+.msg.me .spoken{font-size:11px;opacity:.75;display:block;margin-top:5px}
+.draft{
+  background:var(--card);border:1px solid var(--green);border-radius:10px;padding:12px 13px;
+  font-size:13.5px;line-height:1.7;
+}
+.draft .lb{font-size:10.5px;font-weight:600;color:var(--green);margin-bottom:7px;letter-spacing:.04em}
+.draft-foot{margin-top:9px;padding-top:8px;border-top:1px dashed var(--line);font-size:11px;color:var(--muted);line-height:1.5}
+.composer{border-top:1px solid var(--line);background:var(--card);padding:11px 17px}
+.cbox{
+  width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+  font-family:inherit;font-size:13.5px;resize:none;background:var(--bg);color:var(--ink);line-height:1.6;
+}
+.cbox:focus{outline:none;border-color:var(--green)}
+.crow{display:flex;gap:9px;align-items:center;margin-top:8px}
+.chint{font-size:11px;color:var(--muted)}
+
+/* ── problem note ── */
+.note{
+  background:var(--amber-s);border:1px solid rgba(183,121,31,.3);border-radius:11px;
+  padding:13px 15px;margin-top:14px;
+}
+.note h4{font-size:12px;font-weight:600;color:var(--amber);margin-bottom:7px;
+  display:flex;align-items:center;gap:6px;letter-spacing:.03em}
+.note ul{margin:0;padding-left:17px}
+.note li{font-size:13px;color:var(--ink2);margin-bottom:5px;line-height:1.6}
+.note li:last-child{margin-bottom:0}
+
+.mine-box{
+  background:linear-gradient(180deg,#f1f7f5,#fff);border:1px solid rgba(47,111,94,.3);
+  border-radius:10px;padding:12px 14px;font-size:14px;line-height:1.75;
+}
+.mine-ft{margin-top:9px;padding-top:7px;border-top:1px dashed rgba(47,111,94,.25);
+  font-size:11px;color:var(--muted)}
+.hidden{display:none !important}
+
+/* ── 复习 ── */
+.srs-wrap{max-width:720px;margin:0 auto}
+.qcard{
+  background:var(--card);border:1px solid var(--line);border-radius:15px;
+  box-shadow:0 4px 16px -2px rgba(0,0,0,.07);overflow:hidden;
+}
+.qc-hd{padding:13px 19px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:9px}
+.qc-hd b{font-size:16px}
+.qc-hd .tagline{margin-left:auto;font-size:11.5px;color:var(--muted)}
+.qc-bd{padding:17px 19px}
+.fn{
+  display:inline-flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:700;
+  min-width:14px;height:14px;padding:0 3px;border-radius:4px;vertical-align:super;margin:0 1.5px;
+  background:var(--green-s);color:var(--green);cursor:pointer;border:none;font-family:'JetBrains Mono',monospace;
+}
+.fn:hover{background:var(--green);color:#fff}
+.fn.am{background:var(--amber-s);color:var(--amber)}
+.ghost{
+  display:none;margin:10px 0 0;padding:11px 13px;background:#fbfaf7;
+  border:1px solid var(--line-soft);border-radius:9px;font-size:12.5px;line-height:1.7;color:var(--ink2);
+}
+.ghost.on{display:block}
+.ghost .hd{font-size:11px;font-weight:600;color:var(--muted);margin-bottom:5px;letter-spacing:.03em}
+.ghost .qm{font-family:'JetBrains Mono',monospace;font-size:11.5px;border-left:2px solid var(--line);padding-left:9px;margin-top:7px;color:var(--ink)}
+
+.nb{border-top:1px solid var(--line-soft);margin-top:15px;padding-top:13px}
+.nb-hd{display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.04em}
+.nb-hd button{margin-left:auto;font-size:11.5px;color:var(--green);font-weight:600;padding:3px 9px;border:1px solid var(--line);border-radius:6px}
+.nb-hd button:hover{background:var(--green-s);border-color:var(--green)}
+.nbrow{display:flex;align-items:center;gap:9px;padding:9px 0;border-bottom:1px dashed var(--line-soft)}
+.nbrow:last-child{border-bottom:none}
+.nbrow .nm{font-size:13.5px;font-weight:500}
+.nbdue{font-size:11px;padding:2px 8px;border-radius:20px;font-weight:600;white-space:nowrap}
+.nbdue.now{background:var(--amber-s);color:var(--amber)}
+.nbdue.later{background:var(--line-soft);color:var(--muted)}
+.nbdue.never{background:var(--rose-s);color:var(--rose)}
+.nbrow .sm{margin-left:auto;display:flex;gap:4px}
+.nbrow .sm button{padding:3px 8px;font-size:11px;border:1px solid var(--line);border-radius:6px}
+.nbrow .sm button:hover{background:#fbfaf7}
+
+.grade{border-top:1px solid var(--line-soft);padding:14px 19px;background:#fbfaf7}
+.grade .lb{font-size:11px;color:var(--muted);margin-bottom:8px;letter-spacing:.04em}
+.gr{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+.gbtn{
+  padding:10px 6px;border:1px solid var(--line);border-radius:9px;background:var(--card);
+  text-align:center;transition:all .18s;
+}
+.gbtn:hover{border-color:var(--green);background:var(--green-s);transform:translateY(-1px)}
+.gbtn b{font-size:13px;display:block}
+.gbtn span{font-size:10.5px;color:var(--muted);display:block;margin-top:2px}
+.next{
+  margin-top:12px;padding:10px 13px;background:var(--green-s);border-radius:9px;
+  font-size:12.5px;color:var(--green);display:flex;align-items:center;gap:7px;
+}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="top-in">
+    <div class="brand">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M2 12h20"/><circle cx="12" cy="12" r="9"/></svg>
+      凝结
+    </div>
+    <div class="tabs">
+      <button class="tab on" data-v="graph" id="t-graph">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
+        图谱
+      </button>
+      <button class="tab" data-v="review" id="t-review">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        待审 <span class="pill" id="cnt">5</span>
+      </button>
+      <button class="tab" data-v="srs" id="t-srs">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 6v6l4 2"/><circle cx="12" cy="12" r="10"/></svg>
+        复习 <span class="pill" id="cnt2" style="background:var(--green-s);color:var(--green)">4</span>
+      </button>
+    </div>
+    <div class="top-r">
+      <span id="stat-top">已确认 3 / 8 节点 · 1 / 8 边</span>
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+
+<!-- ════════ 图谱视图 ════════ -->
+<div id="v-graph">
+  <h1>浏览图谱来学</h1>
+  <p class="lede">AI 已经把 25 份原材料编译成这张图。绿色的你学过，琥珀色的是 AI 推断的、还没过你眼。点节点看内容。</p>
+
+  <div class="split">
+    <div class="card gwrap">
+      <div class="card-hd">
+        <h3>Vue 知识图谱</h3>
+        <span style="font-size:11.5px;color:var(--muted)">8 个节点 · 8 条边</span>
+      </div>
+      <svg class="graph" viewBox="0 0 640 440">
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+    </div>
+
+    <div id="detail"></div>
+  </div>
+
+  <div class="note" id="graph-note">
+    <h4>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+      走完这一圈暴露的 4 个问题
+    </h4>
+    <ul id="problem-list"></ul>
+  </div>
+</div>
+
+<!-- ════════ 审查视图 ════════ -->
+<div id="v-review" class="hidden">
+  <h1>待审</h1>
+  <p class="lede">只有 AI 推断的句子和没确认过的边会进这里。摘录的部分不进——它可核对，想查随时能查。</p>
+  <div class="prog">
+    <span style="font-size:12.5px;color:var(--muted);white-space:nowrap">审查进度</span>
+    <div class="ptrack"><div class="pfill" id="pfill" style="width:0%"></div></div>
+    <span style="font-size:12.5px;font-weight:600" id="ptext">0 / 5</span>
+  </div>
+  <div class="qgrid">
+    <div>
+      <h3 style="font-size:13px;color:var(--muted);margin-bottom:10px">AI 推断的句子 · <span id="c1">3</span> 条</h3>
+      <div id="q-sent"></div>
+    </div>
+    <div>
+      <h3 style="font-size:13px;color:var(--muted);margin-bottom:10px">没确认过的边 · <span id="c2">2</span> 条</h3>
+      <div id="q-edge"></div>
+    </div>
+  </div>
+  <div class="note" id="review-note">
+    <h4>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+      这一页暴露的 2 个问题
+    </h4>
+    <ul>
+      <li><b>「确认」和「我懂了」是同一件事吗？</b>——如果你在浏览时顺手点了「我懂了」，待审队列是自动清，还是自动多出 8 条？两种表态要不要分开。</li>
+      <li><b>审查是工作，浏览是学习，两个节奏混在一处</b>——你正在读一段新东西，界面却提醒你还有 5 条边没审。学习被工作打断了。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ════════ 复习视图 ════════ -->
+<div id="v-srs" class="hidden">
+  <h1>复习</h1>
+  <p class="lede">Anki 的间隔重复：记得越牢，下次隔越久；忘了就明天见。只把<b>正式</b>节点排进队列——候选的还没算数。</p>
+  <div class="srs-wrap" style="margin-top:18px" id="srs-box"></div>
+</div>
+
+</div><!-- /wrap -->
+
+<!-- ════════ 对话 ════════ -->
+<div class="ov" id="dlg" hidden>
+  <div class="dlg">
+    <div class="dlg-hd">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <b>我没想明白：Vue 响应式对象</b>
+      <span style="font-size:11.5px;color:var(--muted)">费曼学习法 · 你说，AI 记</span>
+      <button class="btn btn-sm cl" onclick="closeDlg()">关闭</button>
+    </div>
+    <div class="dlg-bd">
+      <div class="pane side-src">
+        <div class="pane-lb">原材料</div>
+        <div style="font-size:12px;color:var(--ink2);line-height:1.7;margin-bottom:14px">
+          <b>《setup()形参》</b><br><code>props</code> 是响应式对象
+        </div>
+        <div style="font-size:12px;color:var(--ink2);line-height:1.7;margin-bottom:16px">
+          <b>《响应式对象实例》</b><br>Vue3 可以监听到类实例的成员变量，但无法监听到方法中的闭包。<br>Vue2 不能监听实例的成员。
+        </div>
+        <div style="border-top:1px solid var(--line);padding-top:12px">
+          <div class="pane-lb">AI 的补充</div>
+          <div style="font-size:12px;color:var(--amber);line-height:1.65">
+            ⚠ 以下不在你的材料里，来自 AI 训练知识：
+            Vue2 用 <code>Object.defineProperty</code>，Vue3 用 <code>Proxy</code>。
+          </div>
+        </div>
+      </div>
+
+      <div class="pane" id="chat"></div>
+
+      <div class="pane draft-col">
+        <div class="pane-lb">你的理解</div>
+        <div id="draft-slot">
+          <div style="font-size:12.5px;color:var(--muted);line-height:1.7;border:1px dashed var(--line);border-radius:10px;padding:14px">
+            还没说。先把你想明白的讲一遍，讲不清的地方正是要搞懂的。
+          </div>
+        </div>
+        <div class="draft-foot" id="draft-src" style="display:none"></div>
+      </div>
+    </div>
+    <div class="composer">
+      <textarea class="cbox" id="input" rows="2" placeholder="用自己的话说一遍你理解的这个概念…"></textarea>
+      <div class="crow">
+        <button class="btn btn-p" id="send">说出来</button>
+        <button class="btn" id="nextq">AI 追问</button>
+        <span class="chint" id="chint">轮到你了。AI 会把你说的话整理成一段，不会替你写。</span>
+        <button class="btn btn-p hidden" id="save" style="margin-left:auto">就这样，存为我的版本</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ───── 数据 ───── */
+const NODES = {
+  vresp:{t:"响应式对象",x:320,y:215},
+  vue:{t:"Vue",x:320,y:78},
+  ref:{t:"ref",x:118,y:128},
+  reactive:{t:"reactive",x:118,y:212},
+  computed:{t:"computed",x:118,y:296},
+  inst:{t:"类实例",x:522,y:128},
+  props:{t:"props",x:522,y:246},
+  dom:{t:"DOM更新",x:320,y:346}
+};
+const EDGES = [
+  {f:"vue",   t:"vresp", ty:"Base",  d:"响应式对象建立在 Vue 的响应式系统之上", ok:false},
+  {f:"vue",   t:"vresp", ty:"Child", d:"响应式对象是 Vue 的子概念之一",       ok:false},
+  {f:"vresp", t:"inst",  ty:"Use",   d:"响应式对象用在类实例上",               ok:true},
+  {f:"vresp", t:"ref",   ty:"Child", d:"ref 是响应式的一种",                  ok:true},
+  {f:"vresp", t:"reactive",ty:"Child",d:"reactive 是响应式的一种",            ok:true},
+  {f:"vresp", t:"computed",ty:"Use",  d:"computed 读响应式数据算出新值",       ok:true},
+  {f:"vresp", t:"props", ty:"Use",   d:"props 在组件内是响应式的",            ok:true},
+  {f:"vresp", t:"dom",   ty:"Use",   d:"响应式数据变化驱动 DOM 更新",         ok:true}
+];
+let approved = new Set(["ref","reactive","computed"]);
+let yours = new Set();
+let sel = "vresp";
+let reviewedS = 0, reviewedE = 0;
+let turn = 0, spoken = [], done = false;
+const ST = {draft:"候选", ok:"正式", your:"你的"};
+
+const DRAFT = "Vue2 完全做不到响应式类实例：它依赖 Object.defineProperty，只能在赋值那一刻拦截，检测不到实例内部状态的变化。Vue3 换用 Proxy 解决了这一点，但代理只覆盖对象上的属性访问——方法内部闭包里的变量不在属性路径上，Vue 根本观测不到。所以响应式的边界是：只追到数据，不追到行为。";
+
+/* ───── 图谱 ───── */
+function drawGraph(){
+  const eg=document.getElementById('edges'), ng=document.getElementById('nodes');
+  eg.innerHTML=''; ng.innerHTML='';
+  EDGES.forEach((e,i)=>{
+    const a=NODES[e.f], b=NODES[e.t];
+    const dx=b.x-a.x, dy=b.y-a.y, len=Math.hypot(dx,dy);
+    const ox=20, oy=20;
+    const x1=a.x+dx/len*ox, y1=a.y+dy/len*oy, x2=b.x-dx/len*ox, y2=b.y-dy/len*oy;
+    const mid=(x1+x2)/2+(x2>x1?26:0), my=(y1+y2)/2-6;
+    eg.insertAdjacentHTML('beforeend',
+      `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${e.ok?'#2f6f5e':'#c9c6bd'}" stroke-width="${e.ok?1.6:1.3}" ${e.ok?'':'stroke-dasharray="4 3"'}/>`+
+      `<text class="elabel" x="${mid}" y="${my}" text-anchor="middle">${e.ty}</text>`);
+  });
+  Object.entries(NODES).forEach(([k,n])=>{
+    const isY=yours.has(k), isOk=approved.has(k), isS=k===sel;
+    const fill=isY?'var(--rose)':isS?'var(--green)':isOk?'#e6f0ec':'#fff';
+    const st=isY?'var(--rose)':isS?'var(--green)':isOk?'var(--green)':'#d6d3ca';
+    ng.insertAdjacentHTML('beforeend',
+      `<g class="gnode" onclick="pick('${k}')">
+         <circle cx="${n.x}" cy="${n.y}" r="${isS?24:20}" fill="${fill}" stroke="${st}" stroke-width="${isS?2.5:1.6}"/>
+         ${(isOk||isY)&&!isS?`<circle cx="${n.x}" cy="${n.y}" r="23.5" fill="none" stroke="${isY?'var(--rose)':'var(--green)'}" stroke-width="1" opacity=".45"/>`:''}
+         <text class="nlabel ${isS?'sel':''}" x="${n.x}" y="${n.y+38}" text-anchor="middle">${n.t}</text>
+         <text x="${n.x}" y="${n.y+4.5}" text-anchor="middle" style="font-family:'Outfit',sans-serif;font-size:9.5px;font-weight:600;fill:${isS||isY?'#fff':'var(--muted)'}">${ST[isY?'your':isOk?'ok':'draft']}</text>
+       </g>`);
+  });
+  document.getElementById('stat-top').textContent =
+    `正式 ${approved.size} / 8 节点 · ${EDGES.filter(e=>e.ok).length} / 8 边`;
+}
+
+/* ───── 详情 ───── */
+function renderDetail(){
+  const d=document.getElementById('detail');
+  if(sel!=='vresp'){
+    const n=NODES[sel], isY=yours.has(sel), isOk=approved.has(sel);
+    const lab=isY?'你的':isOk?'正式':'候选';
+    d.innerHTML=`<div class="card"><div class="card-hd"><h3>${n.t}</h3><span class="st ${isOk||isY?'ok':'no'}">${lab}</span></div>
+      <div class="card-bd" style="font-size:13.5px;color:var(--muted);line-height:1.7">
+        这个原型只把「响应式对象」一个节点做完整了。
+        <div style="margin-top:10px"><button class="btn btn-sm" onclick="pick('vresp')">← 回到完整示例</button></div>
+      </div></div>`;
+    return;
+  }
+  const myVer=document.getElementById('myver');
+  d.innerHTML=`<div class="card">
+    <div class="card-hd"><h3>响应式对象</h3><span class="st no">2 处待审</span></div>
+    <div class="card-bd">
+
+      <div id="stmts">
+      <div class="pane-lb">陈述 · 主语必须是本概念</div>
+
+      <div class="sent"><span class="mark m-src">AI 写</span><span class="mark m-thin">有引文</span><span class="txt"><b>响应式对象</b>是 Vue 用来追踪数据变化、并在变化时触发更新的数据结构。</span>
+        <div class="quote"><span class="from">《响应式对象实例.md》</span>Vue3可以监听到类实例的成员变量</div>
+        <div class="quote"><span class="from">《setup()形参.md》</span>1. props是响应式对象</div>
+      </div>
+
+      <div class="sent"><span class="mark m-src">AI 写</span><span class="mark m-thin">有引文</span><span class="txt"><b>它</b>对属性访问做代理，但对方法内部定义的闭包无能为力。</span>
+        <div class="quote"><span class="from">《响应式对象实例.md》</span>Vue3可以监听到类实例的成员变量，但无法监听到方法中的闭包</div>
+      </div>
+
+      <div class="sent pending"><span class="mark m-ai">AI 推断</span><span class="txt">具体实现是 ES6 <code>Proxy</code>。</span>
+        <details><summary>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+          这批材料里没提「Proxy」，来自 AI 训练知识
+        </summary>
+        <div style="font-size:12px;color:var(--muted);padding:4px 0 8px">它没引文可挂——所以要么你认下来，要么它就该被挪走。</div>
+        <div class="edge-acts"><button class="btn btn-sm btn-p" onclick="quickOk(this)">认下来</button><button class="btn btn-sm btn-d" onclick="this.closest('.sent').remove();document.getElementById('cnt').textContent=5-reviewedS-1">挪走</button></div>
+        </details>
+      </div>
+      </div>
+
+      <div id="myver"></div>
+
+      <details open style="margin-top:14px">
+        <summary>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+          引文 · 材料原文说了什么（是证据，不是定义）
+        </summary>
+        <div class="quote" style="margin-top:4px"><span class="from">《响应式对象实例.md》· 梗概</span>Vue3可以监听到类实例的成员变量，但无法监听到方法中的闭包<br>Vue2不能监听实例的成员</div>
+        <div class="quote" style="margin-top:6px"><span class="from">《响应式对象实例.md》· 详解</span>这使得 Vue.js 3.x 能够将类实例转换为响应式对象。</div>
+        <div class="quote" style="margin-top:6px"><span class="from">《setup()形参.md》· 第 1 行</span>1. props是响应式对象</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:9px;line-height:1.65">
+          注意第二段：<b>「这使得 Vue.js 3.x 能够……」主语是 Vue.js 3.x，不是响应式对象</b>——
+          它是一句关系陈述，留在引文区是对的，硬塞进陈述区就会变成一个主语错位的"定义"。
+        </div>
+      </details>
+
+      <div style="margin-top:16px">
+        <details open><summary>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+          连出去的边 · <b id="ec">${EDGES.filter(e=>e.f==='vresp'||e.t==='vresp').length}</b> 条
+        </summary><div id="edges-of"></div></details>
+      </div>
+
+      <div class="acts">
+        <button class="act" onclick="approveAll()" id="act-ok">
+          <svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+          <span><b>认可</b><span>这个点我看懂了，它连出去的边我也认</span></span>
+        </button>
+        <button class="act" onclick="openDlg()" style="grid-column:span 2">
+          <svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span><b>我没想明白</b><span>跟 AI 聊，用自己的话讲一遍。讲出来的会替换掉 AI 原来那段，原文进构建历史</span></span>
+        </button>
+      </div>
+
+    </div></div>`;
+  renderEdges();
+  if(saved) showMine();
+  drawGraph();
+}
+function renderEdges(){
+  document.getElementById('edges-of').innerHTML = EDGES
+    .filter(e=>e.f==='vresp'||e.t==='vresp')
+    .map(e=>{
+      const other = e.f==='vresp'? NODES[e.t].t : NODES[e.f].t;
+      const dir = e.f==='vresp'? '→' : '←';
+      return `<div class="edge">
+        <div class="edge-top">
+          <span class="et ${e.ok?'':'un'}">${e.ty}</span>
+          <span class="arw">${dir}</span><span class="en">${other}</span>
+          <span class="st ${e.ok?'ok':'no'}">${e.ok?'你确认过':'没确认'}</span>
+        </div>
+        <div class="edesc">${e.d}</div>
+        ${e.ok?'':`<div class="edge-acts">
+          <button class="btn btn-sm btn-p" onclick="edgeOk(${EDGES.indexOf(e)},this)">成立</button>
+          <button class="btn btn-sm btn-d" onclick="edgeNo(${EDGES.indexOf(e)},this)">不成立</button>
+        </div>`}
+      </div>`;
+    }).join('');
+}
+function pick(k){ sel=k; renderDetail(); }
+function approveAll(){
+  // 认可 = 节点变正式 + 它连出去的边一并正式。
+  // 这是同一个动作：你看懂了这段话，顺带认了它周围那些关系。
+  approved.add('vresp');
+  EDGES.forEach(e=>{ if(e.f==='vresp'||e.t==='vresp') e.ok=true; });
+  document.getElementById('cnt2').textContent=Object.keys(SRS).length;
+  renderDetail();
+}
+function edgeOk(i,btn){ EDGES[i].ok=true; btn.closest('.edge').outerHTML=''; renderEdges(); drawGraph(); }
+function edgeNo(i,btn){ EDGES.splice(i,1); renderEdges(); drawGraph(); renderDetail(); }
+function quickOk(btn){
+  const s=btn.closest('.sent');
+  s.classList.remove('pending');
+  const m=s.querySelector('.mark'); m.className='mark m-me'; m.textContent='你认了';
+  s.querySelector('details').outerHTML='';
+  document.getElementById('cnt').textContent=5-reviewedS-1;
+}
+
+/* ───── 审查 ───── */
+const QS=[
+  {n:"响应式对象",t:"Vue3 用 Proxy 拦截属性读写来实现响应。",src:"材料里没有，来自 AI 训练知识"},
+  {n:"props",t:"props 在 Vue 3 中是浅响应式的，嵌套对象需要 toRefs。",src:"材料里只说了「props 是响应式对象」"},
+  {n:"ref",t:"ref 的 .value 会被自动解包。",src:"材料里没有这句"}
+];
+const QE=[
+  {ty:"Base",a:"Vue",b:"响应式对象",d:"响应式对象建立在 Vue 的响应式系统之上"},
+  {ty:"Child",a:"Vue",b:"响应式对象",d:"响应式对象是 Vue 的子概念之一"}
+];
+function renderReview(){
+  document.getElementById('q-sent').innerHTML = QS.slice(reviewedS).map((q,i)=>`
+    <div class="qitem">
+      <div class="qitem-hd"><span class="mark m-ai">AI 推断</span><b>${q.n}</b><span class="x">${q.src}</span></div>
+      <div style="font-size:13.5px;line-height:1.65">${q.t}</div>
+      <div class="edge-acts">
+        <button class="btn btn-sm btn-p" onclick="qsOk(${i})">认下来</button>
+        <button class="btn btn-sm" onclick="qsDlg()">去问 AI</button>
+        <button class="btn btn-sm btn-d" onclick="qsNo(${i})">删掉</button>
+      </div>
+    </div>`).join('') || '<div style="font-size:13px;color:var(--muted)">清空了 ✓</div>';
+  document.getElementById('q-edge').innerHTML = QE.slice(reviewedE).map((e,i)=>`
+    <div class="qitem">
+      <div class="qitem-hd"><span class="et un">${e.ty}</span><span class="arw">${e.a} → ${e.b}</span><span class="x">同一对节点还有另一个类型</span></div>
+      <div style="font-size:13.5px;line-height:1.65;margin-top:4px">${e.d}</div>
+      <div class="edge-acts">
+        <button class="btn btn-sm btn-p" onclick="qeOk(${i})">成立</button>
+        <button class="btn btn-sm btn-d" onclick="qeNo(${i})">不成立</button>
+      </div>
+    </div>`).join('') || '<div style="font-size:13px;color:var(--muted)">清空了 ✓</div>';
+  const doneN=reviewedS+reviewedE, tot=QS.length+QE.length;
+  document.getElementById('pfill').style.width=(doneN/tot*100)+'%';
+  document.getElementById('ptext').textContent=`${doneN} / ${tot}`;
+  document.getElementById('c1').textContent=QS.length-reviewedS;
+  document.getElementById('c2').textContent=QE.length-reviewedE;
+  document.getElementById('cnt').textContent=tot-doneN;
+}
+function qsOk(i){ reviewedS++; renderReview(); }
+function qsNo(i){ reviewedS++; renderReview(); }
+function qsDlg(){ openDlg(); }
+function qeOk(i){ reviewedE++; renderReview(); }
+function qeNo(i){ reviewedE++; renderReview(); }
+
+/* ───── 对话 ───── */
+const TURNS=[
+  {me:false,t:"我看到 2 份材料提到响应式对象：《setup()形参》说 props 是响应式对象；《响应式对象实例》说 Vue3 能把类实例转成响应式。哪块是你卡住的？"},
+  {me:true ,t:"vue2 那套是不是根本做不到？我记得它拦不住内部状态"},
+  {me:false,t:"对。Vue2 靠 Object.defineProperty，只能在赋值那一刻拦截，检测不到实例内部状态的变化——这是它的硬限制。那 Vue3 换 Proxy 之后是不是就没有边界了？"},
+  {me:true ,t:"proxy 不是什么都能代理吗，我有点怀疑。方法里面定义的闭包能监听吗"},
+  {me:false,t:"好问题。Proxy 只能拦截它所在对象上的属性访问。闭包里的变量不在这个对象的属性路径上，Vue 根本没「看到」它——不是代理不够强，是压根没被代理到。"},
+  {me:true ,t:"哦……所以是只追到数据，不追到行为"},
+  {me:false,t:"对。我把你这几轮说的整理了一下，你看对不对——不对就直接改。"}
+];
+function openDlg(){ document.getElementById('dlg').hidden=false; if(turn===0) push(TURNS[0]); }
+function closeDlg(){ document.getElementById('dlg').hidden=true; }
+function push(m){
+  turn++;
+  const c=document.getElementById('chat');
+  c.insertAdjacentHTML('beforeend',
+    m.me? `<div class="msg me">${m.t}<span class="spoken">你的原话 · 会记进建构记录</span></div>`
+       : `<div class="msg ai">${m.t}</div>`);
+  c.scrollTop=c.scrollHeight;
+}
+function sendMe(){
+  const i=document.getElementById('input'); const v=i.value.trim();
+  if(!v) return;
+  spoken.push(v); i.value='';
+  push({me:true,t:v});
+  const nxt=TURNS[turn];
+  if(nxt && nxt.me===false){ setTimeout(()=>{ push(nxt);
+    if(turn>=TURNS.length){ showDraft(); }
+  },420); }
+  document.getElementById('chint').textContent='AI 在想…';
+}
+let saved=false;
+function showDraft(){
+  document.getElementById('chint').textContent='整理好了。念一遍——能不看原文复述出来，它才是你的。';
+  document.getElementById('save').classList.remove('hidden');
+  document.getElementById('draft-slot').innerHTML=
+    `<div class="draft"><div class="lb">AI 按你的话整理的</div>${DRAFT}</div>`;
+  document.getElementById('draft-src').style.display='block';
+  document.getElementById('draft-src').innerHTML=
+    `你的原话（${spoken.length} 条）：<br>`+spoken.map(s=>`· ${s}`).join('<br>')+
+    `<br><br>这句话 AI 润色过，<b>但每个判断都来自你上面说的</b>。`;
+}
+function saveMine(){
+  saved=true; yours.add('vresp'); approved.add('vresp'); closeDlg(); showMine();
+}
+function showMine(){
+  const el=document.getElementById('myver'), st=document.getElementById('stmts');
+  if(!el) return;
+  // 你的版本**替换** AI 的版本，占据正文；AI 原来那段收进历史。
+  if(st && !st.dataset.done){
+    st.dataset.done=1;
+    st.innerHTML=`<details><summary>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+      AI 原来写的那两段 · 已被你的版本替换（2026-09-23）</summary>
+      <div class="sent" style="margin-top:9px"><span class="mark m-src">AI 写</span><span class="txt"><b>响应式对象</b>是 Vue 用来追踪数据变化、并在变化时触发更新的数据结构。</span></div>
+      <div class="sent"><span class="mark m-src">AI 写</span><span class="txt"><b>它</b>对属性访问做代理，但对方法内部定义的闭包无能为力。</span></div>
+      <div class="sent"><span class="mark m-ai">AI 推断</span><span class="txt">具体实现是 ES6 <code>Proxy</code>。</span></div>
+    </details>`;
+  }
+  el.innerHTML=`<div style="margin-top:14px">
+    <div class="pane-lb" style="display:flex;align-items:center;gap:7px">
+      <span class="mark m-me">你的理解</span>你口述的版本 · AI 永不覆盖</div>
+    <div class="mine-box">${DRAFT}</div>
+    <div class="mine-ft">你口述 · AI 整理 · 依据《setup()形参》《响应式对象实例》+ AI 补充（Proxy 那条）</div>
+    <details style="margin-top:9px"><summary>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+      构建历史 · 这一段是怎么变成今天这样的</summary>
+      <div class="quote" style="margin-top:4px"><span class="from">2026-09-23 · 🤖 AI 构建</span>摘录自《setup()形参》《响应式对象实例》，按主语对齐后改写成两句陈述</div>
+      <div class="quote" style="margin-top:6px"><span class="from">2026-10-13 · 🗣 你口述，AI 整理</span>${spoken.length?spoken.map(s=>`「${s}」`).join('<br>'):'（原型里是预置的对话）'}</div>
+      <div class="quote" style="margin-top:6px"><span class="from">整理后入正文</span>${DRAFT}</div>
+    </details>
+  </div>`;
+}
+
+/* ───── 复习 ───── */
+const SRS={
+  vresp:{due:0,  interval:3, ease:2.5, reps:2},
+  ref:  {due:0,  interval:1, ease:2.3, reps:1},
+  reactive:{due:0,interval:6, ease:2.6, reps:3},
+  computed:{due:0,interval:1, ease:2.4, reps:1}
+};
+const NB={
+  vresp:[
+    {k:"ref",      note:"ref 是响应式的一种"},
+    {k:"reactive", note:"reactive 是响应式的一种"},
+    {k:"dom",      note:"响应式数据变化驱动 DOM 更新"}
+  ]
+};
+let queue=["vresp"], qIdx=0, lastGrade=null, nbOpen=false;
+
+function dueTxt(o){
+  if(!o) return {c:"never",t:"没复习过"};
+  if(o.reps===0) return {c:"never",t:"没复习过"};
+  if(o.due<=0) return {c:"now",t:"今天到期"};
+  if(o.due<=3) return {c:"now",t:`${o.due} 天后`};
+  return {c:"later",t:`${o.due} 天后`};
+}
+function renderSrs(){
+  const box=document.getElementById('srs-box');
+  if(qIdx>=queue.length){
+    box.innerHTML=`<div class="qcard"><div class="qc-bd" style="text-align:center;padding:40px 20px">
+      <div style="width:42px;height:42px;border-radius:50%;background:var(--green-s);display:flex;align-items:center;justify-content:center;margin:0 auto 12px">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2.2" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+      </div>
+      <b style="font-size:16px">今天清空了</b>
+      <p style="font-size:13.5px;color:var(--muted);margin-top:6px">${lastGrade||''}</p>
+      <button class="btn" style="margin-top:14px" onclick="qIdx=0;queue=['vresp'];renderSrs()">再来一轮</button>
+    </div></div>`;
+    updateCnt2(); return;
+  }
+  const k=queue[qIdx], n=NODES[k], mine=(k==='vresp'&&saved);
+  const nb=NB[k]||[];
+  box.innerHTML=`<div class="qcard">
+    <div class="qc-hd">
+      <b>${n.t}</b>
+      <span class="st ${yours.has(k)||approved.has(k)?'ok':'no'}">${yours.has(k)?'你的':approved.has(k)?'正式':'候选'}</span>
+      <span class="tagline">第 ${SRS[k].reps+1} 次 · 上次间隔 ${SRS[k].interval} 天</span>
+    </div>
+    <div class="qc-bd">
+      ${k==='vresp'?`
+        <div style="font-size:16px;line-height:1.75;margin-bottom:${mine?'18px':'14px'}">
+          <b>响应式对象</b><button class="fn" onclick="togFn(this,'g1')">1</button>是 Vue 用来追踪数据变化、并在变化时触发更新的数据结构。<button class="fn" onclick="togFn(this,'g2')">2</button><br>
+          <b>它</b><button class="fn" onclick="togFn(this,'g3')">3</button>对属性访问做代理，但对方法内部定义的闭包无能为力。
+        </div>
+        <div class="ghost" id="g1"><div class="hd">🤖 AI 构建 · 2026-09-23</div>依据《响应式对象实例.md:3》<div class="qm">Vue3可以监听到类实例的成员变量</div></div>
+        <div class="ghost" id="g2"><div class="hd">🤖 AI 构建 · 2026-09-23</div>依据《setup()形参.md:1》<div class="qm">1. props是响应式对象</div></div>
+        <div class="ghost" id="g3"><div class="hd">🤖 AI 构建 · 2026-09-23</div>依据《响应式对象实例.md:3》<div class="qm">Vue3可以监听到类实例的成员变量，但无法监听到方法中的闭包</div></div>
+        ${mine?`<div style="border-top:1px dashed var(--line);padding-top:12px">
+          <div class="pane-lb" style="display:flex;align-items:center;gap:7px"><span class="mark m-me">你的理解</span>你口述的版本 · 复习看这个</div>
+          <div class="mine-box" style="font-size:14.5px">${DRAFT}</div></div>`:''}
+      `:`<div style="font-size:16px;line-height:1.7">${n.t} —— 这个节点原型里没做内容。</div>`}
+
+      <div class="nb">
+        <div class="nb-hd">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><path d="M8.6 13.5l6.8 4"/></svg>
+          邻居 · <span id="nbn">${nb.length}</span>
+          <button onclick="nbOpen=!nbOpen;renderSrs()">${nbOpen?'收起':'展开看看'}</button>
+        </div>
+        ${nbOpen?nb.map(x=>{
+          const o=SRS[x.k], d=dueTxt(o);
+          return `<div class="nbrow">
+            <span class="nm">${NODES[x.k].t}</span>
+            <span class="nbdue ${d.c}">${d.t}</span>
+            <span class="sm">${d.c==='never'
+              ?`<button onclick="gradeNb('${x.k}',1)">当场认下</button>`
+              :`<button onclick="gradeNb('${x.k}',0)">复习它</button>`}</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);padding:0 0 6px 0;margin-top:-2px">${x.note}</div>`;
+        }).join(''):'<div style="font-size:12px;color:var(--muted);padding-top:8px">复习这个词时，旁边是什么，往往比它本身更容易想起来。</div>'}
+      </div>
+    </div>
+    <div class="grade">
+      <div class="lb">记得怎么样？</div>
+      <div class="gr">
+        <button class="gbtn" onclick="grade(0)"><b>忘了</b><span>明天再问</span></button>
+        <button class="gbtn" onclick="grade(1)"><b>有点难</b><span>间隔拉长一点</span></button>
+        <button class="gbtn" onclick="grade(2)"><b>记得</b><span>按正常间隔</span></button>
+        <button class="gbtn" onclick="grade(3)"><b>太简单</b><span>隔更久</span></button>
+      </div>
+      ${lastGrade?`<div class="next">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+        ${lastGrade}</div>`:''}
+    </div>
+  </div>`;
+  updateCnt2();
+}
+function togFn(b,id){ document.getElementById(id).classList.toggle('on'); }
+function grade(g){
+  const k=queue[qIdx], s=SRS[k];
+  let msg;
+  if(g===0){ s.interval=1; s.ease=Math.max(1.3,s.ease-0.2); msg=`「${NODES[k].t}」明天再来一次（间隔压回 1 天）`; }
+  else if(g===1){ s.interval=Math.max(2,Math.round(s.interval*1.2)); msg=`「${NODES[k].t}」下次 ${s.interval} 天后`; }
+  else if(g===2){ s.interval=Math.max(3,Math.round(s.interval*s.ease)); msg=`「${NODES[k].t}」下次 ${s.interval} 天后`; }
+  else { s.interval=Math.max(4,Math.round(s.interval*s.ease*1.3)); s.ease+=0.15; msg=`「${NODES[k].t}」下次 ${s.interval} 天后 —— 记得太牢，间隔拉得更开`; }
+  s.reps++; s.due=s.interval;
+  lastGrade=msg; qIdx++;
+  renderSrs();
+}
+function gradeNb(k,g){
+  const s=SRS[k]||(SRS[k]={due:0,interval:1,ease:2.5,reps:0});
+  s.interval = g===0?1:3; s.reps++; s.due=s.interval;
+  renderSrs();
+}
+function updateCnt2(){
+  const n=Object.keys(SRS).filter(k=>approved.has(k)||yours.has(k)&&!SRS[k].reps).length;
+  document.getElementById('cnt2').textContent=Math.max(0,n);
+}
+
+/* ───── 视图切换 ───── */
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  document.querySelectorAll('#v-graph,#v-review,#v-srs').forEach(v=>v.classList.add('hidden'));
+  document.getElementById('v-'+b.dataset.v).classList.remove('hidden');
+  if(b.dataset.v==='srs') renderSrs();
+});
+document.getElementById('send').onclick=sendMe;
+document.getElementById('input').addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMe();} });
+document.getElementById('nextq').onclick=()=>{ const n=TURNS[turn]; if(n){push(n); if(turn>=TURNS.length)showDraft();} };
+document.getElementById('save').onclick=saveMine;
+
+/* ───── 图谱页的问题 ───── */
+document.getElementById('problem-list').innerHTML=[
+  '<b>没有复习。</b>你在图上「我懂了」，三天后呢？这个流程能带你第一次看懂，但带不走——旧的 SRS 那套在这一版里没有位置。',
+  '<b>同一对节点、两种边类型，图上长得一模一样。</b>两条边从 Vue 指向响应式对象，一条 Base 一条 Child，虚线实线不同但说明文字位置一样。看图的人根本看不出要审哪条。',
+  '<b>「我懂了」这个按钮不知道改变了什么。</b>除了把圆圈染绿，复习时不会再见到它——那它到底改变了什么？如果什么都不改变，它就只是个安慰剂。',
+  '<b>点了「我没想明白」，AI 说的话比你说得多得多。</b>对话还没开始，AI 已经把两份材料总结了一遍。对话流里 AI 的气泡往往是你的一句话的三倍——那你是在学，还是在读 AI 的输出？'
+].map(x=>`<li>${x}</li>`).join('');
+
+/* ───── init ───── */
+renderReview(); drawGraph(); renderDetail();
+</script>
+</body>
+</html>

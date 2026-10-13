@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>碎片必须逐字，但你的理解不必 —— 用真实节点演示</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --cream:#f7f5f0; --card:#fff; --line:#e9e3d6; --line-soft:#f0ebe0;
+  --ink:#14171e; --ink2:#3a4256; --muted:#7c7a72;
+  --primary:#2f6f5e; --primary-soft:rgba(47,111,94,.09);
+  --warn:#c97b3f; --warn-soft:rgba(201,123,63,.10);
+  --alert:#b06367; --alert-soft:rgba(176,99,103,.09);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:var(--cream); color:var(--ink);
+  font-family:'Outfit','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;
+  font-size:15px; line-height:1.6; padding-bottom:80px;
+}
+.wrap{max-width:960px;margin:0 auto;padding:0 24px}
+section{margin-top:52px}
+h1{
+  font-family:'DM Serif Display','Songti SC',serif; font-weight:400;
+  font-size:34px; line-height:1.25; letter-spacing:-.01em; margin-top:56px;
+}
+h2{
+  font-family:'DM Serif Display','Songti SC',serif; font-weight:400;
+  font-size:23px; letter-spacing:-.005em; margin-bottom:6px;
+}
+.sub{color:var(--muted);font-size:14px;margin-top:10px}
+.lede{
+  font-size:17px; line-height:1.65; color:var(--ink2); margin-top:18px;
+  padding:16px 20px; background:var(--primary-soft); border-radius:12px;
+}
+.lede b{color:var(--primary);font-weight:600}
+.tag{
+  display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;
+  letter-spacing:.04em;padding:3px 9px;border-radius:20px;vertical-align:middle;
+}
+.tag-real{background:var(--primary-soft);color:var(--primary)}
+.tag-miss{background:var(--warn-soft);color:var(--warn)}
+.tag-new{background:var(--alert-soft);color:var(--alert)}
+.panel{
+  background:var(--card);border:1px solid var(--line);border-radius:14px;
+  padding:18px 20px;box-shadow:0 2px 8px rgba(0,0,0,.04);
+}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:760px){.grid2{grid-template-columns:1fr}h1{font-size:27px}}
+.slide{
+  background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:14px 16px;font-family:'JetBrains Mono',monospace;font-size:13.5px;
+  line-height:1.7;color:var(--ink);
+}
+.slide .src{
+  font-family:'Outfit',sans-serif;font-size:11px;color:var(--muted);
+  margin-bottom:6px;display:flex;align-items:center;gap:6px;
+}
+.slide.dim{opacity:.55}
+.rule{height:1px;background:var(--line);margin:14px 0}
+.quote{
+  font-size:14.5px;line-height:1.7;padding-left:14px;
+  border-left:3px solid var(--line);color:var(--ink2);
+}
+.hl{background:rgba(201,123,63,.16);border-radius:3px;padding:0 3px;font-weight:500}
+.missed{
+  border:1px dashed var(--warn);background:var(--warn-soft);border-radius:12px;padding:14px 16px;
+}
+.missed h4{
+  font-size:12px;font-weight:600;color:var(--warn);letter-spacing:.03em;
+  margin-bottom:8px;display:flex;align-items:center;gap:6px;
+}
+/* 复习卡 mock */
+.card{
+  background:var(--card);border:1px solid var(--line);border-radius:16px;
+  overflow:hidden;box-shadow:0 4px 16px -2px rgba(0,0,0,.06);
+}
+.card-hd{
+  padding:14px 20px;border-bottom:1px solid var(--line-soft);
+  display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+}
+.card-hd .t{font-size:18px;font-weight:600}
+.card-hd .m{font-size:12px;color:var(--muted)}
+.card-bd{padding:18px 20px}
+.blk{margin-bottom:18px}
+.blk:last-child{margin-bottom:0}
+.blk-lb{
+  font-size:11px;font-weight:600;letter-spacing:.06em;color:var(--muted);
+  margin-bottom:9px;display:flex;align-items:center;gap:7px;
+}
+.blk-lb .dot{width:6px;height:6px;border-radius:50%;background:var(--muted)}
+.quote-line{
+  font-family:'JetBrains Mono',monospace;font-size:13px;line-height:1.65;
+  padding:9px 12px;background:#fbfaf7;border:1px solid var(--line-soft);
+  border-radius:8px;margin-bottom:7px;
+}
+.quote-line .from{
+  display:block;font-family:'Outfit',sans-serif;font-size:11px;
+  color:var(--primary);margin-bottom:3px;
+}
+.mine{
+  background:linear-gradient(180deg,#f4f8f6,#fff);
+  border:1px solid rgba(47,111,94,.28);border-radius:10px;padding:14px 16px;
+  font-size:15px;line-height:1.75;color:var(--ink);
+}
+.mine-ft{
+  margin-top:11px;padding-top:9px;border-top:1px dashed rgba(47,111,94,.25);
+  font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;gap:8px;
+}
+/* 边 */
+.edgebox{
+  background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;
+}
+.edgerow{
+  display:grid;grid-template-columns:auto 1fr;gap:10px 14px;align-items:center;
+  padding:12px 0;border-bottom:1px dashed var(--line);
+}
+.edgerow:last-child{border-bottom:none;padding-bottom:0}
+.edgerow:first-of-type{padding-top:0}
+.et{
+  font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:500;
+  padding:3px 8px;border-radius:5px;background:var(--primary-soft);color:var(--primary);
+  white-space:nowrap;
+}
+.et.amb{background:var(--warn-soft);color:var(--warn)}
+.edgenodes{font-size:14px;font-weight:500}
+.edgenodes .arr{color:var(--muted);margin:0 6px;font-family:'JetBrains Mono',monospace}
+.edgedesc{
+  grid-column:2;font-size:13.5px;line-height:1.6;color:var(--ink2);
+  padding:9px 12px;background:#fbfaf7;border:1px solid var(--line-soft);border-radius:8px;
+}
+.edgedesc .lb{font-size:10.5px;font-weight:600;color:var(--muted);letter-spacing:.05em;display:block;margin-bottom:3px}
+.nod-desc{
+  grid-column:2;font-size:12.5px;color:var(--warn);display:flex;align-items:flex-start;gap:6px;
+}
+.stat{
+  display:flex;gap:28px;flex-wrap:wrap;margin-top:16px;padding-top:16px;border-top:1px solid var(--line);
+}
+.stat .v{font-family:'DM Serif Display',serif;font-size:28px;color:var(--warn);line-height:1}
+.stat .l{font-size:11.5px;color:var(--muted);margin-top:4px}
+.foot{
+  margin-top:56px;padding-top:20px;border-top:1px solid var(--line);
+  font-size:13.5px;color:var(--muted);line-height:1.7;
+}
+.foot b{color:var(--ink2)}
+ul.pts{margin:14px 0 0;padding-left:18px}
+ul.pts li{margin-bottom:7px;color:var(--ink2);font-size:14.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>碎片必须逐字。<br>但你的理解不必。</h1>
+<p class="sub">下面全部是<b>你库里的真实数据</b>——节点 <code style="font-family:'JetBrains Mono',monospace">Vue 响应式对象</code>，两份出处，未做任何加工。</p>
+
+<div class="lede">
+  <b>逐字门该守的只有一件事：AI 写的这句，确实出自你投入的材料。</b><br>
+  它从来没说要管「你用自己的话理解了什么」——而现在系统里<b>根本没有位置放那句话</b>。
+</div>
+
+<section>
+  <h2>一 · 现在的卡片长这样</h2>
+  <p class="sub">复习时你看到的全部正文，就是这两句：</p>
+  <div style="margin-top:14px">
+    <div class="quote-line"><span class="from">《setup()形参.md》</span>1. props是响应式对象</div>
+    <div class="quote-line" style="margin-bottom:0"><span class="from">《响应式对象实例.md》</span>这使得 Vue.js 3.x 能够将类实例转换为响应式对象。</div>
+  </div>
+  <div class="grid2" style="margin-top:16px">
+    <div class="panel">
+      <div class="blk-lb"><span class="dot"></span>问题不是「不准」</div>
+      <p style="font-size:14px;color:var(--ink2)">这两句都是逐字的、都真实。问题是它们<b>互不相干</b>——一句讲 <code style="font-family:'JetBrains Mono',monospace">props</code>，一句讲类实例，中间没有任何关系把它们连起来。</p>
+    </div>
+    <div class="panel">
+      <div class="blk-lb"><span class="dot"></span>也看不出哪句出自哪份材料</div>
+      <p style="font-size:14px;color:var(--ink2)">卡片上两句连排、没有出处标注（要翻 frontmatter 才知道）。<b>两句话拼在一起，你无从判断它们是不是在讲同一件事。</b></p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>二 · 原材料里其实还有什么</h2>
+  <p class="sub">《响应式对象实例.md》的真实原文——被逐字门切下来的只有最后一句。</p>
+
+  <div class="missed" style="margin-top:14px">
+    <h4>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+      没进卡片的三样
+    </h4>
+    <ul class="pts" style="margin-top:0">
+      <li><b>版本对比</b>——「Vue2不能监听实例的成员」。<span class="hl">对比才记得住，只记 Vue3 能做什么是记不住的。</span></li>
+      <li><b>能力边界</b>——「Vue3可以监听到类实例的成员变量，但<span class="hl">无法监听到方法中的闭包</span>」。<span class="hl">这才是真正的知识点，而它没被切出来。</span></li>
+      <li><b>为什么</b>——Vue2 靠 <code style="font-family:'JetBrains Mono',monospace">Object.defineProperty</code> 拦不住内部状态，Vue3 换 Proxy 才做到。</li>
+    </ul>
+    <p style="font-size:13.5px;color:var(--muted);margin-top:12px">
+      这就是你说的「死背死书」：<b>背下来了，但没有形成理解</b>。不是背错了，是<b>理解所需的对比和边界，没被当成切片单位</b>。
+    </p>
+  </div>
+</section>
+
+<section>
+  <h2>三 · 给「我的理解」一个位置之后</h2>
+  <p class="sub">同一张卡，原文一字不动，你的理解挂在它下面。红线、来源分级、溯源三样都是现成的，只是第一次用在正确的位置上。</p>
+
+  <div class="card" style="margin-top:16px">
+    <div class="card-hd">
+      <div class="t">Vue 响应式对象</div>
+      <div class="m">已复习 2 次 · 出处 2 份</div>
+    </div>
+    <div class="card-bd">
+
+      <div class="blk">
+        <div class="blk-lb"><span class="dot"></span>原文切片 · 逐字，AI 不会改</div>
+        <div class="quote-line"><span class="from">《setup()形参.md》</span>1. props是响应式对象</div>
+        <div class="quote-line" style="margin-bottom:0"><span class="from">《响应式对象实例.md》</span>这使得 Vue.js 3.x 能够将类实例转换为响应式对象。</div>
+      </div>
+
+      <div class="blk">
+        <div class="blk-lb"><span class="dot" style="background:var(--primary)"></span>我的理解 · 你写的，AI 永不覆盖 <span class="tag tag-new">不必逐字</span></div>
+        <div class="mine">
+          Vue2 完全做不到——它的 <code style="font-family:'JetBrains Mono',monospace">Object.defineProperty</code> 拦不住类实例内部状态。<br>
+          Vue3 换 Proxy 才做到，<b>而且只到成员变量为止：类方法里的闭包照样监听不到。</b><br>
+          所以 props 和类实例这两个场景，边界其实是同一条——都是「只追到数据，不追到行为」。
+        </div>
+        <div class="mine-ft">
+          <span>你写于 2026-10-13 · 基于上面 2 条原文</span>
+          <span>AI 永远不能改这一段</span>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="grid2" style="margin-top:16px">
+    <div class="panel">
+      <div class="blk-lb"><span class="dot" style="background:var(--primary)"></span>这一段解决了什么</div>
+      <ul class="pts" style="margin-top:0">
+        <li>那句 <b>闭包监听不到</b> 回来了——它现在挂在原文上，你知道自己为什么这么判断</li>
+        <li>原文<b>一字未动</b>，随时能点回去看当初切的是什么</li>
+        <li>多份材料再矛盾，你的话都在上方，不会被覆盖掉</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <div class="blk-lb"><span class="dot" style="background:var(--primary)"></span>成本</div>
+      <ul class="pts" style="margin-top:0">
+        <li><b>零新增机制</b>：红线 / <code style="font-family:'JetBrains Mono',monospace">source=user</code> / 溯源都是现成的</li>
+        <li>新增：字段 + 存储 + 一个编辑入口 + 卡上一行</li>
+        <li>核心 2 只需精确化一句：<b>AI 写的必须逐字；你写的不受此门约束</b></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>四 · 顺带解决边：为什么要「类型 + 人话」两半</h2>
+  <p class="sub">同一个节点 <code style="font-family:'JetBrains Mono',monospace">Vue 响应式对象</code> 指向 <code style="font-family:'JetBrains Mono',monospace">Vue</code>，库里挂了两个不同类型：</p>
+
+  <div class="edgebox" style="margin-top:14px">
+    <div class="edgerow">
+      <span class="et amb">Base</span>
+      <div class="edgenodes">Vue 响应式对象<span class="arr">──▸</span>Vue</div>
+      <div class="nod-desc">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="flex-shrink:0;margin-top:3px"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+        <span><b>今天</b>：你只知道它「基于 Vue」。<b>加人话</b>：响应式对象建立在 Vue 的响应式系统之上——没有 Vue 就没有它。</span>
+      </div>
+    </div>
+    <div class="edgerow">
+      <span class="et amb">Child</span>
+      <div class="edgenodes">Vue 响应式对象<span class="arr">──▸</span>Vue</div>
+      <div class="nod-desc">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="flex-shrink:0;margin-top:3px"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+        <span><b>今天</b>：跟上面那条长得几乎一样，你分不清哪个才对。<b>加人话</b>：响应式对象是 Vue 的子概念之一，属于它的一部分。</span>
+      </div>
+    </div>
+    <div class="stat">
+      <div><div class="v">27</div><div class="l">处「同一对节点、两种边类型」<br>没有说明时分不清哪条成立</div></div>
+      <div><div class="v">167 / 275</div><div class="l">Use 边占比 61%<br>最宽泛、最难核对的一类</div></div>
+    </div>
+    <p style="font-size:13.5px;color:var(--muted);margin-top:14px">
+      人话不是为了「写得好看」。它是为了让<b>错的那一半能被翻案</b>——你现在连一条边凭什么成立都看不出来，就只能全盘接受或全盘放弃。
+    </p>
+  </div>
+</section>
+
+<section class="foot">
+  <b>一句话：</b>逐字门守的是「AI 没编你的东西」；它不负责「你理解了没有」。
+  后者需要的不是把门拆掉，而是<b>给「你的话」一个它自己的位置</b>——那部分本来就不该逐字，因为它本来就不是原文。
+</section>
+
+</div>
+</body>
+</html>
