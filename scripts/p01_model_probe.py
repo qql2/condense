@@ -29,6 +29,7 @@ from pathlib import Path
 BASE_URL = "https://www.packyapi.ai/v1/chat/completions"
 CORPUS_DIR = Path(__file__).resolve().parent / "fixtures" / "corpus_vue"
 REQUEST_TIMEOUT = 180  # 秒；超时记为 timeout（mimo 的教训就是超时率）
+MAX_TOKENS = 16384     # Cortex 实测渠道接受 8192/32768/65536；可用 --max-tokens 覆盖做诊断
 
 SCHEMA = {
     "type": "object",
@@ -95,26 +96,31 @@ SYSTEM_PROMPT = """你是知识图谱编译引擎（切片工，不是作者）�
 4. 不许编造材料里没有的引文。line 是该句在原文件中的行号（原文带行号提供）。
 5. 只输出符合 schema 的 JSON。"""
 
+# 无结构化路径用的格式锚点（Cortex 实测：deepseek 系 400 "does not support json_schema"，
+# 追加锚点 + 宽松解析是验证过的替代方案；降级必须记录，不许静默）
+FORMAT_ANCHOR = ('\n\n输出要求：只输出一个 JSON 对象，禁止 markdown 代码围栏和任何解释文字。结构：'
+                 '{"nodes":[{"title":"概念名","statements":[{"content":"…","kind":"ai_written 或 ai_inferred",'
+                 '"citations":[{"file":"文件名","line":行号,"quote":"逐字原文"}]}]}],'
+                 '"edges":[{"from":"概念A","to":"概念B","type":"Base|Child|Use|Mention|Contradicts","note":"一句话具体关系"}]}')
+
 
 def numbered_text(text: str) -> str:
     return "\n".join(f"{i + 1}|{line}" for i, line in enumerate(text.splitlines()))
 
 
-def call_model(model: str, corpus_name: str, raw_text: str, api_key: str):
-    """返回 (status, content, usage, latency)；status ∈ ok/timeout/http_error/parse_error"""
-    body = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"原材料文件：{corpus_name}\n\n{numbered_text(raw_text)}"},
-        ],
-        "temperature": 0,
-        "max_tokens": 16384,
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {"name": "graph_extraction", "strict": True, "schema": SCHEMA},
-        },
-    }
+def parse_graph_json(content: str) -> dict:
+    """宽松解析：剥代码围栏、截取最外层 JSON 对象。"""
+    text = content.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if fence:
+        text = fence.group(1).strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        raise ValueError("no JSON object found")
+    return json.loads(text[start:end + 1])
+
+
+def _post(body: dict, api_key: str):
     req = urllib.request.Request(
         BASE_URL,
         data=json.dumps(body).encode("utf-8"),
@@ -125,20 +131,53 @@ def call_model(model: str, corpus_name: str, raw_text: str, api_key: str):
     try:
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
-        latency = time.monotonic() - t0
+        return "ok", payload, None, time.monotonic() - t0
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")[:300]
         return f"http_error({e.code})", {"error": detail}, None, time.monotonic() - t0
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         return "timeout" if "timed out" in str(e).lower() else f"network_error({type(e).__name__})", {"error": str(e)[:300]}, None, time.monotonic() - t0
 
+
+def call_model(model: str, corpus_name: str, raw_text: str, api_key: str):
+    """返回 (status, content, usage, latency, schema_path)；status ∈ ok/timeout/http_error/parse_error"""
+    user_msg = f"原材料文件：{corpus_name}\n\n{numbered_text(raw_text)}"
+    body = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_msg},
+        ],
+        "temperature": 0,
+        "max_tokens": MAX_TOKENS,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "graph_extraction", "strict": True, "schema": SCHEMA},
+        },
+    }
+    status, payload, usage, latency = _post(body, api_key)
+    schema_path = "json_schema"
+    if status.startswith("http_error(400"):
+        # 400 = 大概率不支持 json_schema（Cortex 实测结论）→ 降级无结构化路径
+        schema_path = "fallback_plain"
+        plain = {k: v for k, v in body.items() if k != "response_format"}
+        plain["messages"] = [body["messages"][0], {"role": "user", "content": user_msg + FORMAT_ANCHOR}]
+        status, payload, usage, latency = _post(plain, api_key)
+
+    if status != "ok":
+        return status, payload, None, latency, schema_path
     usage = payload.get("usage")
     try:
         content = payload["choices"][0]["message"]["content"]
-        return "ok", json.loads(content), usage, latency
-    except (KeyError, IndexError, json.JSONDecodeError) as e:
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError:
+            schema_path = schema_path + "+loose_parse"
+            data = parse_graph_json(content)
+        return "ok", data, usage, latency, schema_path
+    except (KeyError, IndexError, ValueError, json.JSONDecodeError) as e:
         raw = payload.get("choices", [{}])[0].get("message", {}).get("content", "")[:300] if "choices" in payload else str(payload)[:300]
-        return f"parse_error({type(e).__name__})", {"error": f"{e}", "raw_head": raw}, usage, latency
+        return f"parse_error({type(e).__name__})", {"error": f"{e}", "raw_head": raw}, usage, latency, schema_path
 
 
 def norm_ws(s: str) -> str:
@@ -197,12 +236,16 @@ def validate_extraction(extraction: dict, corpus: dict) -> dict:
 
 
 def main():
+    global MAX_TOKENS
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="qwen3.8-flash")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--files", nargs="*", help="只跑指定文件（默认全 5 篇）")
     ap.add_argument("--out", default=str(Path(__file__).resolve().parent / "out" / "p01_results.json"))
+    ap.add_argument("--resume", action="store_true", help="断点续跑：跳过 JSONL 里已完成的 (round, file)")
+    ap.add_argument("--max-tokens", type=int, default=MAX_TOKENS, help="输出预算上限（诊断推理型模型截断用）")
     args = ap.parse_args()
+    MAX_TOKENS = args.max_tokens
 
     api_key = os.environ.get("PACKY_API_KEY")
     if not api_key:
@@ -215,14 +258,40 @@ def main():
         sys.exit(f"corpus_vue 里没找到材料：{CORPUS_DIR}")
 
     results = {"meta": {"model": args.model, "rounds": args.rounds, "files": list(corpus), "started_at": time.strftime("%F %T")}, "calls": [], "aggregate": None}
+
+    # 逐调用追加 JSONL：进程被杀/中断不丢已完成的数据，--resume 可断点续跑
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    jsonl = out.with_suffix(".jsonl")
+    done = set()
+    if args.resume and jsonl.exists():
+        for line in jsonl.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            key = (rec.get("round"), rec.get("file"))
+            # 同键多次出现时保留最后一次（失败的会被重试并覆盖）
+            results["calls"] = [c for c in results["calls"] if (c.get("round"), c.get("file")) != key]
+            results["calls"].append(rec)
+            if rec.get("file") and rec.get("status") == "ok":
+                done.add(key)
+        print(f"[resume] 已有 {len(done)} 次成功调用，错误将重试", flush=True)
+    else:
+        jsonl.write_text("", encoding="utf-8")
+
     for rnd in range(1, args.rounds + 1):
         for fname, raw in corpus.items():
-            status, content, usage, latency = call_model(args.model, fname, raw, api_key)
-            call_rec = {"round": rnd, "file": fname, "status": status, "latency_s": round(latency, 1), "usage": usage}
+            if (rnd, fname) in done:
+                continue
+            status, content, usage, latency, schema_path = call_model(args.model, fname, raw, api_key)
+            call_rec = {"round": rnd, "file": fname, "status": status, "latency_s": round(latency, 1), "usage": usage, "schema_path": schema_path}
             if status == "ok":
                 call_rec["stats"] = validate_extraction(content, corpus)
                 call_rec["extraction"] = content
             results["calls"].append(call_rec)
+            with jsonl.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(call_rec, ensure_ascii=False) + "\n")
             print(f"[r{rnd}] {fname}: {status} {latency:.1f}s", flush=True)
 
     oks = [c for c in results["calls"] if c["status"] == "ok"]
@@ -248,8 +317,6 @@ def main():
             agg["inferred_ratio"] = round(agg["ai_inferred"] / agg["statements"], 3)
     results["aggregate"] = agg
 
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps(agg, ensure_ascii=False, indent=2))
 
