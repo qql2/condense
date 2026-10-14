@@ -486,7 +486,11 @@ fn parse_statement_footnote(
             continue;
         }
         if line.starts_with('>') {
-            let q = line[1..].trim().to_string();
+            // 只剥 writer 固定写的那一个空格，引文自身的缩进要原样保留——
+            // 引文是「逐字」的，缩进是有意义的（代码块的层级）。
+            // 曾经用 .trim()，结果重跑一次引文缩进就丢了（34 文件 63 处）。
+            let after = &line[1..];
+            let q = after.strip_prefix(' ').unwrap_or(after).to_string();
             match &open_cit {
                 None => {
                     return Err(NodeFileError(format!(

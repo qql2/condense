@@ -362,3 +362,21 @@ fn 净化后撞名报错而非静默覆盖() {
     let ok = plan_filenames(&["ref()".into(), "getter / setter".into(), "CON".into()]).unwrap();
     assert_eq!(ok, vec!["ref()", "getter ／ setter", "CON_"]);
 }
+
+#[test]
+fn 引文缩进保真_重跑不得吃掉前导空白() {
+    // 回归：reader 曾对引文行用 .trim()，把代码块引文的缩进全剥掉。
+    // 后果是「重跑一次，34 个文件 63 处引文缩进消失」——引文讲的是逐字，缩进有意义。
+    let mut node = real_ref_node();
+    let f = node.footnotes.iter_mut().find(|f| f.id == "ref-s1").expect("ref-s1");
+    f.citations[0].quote = "  hydrate()\n    // 嵌套更深".to_string();
+
+    let md1 = write_node(&node).unwrap();
+    let back = read_node(&md1).unwrap();
+    let q = &back.footnotes.iter().find(|f| f.id == "ref-s1").unwrap().citations[0].quote;
+    assert_eq!(q, "  hydrate()\n    // 嵌套更深", "读回来缩进要原样");
+
+    let md2 = write_node(&back).unwrap();
+    assert_eq!(md1, md2, "写→读→写 必须逐字节相等，否则重跑会扰动数据");
+    assert!(md2.contains(">   hydrate()"), "写出仍带缩进: {}", md2);
+}
