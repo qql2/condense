@@ -944,6 +944,99 @@ fn loose_match(quote: &str, line: &str) -> Option<&'static str> {
     None
 }
 
+/* ────────────────────────── 文件名净化（D1「title 即文件名」的写入层职责） ────────────────────────── */
+
+/**
+ * D1 说 title 即身份、文件名 = `<title>.md`。但 LLM 给出来的 title 字符集不可控
+ * （schema 的 `type:string` 锁不住字符集），直接拿去拼路径就是确定性崩溃——
+ * P2-1 实测：248 节点崩在 `getter / setter`，只落盘 28。
+ *
+ * 所以**净化是写入层的固定职责**，不是调用方的好习惯。规则三条：
+ *   1. 只改文件名，**文件内 title 一律原样不动**——title 是身份，文件名只是存储键；
+ *   2. 非法字符换成**全角替身**，不删除——肉眼还能看出原意，不做不可逆的信息损失；
+ *   3. 净化后撞名**报错**，绝不静默覆盖（静默覆盖 = 丢一个节点，且没人会发现）。
+ */
+
+/// 文件名非法字符 → 全角替身。
+/// `/` `\` 是路径分隔符（POSIX / Windows）；`:` Windows 非法且 macOS 下易被误认 scheme；
+/// `*` `?` `"` `<` `>` `|` Windows 非法。
+const FILENAME_ESCAPES: [(char, char); 9] = [
+    ('/', '／'),
+    ('\\', '＼'),
+    (':', '：'),
+    ('*', '＊'),
+    ('?', '？'),
+    ('"', '＂'),
+    ('<', '＜'),
+    ('>', '＞'),
+    ('|', '｜'),
+];
+
+/// Windows 保留设备名（不带扩展名也中招，如 `con.md` 就是 CON 设备）。
+const WINDOWS_RESERVED: [&str; 22] = [
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// 文件名主体（不含 .md）的字节上限。ext4 / APFS 都是 255 字节，给 `.md` 留余量。
+const FILENAME_MAX_BYTES: usize = 240;
+
+/// title → 落盘文件名（不含 `.md` 后缀）。
+pub fn title_to_filename(title: &str) -> String {
+    let mut s: String = title
+        .chars()
+        .filter(|c| !c.is_control()) // 控制字符（含 \n \r \t \0）直接丢弃
+        .map(|c| {
+            FILENAME_ESCAPES
+                .iter()
+                .find(|(from, _)| *from == c)
+                .map(|(_, to)| *to)
+                .unwrap_or(c)
+        })
+        .collect();
+
+    // 收尾清理：Windows 吃掉尾部点/空格，前导点会变成隐藏文件
+    s = s.trim().trim_matches('.').trim().to_string();
+    if s.is_empty() {
+        s = "untitled".into();
+    }
+    if WINDOWS_RESERVED.iter().any(|r| s.eq_ignore_ascii_case(r)) {
+        s.push('_');
+    }
+    truncate_bytes(&s, FILENAME_MAX_BYTES)
+}
+
+/// 一批 title → 各自的落盘文件名（顺序与入参对齐）。
+/// 净化后两个不同 title 撞成同一个文件名时报错——覆盖等于丢节点，不能静默。
+pub fn plan_filenames(titles: &[String]) -> Result<Vec<String>, NodeFileError> {
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    let mut out = Vec::with_capacity(titles.len());
+    for t in titles {
+        let name = title_to_filename(t);
+        if let Some(prev) = seen.get(&name) {
+            return Err(NodeFileError(format!(
+                "净化后撞名：「{prev}」与「{t}」都会落成 {name}.md —— 不覆盖，请改标题或补净化规则"
+            )));
+        }
+        seen.insert(name.clone(), t.clone());
+        out.push(name);
+    }
+    Ok(out)
+}
+
+/// 按字节截断，且不切断 UTF-8 字符。
+fn truncate_bytes(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 /**
  * 校验节点内全部引文（含历史依据）在原材料中逐字存在。
  * raw_root: 原材料目录（约定 data/raw/）。

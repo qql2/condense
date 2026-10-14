@@ -23,8 +23,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json_mini::parse_json;
 use crate::node_file::{
-    read_node, validate_citations, write_node, BuiltEntry, CondenseNode, Citation, Edge, Footnote,
-    SourceKind, Statement, Srs,
+    plan_filenames, read_node, validate_citations, write_node, BuiltEntry, CondenseNode, Citation,
+    Edge, Footnote, SourceKind, Statement, Srs,
 };
 
 pub const BASE_URL: &str = "https://www.packyapi.ai/v1/chat/completions";
@@ -528,6 +528,7 @@ pub struct ExtractReport {
     pub truncated: Vec<String>,
     pub known_dropped: Vec<(String, usize)>,
     pub nodes_written: usize,
+    pub renamed: Vec<String>,      // 旧脏名文件 → 净化名（本次顺手清掉的）
     pub statements: usize,
     pub ai_inferred: usize,
     pub citation_errors: Vec<String>,
@@ -609,10 +610,23 @@ pub fn run_extract(
 
     // 写出全部节点（含未动过的存量——写出即规范化，roundtrip 幂等保证无扰动）
     fs::create_dir_all(nodes_dir).map_err(|e| format!("建 {nodes_dir:?}: {e}"))?;
+    // 文件名净化（B1）：LLM 给的 title 字符集不可控，含 `/` 直接拼路径必崩。
+    // plan_filenames 顺带做撞名检测——净化后撞名宁可报错也不静默覆盖。
+    let titles: Vec<String> = store.nodes.values().map(|n| n.title.clone()).collect();
+    let names = plan_filenames(&titles).map_err(|e| e.0)?;
+
     let mut written = 0;
-    for node in store.nodes.values() {
-        let p = nodes_dir.join(format!("{}.md", node.title));
+    let mut renamed = Vec::new();
+    for (node, name) in store.nodes.values().zip(names.iter()) {
+        let p = nodes_dir.join(format!("{name}.md"));
+        // 存量文件可能是净化前的脏名（如 `:class 绑定对象.md`）。新名写成功后删掉旧名，
+        // 重跑自愈、幂等；内容已由下面这次写入完整覆盖，不存在丢数据。
+        let legacy = nodes_dir.join(format!("{}.md", node.title));
         fs::write(&p, write_node(node).map_err(|e| e.0)?).map_err(|e| format!("写 {p:?}: {e}"))?;
+        if legacy != p && legacy.exists() {
+            fs::remove_file(&legacy).map_err(|e| format!("删旧名 {legacy:?}: {e}"))?;
+            renamed.push(legacy.file_name().unwrap().to_string_lossy().to_string());
+        }
         written += 1;
     }
 
@@ -629,7 +643,7 @@ pub fn run_extract(
 
     Ok(ExtractReport {
         files: files.len(), skipped, truncated, known_dropped,
-        nodes_written: written, statements, ai_inferred,
+        nodes_written: written, renamed, statements, ai_inferred,
         citation_errors, notes: store.notes,
     })
 }

@@ -98,6 +98,9 @@ fn cmd_extract(args: &[String]) {
             if !r.truncated.is_empty() {
                 println!("❗截断（finish=length）: {}", r.truncated.join(", "));
             }
+            if !r.renamed.is_empty() {
+                println!("文件名净化（清掉旧脏名）: {} 个 → {}", r.renamed.len(), r.renamed.join(" | "));
+            }
             if !r.notes.merged_titles.is_empty() {
                 println!("同名合并: {}（各自脚注独立，built 已追加）", r.notes.merged_titles.join(", "));
             }

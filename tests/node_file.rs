@@ -15,8 +15,8 @@ use std::path::PathBuf;
 
 use condense::json_mini::parse_json;
 use condense::node_file::{
-    read_node, validate_citations, write_node, BuiltEntry, Citation, CondenseNode, Edge, Footnote,
-    NodeFileError, SourceKind, Statement,
+    plan_filenames, read_node, title_to_filename, validate_citations, write_node, BuiltEntry,
+    Citation, CondenseNode, Edge, Footnote, NodeFileError, SourceKind, Statement,
 };
 
 fn root() -> PathBuf {
@@ -301,4 +301,64 @@ fn 报错路径_缺脚注_双标记_无法识别行_孤儿脚注() {
     // 无法识别行
     let md3 = base.replace("# ref()", "# ref()\n随手写的一句话");
     assert!(expect_err(read_node(&md3)).contains("无法识别的行"));
+}
+
+/* ────────────────── 文件名净化（B1）：title 不可信，落盘必须净化 ────────────────── */
+
+#[test]
+fn 标题含斜杠_净化成全角_不再拼出子路径() {
+    // P2-1 实测崩的就是这两个真实概念名：248 节点只落盘 28
+    assert_eq!(title_to_filename("getter / setter"), "getter ／ setter");
+    assert_eq!(
+        title_to_filename("true-value / false-value attribute"),
+        "true-value ／ false-value attribute"
+    );
+    // 反斜杠（Windows 分隔符）
+    assert_eq!(title_to_filename("a\\b"), "a＼b");
+}
+
+#[test]
+fn 其余文件系统非法字符一并净化() {
+    // Windows 非法 + macOS 易误认的 : —— 存量里真有 `:class 绑定对象` 这种标题
+    assert_eq!(title_to_filename(":class 绑定对象"), "：class 绑定对象");
+    assert_eq!(title_to_filename("a*b?c\"d<e>f|g"), "a＊b？c＂d＜e＞f｜g");
+}
+
+#[test]
+fn 控制字符丢弃_首尾点空格清掉() {
+    assert_eq!(title_to_filename("ref\n()\r"), "ref()");
+    assert_eq!(title_to_filename("  v-if  "), "v-if");
+    assert_eq!(title_to_filename("..con.."), "con_"); // 顺带命中保留名
+    assert_eq!(title_to_filename("   "), "untitled"); // 净化后为空要兜底
+}
+
+#[test]
+fn windows_保留设备名破功() {
+    assert_eq!(title_to_filename("CON"), "CON_");
+    assert_eq!(title_to_filename("nul"), "nul_");
+    assert_eq!(title_to_filename("com1"), "com1_");
+    assert_eq!(title_to_filename("lpt9"), "lpt9_");
+    assert_eq!(title_to_filename("concat"), "concat"); // 不该误伤
+}
+
+#[test]
+fn 超长标题按字节截断且不切断字符() {
+    let long: String = "概念".repeat(100); // 600 字节
+    let name = title_to_filename(&long);
+    assert!(name.len() <= 240, "字节上限失效: {}", name.len());
+    assert_eq!(name.chars().count(), 80); // 240 / 3 字节，整字截断
+    // 截断后仍是合法 UTF-8（上面 chars().count() 能跑通即证明没切坏）
+}
+
+#[test]
+fn 净化后撞名报错而非静默覆盖() {
+    // 两个不同 title 净化后同名 —— 覆盖等于静默丢一个节点
+    let err = plan_filenames(&["a / b".into(), "a ／ b".into()]).unwrap_err();
+    let msg = err.0;
+    assert!(msg.contains("净化后撞名"), "得到: {msg}");
+    assert!(msg.contains("a / b") && msg.contains("a ／ b"), "得到: {msg}");
+
+    // 正常批次不误报
+    let ok = plan_filenames(&["ref()".into(), "getter / setter".into(), "CON".into()]).unwrap();
+    assert_eq!(ok, vec!["ref()", "getter ／ setter", "CON_"]);
 }
