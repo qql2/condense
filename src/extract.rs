@@ -633,3 +633,108 @@ pub fn run_extract(
         citation_errors, notes: store.notes,
     })
 }
+
+/* ────────────────────────── export：节点目录 → graph.json ────────────────────────── */
+
+/// JSON 字符串字面量（带引号）。
+fn jstr(s: &str) -> String {
+    format!("\"{}\"", json_escape(s))
+}
+
+fn jopt(s: &Option<String>) -> String {
+    match s {
+        Some(v) => jstr(v),
+        None => "null".into(),
+    }
+}
+
+/// 把节点目录导出成 UI 用的静态快照。
+/// 质检清单在这里一并算好：ai_inferred 全量 + 引文警告（validate 的 warnings）。
+pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<ExportStats, String> {
+    let mut nodes = Vec::new();
+    let mut names: Vec<_> = fs::read_dir(nodes_dir).map_err(|e| format!("读 {nodes_dir:?}: {e}"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().map_or(false, |x| x == "md"))
+        .collect();
+    names.sort();
+    let mut statements_total = 0;
+    let mut ai_inferred_total = 0;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut inferred: Vec<String> = Vec::new();
+
+    for p in &names {
+        let md = fs::read_to_string(p).map_err(|e| format!("读 {p:?}: {e}"))?;
+        let node = read_node(&md).map_err(|e| format!("{} 解析失败: {e}", p.display()))?;
+        let v = validate_citations(&node, raw_dir);
+        warnings.extend(v.warnings);
+        if !v.ok { warnings.extend(v.errors.clone()); }
+
+        // 陈述
+        let sts: Vec<String> = node.statements.iter()
+            .map(|s| format!("{{\"text\":{},\"footnote_id\":{}}}", jstr(&s.text), jstr(&s.footnote_id)))
+            .collect();
+        statements_total += node.statements.len();
+
+        // 脚注
+        let fns: Vec<String> = node.footnotes.iter().map(|f| {
+            let kind = match &f.kind { Some(k) => jstr(k.as_str()), None => "null".into() };
+            let cits: Vec<String> = f.citations.iter()
+                .map(|c| format!("{{\"file\":{},\"line\":{},\"quote\":{}}}", jstr(&c.file), c.line, jstr(&c.quote)))
+                .collect();
+            let hist: Vec<String> = f.history.iter().map(|h| {
+                let cit = h.citation.as_ref().map(|c| {
+                    format!("{{\"file\":{},\"line\":{},\"quote\":{}}}", jstr(&c.file), c.line, jstr(&c.quote))
+                }).unwrap_or_else(|| "null".into());
+                format!("{{\"kind\":{},\"at\":{},\"content\":{},\"citation\":{}}}",
+                    jstr(h.kind.as_str()), jstr(&h.at), jstr(&h.content), cit)
+            }).collect();
+            format!("{{\"id\":{},\"kind\":{},\"at\":{},\"by\":{},\"text\":{},\"citations\":[{}],\"history\":[{}]}}",
+                jstr(&f.id), kind, jopt(&f.at), jopt(&f.by), jstr(&f.text),
+                cits.join(","), hist.join(","))
+        }).collect();
+        for f in &node.footnotes {
+            if f.kind == Some(SourceKind::AiInferred) {
+                let st = node.statements.iter().find(|s| s.footnote_id == f.id)
+                    .map(|s| s.text.clone()).unwrap_or_default();
+                inferred.push(format!("{{\"node\":{},\"footnote_id\":{},\"statement\":{}}}",
+                    jstr(&node.title), jstr(&f.id), jstr(&st)));
+                ai_inferred_total += 1;
+            }
+        }
+
+        // 边
+        let es: Vec<String> = node.edges.iter()
+            .map(|e| format!("{{\"type\":{},\"to\":{},\"status\":{},\"note_id\":{},\"note_text\":{}}}",
+                jstr(&e.r#type), jstr(&e.to), jstr(&e.status), jstr(&e.note_id), jstr(&e.note_text)))
+            .collect();
+
+        // built 历史
+        let bs: Vec<String> = node.built.iter()
+            .map(|b| format!("{{\"by\":{},\"model\":{},\"at\":{},\"via\":{},\"src\":{}}}",
+                jstr(&b.by), jopt(&b.model), jstr(&b.at), jstr(&b.via), jopt(&b.src)))
+            .collect();
+
+        let srs_due = node.srs.due.as_ref().map(|d| jstr(d)).unwrap_or_else(|| "null".into());
+        nodes.push(format!(
+            "{{\"title\":{},\"status\":{},\"srs\":{{\"due\":{},\"interval\":{},\"ease\":{},\"reps\":{}}},\"built\":[{}],\"statements\":[{}],\"footnotes\":[{}],\"edges\":[{}]}}",
+            jstr(&node.title), jstr(&node.status), srs_due,
+            node.srs.interval, node.srs.ease, node.srs.reps,
+            bs.join(","), sts.join(","), fns.join(","), es.join(",")
+        ));
+    }
+
+    let graph = format!(
+        "{{\"generated_at\":{},\"counts\":{{\"nodes\":{},\"statements\":{},\"ai_inferred\":{}}},\
+         \"review\":{{\"ai_inferred\":[{}],\"warnings\":[{}]}},\"nodes\":[{}]}}",
+        jstr(&now_shanghai()), nodes.len(), statements_total, ai_inferred_total,
+        inferred.join(","), warnings.iter().map(|w| jstr(w)).collect::<Vec<_>>().join(","),
+        nodes.join(",")
+    );
+    if let Some(parent) = out_json.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("建 {parent:?}: {e}"))?;
+    }
+    fs::write(out_json, &graph).map_err(|e| format!("写 {out_json:?}: {e}"))?;
+    Ok(ExportStats { nodes: nodes.len(), statements: statements_total, ai_inferred: ai_inferred_total, warnings: warnings.len() })
+}
+
+pub struct ExportStats { pub nodes: usize, pub statements: usize, pub ai_inferred: usize, pub warnings: usize }

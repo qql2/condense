@@ -20,12 +20,32 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
         Some("extract") => cmd_extract(&args[2..]),
+        Some("export") => cmd_export(&args[2..]),
         Some("--help" | "-h") | None => {
-            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]");
+            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]");
         }
         Some(other) => {
-            eprintln!("未知子命令: {other}（可用: extract）");
+            eprintln!("未知子命令: {other}（可用: extract, export）");
             exit(2);
+        }
+    }
+}
+
+fn cmd_export(args: &[String]) {
+    let arg = |name: &str, default: &str| -> PathBuf {
+        arg_value(args, name).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(default))
+    };
+    let nodes = arg("--nodes", "data/nodes");
+    let raw = arg("--raw", "data/raw");
+    let out = arg("--out", "web-ui/public/graph.json");
+    match condense::extract::run_export(&nodes, &raw, &out) {
+        Ok(s) => println!(
+            "[export] 节点 {} · 陈述 {} · ai_inferred {} · 警告 {} → {}",
+            s.nodes, s.statements, s.ai_inferred, s.warnings, out.display()
+        ),
+        Err(e) => {
+            eprintln!("[export] 失败: {e}");
+            exit(1);
         }
     }
 }
