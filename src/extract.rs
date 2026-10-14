@@ -407,6 +407,7 @@ pub struct MergeNote {
     pub merged_titles: Vec<String>,   // 发生同名合并的 title
     pub dangling_edges: Vec<String>,  // 悬空边（from 节点不存在）
     pub dup_edges: usize,             // 合并时去重掉的边
+    pub skipped_contrib: Vec<String>, // 材料级幂等：「<材料> → <节点>」已贡献过，本次跳过
 }
 
 pub struct NodeStore {
@@ -417,7 +418,7 @@ pub struct NodeStore {
 
 impl NodeStore {
     pub fn new() -> Self {
-        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0 } }
+        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0, skipped_contrib: Vec::new() } }
     }
 
     pub fn load_dir(&mut self, dir: &Path) -> Result<(), String> {
@@ -439,9 +440,34 @@ impl NodeStore {
     }
 
     /// 同名合并核心：归一化后同 key 即同一节点（D6=A）。返回是否发生合并。
-    pub fn merge_node(&mut self, raw: RawNode, model: &str, via_src: &str, at: &str) -> Result<bool, String> {
+    ///
+    /// `allow_recontrib`：是否允许同一份材料对同一节点**重复贡献**。默认 false——
+    /// 材料级幂等：节点 built 里已记了 `via_src`，这份材料已经贡献过就跳过。
+    /// 否则带着上次的落盘结果重跑，陈述会翻倍（实测 896 → 1792）——缓存省的是
+    /// LLM 的钱，不代表内容没合并过。只有 `--force` 才允许重复贡献。
+    pub fn merge_node(
+        &mut self,
+        raw: RawNode,
+        model: &str,
+        via_src: &str,
+        at: &str,
+        allow_recontrib: bool,
+    ) -> Result<bool, String> {
         let key = normalize_name(&raw.title);
         let base = slug(&raw.title);
+        // 材料级幂等：这份材料已经给这个节点贡献过 → 跳过，不重复追加
+        if !allow_recontrib {
+            let already = self.nodes.get(&key).is_some_and(|ex| {
+                ex.built
+                    .iter()
+                    .any(|b| b.via == "extract" && b.src.as_deref() == Some(via_src))
+            });
+            if already {
+                let title = self.nodes[&key].title.clone();
+                self.notes.skipped_contrib.push(format!("{via_src} → {title}"));
+                return Ok(false);
+            }
+        }
         // 续号：陈述脚注 {base}-sN / 边脚注 e-N，都取现有最大号往后排
         let mut next_st = match self.nodes.get(&key) {
             Some(ex) => {
@@ -542,12 +568,13 @@ pub fn process_content(
     llm_content: &str,
     model: &str,
     at: &str,
+    allow_recontrib: bool,
 ) -> Result<usize, String> {
     let (nodes, edges, skipped) = parse_extraction(llm_content, src_name)?;
     for s in &skipped { eprintln!("[skip] {s}"); }
     let mut count = 0;
     for n in nodes {
-        store.merge_node(n, model, src_name, at)?;
+        store.merge_node(n, model, src_name, at, allow_recontrib)?;
         count += 1;
     }
     store.raw_edges.extend(edges);
@@ -603,7 +630,7 @@ pub fn run_extract(
                 .map_err(|e| format!("写 {cache:?}: {e}"))?;
             r.content
         };
-        process_content(&mut store, &name, &content, model, &at)?;
+        process_content(&mut store, &name, &content, model, &at, force)?;
     }
 
     store.apply_edges();

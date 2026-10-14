@@ -73,8 +73,8 @@ fn 同名合并_脚注续号_built追加() {
     let mut store = NodeStore::new();
     let a = llm_json("ref()", "ref 用于声明响应式状态。", "用 ref 声明状态。", 1, "");
     let b = llm_json("Ref()", "ref 在模板里自动解包。", "模板中自动解包。", 2, "");
-    process_content(&mut store, "a.md", &a, "deepseek-flash", "2026-10-14T12:00").unwrap();
-    process_content(&mut store, "b.md", &b, "deepseek-flash", "2026-10-14T12:30").unwrap();
+    process_content(&mut store, "a.md", &a, "deepseek-flash", "2026-10-14T12:00", false).unwrap();
+    process_content(&mut store, "b.md", &b, "deepseek-flash", "2026-10-14T12:30", false).unwrap();
     assert_eq!(store.nodes.len(), 1, "归一化后同名必须合并");
     let node = store.nodes.values().next().unwrap();
     assert_eq!(node.statements.len(), 2);
@@ -93,7 +93,7 @@ fn 边分配_命中_去重_悬空() {
         r#"{"from":"ref()","to":"响应式系统","type":"Base","note":"ref 建立在响应式系统上。"},
            {"from":"ref()","to":"响应式系统","type":"Base","note":"重复边。"},
            {"from":"不存在的概念","to":"ref()","type":"Mention","note":"悬空。"}"#);
-    process_content(&mut store, "a.md", &a, "deepseek-flash", "t").unwrap();
+    process_content(&mut store, "a.md", &a, "deepseek-flash", "t", false).unwrap();
     store.apply_edges();
     let node = store.nodes.values().next().unwrap();
     assert_eq!(node.edges.len(), 1, "(type,to) 去重");
@@ -117,9 +117,9 @@ fn 整链_两次提取_写出可读回_引文全绿() {
     store.load_dir(&nodes).unwrap(); // 空目录不炸
     let c1 = llm_json("ref()", "ref 用于声明响应式状态。", "用 ref() 声明响应式状态。", 1,
         r#"{"from":"ref()","to":"模板解包","type":"Use","note":"模板里自动解包。"}"#);
-    process_content(&mut store, "m.md", &c1, "deepseek-flash", "t1").unwrap();
+    process_content(&mut store, "m.md", &c1, "deepseek-flash", "t1", false).unwrap();
     let c2 = llm_json("模板解包", "模板里使用 ref 不用 .value。", "模板里 ref 自动解包。", 2, "");
-    process_content(&mut store, "m.md", &c2, "deepseek-flash", "t1").unwrap();
+    process_content(&mut store, "m.md", &c2, "deepseek-flash", "t1", false).unwrap();
     store.apply_edges();
 
     fs::create_dir_all(&nodes).unwrap();
@@ -136,4 +136,43 @@ fn 整链_两次提取_写出可读回_引文全绿() {
     let node2 = read_node(&md2).unwrap();
     assert_eq!(validate_citations(&node2, &raw), condense::node_file::ValidateResult { ok: true, errors: vec![], warnings: vec![] });
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn 材料级幂等_同一材料重跑不重复追加陈述() {
+    // 回归：带崩时残留的节点文件重跑，陈述从 896 翻到 1792。
+    // 缓存省的是 LLM 的钱，不代表内容没合并过——所以幂等要按材料判，不能按缓存判。
+    let mut store = NodeStore::new();
+    let c = llm_json("ref()", "ref 用于声明响应式状态。", "用 ref 声明状态。", 1, "");
+
+    process_content(&mut store, "m.md", &c, "deepseek-flash", "t1", false).unwrap();
+    let n1 = store.nodes.values().next().unwrap().statements.len();
+    assert_eq!(n1, 1, "首次贡献 1 句");
+
+    // 同一材料再跑一次（模拟缓存命中 + 存量节点已含该材料）
+    process_content(&mut store, "m.md", &c, "deepseek-flash", "t2", false).unwrap();
+    let node = store.nodes.values().next().unwrap();
+    assert_eq!(node.statements.len(), 1, "重跑不得重复追加");
+    assert_eq!(node.built.len(), 1, "built 也不得重复追加");
+    assert_eq!(store.notes.skipped_contrib.len(), 1, "跳过要记账");
+    assert!(store.notes.skipped_contrib[0].contains("m.md"), "记账要写清是哪份材料");
+
+    // 换一份材料 → 正常合并（幂等不能误伤跨材料合并）
+    let c2 = llm_json("Ref()", "ref 在模板里自动解包。", "模板中自动解包。", 2, "");
+    process_content(&mut store, "n.md", &c2, "deepseek-flash", "t3", false).unwrap();
+    let node = store.nodes.values().next().unwrap();
+    assert_eq!(node.statements.len(), 2, "新材料的贡献要照常进来");
+    assert_eq!(node.built.len(), 2);
+}
+
+#[test]
+fn 材料级幂等_force_可绕过() {
+    // --force 语义：允许同一材料重复贡献（显式重提取）。默认路径不许。
+    let mut store = NodeStore::new();
+    let c = llm_json("ref()", "ref 用于声明响应式状态。", "用 ref 声明状态。", 1, "");
+    process_content(&mut store, "m.md", &c, "deepseek-flash", "t1", false).unwrap();
+    process_content(&mut store, "m.md", &c, "deepseek-flash", "t2", true).unwrap();
+    let node = store.nodes.values().next().unwrap();
+    assert_eq!(node.statements.len(), 2, "force 下允许重复贡献");
+    assert!(store.notes.skipped_contrib.is_empty());
 }

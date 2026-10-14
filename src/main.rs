@@ -98,6 +98,9 @@ fn cmd_extract(args: &[String]) {
             if !r.truncated.is_empty() {
                 println!("❗截断（finish=length）: {}", r.truncated.join(", "));
             }
+            if !r.notes.skipped_contrib.is_empty() {
+                println!("材料级幂等（已在图中，跳过重复贡献）: {} 条", r.notes.skipped_contrib.len());
+            }
             if !r.renamed.is_empty() {
                 println!("文件名净化（清掉旧脏名）: {} 个 → {}", r.renamed.len(), r.renamed.join(" | "));
             }
