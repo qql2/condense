@@ -1,0 +1,941 @@
+/**
+ * node_file —— Condense 节点文件（Markdown + 具名脚注）的读写库
+ *
+ * 从 `lib/node_file.ts` 移植（原实现 2026-10-14 P0-2，TypeScript 版）。
+ * 格式 v0.1 的决策不变，只把 D3 的载体语言从 TypeScript 换成 Rust：
+ *   D1 节点身份 = title，文件 = nodes/<title>.md，边 to: 引 title
+ *   D2 脚注严格首行 `[^id]: kind · at · by`（kind ∈ ai_written/ai_inferred/user），
+ *      依据锚点 `依据《file:line》` + `> 逐字引文`，历史锚点 `历史[kind · at]: content`
+ *      其余自由 Markdown，parser 只咬死上述锚点
+ *   D3 Rust（零依赖；原为 TypeScript / Node ≥ 24 原生 strip types）
+ *
+ * 具名脚注的意义（core-design §5.2）：插删句子不影响别人的标记。
+ */
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::path::Path;
+
+use crate::yaml_mini::{flow_map, flow_value, parse_yaml, YamlMap, YamlValue};
+
+const CONT_INDENT: usize = 5; // 脚注续行缩进（写出 canonical 格式）
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    AiWritten,
+    AiInferred,
+    User,
+}
+
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceKind::AiWritten => "ai_written",
+            SourceKind::AiInferred => "ai_inferred",
+            SourceKind::User => "user",
+        }
+    }
+    pub fn parse(s: &str) -> Option<SourceKind> {
+        match s {
+            "ai_written" => Some(SourceKind::AiWritten),
+            "ai_inferred" => Some(SourceKind::AiInferred),
+            "user" => Some(SourceKind::User),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for SourceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Citation {
+    pub file: String,
+    pub line: usize,
+    pub quote: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryEntry {
+    pub kind: SourceKind,
+    pub at: String,
+    pub content: String,
+    pub citation: Option<Citation>,
+}
+
+/// 陈述脚注（kind 存在）或边说明脚注（kind 为空）
+#[derive(Debug, Clone, PartialEq)]
+pub struct Footnote {
+    pub id: String,
+    pub kind: Option<SourceKind>,
+    pub at: Option<String>,
+    pub by: Option<String>,
+    pub text: String, // 自由文本（如「原话『…』」、边的人话说明）
+    pub citations: Vec<Citation>, // 本脚注自身的依据（历史各自的依据挂在 history 里）
+    pub history: Vec<HistoryEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Statement {
+    pub text: String,
+    pub footnote_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edge {
+    pub r#type: String,
+    pub to: String,
+    pub status: String,
+    pub note_id: String,
+    pub note_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Srs {
+    pub due: Option<String>,
+    pub interval: f64,
+    pub ease: f64,
+    pub reps: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuiltEntry {
+    pub by: String,
+    pub model: Option<String>,
+    pub at: String,
+    pub via: String,
+    pub src: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CondenseNode {
+    pub title: String,
+    pub status: String, // 候选 / 正式 / 你的
+    pub srs: Srs,
+    pub edges: Vec<Edge>,
+    pub built: Vec<BuiltEntry>,
+    pub statements: Vec<Statement>,
+    pub footnotes: Vec<Footnote>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeFileError(pub String);
+
+impl fmt::Display for NodeFileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+impl std::error::Error for NodeFileError {}
+
+/* ────────────────────────── 锚点解析 ────────────────────────── */
+
+/// `^(ai_written|ai_inferred|user)\s*·\s*(.+?)\s*·\s*(.+)$`
+fn parse_kind_line(s: &str) -> Option<(SourceKind, String, String)> {
+    for k in [
+        SourceKind::AiWritten,
+        SourceKind::AiInferred,
+        SourceKind::User,
+    ] {
+        let Some(rest0) = s.strip_prefix(k.as_str()) else {
+            continue;
+        };
+        let rest = rest0.trim_start();
+        if !rest.starts_with('·') {
+            return None;
+        }
+        // '·' 是多字节字符，必须按字符剥，不能切片 [1..]
+        let rest = rest.strip_prefix('·').unwrap().trim_start(); // \s* 之后的 (.+?)
+        // 非贪婪：停在第一个 '·'
+        let pos = rest.find('·')?;
+        let g2 = rest[..pos].trim();
+        let g3 = rest[pos + '·'.len_utf8()..].trim();
+        if g2.is_empty() || g3.is_empty() {
+            return None;
+        }
+        return Some((k, g2.to_string(), g3.to_string()));
+    }
+    None
+}
+
+/// `^依据《(.+?):(\d+)》$`
+fn parse_cit_anchor(s: &str) -> Option<(String, usize)> {
+    let inner = s.strip_prefix("依据《")?.strip_suffix("》")?;
+    let b = inner.as_bytes();
+    let mut i = b.len();
+    while i > 0 {
+        i -= 1;
+        if b[i] == b':' && i > 0 {
+            let after = &inner[i + 1..];
+            if !after.is_empty() && after.bytes().all(|c| c.is_ascii_digit()) {
+                return Some((inner[..i].to_string(), after.parse::<usize>().ok()?));
+            }
+        }
+    }
+    None
+}
+
+/// `^历史\[(ai_written|ai_inferred|user)\s*·\s*(.+?)\]:\s*(.*)$`
+fn parse_hist_anchor(s: &str) -> Option<(SourceKind, String, String)> {
+    let rest = s.strip_prefix("历史[")?;
+    let mut kind = None;
+    let mut after_kind = "";
+    for k in [
+        SourceKind::AiWritten,
+        SourceKind::AiInferred,
+        SourceKind::User,
+    ] {
+        if let Some(r) = rest.strip_prefix(k.as_str()) {
+            kind = Some(k);
+            after_kind = r;
+            break;
+        }
+    }
+    let kind = kind?;
+    let after = after_kind.trim_start();
+    if !after.starts_with('·') {
+        return None;
+    }
+    let after = after.strip_prefix('·').unwrap().trim_start();
+    let pos = after.find("]:")?;
+    let g2 = after[..pos].trim();
+    if g2.is_empty() {
+        return None;
+    }
+    let g3 = after[pos + 2..].trim();
+    Some((kind, g2.to_string(), g3.to_string()))
+}
+
+/// `^(.+)\[\^([^\]]+)\]\s*$` —— 贪婪：取行尾最后一个 `[^id]`
+fn parse_stmt_line(line: &str) -> Option<(String, String)> {
+    let t = line.trim_end();
+    if !t.ends_with(']') {
+        return None;
+    }
+    let start = t.rfind("[^")?;
+    let id = &t[start + 2..t.len() - 1];
+    if id.is_empty() || id.contains(']') {
+        return None;
+    }
+    let text = t[..start].to_string();
+    if text.is_empty() {
+        return None;
+    }
+    Some((text, id.to_string()))
+}
+
+/// 正文里是否还残留另一个脚注标记（一句只能有一个句尾标记）
+/// 等价 JS `/\[\^[^\]]+\]/.test(s)`：逐个 `[^` 位置试，取第一个能闭合成 `[^id]` 的
+fn has_footnote_marker(s: &str) -> bool {
+    let mut rest = s;
+    while let Some(i) = rest.find("[^") {
+        let after = &rest[i + 2..];
+        if let Some(j) = after.find(']') {
+            let id = &after[..j];
+            if !id.is_empty() && !id.contains(']') {
+                return true;
+            }
+        }
+        rest = &rest[i + 2..];
+    }
+    false
+}
+
+/// `^\[\^([^\]]+)\]:(.*)$` —— 脚注定义首行
+fn footnote_head(line: &str) -> Option<(String, String)> {
+    if !line.starts_with("[^") {
+        return None;
+    }
+    let p = line.find(']')?;
+    if !line[p + 1..].starts_with(':') {
+        return None;
+    }
+    let id = &line[2..p];
+    if id.is_empty() {
+        return None;
+    }
+    Some((id.to_string(), line[p + 2..].trim().to_string()))
+}
+
+/* ────────────────────────── 读 ────────────────────────── */
+
+fn split_frontmatter(md: &str) -> Result<(String, String), NodeFileError> {
+    let normalized = md.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if lines.first().map(|l| l.trim()) != Some("---") {
+        return Err(NodeFileError("文件必须以 --- frontmatter 开头".into()));
+    }
+    let end = lines
+        .iter()
+        .skip(1)
+        .position(|l| l.trim() == "---")
+        .map(|p| p + 1);
+    match end {
+        None => Err(NodeFileError("frontmatter 未闭合（缺第二个 ---）".into())),
+        Some(e) => Ok((lines[1..e].join("\n"), lines[e + 1..].join("\n"))),
+    }
+}
+
+fn num_field(m: &YamlMap, key: &str, default: f64) -> f64 {
+    match m.get(key) {
+        Some(YamlValue::Num(n)) => *n,
+        _ => default,
+    }
+}
+
+fn fm_to_edges(v: Option<&YamlValue>) -> Result<Vec<Edge>, NodeFileError> {
+    let items = match v {
+        None | Some(YamlValue::Null) => return Ok(Vec::new()),
+        Some(YamlValue::Seq(items)) => items,
+        _ => return Err(NodeFileError("edges 必须是列表".into())),
+    };
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let m = match item {
+            YamlValue::Map(m) => m,
+            _ => return Err(NodeFileError(format!("edges[{}] 必须是映射", i))),
+        };
+        let mut vals: Vec<String> = Vec::new();
+        for k in ["type", "to", "status", "note"] {
+            match m.get(k) {
+                Some(YamlValue::Str(s)) => vals.push(s.clone()),
+                _ => {
+                    return Err(NodeFileError(format!(
+                        "edges[{}].{} 缺失或不是字符串",
+                        i, k
+                    )))
+                }
+            }
+        }
+        let note = &vals[3];
+        let note_id = parse_note_ref(note)
+            .ok_or_else(|| NodeFileError(format!("edges[{}].note 必须是 [^id] 形式，得到: {}", i, note)))?;
+        out.push(Edge {
+            r#type: vals[0].clone(),
+            to: vals[1].clone(),
+            status: vals[2].clone(),
+            note_id,
+            note_text: String::new(),
+        });
+    }
+    Ok(out)
+}
+
+fn fm_to_built(v: Option<&YamlValue>) -> Result<Vec<BuiltEntry>, NodeFileError> {
+    let items = match v {
+        None | Some(YamlValue::Null) => return Ok(Vec::new()),
+        Some(YamlValue::Seq(items)) => items,
+        _ => return Err(NodeFileError("built 必须是列表".into())),
+    };
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let m = match item {
+            YamlValue::Map(m) => m,
+            _ => return Err(NodeFileError(format!("built[{}] 必须是映射", i))),
+        };
+        let by = m.get("by").and_then(as_str);
+        let at = m.get("at").and_then(as_str);
+        let via = m.get("via").and_then(as_str);
+        let (Some(by), Some(at), Some(via)) = (by, at, via) else {
+            return Err(NodeFileError(format!("built[{}] 缺 by/at/via", i)));
+        };
+        out.push(BuiltEntry {
+            by: by.to_string(),
+            model: m.get("model").and_then(as_str).map(str::to_string),
+            at: at.to_string(),
+            via: via.to_string(),
+            src: m.get("src").and_then(as_str).map(str::to_string),
+        });
+    }
+    Ok(out)
+}
+
+fn as_str(v: &YamlValue) -> Option<&str> {
+    match v {
+        YamlValue::Str(s) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+/// `^\[\^([^\]]+)\]$`
+fn parse_note_ref(s: &str) -> Option<String> {
+    let inner = s.strip_prefix("[^")?.strip_suffix(']')?;
+    if inner.is_empty() || inner.contains(']') {
+        None
+    } else {
+        Some(inner.to_string())
+    }
+}
+
+struct Collected {
+    id: String,
+    payload: String,
+    cont: Vec<String>,
+    next: usize,
+}
+
+/// 收集一个脚注的原始行（首行 payload + 续行数组，续行已去缩进）
+fn collect_footnotes(
+    body_lines: &[String],
+    start_idx: usize,
+    start_line_no: usize,
+) -> Result<Collected, NodeFileError> {
+    let (id, mut payload) = footnote_head(&body_lines[start_idx]).ok_or_else(|| {
+        NodeFileError(format!(
+            "第 {} 行不是脚注定义: {}",
+            start_line_no, body_lines[start_idx]
+        ))
+    })?;
+    let mut cont: Vec<String> = Vec::new();
+    let mut i = start_idx + 1;
+    let mut indent: Option<usize> = None;
+    while i < body_lines.len() {
+        let l = &body_lines[i];
+        if l.trim().is_empty() {
+            i += 1;
+            continue; // 脚注之间的空行
+        }
+        let first = l.chars().next().unwrap_or('x');
+        if !(first == ' ' || first == '\t') {
+            break; // 回到列 0：下一个脚注或结束
+        }
+        let ind = l.chars().count() - l.trim_start().chars().count();
+        if indent.is_none() {
+            indent = Some(ind);
+        }
+        let stripped: String = l
+            .chars()
+            .skip(indent.unwrap())
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        if payload.is_empty() && cont.is_empty() {
+            payload = stripped;
+        } else {
+            cont.push(stripped);
+        }
+        i += 1;
+    }
+    Ok(Collected {
+        id,
+        payload,
+        cont,
+        next: i,
+    })
+}
+
+enum CitSlot {
+    Own(usize),
+    Hist(usize),
+}
+
+fn parse_statement_footnote(
+    id: &str,
+    payload: &str,
+    cont: &[String],
+    line_no: usize,
+) -> Result<Footnote, NodeFileError> {
+    let (kind, at, by) = parse_kind_line(payload).ok_or_else(|| {
+        NodeFileError(format!(
+            "第 {} 行脚注 [{}] 首行不是 kind · at · by: {}",
+            line_no, id, payload
+        ))
+    })?;
+    let mut f = Footnote {
+        id: id.to_string(),
+        kind: Some(kind),
+        at: Some(at),
+        by: Some(by),
+        text: String::new(),
+        citations: Vec::new(),
+        history: Vec::new(),
+    };
+    let mut open_hist: Option<usize> = None;
+    let mut open_cit: Option<CitSlot> = None;
+    for line in cont {
+        if let Some((k, at2, content)) = parse_hist_anchor(line) {
+            f.history.push(HistoryEntry {
+                kind: k,
+                at: at2,
+                content,
+                citation: None,
+            });
+            open_hist = Some(f.history.len() - 1);
+            open_cit = None;
+            continue;
+        }
+        if let Some((file, ln)) = parse_cit_anchor(line) {
+            let c = Citation {
+                file,
+                line: ln,
+                quote: String::new(),
+            };
+            match open_hist {
+                Some(hi) => {
+                    f.history[hi].citation = Some(c);
+                    open_cit = Some(CitSlot::Hist(hi));
+                }
+                None => {
+                    f.citations.push(c);
+                    open_cit = Some(CitSlot::Own(f.citations.len() - 1));
+                }
+            }
+            continue;
+        }
+        if line.starts_with('>') {
+            let q = line[1..].trim().to_string();
+            match &open_cit {
+                None => {
+                    return Err(NodeFileError(format!(
+                        "第 {} 行脚注 [{}] 的引文行前面没有 依据《》: {}",
+                        line_no, id, line
+                    )))
+                }
+                Some(CitSlot::Own(i)) => {
+                    let i = *i;
+                    if f.citations[i].quote.is_empty() {
+                        f.citations[i].quote = q;
+                    } else {
+                        f.citations[i].quote = format!("{}\n{}", f.citations[i].quote, q);
+                    }
+                }
+                Some(CitSlot::Hist(i)) => {
+                    let i = *i;
+                    let new = {
+                        let old = f.history[i].citation.as_ref().unwrap();
+                        if old.quote.is_empty() {
+                            q.clone()
+                        } else {
+                            format!("{}\n{}", old.quote, q)
+                        }
+                    };
+                    f.history[i].citation.as_mut().unwrap().quote = new;
+                }
+            }
+            continue;
+        }
+        open_cit = None;
+        if f.text.is_empty() {
+            f.text = line.clone();
+        } else {
+            f.text = format!("{}\n{}", f.text, line);
+        }
+    }
+    Ok(f)
+}
+
+fn parse_edge_footnote(id: &str, payload: &str, cont: &[String]) -> Footnote {
+    let mut parts = vec![payload.to_string()];
+    parts.extend(cont.iter().cloned());
+    Footnote {
+        id: id.to_string(),
+        kind: None,
+        at: None,
+        by: None,
+        text: parts
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        citations: Vec::new(),
+        history: Vec::new(),
+    }
+}
+
+pub fn read_node(md: &str) -> Result<CondenseNode, NodeFileError> {
+    let (fm_text, body) = split_frontmatter(md)?;
+    let fm = parse_yaml(&fm_text)
+        .map_err(|e| NodeFileError(format!("frontmatter 解析失败: {}", e)))?;
+
+    let title = match fm.get("title").and_then(as_str) {
+        Some(s) => s.to_string(),
+        None => return Err(NodeFileError("frontmatter 缺 title".into())),
+    };
+    let status = match fm.get("status").and_then(as_str) {
+        Some(s) => s.to_string(),
+        None => return Err(NodeFileError("frontmatter 缺 status".into())),
+    };
+    let srs_raw: YamlMap = match fm.get("srs") {
+        Some(YamlValue::Map(m)) => m.clone(),
+        _ => YamlMap::new(),
+    };
+    let srs = Srs {
+        due: srs_raw.get("due").and_then(as_str).map(str::to_string),
+        interval: num_field(&srs_raw, "interval", 0.0),
+        ease: num_field(&srs_raw, "ease", 2.5),
+        reps: num_field(&srs_raw, "reps", 0.0),
+    };
+
+    let body_lines: Vec<String> = body.split('\n').map(str::to_string).collect();
+    let mut node = CondenseNode {
+        title: title.clone(),
+        status,
+        srs,
+        edges: fm_to_edges(fm.get("edges"))?,
+        built: fm_to_built(fm.get("built"))?,
+        statements: Vec::new(),
+        footnotes: Vec::new(),
+    };
+
+    // 正文
+    let mut i = 0;
+    let mut heading_seen = false;
+    let mut in_footnotes = false;
+    let mut line_no: usize;
+    while i < body_lines.len() {
+        let raw = &body_lines[i];
+        line_no = i + 1;
+        let line = raw.trim_end_matches('\r').to_string();
+        if line.trim().is_empty() {
+            i += 1;
+            continue;
+        }
+
+        if !heading_seen && !in_footnotes {
+            let h = match line.strip_prefix("# ") {
+                Some(h) if !h.is_empty() => h.to_string(),
+                _ => {
+                    return Err(NodeFileError(format!(
+                        "第 {} 行：正文必须以 \"# 标题\" 开头，得到: {}",
+                        line_no, line
+                    )))
+                }
+            };
+            if h.trim() != node.title {
+                return Err(NodeFileError(format!(
+                    "第 {} 行：正文标题「{}」与 frontmatter title「{}」不一致",
+                    line_no, h, node.title
+                )));
+            }
+            heading_seen = true;
+            i += 1;
+            continue;
+        }
+
+        if !in_footnotes && footnote_head(&line).is_some() {
+            in_footnotes = true;
+            continue; // 下一轮同一行进 inFootnotes 分支（与原实现一致）
+        }
+        if in_footnotes {
+            let collected = collect_footnotes(&body_lines, i, line_no)?;
+            let is_statement = parse_kind_line(&collected.payload).is_some();
+            node.footnotes.push(if is_statement {
+                parse_statement_footnote(
+                    &collected.id,
+                    &collected.payload,
+                    &collected.cont,
+                    line_no,
+                )?
+            } else {
+                parse_edge_footnote(&collected.id, &collected.payload, &collected.cont)
+            });
+            i = collected.next;
+            continue;
+        }
+
+        if line.starts_with("<!--") {
+            if !line.trim_end().ends_with("-->") {
+                return Err(NodeFileError(format!(
+                    "第 {} 行：暂不支持跨行注释",
+                    line_no
+                )));
+            }
+            i += 1;
+            continue;
+        }
+        if let Some((text, fid)) = parse_stmt_line(&line) {
+            if has_footnote_marker(&text) {
+                return Err(NodeFileError(format!(
+                    "第 {} 行：一句陈述只能有一个句尾脚注标记",
+                    line_no
+                )));
+            }
+            node.statements.push(Statement {
+                text: text.trim().to_string(),
+                footnote_id: fid,
+            });
+            i += 1;
+            continue;
+        }
+        return Err(NodeFileError(format!(
+            "第 {} 行：正文出现无法识别的行: {}",
+            line_no, line
+        )));
+    }
+    if !heading_seen {
+        return Err(NodeFileError("正文缺少 \"# 标题\" 行".into()));
+    }
+
+    // 引用完整性
+    let by_id: BTreeMap<&str, &Footnote> =
+        node.footnotes.iter().map(|f| (f.id.as_str(), f)).collect();
+    let mut used: HashSet<&str> = HashSet::new();
+    for (idx, st) in node.statements.iter().enumerate() {
+        let f = by_id
+            .get(st.footnote_id.as_str())
+            .ok_or_else(|| NodeFileError(format!("第 {} 句的脚注 [^{}] 不存在", idx + 1, st.footnote_id)))?;
+        if f.kind.is_none() {
+            return Err(NodeFileError(format!(
+                "陈述 [^{}] 的脚注缺少 kind 首行",
+                st.footnote_id
+            )));
+        }
+        used.insert(st.footnote_id.as_str());
+    }
+    for e in node.edges.iter_mut() {
+        let f = by_id.get(e.note_id.as_str()).ok_or_else(|| {
+            NodeFileError(format!(
+                "边 {}→{} 的说明脚注 [^{}] 不存在",
+                e.r#type, e.to, e.note_id
+            ))
+        })?;
+        if f.kind.is_some() {
+            return Err(NodeFileError(format!(
+                "边说明脚注 [^{}] 不应带 kind 首行",
+                e.note_id
+            )));
+        }
+        e.note_text = f.text.clone();
+        used.insert(e.note_id.as_str());
+    }
+    for f in node.footnotes.iter() {
+        if !used.contains(f.id.as_str()) {
+            return Err(NodeFileError(format!(
+                "脚注 [^{}] 没有被任何陈述或边引用（孤儿脚注）",
+                f.id
+            )));
+        }
+    }
+    Ok(node)
+}
+
+/* ────────────────────────── 写 ────────────────────────── */
+
+fn footnote_block(f: &Footnote) -> String {
+    let Some(kind) = f.kind else {
+        return format!("[^{}]: {}", f.id, f.text);
+    };
+    let pad = " ".repeat(CONT_INDENT);
+    let mut out: Vec<String> = vec![format!(
+        "[^{}]: {} · {} · {}",
+        f.id,
+        kind.as_str(),
+        f.at.as_deref().unwrap_or(""),
+        f.by.as_deref().unwrap_or("")
+    )];
+    let emit_cit = |c: &Citation, out: &mut Vec<String>, pad: &str| {
+        out.push(format!("{}依据《{}:{}》", pad, c.file, c.line));
+        for q in c.quote.split('\n') {
+            out.push(format!("{}> {}", pad, q));
+        }
+    };
+    if !f.text.is_empty() {
+        for t in f.text.split('\n') {
+            out.push(format!("{}{}", pad, t));
+        }
+    }
+    for c in &f.citations {
+        emit_cit(c, &mut out, &pad);
+    }
+    for h in &f.history {
+        out.push(format!(
+            "{}历史[{} · {}]: {}",
+            pad, h.kind.as_str(), h.at, h.content
+        ));
+        if let Some(c) = &h.citation {
+            emit_cit(c, &mut out, &pad);
+        }
+    }
+    out.join("\n")
+}
+
+fn str_val(s: &str) -> YamlValue {
+    YamlValue::Str(s.to_string())
+}
+
+pub fn write_node(node: &CondenseNode) -> Result<String, NodeFileError> {
+    let mut l: Vec<String> = Vec::new();
+    l.push("---".into());
+    l.push(format!("title: {}", flow_value(&str_val(&node.title))));
+    l.push(format!("status: {}", flow_value(&str_val(&node.status))));
+    l.push(format!(
+        "srs: {}",
+        flow_map(&[
+            (
+                "due",
+                node.srs
+                    .due
+                    .as_ref()
+                    .map(|s| str_val(s))
+                    .unwrap_or(YamlValue::Null)
+            ),
+            ("interval", YamlValue::Num(node.srs.interval)),
+            ("ease", YamlValue::Num(node.srs.ease)),
+            ("reps", YamlValue::Num(node.srs.reps)),
+        ])
+    ));
+    l.push("edges:".into());
+    for e in &node.edges {
+        l.push(format!(
+            "- {}",
+            flow_map(&[
+                ("type", str_val(&e.r#type)),
+                ("to", str_val(&e.to)),
+                ("status", str_val(&e.status)),
+                ("note", str_val(&format!("[^{}]", e.note_id))),
+            ])
+        ));
+    }
+    l.push("built:".into());
+    for b in &node.built {
+        let mut entries: Vec<(&str, YamlValue)> = vec![
+            ("by", str_val(&b.by)),
+            ("at", str_val(&b.at)),
+            ("via", str_val(&b.via)),
+        ];
+        if let Some(m) = &b.model {
+            if !m.is_empty() {
+                entries.push(("model", str_val(m)));
+            }
+        }
+        if let Some(s) = &b.src {
+            if !s.is_empty() {
+                entries.push(("src", str_val(s)));
+            }
+        }
+        l.push(format!("- {}", flow_map(&entries)));
+    }
+    l.push("---".into());
+    l.push(String::new());
+    l.push(format!("# {}", node.title));
+    l.push(String::new());
+    for st in &node.statements {
+        l.push(format!("{}[^{}]", st.text, st.footnote_id));
+    }
+    l.push(String::new());
+    l.push("<!-- ── 脚注区：正文不显示，点角标才展开 ── -->".into());
+    l.push(String::new());
+
+    let by_id: BTreeMap<&str, &Footnote> =
+        node.footnotes.iter().map(|f| (f.id.as_str(), f)).collect();
+    let mut emitted: HashSet<&str> = HashSet::new();
+    // 陈述脚注按正文出现顺序
+    for st in &node.statements {
+        if emitted.contains(st.footnote_id.as_str()) {
+            continue;
+        }
+        let f = by_id.get(st.footnote_id.as_str()).ok_or_else(|| {
+            NodeFileError(format!(
+                "陈述引用的脚注 [^{}] 缺失或无 kind",
+                st.footnote_id
+            ))
+        })?;
+        if f.kind.is_none() {
+            return Err(NodeFileError(format!(
+                "陈述引用的脚注 [^{}] 缺失或无 kind",
+                st.footnote_id
+            )));
+        }
+        l.push(footnote_block(f));
+        l.push(String::new());
+        emitted.insert(st.footnote_id.as_str());
+    }
+    // 边说明脚注按边顺序
+    for e in &node.edges {
+        if emitted.contains(e.note_id.as_str()) {
+            continue;
+        }
+        let f = by_id
+            .get(e.note_id.as_str())
+            .ok_or_else(|| NodeFileError(format!("边说明脚注 [^{}] 缺失", e.note_id)))?;
+        if f.kind.is_some() {
+            return Err(NodeFileError(format!(
+                "边说明脚注 [^{}] 不应带 kind",
+                e.note_id
+            )));
+        }
+        l.push(footnote_block(f));
+        l.push(String::new());
+        emitted.insert(e.note_id.as_str());
+    }
+    // 兜底：去掉末尾多余空行，保留单个结尾换行
+    while l.last().is_some_and(|s| s.is_empty()) {
+        l.pop();
+    }
+    Ok(l.join("\n") + "\n")
+}
+
+/* ────────────────────────── 引文校验 ────────────────────────── */
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidateResult {
+    pub ok: bool,
+    pub errors: Vec<String>,
+}
+
+fn check_citation(c: &Citation, where_: &str, raw_root: &Path, errors: &mut Vec<String>) {
+    let p = raw_root.join(&c.file);
+    let text = match std::fs::read_to_string(&p) {
+        Ok(t) => t.replace("\r\n", "\n"),
+        Err(_) => {
+            errors.push(format!("{}: 原材料打不开 {}", where_, p.display()));
+            return;
+        }
+    };
+    let idx = match c.line.checked_sub(1) {
+        Some(i) => i,
+        None => {
+            errors.push(format!("{}: {} 没有第 {} 行", where_, c.file, c.line));
+            return;
+        }
+    };
+    let line = match text.split('\n').nth(idx) {
+        Some(l) => l,
+        None => {
+            errors.push(format!("{}: {} 没有第 {} 行", where_, c.file, c.line));
+            return;
+        }
+    };
+    if c.quote.is_empty() {
+        errors.push(format!(
+            "{}: {}:{} 依据缺逐字引文",
+            where_, c.file, c.line
+        ));
+        return;
+    }
+    if !line.contains(&c.quote) {
+        let head: String = c.quote.chars().take(40).collect();
+        errors.push(format!(
+            "{}: 引文不在 {}:{} —— 「{}…」",
+            where_, c.file, c.line, head
+        ));
+    }
+}
+
+/**
+ * 校验节点内全部引文（含历史依据）在原材料中逐字存在。
+ * raw_root: 原材料目录（约定 data/raw/）。
+ */
+pub fn validate_citations(node: &CondenseNode, raw_root: &Path) -> ValidateResult {
+    let mut errors: Vec<String> = Vec::new();
+    for f in &node.footnotes {
+        if f.kind.is_none() {
+            continue;
+        }
+        for (i, c) in f.citations.iter().enumerate() {
+            check_citation(c, &format!("[^{}] 依据#{}", f.id, i + 1), raw_root, &mut errors);
+        }
+        for (i, h) in f.history.iter().enumerate() {
+            if let Some(c) = &h.citation {
+                check_citation(c, &format!("[^{}] 历史#{}", f.id, i + 1), raw_root, &mut errors);
+            }
+        }
+    }
+    ValidateResult {
+        ok: errors.is_empty(),
+        errors,
+    }
+}

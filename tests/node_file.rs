@@ -1,0 +1,298 @@
+/**
+ * P0-2 验收测试（cargo test，零依赖）
+ *
+ * 从 tests/node_file.test.ts 逐条移植，覆盖 task_plan「做完怎么算」：
+ *   1. 从 P0-1 探针真实数据写出节点文件，读回拆出每句依据与历史
+ *   2. 写→读→写 roundtrip 逐字节相等（幂等）
+ *   3. 中间插句 + 新脚注，其余脚注不乱（具名脚注的意义）
+ *   4. 引文逐字校验（对 data/raw/）
+ *   5. 手改容错：块式 edges、你的理解（含历史与原话）
+ *   6. 报错路径：缺脚注、双标记、无法识别行、孤儿脚注
+ */
+
+use std::fs;
+use std::path::PathBuf;
+
+use condense::json_mini::parse_json;
+use condense::node_file::{
+    read_node, validate_citations, write_node, BuiltEntry, Citation, CondenseNode, Edge, Footnote,
+    NodeFileError, SourceKind, Statement,
+};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+fn raw_root() -> PathBuf {
+    root().join("data").join("raw")
+}
+
+fn expect_err<T: std::fmt::Debug>(r: Result<T, NodeFileError>) -> String {
+    match r {
+        Ok(v) => panic!("期望报错，却得到 Ok({:?})", v),
+        Err(e) => e.0,
+    }
+}
+
+/// 从 P0-1 探针输出构造 ref() 节点（真实提取数据，非手造）
+fn real_ref_node() -> CondenseNode {
+    let probe_path = root().join("scripts/out/p01_ds64k_full.json");
+    let text = fs::read_to_string(&probe_path).expect("读探针输出");
+    let probe = parse_json(&text).expect("解析探针 JSON");
+
+    let calls = probe.get("calls").and_then(|v| v.as_arr()).expect("calls");
+    let call = calls
+        .iter()
+        .find(|c| {
+            c.get("file")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.starts_with("04"))
+                && c.get("round").and_then(|v| v.as_i64()) == Some(1)
+        })
+        .expect("找到 04 / round 1 的调用");
+
+    let nodes = call
+        .get("extraction")
+        .and_then(|e| e.get("nodes"))
+        .and_then(|v| v.as_arr())
+        .expect("nodes");
+    let ext = nodes
+        .iter()
+        .find(|n| n.get("title").and_then(|v| v.as_str()) == Some("ref()"))
+        .expect("找到 ref() 节点");
+
+    let at = "2026-10-13T15:30";
+    let stmts = ext
+        .get("statements")
+        .and_then(|v| v.as_arr())
+        .expect("statements");
+
+    let mut footnotes: Vec<Footnote> = Vec::new();
+    let mut statements: Vec<Statement> = Vec::new();
+    for (i, s) in stmts.iter().enumerate() {
+        let id = format!("ref-s{}", i + 1);
+        let kind = SourceKind::parse(s.get("kind").and_then(|v| v.as_str()).expect("kind"))
+            .expect("kind 合法");
+        let citations: Vec<Citation> = s
+            .get("citations")
+            .and_then(|v| v.as_arr())
+            .unwrap_or(&[])
+            .iter()
+            .map(|c| Citation {
+                file: c.get("file").and_then(|v| v.as_str()).expect("file").to_string(),
+                line: c.get("line").and_then(|v| v.as_i64()).expect("line") as usize,
+                quote: c.get("quote").and_then(|v| v.as_str()).expect("quote").to_string(),
+            })
+            .collect();
+        footnotes.push(Footnote {
+            id: id.clone(),
+            kind: Some(kind),
+            at: Some(at.to_string()),
+            by: Some("deepseek-flash".to_string()),
+            text: String::new(),
+            citations,
+            history: Vec::new(),
+        });
+        statements.push(Statement {
+            text: s.get("content").and_then(|v| v.as_str()).expect("content").to_string(),
+            footnote_id: id,
+        });
+    }
+
+    footnotes.push(Footnote {
+        id: "e-base".to_string(),
+        kind: None,
+        at: None,
+        by: None,
+        text: "ref 之所以能在被读改写时精确触发组件更新，是因为它建立在基于依赖追踪的响应式系统之上：getter 中追踪、setter 中触发。".to_string(),
+        citations: Vec::new(),
+        history: Vec::new(),
+    });
+
+    CondenseNode {
+        title: "ref()".to_string(),
+        status: "候选".to_string(),
+        srs: condense::Srs {
+            due: None,
+            interval: 0.0,
+            ease: 2.5,
+            reps: 0.0,
+        },
+        edges: vec![Edge {
+            r#type: "Base".to_string(),
+            to: "依赖追踪的响应式系统".to_string(),
+            status: "候选".to_string(),
+            note_id: "e-base".to_string(),
+            note_text: "ref 之所以能在被读改写时精确触发组件更新，是因为它建立在基于依赖追踪的响应式系统之上：getter 中追踪、setter 中触发。".to_string(),
+        }],
+        built: vec![BuiltEntry {
+            by: "ai".to_string(),
+            model: Some("deepseek-flash".to_string()),
+            at: at.to_string(),
+            via: "extract".to_string(),
+            src: Some(call.get("file").and_then(|v| v.as_str()).expect("file").to_string()),
+        }],
+        statements,
+        footnotes,
+    }
+}
+
+#[test]
+fn 写读每句的_kind_引文历史完整拆出() {
+    let node = real_ref_node();
+    let md = write_node(&node).unwrap();
+    let back = read_node(&md).unwrap();
+    assert_eq!(back.title, "ref()");
+    assert_eq!(back.status, "候选");
+    assert_eq!(back.statements.len(), 5);
+    // 每句都有引文，引文含 file/line/quote
+    for st in &back.statements {
+        let f = back
+            .footnotes
+            .iter()
+            .find(|f| f.id == st.footnote_id)
+            .expect("脚注存在");
+        assert_eq!(f.kind, Some(SourceKind::AiWritten));
+        assert_eq!(f.by.as_deref(), Some("deepseek-flash"));
+        assert!(!f.citations.is_empty());
+        assert!(f.citations[0].file.starts_with("04-官方-响应式基础.md"));
+        assert!(f.citations[0].quote.chars().count() > 10);
+    }
+    // 边说明从脚注解析回来
+    assert_eq!(back.edges.len(), 1);
+    assert_eq!(back.edges[0].note_id, "e-base");
+    assert!(back.edges[0].note_text.contains("依赖追踪"));
+    // built 历史回读
+    assert_eq!(back.built[0].model.as_deref(), Some("deepseek-flash"));
+    assert_eq!(back.built[0].via, "extract");
+}
+
+#[test]
+fn roundtrip_幂等_写读写逐字节相等() {
+    let md1 = write_node(&real_ref_node()).unwrap();
+    let md2 = write_node(&read_node(&md1).unwrap()).unwrap();
+    assert_eq!(md2, md1);
+}
+
+#[test]
+fn 中间插句和新脚注_其余脚注不乱() {
+    let mut node = real_ref_node();
+    let before = read_node(&write_node(&node).unwrap()).unwrap();
+    node.statements.insert(
+        2,
+        Statement {
+            text: "在组合式 API 中，`ref()` 接收任意类型的值。".to_string(),
+            footnote_id: "ref-new".to_string(),
+        },
+    );
+    node.footnotes.push(Footnote {
+        id: "ref-new".to_string(),
+        kind: Some(SourceKind::AiInferred),
+        at: Some("2026-10-14T09:20".to_string()),
+        by: Some("deepseek-flash".to_string()),
+        text: String::new(),
+        citations: Vec::new(),
+        history: Vec::new(),
+    });
+    let md = write_node(&node).unwrap();
+    let back = read_node(&md).unwrap();
+    assert_eq!(back.statements[2].footnote_id, "ref-new"); // 插进去了
+    assert_eq!(back.statements.len(), 6);
+    // 原有脚注逐个完好：id、kind、引文 quote 一字不差
+    for old in &before.footnotes {
+        let now = back
+            .footnotes
+            .iter()
+            .find(|f| f.id == old.id)
+            .unwrap_or_else(|| panic!("脚注 {} 丢了", old.id));
+        assert_eq!(now.citations, old.citations, "脚注 {} 引文被搅乱", old.id);
+        assert_eq!(now.kind, old.kind);
+        assert_eq!(now.at, old.at);
+    }
+    // 再来一轮 roundtrip 确认插入后的文件也幂等
+    assert_eq!(write_node(&read_node(&md).unwrap()).unwrap(), md);
+}
+
+#[test]
+fn 引文校验_真实数据全过_改一个字立刻抓出() {
+    let ok = validate_citations(&real_ref_node(), &raw_root());
+    assert!(ok.ok, "真实数据应全部命中，实际: {:?}", ok.errors);
+    assert!(ok.errors.is_empty());
+
+    let mut bad = real_ref_node();
+    bad.footnotes[0].citations[0].quote = "这句引文是编造的，原文没有".to_string();
+    let res = validate_citations(&bad, &raw_root());
+    assert!(!res.ok);
+    assert!(res.errors[0].contains("04-官方-响应式基础.md"));
+}
+
+#[test]
+fn 手改容错_块式_edges_也能读() {
+    let md = "---\ntitle: 响应式对象\nstatus: 正式\nedges:\n  - type: Child\n    to: vue\n    status: 正式\n    note: [^e-child]\n---\n\n# 响应式对象\n\n响应式对象是 Vue 用来追踪数据变化的数据结构。[^resp-def]\n\n<!-- ── 脚注区：正文不显示，点角标才展开 ── -->\n\n[^resp-def]: ai_written · 2026-09-23T13:24 · deepseek-flash\n     依据《04-官方-响应式基础.md:272》\n     > Ref 可以持有任何类型的值，包括深层嵌套的对象、数组或者 JavaScript 内置的数据结构，比如 `Map`。\n\n[^e-child]: 响应式对象是 Vue 的子概念之一\n";
+    let node = read_node(md).unwrap();
+    assert_eq!(node.edges[0].r#type, "Child");
+    assert_eq!(node.edges[0].to, "vue");
+    assert_eq!(node.edges[0].note_text, "响应式对象是 Vue 的子概念之一");
+    let rt = write_node(&read_node(&write_node(&node).unwrap()).unwrap()).unwrap();
+    assert!(rt.starts_with("---"));
+}
+
+#[test]
+fn 你的理解加历史加原话_user_覆盖场景完整解析() {
+    let md = "---\ntitle: ref()\nstatus: 你的\nsrs: {due: 2026-10-16, interval: 3, ease: 2.5, reps: 2}\nedges: []\nbuilt:\n- {by: ai, model: deepseek-flash, at: 2026-10-13T15:30, via: extract, src: 04-官方-响应式基础.md}\n- {by: user, at: 2026-10-14T01:58, via: speak}\n---\n\n# ref()\n\n声明响应式状态就用 ref，模板里不用 .value。[^ref-main]\n\n<!-- ── 脚注区：正文不显示，点角标才展开 ── -->\n\n[^ref-main]: user · 2026-10-14T01:58 · qql2\n     原话「声明响应式状态就用 ref，模板里不用 .value」\n     历史[ai_written · 2026-10-13T15:30]: 由于 reactive() 存在诸多限制，官方建议把 ref() 作为声明响应式状态的主要 API。\n     依据《04-官方-响应式基础.md:417》\n     > 由于这些限制，我们建议使用 `ref()` 作为声明响应式状态的主要 API。\n";
+    let node = read_node(md).unwrap();
+    assert_eq!(node.status, "你的");
+    assert_eq!(node.footnotes[0].kind, Some(SourceKind::User));
+    assert_eq!(node.footnotes[0].by.as_deref(), Some("qql2"));
+    assert!(node.footnotes[0].text.starts_with("原话「"));
+    assert_eq!(node.footnotes[0].history.len(), 1);
+    assert_eq!(node.footnotes[0].history[0].kind, SourceKind::AiWritten);
+    assert!(node.footnotes[0].history[0]
+        .citation
+        .as_ref()
+        .unwrap()
+        .quote
+        .contains("建议使用"));
+    assert_eq!(node.built.len(), 2);
+    assert_eq!(node.built[1].via, "speak");
+    // 校验：历史依据也要逐字对上
+    let v = validate_citations(&node, &raw_root());
+    assert!(v.ok, "历史依据应命中，实际: {:?}", v.errors);
+    assert_eq!(
+        write_node(&read_node(&write_node(&node).unwrap()).unwrap()).unwrap(),
+        write_node(&node).unwrap()
+    );
+}
+
+#[test]
+fn 报错路径_缺脚注_双标记_无法识别行_孤儿脚注() {
+    // 缺脚注（陈述引用的 ref-s1 没了）
+    let mut n1 = real_ref_node();
+    n1.footnotes.retain(|f| f.id != "ref-s1");
+    assert!(expect_err(write_node(&n1)).contains("缺失或无 kind"));
+
+    // 孤儿脚注（writer 只输出被引用的脚注，孤儿只能从手写/损坏文件进来——字符串注入测 reader）
+    let md_orphan = format!(
+        "{}\n[^ref-orphan]: ai_inferred · 2026-01-01 · m\n     无依据\n",
+        write_node(&real_ref_node()).unwrap()
+    );
+    assert!(expect_err(read_node(&md_orphan)).contains("孤儿脚注"));
+
+    // 双标记
+    let base = write_node(&real_ref_node()).unwrap();
+    let md2: String = base
+        .split('\n')
+        .map(|l| {
+            if l.ends_with("[^ref-s3]") {
+                "模板里[^extra]用 ref 不用 .value。[^ref-s3]".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(expect_err(read_node(&md2)).contains("只能有一个句尾脚注"));
+
+    // 无法识别行
+    let md3 = base.replace("# ref()", "# ref()\n随手写的一句话");
+    assert!(expect_err(read_node(&md3)).contains("无法识别的行"));
+}

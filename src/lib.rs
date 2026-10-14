@@ -1,0 +1,19 @@
+/**
+ * condense —— 凝结的后端库（Rust）
+ *
+ * 模块：
+ *   node_file  —— 节点文件（Markdown + 具名脚注）的读写与引文校验（P0-2）
+ *   yaml_mini  —— frontmatter 的 YAML 子集解析器（手写，零依赖）
+ *   json_mini  —— 极简 JSON 解析器（手写，零依赖；读 P0-1 探针输出用）
+ *
+ * 格式规范的唯一事实源是 docs/core-design.md §五；本库是它的可执行版本。
+ */
+
+pub mod json_mini;
+pub mod node_file;
+pub mod yaml_mini;
+
+pub use node_file::{
+    read_node, validate_citations, write_node, BuiltEntry, Citation, CondenseNode, Edge, Footnote,
+    HistoryEntry, NodeFileError, SourceKind, Statement, Srs, ValidateResult,
+};
