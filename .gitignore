@@ -1,4 +1,5 @@
-node_modules/
+# 库项目且零外部依赖，lock 文件没有要锁的东西
+Cargo.lock
 target/
 .DS_Store
 .env
