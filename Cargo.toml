@@ -8,9 +8,11 @@ description = "凝结 · 节点文件格式库（Markdown + 具名脚注）"
 name = "condense"
 path = "src/lib.rs"
 
-# 零依赖（沿用 D3 的「零依赖」精神，只是语言从 TypeScript 换成 Rust）。
 # yaml_mini / json_mini 都是手写的子集解析器——与当初不引 YAML 库是同一个理由：
 # 格式漂移要第一时间报错，而不是被通用库静默吞掉；且离线可构建。
 [dependencies]
+# HTTP 客户端（P0-3 流水线调 LLM 用）——qql2 拍板 D5=B：破「零依赖」戒，加唯一一个 crate。
+# 不开 json feature（避免拖进 serde 全家桶），JSON 解析仍走手写 json_mini。
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]

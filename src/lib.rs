@@ -9,6 +9,7 @@
  * 格式规范的唯一事实源是 docs/core-design.md §五；本库是它的可执行版本。
  */
 
+pub mod extract;
 pub mod json_mini;
 pub mod node_file;
 pub mod yaml_mini;

@@ -1,0 +1,139 @@
+/**
+ * P0-3 流水线测试（不烧 token：LLM 响应用写死的内容模拟）
+ *
+ * 覆盖：
+ *   1. Cortex 检索原语：短名整词边界（ref 不污染 preference）、覆盖率准入、上限截断记账
+ *   2. <known_concepts> 渲染契约：空清单省略 / 隔离标注 / 纪律锚点
+ *   3. 宽松解析：围栏包裹的响应也能拆
+ *   4. 同名合并（D6=A）：跨材料同 title → 单文件，脚注 id 续号，built 追加
+ *   5. 边分配：from 命中 → 挂对文件；悬空边告警；(type,to) 去重
+ *   6. 整链：模拟两次提取 → 写出 → read 回读 → 引文校验全绿
+ */
+
+use condense::extract::*;
+use condense::node_file::{read_node, validate_citations, write_node};
+use std::fs;
+
+fn material(dir: &std::path::Path, name: &str, lines: &[&str]) {
+    fs::write(dir.join(name), lines.join("\n")).unwrap();
+}
+
+/// 模拟 LLM 输出（引文必须逐字命中材料才过校验）
+fn llm_json(title: &str, stmt: &str, quote: &str, line: i64, edges: &str) -> String {
+    format!(
+        r#"{{"nodes":[{{"title":"{title}","statements":[{{"content":"{stmt}","kind":"ai_written","citations":[{{"file":"m.md","line":{line},"quote":"{quote}"}}]}}]}}],"edges":[{edges}]}}"#
+    )
+}
+
+#[test]
+fn 短名只认整词边界() {
+    let doc = "我们在 preference 里配置 ref；Vue 的 SSR 也是。";
+    let (known, dropped) = select_known_concepts(doc, &["ref".into(), "preference".into(), "SSR".into(), "响应式系统".into()]);
+    let names: Vec<_> = known.iter().map(|s| s.as_str()).collect();
+    assert!(names.contains(&"ref"), "ref 整词命中: {names:?}");
+    assert!(names.contains(&"preference"), "preference 完整出现应命中: {names:?}");
+    assert_eq!(dropped, 0);
+    // 反面：文档只有 preference、没有独立的 ref——ref 不许被 preference 内部子串污染命中
+    let doc2 = "我们在 preference 里配置路由。";
+    let (known2, _) = select_known_concepts(doc2, &["ref".into(), "preference".into()]);
+    assert!(!known2.contains(&"ref".to_string()), "ref 短名只认整词边界");
+}
+
+#[test]
+fn 覆盖率准入与截断记账() {
+    let doc = "本文讲虚拟DOM的渲染路径与响应式系统。".repeat(3);
+    let titles: Vec<String> = (0..70).map(|i| format!("虚拟DOM候选{i}")).collect();
+    let (known, dropped) = select_known_concepts(&doc, &titles);
+    assert!(known.len() <= MAX_KNOWN);
+    assert_eq!(dropped, titles.len() - known.len(), "截断必须记账");
+}
+
+#[test]
+fn known_concepts渲染契约() {
+    assert_eq!(render_known_concepts(&[], 0), "", "空清单整段省略");
+    let s = render_known_concepts(&["ref()".into()], 3);
+    assert!(s.contains("<known_concepts>"));
+    assert!(s.contains("ref()"));
+    assert!(s.contains("不是可截取素材"), "隔离标注锚点");
+    assert!(s.contains("逐字等于规范名"), "纪律①锚点");
+    assert!(s.contains("3 个候选因上限截断"), "截断记账进渲染");
+}
+
+#[test]
+fn 宽松解析_围栏与杂质() {
+    let raw = "好的，以下是结果：\n```json\n{\"nodes\":[],\"edges\":[]}\n```\n以上。";
+    let (nodes, edges, skipped) = parse_extraction(raw, "t.md").unwrap();
+    assert_eq!(skipped.len(), 0);
+    assert_eq!(nodes.len(), 0);
+    assert_eq!(edges.len(), 0);
+}
+
+#[test]
+fn 同名合并_脚注续号_built追加() {
+    let mut store = NodeStore::new();
+    let a = llm_json("ref()", "ref 用于声明响应式状态。", "用 ref 声明状态。", 1, "");
+    let b = llm_json("Ref()", "ref 在模板里自动解包。", "模板中自动解包。", 2, "");
+    process_content(&mut store, "a.md", &a, "deepseek-flash", "2026-10-14T12:00").unwrap();
+    process_content(&mut store, "b.md", &b, "deepseek-flash", "2026-10-14T12:30").unwrap();
+    assert_eq!(store.nodes.len(), 1, "归一化后同名必须合并");
+    let node = store.nodes.values().next().unwrap();
+    assert_eq!(node.statements.len(), 2);
+    let ids: Vec<_> = node.footnotes.iter().map(|f| f.id.as_str()).collect();
+    assert!(ids.contains(&"ref-s1") && ids.contains(&"ref-s2"), "脚注 id 续号: {ids:?}");
+    assert_eq!(node.built.len(), 2, "built 追加两条");
+    assert_eq!(node.built[1].src.as_deref(), Some("b.md"));
+    assert_eq!(store.notes.merged_titles.len(), 1);
+}
+
+#[test]
+fn 边分配_命中_去重_悬空() {
+    let mut store = NodeStore::new();
+    // 主节点 ref() 建起来，边 from=ref() 应挂到 ref().md
+    let a = llm_json("ref()", "ref 用于声明状态。", "用 ref 声明。", 1,
+        r#"{"from":"ref()","to":"响应式系统","type":"Base","note":"ref 建立在响应式系统上。"},
+           {"from":"ref()","to":"响应式系统","type":"Base","note":"重复边。"},
+           {"from":"不存在的概念","to":"ref()","type":"Mention","note":"悬空。"}"#);
+    process_content(&mut store, "a.md", &a, "deepseek-flash", "t").unwrap();
+    store.apply_edges();
+    let node = store.nodes.values().next().unwrap();
+    assert_eq!(node.edges.len(), 1, "(type,to) 去重");
+    assert_eq!(node.edges[0].note_text, "ref 建立在响应式系统上。");
+    assert!(node.footnotes.iter().any(|f| f.id == "e-1" && f.kind.is_none()), "边说明脚注");
+    assert_eq!(store.notes.dangling_edges.len(), 1, "悬空边告警");
+    assert_eq!(store.notes.dup_edges, 1);
+}
+
+#[test]
+fn 整链_两次提取_写出可读回_引文全绿() {
+    let tmp = std::env::temp_dir().join(format!("condense-test-{}", std::process::id()));
+    let raw = tmp.join("raw");
+    let nodes = tmp.join("nodes");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&raw).unwrap();
+    material(&raw, "m.md", &["用 ref() 声明响应式状态。", "模板里 ref 自动解包。"]);
+
+    let mut store = NodeStore::new();
+    fs::create_dir_all(&nodes).unwrap();
+    store.load_dir(&nodes).unwrap(); // 空目录不炸
+    let c1 = llm_json("ref()", "ref 用于声明响应式状态。", "用 ref() 声明响应式状态。", 1,
+        r#"{"from":"ref()","to":"模板解包","type":"Use","note":"模板里自动解包。"}"#);
+    process_content(&mut store, "m.md", &c1, "deepseek-flash", "t1").unwrap();
+    let c2 = llm_json("模板解包", "模板里使用 ref 不用 .value。", "模板里 ref 自动解包。", 2, "");
+    process_content(&mut store, "m.md", &c2, "deepseek-flash", "t1").unwrap();
+    store.apply_edges();
+
+    fs::create_dir_all(&nodes).unwrap();
+    for node in store.nodes.values() {
+        fs::write(nodes.join(format!("{}.md", node.title)), write_node(node).unwrap()).unwrap();
+    }
+    // 回读 + 校验
+    let md = fs::read_to_string(nodes.join("ref().md")).unwrap();
+    let node = read_node(&md).unwrap();
+    assert_eq!(node.statements.len(), 1);
+    assert_eq!(node.edges.len(), 1, "边挂在 from 节点");
+    assert_eq!(validate_citations(&node, &raw), condense::node_file::ValidateResult { ok: true, errors: vec![], warnings: vec![] });
+    let md2 = fs::read_to_string(nodes.join("模板解包.md")).unwrap();
+    let node2 = read_node(&md2).unwrap();
+    assert_eq!(validate_citations(&node2, &raw), condense::node_file::ValidateResult { ok: true, errors: vec![], warnings: vec![] });
+    let _ = fs::remove_dir_all(&tmp);
+}

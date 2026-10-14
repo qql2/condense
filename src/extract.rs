@@ -1,0 +1,635 @@
+/**
+ * extract —— P0-3 图谱构建流水线
+ *
+ * 原材料（data/raw 下每个 .md，带行号喂给模型）→ deepseek-flash 提取 → 同名合并 →
+ * 节点文件（data/nodes/<title>.md）+ 引文逐字校验报告。
+ *
+ * 提取 prompt 逐字移植自 P0-1 探针（scripts/p01_model_probe.py，15/15、缺引文 0/348 的
+ * 验证版），一行不改——它是被实测验证过的，重写就是无谓回归。
+ *
+ * 去重设计参照 Cortex（_cortex_ref/docs/core-design.md §3.1「源头归一」）：
+ *   ① 提取前：已有节点名 → 候选清单投喂进 prompt（<known_concepts> 段，纪律①
+ *      逐字用规范名），源头避免异名分叉；
+ *   ② 提取后：同名（归一化后相等）→ 合并进同一节点文件（qql2 拍板 D6=A）；
+ *   ③ 近重复：bigram 候选对**只告警不合并**——Cortex 明确「检索只做高召回，
+ *      不做合并判定」，Condense 封箱清单同款态度（自动去重待观察）。
+ *   与 Cortex 的差异：v0.1 格式无 aliases，别名回流闭环不做；清单只投 canonical。
+ */
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::json_mini::parse_json;
+use crate::node_file::{
+    read_node, validate_citations, write_node, BuiltEntry, CondenseNode, Citation, Edge, Footnote,
+    SourceKind, Statement, Srs,
+};
+
+pub const BASE_URL: &str = "https://www.packyapi.ai/v1/chat/completions";
+pub const DEFAULT_MODEL: &str = "deepseek-flash"; // P0-1 关账定档（findings §七）
+pub const MAX_TOKENS: i64 = 65536; // P0-1 实测渠道上限（16384 会截断）
+pub const TIMEOUT_SECS: u64 = 180;
+
+/* ── Cortex §3.1 检索参数（原值移植） ── */
+/// 短名阈值：归一化后 < 4 字符（ref / Vue / SSR）只认整词边界命中，
+/// 否则 ref 会污染 preference。
+pub const SHORT_NAME_CHARS: usize = 4;
+/// 准入覆盖率：名字的 bigram 至少一半出现在文档里才算候选（比例而非绝对数，理由见 Cortex）。
+pub const MIN_COVERAGE: f64 = 0.5;
+/// 清单上限（控提示词体积；截断必须记账）。
+pub const MAX_KNOWN: usize = 64;
+
+pub const EXTRACTION_SYSTEM_PROMPT: &str = r#"你是知识图谱编译引擎（切片工，不是作者）。从原材料里切出概念节点，并给出概念间的关系边。
+
+硬规则（违反任何一条即为废品）：
+1. 陈述（content）的主语必须是本概念本身，独立成立。原文的逐字摘抄不许放进 content——摘抄只能作为引文支撑陈述。
+2. 每条陈述必须标 kind：
+   - "ai_written"：材料里有依据。citations 必须非空，每条引文给出 file（文件名）、line（行号）、quote（从原文逐字复制，含标点，不许改写删节）。
+   - "ai_inferred"：材料里没有、来自你的训练知识。citations 必须为空数组。这类陈述要克制，宁缺毋滥。
+3. 边的 type 只能是五类之一：Base（概念基础）/ Child（上下级）/ Use（使用）/ Mention（提及）/ Contradicts（矛盾）。
+   note 必须用一句话说清这两个概念具体是什么关系，禁止「两者相关」「有关联」这类空话——写不出具体关系就别建这条边。
+4. 不许编造材料里没有的引文。line 是该句在原文件中的行号（原文带行号提供）。
+5. 只输出符合 schema 的 JSON。"#;
+
+pub const FORMAT_ANCHOR: &str = "\n\n输出要求：只输出一个 JSON 对象，禁止 markdown 代码围栏和任何解释文字。结构：\
+{\"nodes\":[{\"title\":\"概念名\",\"statements\":[{\"content\":\"…\",\"kind\":\"ai_written 或 ai_inferred\",\
+\"citations\":[{\"file\":\"文件名\",\"line\":行号,\"quote\":\"逐字原文\"}]}]}],\
+\"edges\":[{\"from\":\"概念A\",\"to\":\"概念B\",\"type\":\"Base|Child|Use|Mention|Contradicts\",\"note\":\"一句话具体关系\"}]}";
+
+/* ────────────────────────── Cortex §3.1 检索原语 ────────────────────────── */
+
+/// Cortex 同款归一：小写 + 去空白 + 去 ASCII 标点（检索侧宽口径，不承担同实体判定）。
+pub fn normalize_name(name: &str) -> String {
+    name.to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+        .collect()
+}
+
+/// 字符 bigram（单字名退化为空集——只能靠整词路径命中）。
+fn bigrams(s: &str) -> HashSet<String> {
+    let cs: Vec<char> = s.chars().collect();
+    let mut out = HashSet::new();
+    for w in cs.windows(2) {
+        out.insert(w.iter().collect::<String>());
+    }
+    out
+}
+
+/// 短名整词边界命中检查（在原文里找 `name` 的独立词出现）。
+fn word_boundary_hit(doc: &str, name: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(pos) = doc[from..].find(name) {
+        let a = from + pos;
+        let b = a + name.len();
+        let before = doc[..a].chars().next_back();
+        let after = doc[b..].chars().next();
+        let ok = before.map_or(true, |c| !is_word(c)) && after.map_or(true, |c| !is_word(c));
+        if ok {
+            return true;
+        }
+        from = b;
+    }
+    false
+}
+
+/// 提取前消费者：文档正文 → 候选已有节点（源头归一）。
+/// 返回 (选中的规范名列表, 因上限被截断的条数——截断必须记账)。
+pub fn select_known_concepts(doc_text: &str, existing_titles: &[String]) -> (Vec<String>, usize) {
+    let norm_doc = normalize_name(doc_text);
+    let mut scored: Vec<(usize, String)> = Vec::new();
+    for t in existing_titles {
+        let n = normalize_name(t);
+        if n.is_empty() {
+            continue;
+        }
+        if n.chars().count() < SHORT_NAME_CHARS {
+            if word_boundary_hit(doc_text, &n) {
+                scored.push((usize::MAX, t.clone())); // 整词命中优先
+            }
+            continue;
+        }
+        let nb = bigrams(&n);
+        if nb.is_empty() {
+            continue;
+        }
+        let hit = nb.iter().filter(|b| norm_doc.contains(b.as_str())).count();
+        if (hit as f64) / (nb.len() as f64) >= MIN_COVERAGE {
+            scored.push((hit, t.clone()));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1))); // 命中数降序，平手按名稳定
+    let dropped = scored.len().saturating_sub(MAX_KNOWN);
+    (
+        scored.into_iter().take(MAX_KNOWN).map(|(_, t)| t).collect(),
+        dropped,
+    )
+}
+
+/// 渲染 `<known_concepts>` 段（Cortex 契约：空清单整段省略；隔离标注；纪律锚点）。
+pub fn render_known_concepts(known: &[String], dropped: usize) -> String {
+    if known.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n\n<known_concepts>\n下面是知识图谱里已经存在的概念名（规范名）。\n\
+        纪律：① 如果你要切的实体与其中某个是同一个东西，该节点的 title 必须逐字等于规范名，不许用文档里的另一种叫法另起名字；\n\
+        ② 如果讲的是不同的东西，就照常新建，不要硬凑；\n\
+        ③ 这段清单只是名字参考，不是可截取素材——不许从这段里切任何陈述或引文。\n规范名：");
+    s.push_str(&known.join("、"));
+    if dropped > 0 {
+        s.push_str(&format!("\n（另有 {dropped} 个候选因上限截断未列出）"));
+    }
+    s.push_str("\n</known_concepts>");
+    s
+}
+
+/* ────────────────────────── 提取调用与宽松解析 ────────────────────────── */
+
+pub fn numbered_text(text: &str) -> String {
+    text.lines()
+        .enumerate()
+        .map(|(i, l)| format!("{}|{}", i + 1, l))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// JSON 字符串转义（拼请求体用；json_mini 只管解析）。
+pub fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Cortex 实测教训：deepseek 系 400 "does not support json_schema"——不用结构化路径，
+/// 宽松解析兜底：剥代码围栏、截最外层 JSON 对象。
+pub fn loose_object(content: &str) -> Result<String, String> {
+    let mut text = content.trim();
+    if let Some(a) = text.find("```") {
+        let after = &text[a + 3..];
+        let after = after.trim_start_matches("json").trim_start();
+        if let Some(b) = after.rfind("```") {
+            text = after[..b].trim();
+        }
+    }
+    let start = text.find('{').ok_or("响应里没有 JSON 对象")?;
+    let end = text.rfind('}').ok_or("响应里没有 JSON 对象")?;
+    if end <= start {
+        return Err("响应里没有完整 JSON 对象".into());
+    }
+    Ok(text[start..=end].to_string())
+}
+
+pub struct RawStatement {
+    pub content: String,
+    pub kind: SourceKind,
+    pub citations: Vec<Citation>,
+}
+pub struct RawNode {
+    pub title: String,
+    pub statements: Vec<RawStatement>,
+}
+pub struct RawEdge {
+    pub from: String,
+    pub to: String,
+    pub etype: String,
+    pub note: String,
+}
+
+/// 解析模型输出（宽松）→ 节点与边。
+/// 单条目缺字段/非法值：跳过并记账进第三个返回值，不整体失败（P0-1 宽松哲学）。
+pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, Vec<RawEdge>, Vec<String>), String> {
+    let obj = parse_json(&loose_object(content)?).map_err(|e| format!("JSON 解析失败: {e}"))?;
+    let mut skipped = Vec::new();
+    let mut skip = |ctx: String| skipped.push(ctx);
+    let mut nodes = Vec::new();
+    if let Some(arr) = obj.get("nodes").and_then(|v| v.as_arr()) {
+        for (i, n) in arr.iter().enumerate() {
+            let ctx = format!("{src_file} nodes[{i}]");
+            let Some(title) = n.get("title").and_then(|x| x.as_str()) else {
+                skip(format!("{ctx} 缺 title，整节点跳过")); continue;
+            };
+            let title = title.to_string();
+            let mut statements = Vec::new();
+            if let Some(ss) = n.get("statements").and_then(|v| v.as_arr()) {
+                for (j, s) in ss.iter().enumerate() {
+                    let sctx = format!("{ctx} statements[{j}]");
+                    let kind = match s.get("kind").and_then(|x| x.as_str()) {
+                        Some("ai_written") => SourceKind::AiWritten,
+                        Some("ai_inferred") => SourceKind::AiInferred,
+                        other => { skip(format!("{sctx} 非法/缺 kind: {:?}", other)); continue; }
+                    };
+                    let Some(content) = s.get("content").and_then(|x| x.as_str()) else {
+                        skip(format!("{sctx} 缺 content，跳过")); continue;
+                    };
+                    let mut citations = Vec::new();
+                    if let Some(cs) = s.get("citations").and_then(|v| v.as_arr()) {
+                        for (k, c) in cs.iter().enumerate() {
+                            let cctx = format!("{sctx} citations[{k}]");
+                            let (Some(file), Some(quote)) = (
+                                c.get("file").and_then(|x| x.as_str()),
+                                c.get("quote").and_then(|x| x.as_str()),
+                            ) else {
+                                skip(format!("{cctx} 缺 file/quote，跳过")); continue;
+                            };
+                            citations.push(Citation {
+                                file: file.to_string(),
+                                line: c.get("line").and_then(|x| x.as_i64()).unwrap_or(0) as usize,
+                                quote: quote.to_string(),
+                            });
+                        }
+                    }
+                    statements.push(RawStatement {
+                        content: content.to_string(),
+                        kind,
+                        citations,
+                    });
+                }
+            }
+            nodes.push(RawNode { title, statements });
+        }
+    }
+    let mut edges = Vec::new();
+    if let Some(arr) = obj.get("edges").and_then(|v| v.as_arr()) {
+        for (i, e) in arr.iter().enumerate() {
+            let ctx = format!("{src_file} edges[{i}]");
+            let (Some(from), Some(to), Some(etype)) = (
+                e.get("from").and_then(|x| x.as_str()),
+                e.get("to").and_then(|x| x.as_str()),
+                e.get("type").and_then(|x| x.as_str()),
+            ) else {
+                skip(format!("{ctx} 缺 from/to/type，跳过")); continue;
+            };
+            edges.push(RawEdge {
+                from: from.to_string(),
+                to: to.to_string(),
+                etype: etype.to_string(),
+                note: e.get("note").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            });
+        }
+    }
+    Ok((nodes, edges, skipped))
+}
+
+/// P0-1 探针同款 schema（packyapi 实测接受 json_schema；400 时降级 FORMAT_ANCHOR）。
+pub const EXTRACTION_SCHEMA: &str = r#"{"type":"object","properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"statements":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"kind":{"type":"string","enum":["ai_written","ai_inferred"]},"citations":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"quote":{"type":"string"}},"required":["file","line","quote"]}}},"required":["content","kind","citations"]}}},"required":["title","statements"]}},"edges":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"type":{"type":"string","enum":["Base","Child","Use","Mention","Contradicts"]},"note":{"type":"string"}},"required":["from","to","type","note"]}}},"required":["nodes","edges"]}"#;
+
+pub struct CallResult {
+    pub content: String,
+    pub finish_reason: String,
+    pub reasoning_tokens: i64,
+    pub completion_tokens: i64,
+    pub schema_path: String,
+}
+
+/// 调 deepseek（OpenAI 兼容协议）。D5=B：ureq，唯一一个外部 crate。
+/// P0-1 同款两级策略：json_schema(strict) 优先，400 降级 FORMAT_ANCHOR 文本锚点。
+pub fn call_model(api_key: &str, model: &str, doc_name: &str, numbered: &str, known_section: &str) -> Result<CallResult, String> {
+    let user = format!("原材料文件：{doc_name}\n（每行行号|原文）\n\n{}{}", numbered, known_section);
+    let body = format!(
+        "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},\
+         {{\"role\":\"user\",\"content\":\"{}\"}}],\"temperature\":0,\"max_tokens\":{},\
+         \"response_format\":{{\"type\":\"json_schema\",\"json_schema\":{{\"name\":\"graph_extraction\",\"strict\":true,\"schema\":{}}}}}}}",
+        json_escape(model),
+        json_escape(EXTRACTION_SYSTEM_PROMPT),
+        json_escape(&user),
+        MAX_TOKENS,
+        EXTRACTION_SCHEMA,
+    );
+    let mut schema_path = "json_schema".to_string();
+    let mut body_try = body;
+    let resp = post_once(api_key, &body_try);
+    let resp = match resp {
+        Err(e) if e.starts_with("HTTP 400") => {
+            // P0-1 实测：400 = 不支持 json_schema → 降级无结构化路径
+            schema_path = "fallback_plain".into();
+            body_try = format!(
+                "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},\
+                 {{\"role\":\"user\",\"content\":\"{}\"}}],\"temperature\":0,\"max_tokens\":{}}}",
+                json_escape(model),
+                json_escape(EXTRACTION_SYSTEM_PROMPT),
+                json_escape(&format!("{user}{FORMAT_ANCHOR}")),
+                MAX_TOKENS,
+            );
+            post_once(api_key, &body_try)?
+        }
+        r => r?,
+    };
+    let text = resp.into_string().map_err(|e| format!("读响应失败: {e}"))?;
+    let j = parse_json(&text).map_err(|e| format!("响应 JSON 解析失败: {e}"))?;
+    let content = j
+        .get("choices")
+        .and_then(|c| c.as_arr())
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .ok_or("响应缺 choices[0].message.content")?
+        .to_string();
+    let finish_reason = j
+        .get("choices")
+        .and_then(|c| c.as_arr())
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("finish_reason"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let usage = j.get("usage");
+    Ok(CallResult {
+        content,
+        finish_reason,
+        reasoning_tokens: usage
+            .and_then(|u| u.get("completion_tokens_details"))
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        completion_tokens: usage.and_then(|u| u.get("completion_tokens")).and_then(|x| x.as_i64()).unwrap_or(0),
+        schema_path,
+    })
+}
+
+fn post_once(api_key: &str, body: &str) -> Result<ureq::Response, String> {
+    ureq::post(BASE_URL)
+        .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
+        .set("Authorization", &format!("Bearer {api_key}"))
+        .set("Content-Type", "application/json")
+        .send_string(body)
+        .map_err(|e| match e {
+            ureq::Error::Status(code, r) => {
+                let b = r.into_string().unwrap_or_default();
+                format!("HTTP {code}: {b}")
+            }
+            other => format!("HTTP 调用失败: {other}"),
+        })
+}
+
+/* ────────────────────────── 同名合并（D6=A）与边分配 ────────────────────────── */
+
+/// 节点名 → 脚注 id 前缀（保留字母数字/CJK，其余剥掉）。
+pub fn slug(title: &str) -> String {
+    let s: String = title.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    if s.is_empty() { "n".into() } else { s }
+}
+
+fn now_shanghai() -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 + 8 * 3600;
+    let days = secs.div_euclid(86400) as i64;
+    let (h, m) = ((secs.rem_euclid(86400) / 3600), ((secs.rem_euclid(86400) % 3600) / 60));
+    // Howard Hinnant civil_from_days
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if mo <= 2 { y + 1 } else { y };
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}")
+}
+
+pub struct MergeNote {
+    pub merged_titles: Vec<String>,   // 发生同名合并的 title
+    pub dangling_edges: Vec<String>,  // 悬空边（from 节点不存在）
+    pub dup_edges: usize,             // 合并时去重掉的边
+}
+
+pub struct NodeStore {
+    pub nodes: BTreeMap<String, CondenseNode>, // key = normalize_name(title)
+    pub raw_edges: Vec<RawEdge>,
+    pub notes: MergeNote,
+}
+
+impl NodeStore {
+    pub fn new() -> Self {
+        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0 } }
+    }
+
+    pub fn load_dir(&mut self, dir: &Path) -> Result<(), String> {
+        let mut names: Vec<_> = fs::read_dir(dir).map_err(|e| format!("读 {dir:?}: {e}"))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().map_or(false, |x| x == "md"))
+            .collect();
+        names.sort();
+        for p in names {
+            let md = fs::read_to_string(&p).map_err(|e| format!("读 {p:?}: {e}"))?;
+            let node = read_node(&md).map_err(|e| format!("{} 解析失败: {e}", p.display()))?;
+            self.nodes.insert(normalize_name(&node.title), node);
+        }
+        Ok(())
+    }
+
+    pub fn existing_titles(&self) -> Vec<String> {
+        self.nodes.values().map(|n| n.title.clone()).collect()
+    }
+
+    /// 同名合并核心：归一化后同 key 即同一节点（D6=A）。返回是否发生合并。
+    pub fn merge_node(&mut self, raw: RawNode, model: &str, via_src: &str, at: &str) -> Result<bool, String> {
+        let key = normalize_name(&raw.title);
+        let base = slug(&raw.title);
+        // 续号：陈述脚注 {base}-sN / 边脚注 e-N，都取现有最大号往后排
+        let mut next_st = match self.nodes.get(&key) {
+            Some(ex) => {
+                let sbase = slug(&ex.title);
+                let ns = ex.footnotes.iter()
+                    .filter(|f| f.id.starts_with(&format!("{sbase}-s")))
+                    .filter_map(|f| f.id.rsplit('-').next().and_then(|x| x.strip_prefix('s')).and_then(|x| x.parse::<usize>().ok()))
+                    .max().unwrap_or(0);
+                ns
+            }
+            None => 0,
+        };
+        let mut statements = Vec::new();
+        let mut new_footnotes = Vec::new();
+        for st in raw.statements {
+            next_st += 1;
+            let id = format!("{base}-s{}", next_st);
+            new_footnotes.push(Footnote {
+                id: id.clone(),
+                kind: Some(st.kind),
+                at: Some(at.to_string()),
+                by: Some(model.to_string()),
+                text: String::new(),
+                citations: st.citations,
+                history: Vec::new(),
+            });
+            statements.push(Statement { text: st.content, footnote_id: id });
+        }
+        let built = BuiltEntry {
+            by: "ai".into(), model: Some(model.into()), at: at.into(), via: "extract".into(), src: Some(via_src.into()),
+        };
+        if let Some(existing) = self.nodes.get_mut(&key) {
+            existing.statements.extend(statements);
+            existing.footnotes.extend(new_footnotes);
+            existing.built.push(built);
+            self.notes.merged_titles.push(existing.title.clone());
+            return Ok(true);
+        }
+        self.nodes.insert(key, CondenseNode {
+            title: raw.title,
+            status: "候选".into(),
+            srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+            edges: Vec::new(),
+            built: vec![built],
+            statements,
+            footnotes: new_footnotes,
+        });
+        Ok(false)
+    }
+
+    /// 边分配：from 归一化命中哪个节点就挂哪个文件（含本次运行之前已存在的）。
+    pub fn apply_edges(&mut self) {
+        let edges = std::mem::take(&mut self.raw_edges);
+        for e in edges {
+            let key = normalize_name(&e.from);
+            let Some(node) = self.nodes.get_mut(&key) else {
+                self.notes.dangling_edges.push(format!("{} →{}→ {}（from 节点不存在）", e.from, e.etype, e.to));
+                continue;
+            };
+            if node.edges.iter().any(|x| x.r#type == e.etype && normalize_name(&x.to) == normalize_name(&e.to)) {
+                self.notes.dup_edges += 1;
+                continue;
+            }
+            let mut n = 1;
+            while node.footnotes.iter().any(|f| f.id == format!("e-{n}")) { n += 1; }
+            let id = format!("e-{n}");
+            node.footnotes.push(Footnote {
+                id: id.clone(), kind: None, at: Some(now_shanghai()), by: None,
+                text: e.note.clone(), citations: Vec::new(), history: Vec::new(),
+            });
+            node.edges.push(Edge {
+                r#type: e.etype.clone(), to: e.to, status: "候选".into(),
+                note_id: id, note_text: e.note,
+            });
+        }
+    }
+}
+
+/* ────────────────────────── 流水线主体 ────────────────────────── */
+
+pub struct ExtractReport {
+    pub files: usize,
+    pub skipped: usize,
+    pub truncated: Vec<String>,
+    pub known_dropped: Vec<(String, usize)>,
+    pub nodes_written: usize,
+    pub statements: usize,
+    pub ai_inferred: usize,
+    pub citation_errors: Vec<String>,
+    pub notes: MergeNote,
+}
+
+/// 单文件的处理单元，独立出来便于测试（不打真 API：传 dry 内容）。
+pub fn process_content(
+    store: &mut NodeStore,
+    src_name: &str,
+    llm_content: &str,
+    model: &str,
+    at: &str,
+) -> Result<usize, String> {
+    let (nodes, edges, skipped) = parse_extraction(llm_content, src_name)?;
+    for s in &skipped { eprintln!("[skip] {s}"); }
+    let mut count = 0;
+    for n in nodes {
+        store.merge_node(n, model, src_name, at)?;
+        count += 1;
+    }
+    store.raw_edges.extend(edges);
+    Ok(count)
+}
+
+pub fn run_extract(
+    raw_dir: &Path,
+    nodes_dir: &Path,
+    out_dir: &Path,
+    api_key: &str,
+    model: &str,
+    force: bool,
+) -> Result<ExtractReport, String> {
+    let mut store = NodeStore::new();
+    store.load_dir(nodes_dir)?;
+
+    let mut files: Vec<_> = fs::read_dir(raw_dir).map_err(|e| format!("读 {raw_dir:?}: {e}"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().map_or(false, |x| x == "md"))
+        .collect();
+    files.sort();
+
+    fs::create_dir_all(out_dir).map_err(|e| format!("建 {out_dir:?}: {e}"))?;
+    let mut skipped = 0;
+    let mut truncated = Vec::new();
+    let mut known_dropped: Vec<(String, usize)> = Vec::new();
+    let at = now_shanghai();
+
+    for path in &files {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let cache = out_dir.join(format!("{name}.json"));
+        let content = if cache.exists() && !force {
+            skipped += 1;
+            let raw = fs::read_to_string(&cache).map_err(|e| format!("读 {cache:?}: {e}"))?;
+            let j = parse_json(&raw).map_err(|e| format!("{cache:?}: {e}"))?;
+            j.get("content").and_then(|c| c.as_str())
+                .ok_or("缓存响应缺 content")?.to_string()
+        } else {
+            let text = fs::read_to_string(path).map_err(|e| format!("读 {path:?}: {e}"))?;
+            let numbered = numbered_text(&text);
+            let titles = store.existing_titles();
+            let (known, dropped) = select_known_concepts(&text, &titles);
+            if dropped > 0 { known_dropped.push((name.clone(), dropped)); }
+            let section = render_known_concepts(&known, dropped);
+            let r = call_model(api_key, model, &name, &numbered, &section)?;
+            if r.finish_reason == "length" { truncated.push(name.clone()); }
+            let record = format!(
+                "{{\"file\":\"{name}\",\"finish_reason\":\"{}\",\"schema_path\":\"{}\",\"usage\":{{\"completion_tokens\":{},\"reasoning_tokens\":{} }} }}",
+                json_escape(&r.finish_reason), json_escape(&r.schema_path), r.completion_tokens, r.reasoning_tokens,
+            );
+            fs::write(&cache, format!("{{\"meta\":{record},\"content\":\"{}\"}}", json_escape(&r.content)))
+                .map_err(|e| format!("写 {cache:?}: {e}"))?;
+            r.content
+        };
+        process_content(&mut store, &name, &content, model, &at)?;
+    }
+
+    store.apply_edges();
+
+    // 写出全部节点（含未动过的存量——写出即规范化，roundtrip 幂等保证无扰动）
+    fs::create_dir_all(nodes_dir).map_err(|e| format!("建 {nodes_dir:?}: {e}"))?;
+    let mut written = 0;
+    for node in store.nodes.values() {
+        let p = nodes_dir.join(format!("{}.md", node.title));
+        fs::write(&p, write_node(node).map_err(|e| e.0)?).map_err(|e| format!("写 {p:?}: {e}"))?;
+        written += 1;
+    }
+
+    // 全量引文校验
+    let mut statements = 0;
+    let mut ai_inferred = 0;
+    let mut citation_errors = Vec::new();
+    for node in store.nodes.values() {
+        statements += node.statements.len();
+        ai_inferred += node.footnotes.iter().filter(|f| f.kind == Some(SourceKind::AiInferred)).count();
+        let v = validate_citations(node, raw_dir);
+        if !v.ok { citation_errors.extend(v.errors); }
+    }
+
+    Ok(ExtractReport {
+        files: files.len(), skipped, truncated, known_dropped,
+        nodes_written: written, statements, ai_inferred,
+        citation_errors, notes: store.notes,
+    })
+}

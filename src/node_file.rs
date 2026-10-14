@@ -874,9 +874,10 @@ pub fn write_node(node: &CondenseNode) -> Result<String, NodeFileError> {
 pub struct ValidateResult {
     pub ok: bool,
     pub errors: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
-fn check_citation(c: &Citation, where_: &str, raw_root: &Path, errors: &mut Vec<String>) {
+fn check_citation(c: &Citation, where_: &str, raw_root: &Path, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
     let p = raw_root.join(&c.file);
     let text = match std::fs::read_to_string(&p) {
         Ok(t) => t.replace("\r\n", "\n"),
@@ -907,12 +908,40 @@ fn check_citation(c: &Citation, where_: &str, raw_root: &Path, errors: &mut Vec<
         return;
     }
     if !line.contains(&c.quote) {
-        let head: String = c.quote.chars().take(40).collect();
-        errors.push(format!(
-            "{}: 引文不在 {}:{} —— 「{}…」",
-            where_, c.file, c.line, head
-        ));
+        if let Some(reason) = loose_match(&c.quote, line) {
+            warnings.push(format!(
+                "{}: {}:{} {}",
+                where_, c.file, c.line, reason
+            ));
+        } else {
+            let head: String = c.quote.chars().take(40).collect();
+            errors.push(format!(
+                "{}: 引文不在 {}:{} —— 「{}…」",
+                where_, c.file, c.line, head
+            ));
+        }
     }
+}
+
+/// P0-1 loose 口径兜底（实测 ~2% 噪声，探针的 verbatim_ok_loose 同源）：
+/// ① 去空白比较——LLM 复制引文时把原文的 NBSP(\xa0) 归一成普通空格；
+/// ② 省略号引文——LLM 截断长引文，分段去空白逐字命中。
+/// 两层都只是空白级差异，字符序列不变，改写过的引文依然会被拒。
+fn loose_match(quote: &str, line: &str) -> Option<&'static str> {
+    let strip = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+    let ln = strip(line);
+    let q = strip(quote);
+    if !q.is_empty() && ln.contains(&q) {
+        return Some("引文有空白差异（去空白逐字命中）");
+    }
+    let qe = quote.replace("...", "…");
+    if qe.contains('…') {
+        let segs: Vec<String> = qe.split('…').map(strip).filter(|s| !s.is_empty()).collect();
+        if !segs.is_empty() && segs.iter().all(|s| ln.contains(s)) {
+            return Some("省略号引文（分段去空白逐字命中）");
+        }
+    }
+    None
 }
 
 /**
@@ -921,21 +950,23 @@ fn check_citation(c: &Citation, where_: &str, raw_root: &Path, errors: &mut Vec<
  */
 pub fn validate_citations(node: &CondenseNode, raw_root: &Path) -> ValidateResult {
     let mut errors: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     for f in &node.footnotes {
         if f.kind.is_none() {
             continue;
         }
         for (i, c) in f.citations.iter().enumerate() {
-            check_citation(c, &format!("[^{}] 依据#{}", f.id, i + 1), raw_root, &mut errors);
+            check_citation(c, &format!("[^{}] 依据#{}", f.id, i + 1), raw_root, &mut errors, &mut warnings);
         }
         for (i, h) in f.history.iter().enumerate() {
             if let Some(c) = &h.citation {
-                check_citation(c, &format!("[^{}] 历史#{}", f.id, i + 1), raw_root, &mut errors);
+                check_citation(c, &format!("[^{}] 历史#{}", f.id, i + 1), raw_root, &mut errors, &mut warnings);
             }
         }
     }
     ValidateResult {
         ok: errors.is_empty(),
         errors,
+        warnings,
     }
 }

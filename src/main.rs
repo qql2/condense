@@ -1,0 +1,104 @@
+/**
+ * condense CLI —— P0-3 图谱构建流水线入口
+ *
+ * 用法：
+ *   PACKY_API_KEY=sk-xxx cargo run --release -- extract data/raw/ --out data/nodes/
+ *     [--out-json scripts/out/p03] [--force] [--model deepseek-flash] [--limit N]
+ *
+ * 断点语义：--out-json 下已有 <文件名>.json 的材料直接复用缓存响应，不重新花钱。
+ * key 只从环境变量读，永不落盘。
+ */
+
+use std::path::PathBuf;
+use std::process::exit;
+
+fn arg_value(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(|s| s.as_str()) {
+        Some("extract") => cmd_extract(&args[2..]),
+        Some("--help" | "-h") | None => {
+            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]");
+        }
+        Some(other) => {
+            eprintln!("未知子命令: {other}（可用: extract）");
+            exit(2);
+        }
+    }
+}
+
+fn cmd_extract(args: &[String]) {
+    let raw_dir = args.first().map(PathBuf::from).unwrap_or_else(|| {
+        eprintln!("用法: condense extract <raw_dir> --out <nodes_dir>");
+        exit(2);
+    });
+    let nodes_dir = arg_value(args, "--out").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("data/nodes"));
+    let out_json = arg_value(args, "--out-json").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("scripts/out/p03"));
+    let model = arg_value(args, "--model").unwrap_or(condense::extract::DEFAULT_MODEL.to_string());
+    let limit: Option<usize> = arg_value(args, "--limit").and_then(|v| v.parse().ok());
+    let force = args.iter().any(|a| a == "--force");
+
+    let api_key = std::env::var("PACKY_API_KEY").unwrap_or_else(|_| {
+        eprintln!("缺 PACKY_API_KEY 环境变量（key 不落盘，运行时注入）");
+        exit(2);
+    });
+
+    let mut raw_dir = raw_dir;
+    if let Some(n) = limit {
+        // 临时目录装前 n 份材料（软链可能更省，但拷贝在 Windows 也成立）
+        let tmp = std::env::temp_dir().join(format!("condense-limit-{n}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("建临时目录");
+        let mut files: Vec<_> = std::fs::read_dir(&raw_dir).expect("读 raw 目录")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().map_or(false, |x| x == "md"))
+            .collect();
+        files.sort();
+        for f in files.into_iter().take(n) {
+            let dst = tmp.join(f.file_name().unwrap());
+            std::fs::copy(&f, &dst).expect("拷贝材料");
+        }
+        raw_dir = tmp;
+        println!("[limit] 取前 {n} 份材料: {}", raw_dir.display());
+    }
+
+    eprintln!("[extract] model={model} raw={} out={} cache={}", raw_dir.display(), nodes_dir.display(), out_json.display());
+    let t0 = std::time::Instant::now();
+    match condense::extract::run_extract(&raw_dir, &nodes_dir, &out_json, &api_key, &model, force) {
+        Ok(r) => {
+            println!("\n===== P0-3 提取报告 =====");
+            println!("材料: {} 份（缓存复用 {}，真调用 {}）", r.files, r.skipped, r.files - r.skipped);
+            println!("节点: {} 个文件，共 {} 句陈述", r.nodes_written, r.statements);
+            println!("⚠️ ai_inferred（无原文依据，待审）: {}", r.ai_inferred);
+            if !r.truncated.is_empty() {
+                println!("❗截断（finish=length）: {}", r.truncated.join(", "));
+            }
+            if !r.notes.merged_titles.is_empty() {
+                println!("同名合并: {}（各自脚注独立，built 已追加）", r.notes.merged_titles.join(", "));
+            }
+            if r.notes.dup_edges > 0 {
+                println!("重复边去重: {} 条", r.notes.dup_edges);
+            }
+            if !r.notes.dangling_edges.is_empty() {
+                println!("悬空边 {} 条（from 节点不存在，未入库）:", r.notes.dangling_edges.len());
+                for d in &r.notes.dangling_edges { println!("  - {d}"); }
+            }
+            if r.citation_errors.is_empty() {
+                println!("引文校验: 全部逐字命中 ✅");
+            } else {
+                println!("引文校验: ❌ {} 条不过:", r.citation_errors.len());
+                for e in &r.citation_errors { println!("  - {e}"); }
+            }
+            println!("耗时: {:.1}s", t0.elapsed().as_secs_f64());
+        }
+        Err(e) => {
+            eprintln!("[extract] 失败: {e}");
+            exit(1);
+        }
+    }
+}
