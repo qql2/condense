@@ -5,7 +5,7 @@
  *   1. 从 P0-1 探针真实数据写出节点文件，读回拆出每句依据与历史
  *   2. 写→读→写 roundtrip 逐字节相等（幂等）
  *   3. 中间插句 + 新脚注，其余脚注不乱（具名脚注的意义）
- *   4. 引文逐字校验（对 data/raw/）
+ *   4. 引文逐字校验（对 scripts/fixtures/corpus_vue/，即探针当时跑的那批语料）
  *   5. 手改容错：块式 edges、你的理解（含历史与原话）
  *   6. 报错路径：缺脚注、双标记、无法识别行、孤儿脚注
  */
@@ -22,8 +22,14 @@ use condense::node_file::{
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
+/// 引文校验的原材料根目录。
+///
+/// 用 P0-1 探针当时跑的那 5 份 fixture 语料，不是 data/raw/——
+/// 后者是生产语料库，会被后续任务整体换掉（P2-1 就换成了 25 篇官方文档并去掉
+/// 数字前缀），行号和文件名一变，P0-2 的引文校验就跟着挂。
+/// 测试不该依赖会一直变的目录：它验的是「引文对得上原文」这条逻辑，不是语料本身。
 fn raw_root() -> PathBuf {
-    root().join("data").join("raw")
+    root().join("scripts").join("fixtures").join("corpus_vue")
 }
 
 fn expect_err<T: std::fmt::Debug>(r: Result<T, NodeFileError>) -> String {
