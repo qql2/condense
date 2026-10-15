@@ -22,6 +22,7 @@ fn main() {
         Some("extract") => cmd_extract(&args[2..]),
         Some("export") => cmd_export(&args[2..]),
         Some("approve") => cmd_approve(&args[2..]),
+        Some("serve") => cmd_serve(&args[2..]),
         Some("--help" | "-h") | None => {
             println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]");
         }
@@ -48,6 +49,27 @@ fn cmd_export(args: &[String]) {
             eprintln!("[export] 失败: {e}");
             exit(1);
         }
+    }
+}
+
+/// 起服务：静态托管 dist + /api/approve。默认监听 0.0.0.0（局域网/域名可访问）。
+fn cmd_serve(args: &[String]) {
+    let arg = |name: &str, default: &str| -> std::path::PathBuf {
+        arg_value(args, name).map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(default))
+    };
+    let dist = arg("--dist", "web-ui/dist");
+    let cfg = condense::server::ServeConfig {
+        nodes: arg("--nodes", "data/nodes"),
+        raw: arg("--raw", "data/raw"),
+        snapshot: arg("--snapshot", "web-ui/public/graph.json"),
+        dist,
+    };
+    let host = arg_value(args, "--host").unwrap_or_else(|| "0.0.0.0".to_string());
+    let port: u16 = arg_value(args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8080);
+    if let Err(e) = condense::server::serve(&host, port, cfg) {
+        eprintln!("[serve] 失败: {e}");
+        exit(1);
     }
 }
 

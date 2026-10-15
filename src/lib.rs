@@ -4,6 +4,7 @@
  * 模块：
  *   node_file  —— 节点文件（Markdown + 具名脚注）的读写与引文校验（P0-2）
  *   writeback  —— 用户动作（认可等）落到 md 的写入层（P1-3 地基）
+ *   server     —— 最小 HTTP 服务（手写，零依赖）：静态托管 dist + /api/approve
  *   yaml_mini  —— frontmatter 的 YAML 子集解析器（手写，零依赖）
  *   json_mini  —— 极简 JSON 解析器（手写，零依赖；读 P0-1 探针输出用）
  *
@@ -13,6 +14,7 @@
 pub mod extract;
 pub mod json_mini;
 pub mod node_file;
+pub mod server;
 pub mod writeback;
 pub mod yaml_mini;
 
