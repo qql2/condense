@@ -123,6 +123,7 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace }) {
       })
       const j = await r.json()
       if (!j.ok) throw new Error(j.error || '整理失败')
+      if (!j.draft || !j.draft.trim()) throw new Error('整理结果是空的（模型没给出有效内容），可重试一次')
       setOrgText(j.draft)
     } catch (e) {
       setErr(e.message)

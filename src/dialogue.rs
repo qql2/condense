@@ -123,7 +123,7 @@ pub fn chat(
     ));
     msgs.extend(history.iter().cloned());
     msgs.push(("user".into(), message.to_string()));
-    call_chat(api_key, model, &msgs, 0.3, 2048)
+    call_chat(api_key, model, &msgs, 0.3, 8192)
 }
 
 /// 把学生的口述整理成一段陈述草稿。**只是草稿**——写盘必须经用户确认（speak）。
@@ -140,7 +140,7 @@ pub fn organize(
         ),
         ("user".into(), format!("这是我的原话：\n{words}")),
     ];
-    call_chat(api_key, model, &msgs, 0.1, 2048)
+    call_chat(api_key, model, &msgs, 0.1, 8192)
 }
 
 /// 共用的 chat/completions 调用：拼 body → post_once（extract 里提取用的同一个）→ 取 content。
@@ -173,18 +173,33 @@ fn call_chat(
         .into_string()
         .map_err(|e| format!("读响应失败: {e}"))?;
     let j = parse_json(&text).map_err(|e| format!("响应 JSON 解析失败: {e}"))?;
-    j.get("choices")
+    let choice = j
+        .get("choices")
         .and_then(|c| c.as_arr())
         .and_then(|c| c.first())
-        .and_then(|c| c.get("message"))
+        .ok_or_else(|| format!("响应缺 choices[0]: {}", &text[..text.len().min(200)]))?;
+    // finish_reason 记进错误：length=被截断（调大 max_tokens），filter=被拒——
+    // 别让「模型没说话」伪装成成功（曾产出空 draft 弹空框）
+    let finish = choice
+        .get("finish_reason")
+        .and_then(|f| f.as_str())
+        .unwrap_or("unknown");
+    let content = choice
+        .get("message")
         .and_then(|m| m.get("content"))
         .and_then(|c| c.as_str())
-        .map(|s| s.to_string())
-        .ok_or_else(|| format!("响应缺 choices[0].message.content: {}", &text[..text.len().min(200)]))
+        .unwrap_or_default();
+    if content.trim().is_empty() {
+        return Err(match finish {
+            "length" => "模型输出被 max_tokens 截断（思考占满了配额，正式回复为空）——请调大 max_tokens 或精简输入".to_string(),
+            other => format!("模型返回了空回复（finish_reason={other}），可重试一次"),
+        });
+    }
+    Ok(content.to_string())
 }
 
 /// 默认模型跟提取同一个档（P0-1 关账：deepseek-flash @65536）。
-/// 对话不需要 65536——回复就两三句话，2048 封顶；截断了说明教练该挨骂。
+/// 8192：实测多轮长输入时推理档会把 2048 吃满、content 落空（弹过空框）——上限放大 + 空回复显式报错双保险。
 pub fn default_model() -> &'static str {
     DEFAULT_MODEL
 }
