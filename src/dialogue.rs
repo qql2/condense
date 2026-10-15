@@ -46,15 +46,24 @@ pub const ORGANIZE_SYSTEM_PROMPT: &str = r#"你是「凝结」里的整理员。
 /// 对话用的节点上下文：标题 + 状态 + 陈述（含依据原文）+ 关系边。
 /// 纯函数——不碰网络不碰盘，测试直接喂节点。
 ///
+/// `target`：学生正在攻克的那条陈述的脚注 id（P1-2b「用我的话说」的焦点）——
+/// 有则在陈述列表里标注「学生正在攻克这一条，想用自己的话替换它」，教练/整理员
+/// 的焦点集中到它；`None` 时行为与从前逐字节一致。
+///
 /// 不重读 raw 目录：引文已经在脚注里了（file:line + quote），再读一遍原材料
 /// 等于把「可核对」这条线绕开，让教练拿着学生没审过的全文说话。
-pub fn build_context(node: &CondenseNode) -> String {
+pub fn build_context(node: &CondenseNode, target: Option<&str>) -> String {
     let mut s = format!("节点：{}\n状态：{}\n", node.title, node.status);
     s.push_str("\n陈述（每条附它的依据原文）：\n");
     for (i, st) in node.statements.iter().enumerate() {
         let f = node.footnotes.iter().find(|f| f.id == st.footnote_id);
         let kind = f.and_then(|f| f.kind).map(|k| k.as_str()).unwrap_or("?");
-        s.push_str(&format!("{}. [{}] {}\n", i + 1, kind, st.text));
+        let mark = if target == Some(st.footnote_id.as_str()) {
+            "  ← 学生正在攻克这一条，想用自己的话替换它"
+        } else {
+            ""
+        };
+        s.push_str(&format!("{}. [{}] {}{}\n", i + 1, kind, st.text, mark));
         if let Some(f) = f {
             for c in &f.citations {
                 // 引文压成一行：多行引文进上下文会撑爆 prompt，逐字内容一个字不改
@@ -194,19 +203,20 @@ mod tests {
 
     #[test]
     fn 上下文含标题_陈述_依据与行号() {
-        let ctx = build_context(&sample());
+        let ctx = build_context(&sample(), None);
         assert!(ctx.contains("节点：`ref()`"), "缺标题");
         assert!(ctx.contains("状态：候选"), "缺状态");
         assert!(ctx.contains("[ai_written]"), "缺 kind");
         assert!(ctx.contains("官方-响应式基础.md:79"), "缺 file:line");
         assert!(ctx.contains("包裹在一个带有"), "缺引文原文");
+        assert!(!ctx.contains("←"), "无目标时不该有攻克标注");
     }
 
     #[test]
     fn 多行引文压成一行但内容不改() {
         let mut n = sample();
         n.footnotes[0].citations[0].quote = "第一行\n  第二行\n    第三行".into();
-        let ctx = build_context(&n);
+        let ctx = build_context(&n, None);
         // \n → 一个空格；引文自己的前导空白（缩进）原样留着，一个字不改
         assert!(ctx.contains("第一行   第二行     第三行"), "压行后内容要原样: {ctx}");
         assert!(!ctx.contains("第一行\n"), "上下文里不许留裸换行");
@@ -214,7 +224,34 @@ mod tests {
 
     #[test]
     fn 无边时上下文不出现关系段() {
-        let ctx = build_context(&sample());
+        let ctx = build_context(&sample(), None);
         assert!(!ctx.contains("关系："), "没有边就不该有关系段");
+    }
+
+    #[test]
+    fn 目标陈述被标注_且只标一条() {
+        // P1-2b：「用我的话说」带 target 进来，教练焦点集中到这一条
+        let mut n = sample();
+        n.statements.push(Statement { text: "第二条，无关背景。".into(), footnote_id: "ref-s2".into() });
+        n.footnotes.push(Footnote {
+            id: "ref-s2".into(),
+            kind: Some(SourceKind::AiInferred),
+            at: None,
+            by: None,
+            text: String::new(),
+            citations: vec![],
+            history: vec![],
+        });
+        let ctx = build_context(&n, Some("ref-s2"));
+        let marked: Vec<&str> = ctx.lines().filter(|l| l.contains("← 学生正在攻克")).collect();
+        assert_eq!(marked.len(), 1, "只能标一条: {ctx}");
+        assert!(marked[0].contains("第二条，无关背景。"), "标的是目标那条: {ctx}");
+    }
+
+    #[test]
+    fn 目标id不存在_不标注也不报错() {
+        // 前端传错 id 不该让整轮对话失败——顶多没焦点
+        let ctx = build_context(&sample(), Some("不存在的-id"));
+        assert!(!ctx.contains("←"), "id 对不上就不标: {ctx}");
     }
 }

@@ -6,8 +6,12 @@
  */
 
 use condense::extract::{process_content, NodeStore};
-use condense::node_file::{read_node, write_node};
-use condense::writeback::{approve_node, speak, ApproveOutcome, STATUS_FORMAL, STATUS_YOURS};
+use condense::node_file::{
+    read_node, write_node, CondenseNode, Footnote, SourceKind, Statement, Srs,
+};
+use condense::writeback::{
+    approve_node, replace, speak, ApproveOutcome, ReplaceOutcome, STATUS_FORMAL, STATUS_YOURS,
+};
 use std::fs;
 
 fn llm_json(title: &str, stmt: &str, quote: &str, line: i64, edges: &str) -> String {
@@ -218,5 +222,232 @@ fn 含斜杠标题也能口述() {
     let n = read_node(&fs::read_to_string(dir.join("口述 ／ 斜杠.md")).unwrap()).unwrap();
     assert_eq!(n.status, STATUS_YOURS);
     assert_eq!(n.statements.last().unwrap().footnote_id, "口述斜杠-s2", "slug 去掉斜杠后排");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/* ────────────────── 替换写回（P1-2b，决策 #6）：你的版本覆盖 AI 的，旧段进历史 ────────────────── */
+
+/// 取节点第一条陈述的脚注 id（替换的目标）
+fn first_fid(dir: &std::path::Path, title: &str) -> String {
+    let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
+    read_node(&fs::read_to_string(&p).unwrap()).unwrap().statements[0].footnote_id.clone()
+}
+
+/// 手工造一个 ai_inferred（无引文）节点——extract 管线造不出这种，直接搭结构体
+fn make_inferred_node(title: &str) -> std::path::PathBuf {
+    let tmp = std::env::temp_dir().join(format!("condense-wb-inf-{}-{}", title, std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let node = CondenseNode {
+        title: title.into(),
+        status: "候选".into(),
+        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        edges: vec![],
+        built: vec![],
+        statements: vec![Statement { text: "AI 猜的一句，没有依据。".into(), footnote_id: format!("{title}-s1") }],
+        footnotes: vec![Footnote {
+            id: format!("{title}-s1"),
+            kind: Some(SourceKind::AiInferred),
+            at: Some("2026-10-14T10:00".into()),
+            by: Some("deepseek-flash".into()),
+            text: String::new(),
+            citations: vec![],
+            history: vec![],
+        }],
+    };
+    fs::write(tmp.join(format!("{title}.md")), write_node(&node).unwrap()).unwrap();
+    tmp
+}
+
+/// 手工造一个旧脚注带**两条**引文的节点（多引文是格式层的边界情况）
+fn make_multicit_node(title: &str) -> std::path::PathBuf {
+    let tmp = std::env::temp_dir().join(format!("condense-wb-mc-{}-{}", title, std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let node = CondenseNode {
+        title: title.into(),
+        status: "正式".into(),
+        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        edges: vec![],
+        built: vec![],
+        statements: vec![Statement { text: "一句有两处依据的陈述。".into(), footnote_id: format!("{title}-s1") }],
+        footnotes: vec![Footnote {
+            id: format!("{title}-s1"),
+            kind: Some(SourceKind::AiWritten),
+            at: Some("2026-10-14T11:00".into()),
+            by: Some("deepseek-flash".into()),
+            text: String::new(),
+            citations: vec![
+                condense::node_file::Citation { file: "a.md".into(), line: 3, quote: "第一处依据原文".into() },
+                condense::node_file::Citation { file: "b.md".into(), line: 8, quote: "第二处依据原文".into() },
+            ],
+            history: vec![],
+        }],
+    };
+    fs::write(tmp.join(format!("{title}.md")), write_node(&node).unwrap()).unwrap();
+    tmp
+}
+
+#[test]
+fn 替换_原位换成你的话_旧段连旧引文进历史() {
+    let dir = make_node("替换测试");
+    approve_node(&dir, "替换测试").unwrap(); // 正式节点上替换，真实路径
+    let p = dir.join("替换测试.md");
+    let before = read_node(&fs::read_to_string(&p).unwrap()).unwrap();
+    let fid = before.statements[0].footnote_id.clone();
+    let old_text = before.statements[0].text.clone();
+    let old_at = before.footnotes[0].at.clone().unwrap();
+    let old_cit = before.footnotes[0].citations[0].clone();
+
+    let out = replace(&dir, "替换测试", &fid, "我的说法：ref 就是把值包进盒子的语法糖。", "qql2").unwrap();
+    assert!(matches!(out, ReplaceOutcome::Replaced { old_kind: SourceKind::AiWritten }));
+
+    let n = read_node(&fs::read_to_string(&p).unwrap()).unwrap();
+    assert_eq!(n.status, STATUS_YOURS, "替换过就是终态");
+    assert_eq!(n.statements.len(), 1, "原位替换，不增不减");
+    assert_eq!(n.statements[0].text, "我的说法：ref 就是把值包进盒子的语法糖。");
+    assert_eq!(n.statements[0].footnote_id, fid, "id 不变，槽位稳定");
+
+    let f = n.footnotes.iter().find(|f| f.id == fid).unwrap();
+    assert_eq!(f.kind, Some(SourceKind::User));
+    assert_eq!(f.by.as_deref(), Some("qql2"));
+    assert!(f.at.is_some(), "要记时间");
+    assert!(f.citations.is_empty(), "你的话不用核对，不带引文");
+    assert_eq!(f.history.len(), 1, "旧段进历史");
+    let h = &f.history[0];
+    assert_eq!(h.kind, SourceKind::AiWritten, "旧 kind 留痕");
+    assert_eq!(h.at, old_at, "旧时间留痕");
+    assert_eq!(h.content, old_text, "旧文本原样进历史");
+    let c = h.citation.as_ref().expect("旧引文要挂在历史项上");
+    assert_eq!(c.file, old_cit.file);
+    assert_eq!(c.line, old_cit.line);
+    assert_eq!(c.quote, old_cit.quote, "逐字引文一个字节不动");
+
+    let b = n.built.last().unwrap();
+    assert_eq!((b.by.as_str(), b.via.as_str()), ("user", "replace"), "built 要记账");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 替换_roundtrip幂等_重读重写逐字节一致() {
+    // 与 speak/approve 同一条铁律：落盘产物必须 read→write 原样回来
+    let dir = make_node("替换幂等验");
+    let fid = first_fid(&dir, "替换幂等验");
+    replace(&dir, "替换幂等验", &fid, "替换后的一句话。", "qql2").unwrap();
+    let p = dir.join("替换幂等验.md");
+    let once = fs::read_to_string(&p).unwrap();
+    let twice = write_node(&read_node(&once).unwrap()).unwrap();
+    assert_eq!(once, twice, "write(read(x)) == x：替换后的文件也要 roundtrip 保真");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 替换_ai_inferred_历史项无引文() {
+    let dir = make_inferred_node("推断替换");
+    let out = replace(&dir, "推断替换", "推断替换-s1", "我查了文档，这句是对的。", "qql2").unwrap();
+    assert!(matches!(out, ReplaceOutcome::Replaced { old_kind: SourceKind::AiInferred }));
+    let n = read_node(&fs::read_to_string(dir.join("推断替换.md")).unwrap()).unwrap();
+    let f = &n.footnotes[0];
+    assert_eq!(f.kind, Some(SourceKind::User));
+    assert_eq!(f.history.len(), 1);
+    assert_eq!(f.history[0].kind, SourceKind::AiInferred, "AI 推断也留痕");
+    assert_eq!(f.history[0].content, "AI 猜的一句，没有依据。");
+    assert!(f.history[0].citation.is_none(), "没有旧引文就不造引文");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 替换_旧脚注多条引文_一条都不丢() {
+    // 格式层一个历史项只挂一条引文——多引文时每条引文各一条历史项，内容相同，
+    // 依据一条不丢（宁可内容重复，这是设计里钉死的）
+    let dir = make_multicit_node("多引文替换");
+    replace(&dir, "多引文替换", "多引文替换-s1", "我合并了两处理解。", "qql2").unwrap();
+    let n = read_node(&fs::read_to_string(dir.join("多引文替换.md")).unwrap()).unwrap();
+    let f = &n.footnotes[0];
+    assert_eq!(f.history.len(), 2, "两条旧引文 → 两条历史项");
+    assert_eq!(f.history[0].content, "一句有两处依据的陈述。");
+    assert_eq!(f.history[1].content, f.history[0].content, "内容相同，引文各挂各的");
+    assert_eq!(f.history[0].citation.as_ref().unwrap().file, "a.md");
+    assert_eq!(f.history[1].citation.as_ref().unwrap().file, "b.md");
+    assert_eq!(f.history[0].citation.as_ref().unwrap().quote, "第一处依据原文");
+    assert_eq!(f.history[1].citation.as_ref().unwrap().quote, "第二处依据原文");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 替换幂等_同文本再换是无操作_文件逐字节不变() {
+    let dir = make_node("替换幂等");
+    let fid = first_fid(&dir, "替换幂等");
+    replace(&dir, "替换幂等", &fid, "同一句话。", "qql2").unwrap();
+    let before = fs::read_to_string(dir.join("替换幂等.md")).unwrap();
+
+    assert_eq!(
+        replace(&dir, "替换幂等", &fid, "同一句话。", "qql2").unwrap(),
+        ReplaceOutcome::AlreadyYours,
+        "重复提交/双击不该报错，只该无操作"
+    );
+    let after = fs::read_to_string(dir.join("替换幂等.md")).unwrap();
+    assert_eq!(before, after, "无操作不得改动文件（逐字节）");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 替换后重跑extract_你的话不丢_旧段还在() {
+    // 与「口述后重跑」「认可后重跑」同一条硬规则：用户的内容不能被流水线悄悄冲掉
+    let dir = make_node("替换重跑");
+    let fid = first_fid(&dir, "替换重跑");
+    replace(&dir, "替换重跑", &fid, "替换后的我的话，重跑也不许丢。", "qql2").unwrap();
+
+    // 模拟 extract 的写文件阶段：load_dir → 逐个 write_node
+    let mut store = NodeStore::new();
+    store.load_dir(&dir).unwrap();
+    for node in store.nodes.values() {
+        let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(&node.title)));
+        fs::write(&p, write_node(node).unwrap()).unwrap();
+    }
+
+    let n = read_node(&fs::read_to_string(dir.join("替换重跑.md")).unwrap()).unwrap();
+    assert_eq!(n.statements[0].text, "替换后的我的话，重跑也不许丢。");
+    assert_eq!(n.footnotes[0].kind, Some(SourceKind::User), "替换结果不许被打回");
+    assert_eq!(n.footnotes[0].history.len(), 1, "旧段还在");
+    assert_eq!(n.status, STATUS_YOURS, "重跑不得把「你的」打回候选");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 替换拒绝换行_空文本_脚注标记_不存在的目标() {
+    let dir = make_node("替换拒绝");
+    let fid = first_fid(&dir, "替换拒绝");
+    let e = replace(&dir, "替换拒绝", &fid, "第一行\n第二行", "qql2").unwrap_err();
+    assert!(e.0.contains("不能含换行"), "得到: {}", e.0);
+    let e = replace(&dir, "替换拒绝", &fid, "看这里[^替换拒绝-s1]", "qql2").unwrap_err();
+    assert!(e.0.contains("[^"), "得到: {}", e.0);
+    let e = replace(&dir, "替换拒绝", &fid, "   ", "qql2").unwrap_err();
+    assert!(e.0.contains("不能为空"), "得到: {}", e.0);
+    let e = replace(&dir, "替换拒绝", "根本没有的脚注", "文本", "qql2").unwrap_err();
+    assert!(e.0.contains("没有脚注为") && e.0.contains("根本没有的脚注"), "说清是哪个脚注: {}", e.0);
+    // 都没写进去
+    let n = read_node(&fs::read_to_string(dir.join("替换拒绝.md")).unwrap()).unwrap();
+    assert_eq!(n.statements.len(), 1, "被拒的都不能落盘");
+    assert_eq!(n.statements[0].text, "这是一个陈述。", "原句原样");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 替换自己的旧话_旧版也进历史() {
+    // 「改自己的话」走同一条路：旧 user 版本降级进历史，kind 也留痕
+    let dir = make_node("改自己的话");
+    speak(&dir, "改自己的话", "第一版理解。", "qql2").unwrap();
+    replace(&dir, "改自己的话", "改自己的话-s2", "第二版理解，更准了。", "qql2").unwrap();
+
+    let n = read_node(&fs::read_to_string(dir.join("改自己的话.md")).unwrap()).unwrap();
+    assert_eq!(n.statements.len(), 2, "不动别人的陈述");
+    assert_eq!(n.statements[1].text, "第二版理解，更准了。");
+    let f = n.footnotes.iter().find(|f| f.id == "改自己的话-s2").unwrap();
+    assert_eq!(f.kind, Some(SourceKind::User));
+    assert_eq!(f.history.len(), 1, "第一版进历史");
+    assert_eq!(f.history[0].kind, SourceKind::User, "旧版是你的话，kind 也留痕");
+    assert_eq!(f.history[0].content, "第一版理解。");
+    assert!(f.history[0].citation.is_none());
     let _ = fs::remove_dir_all(&dir);
 }

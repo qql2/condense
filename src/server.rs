@@ -6,9 +6,10 @@
  * 只做几件事：
  *   1. 静态托管 web-ui/dist（vite 的产物，前端不用重新构建就能用）
  *   2. POST /api/approve  —— 认可，改 md 文件（走 writeback），随后刷新快照
- *   3. POST /api/chat     —— 费曼教练对话（P1-2）
- *   4. POST /api/organize —— 把口述整理成陈述草稿（P1-2）
+ *   3. POST /api/chat     —— 费曼教练对话（P1-2；可选 target：攻克某条陈述，P1-2b）
+ *   4. POST /api/organize —— 把口述整理成陈述草稿（P1-2；同样可选 target）
  *   5. POST /api/speak    —— 确认入正文：追加 user 陈述，节点转「你的」（P1-2）
+ *   6. POST /api/replace  —— 确认替换：某条陈述换成你的话，旧段进历史（P1-2b）
  *   6. GET  /api/health
  *
  * 刻意不做：鉴权、并发控制、HTTPS。这是局域网内自用的单人工具——需要登录的
@@ -25,7 +26,7 @@ use crate::dialogue;
 use crate::extract::{run_export, DEFAULT_MODEL};
 use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
-use crate::writeback::{approve_node, speak, ApproveOutcome};
+use crate::writeback::{approve_node, replace, speak, ApproveOutcome, ReplaceOutcome};
 
 pub struct ServeConfig {
     pub dist: PathBuf,           // 静态站点根目录（web-ui/dist）
@@ -264,7 +265,9 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     return;
                 }
             };
-            let ctx = dialogue::build_context(&node);
+            // target：P1-2b「用我的话说」带的焦点（某条陈述的脚注 id），可选
+            let target = field_str(&j, "target");
+            let ctx = dialogue::build_context(&node, target.as_deref());
             let result = if organize {
                 let words = field_str(&j, "words").unwrap_or_default();
                 if words.trim().is_empty() {
@@ -347,6 +350,69 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("POST", "/api/replace") => {
+            // P1-2b：确认替换——某条陈述换成用户自己的话，旧段连旧引文进历史
+            // （决策 #6）。与 speak 同门：写盘走后端，前端只发请求 + 刷新快照。
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#, json_escape(&e.to_string())),
+                    );
+                    return;
+                }
+            };
+            let (Some(title), Some(footnote_id), Some(text)) = (
+                field_str(&j, "title"),
+                field_str(&j, "footnote_id"),
+                field_str(&j, "text"),
+            ) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title、footnote_id 或 text"}"#);
+                return;
+            };
+            match replace(&cfg.nodes, &title, &footnote_id, &text, &cfg.user) {
+                Ok(out) => {
+                    // 与 approve/speak 同一条：改完 md 就刷新快照
+                    let snap = refresh_snapshot(cfg);
+                    match snap {
+                        Ok(_) => {
+                            let (outcome, old_kind) = match &out {
+                                ReplaceOutcome::Replaced { old_kind } => {
+                                    ("replaced", old_kind.as_str())
+                                }
+                                ReplaceOutcome::AlreadyYours => ("already_yours", ""),
+                            };
+                            respond_json(
+                                &mut stream,
+                                200,
+                                "OK",
+                                &format!(
+                                    r#"{{"ok":true,"outcome":"{}","old_kind":"{}","footnote_id":"{}","status":"你的"}}"#,
+                                    outcome,
+                                    old_kind,
+                                    json_escape(&footnote_id)
+                                ),
+                            )
+                        }
+                        Err(e) => respond_json(
+                            &mut stream,
+                            500,
+                            "Internal Server Error",
+                            &format!(r#"{{"ok":false,"error":"已替换，但刷新快照失败: {}"}}"#, json_escape(&e)),
+                        ),
+                    }
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)),
+                ),
+            }
+        }
         (m, p) if m == "GET" => {
             // 静态文件：拒绝 .. 路径穿越
             if p.contains("..") {
@@ -377,7 +443,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let listener = TcpListener::bind(&addr).map_err(|e| format!("绑定 {addr} 失败: {e}"))?;
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话接口不可用（浏览/认可正常）");
     }

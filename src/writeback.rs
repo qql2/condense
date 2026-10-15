@@ -19,8 +19,8 @@ use std::path::Path;
 
 use crate::extract::{now_shanghai, slug};
 use crate::node_file::{
-    read_node, title_to_filename, write_node, BuiltEntry, Footnote, NodeFileError, SourceKind,
-    Statement,
+    read_node, title_to_filename, write_node, BuiltEntry, Footnote, HistoryEntry, NodeFileError,
+    SourceKind, Statement,
 };
 
 pub const STATUS_CANDIDATE: &str = "候选";
@@ -179,4 +179,137 @@ pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutco
         footnote_id: fid,
         statements: node.statements.len(),
     })
+}
+
+/// 替换写回的结果。
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplaceOutcome {
+    /// 替换成功：旧段（连旧引文）进了历史，`old_kind` 是旧版本的来源
+    Replaced { old_kind: SourceKind },
+    /// 无操作：目标陈述已经是你的原话且文本相同（防重复提交/双击）
+    AlreadyYours,
+}
+
+/// 替换：把节点里**某一条**陈述换成用户自己的话，旧段连旧引文一起进历史
+/// （决策 #6，core-design §3.3「对话修订」）。与 speak 同两条硬约束
+/// （read→改→write；不被重跑 extract 冲掉），差异在语义：speak 是 append，
+/// replace 是**原位覆盖**——槽位（footnote id）不变，只换内容。
+///
+/// target 用 footnote_id 指认：陈述在文件里的身份就是它的脚注 id，index 会漂它不会。
+///
+/// 旧脚注的处置（「旧段进历史」的落地形状，task_plan D8）：
+///   - 旧陈述文本 → 历史项 content，旧 kind/at 原样留痕；
+///   - 旧引文 → 挂在该历史项上（`依据《file:line》` + 逐字 quote 一个字节不动，
+///     可核对链条不断）；
+///   - 旧脚注多条引文 → **每条引文各一条历史项**（内容相同）。格式层一个历史项
+///     只挂一条引文，丢依据不可接受，宁可内容重复；
+///   - 旧脚注无引文（ai_inferred）→ 一条无引文历史项；
+///   - 旧脚注自带的历史 → 原样保留，新项追加在后面（「替换你的旧话」同路）。
+///
+/// text 是用户在 UI 上确认过的最终文本（organize 只产草稿，不进这里）——与 speak 同门。
+pub fn replace(
+    dir: &Path,
+    title: &str,
+    footnote_id: &str,
+    text: &str,
+    by: &str,
+) -> Result<ReplaceOutcome, NodeFileError> {
+    // 与 speak 同款校验：一段一句；换行会把陈述行切成两半，reader 下次就把
+    // 下半句当孤儿行；[^ 会跟脚注标记混，读者会拆错
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(NodeFileError("陈述不能为空".into()));
+    }
+    if text.contains('\n') {
+        return Err(NodeFileError(
+            "陈述不能含换行（一段一句；想分多条就分多次说）".into(),
+        ));
+    }
+    if text.contains("[^") {
+        return Err(NodeFileError(
+            "陈述不能含 [^ （会跟脚注标记混，读者会拆错）".into(),
+        ));
+    }
+
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!("找不到节点文件（title={title}）: {}", p.display())));
+    }
+    let md = fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let mut node = read_node(&md)?;
+
+    // 目标陈述（id 指认）与它的脚注；reader 已保证陈述脚注必有 kind，这里再防一层
+    let st_idx = node
+        .statements
+        .iter()
+        .position(|s| s.footnote_id == footnote_id)
+        .ok_or_else(|| {
+            NodeFileError(format!("节点「{title}」里没有脚注为 [^{footnote_id}] 的陈述"))
+        })?;
+    let f_idx = node
+        .footnotes
+        .iter()
+        .position(|f| f.id == footnote_id)
+        .ok_or_else(|| NodeFileError(format!("脚注 [^{footnote_id}] 不存在（文件不完整）")))?;
+    let old = &node.footnotes[f_idx];
+    let old_kind = old.kind.ok_or_else(|| {
+        NodeFileError(format!(
+            "脚注 [^{footnote_id}] 没有 kind 首行（不是陈述脚注，不能替换）"
+        ))
+    })?;
+
+    // 幂等：这条已经是你的原话、文本也没变 → 无操作（防重复提交/双击），
+    // 与 approve 的 AlreadyFormal 同门——重复动作不该报错，也不该扰动文件
+    if old_kind == SourceKind::User && node.statements[st_idx].text == text {
+        return Ok(ReplaceOutcome::AlreadyYours);
+    }
+
+    let at = now_shanghai();
+    // 旧脚注降级进历史：旧文本 + 旧引文（每条引文一条历史项，不丢依据）
+    let old_at = old.at.clone().unwrap_or_else(|| at.clone());
+    let old_text = node.statements[st_idx].text.clone();
+    let mut history = old.history.clone();
+    if old.citations.is_empty() {
+        history.push(HistoryEntry {
+            kind: old_kind,
+            at: old_at.clone(),
+            content: old_text.clone(),
+            citation: None,
+        });
+    } else {
+        for c in &old.citations {
+            history.push(HistoryEntry {
+                kind: old_kind,
+                at: old_at.clone(),
+                content: old_text.clone(),
+                citation: Some(c.clone()),
+            });
+        }
+    }
+
+    // 新脚注：与 speak 同形（user · now · by + 原话），无引文
+    node.footnotes[f_idx] = Footnote {
+        id: footnote_id.to_string(),
+        kind: Some(SourceKind::User),
+        at: Some(at.clone()),
+        by: Some(by.to_string()),
+        text: format!("原话「{text}」"),
+        citations: Vec::new(),
+        history,
+    };
+    // 陈述原位替换，id 不变
+    node.statements[st_idx].text = text.to_string();
+    node.built.push(BuiltEntry {
+        by: "user".into(),
+        model: None,
+        at,
+        via: "replace".into(),
+        src: None,
+    });
+    // 与 speak 一致：替换过就是终态「你的」
+    node.status = STATUS_YOURS.to_string();
+
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(ReplaceOutcome::Replaced { old_kind })
 }
