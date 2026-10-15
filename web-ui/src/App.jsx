@@ -72,6 +72,20 @@ export default function App() {
     }
   }
 
+  // 口述入正文：候选/正式 → 你的（core-design §3.3）。与 approve 同一条纪律——
+  // 写盘由后端 /api/speak 做，前端只发请求和刷新快照，绝不自己改 md。
+  const speak = async (title, text) => {
+    const r = await fetch('/api/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, text }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '入正文失败')
+    await reload()
+    return j
+  }
+
   const node = graph?.nodes.find((n) => n.title === route.param)
 
   return (
@@ -109,7 +123,7 @@ export default function App() {
         {!graph && !error && <div className="muted center">加载中…</div>}
         {graph && route.view === 'graph' && <GraphView graph={graph} />}
         {graph && route.view === 'node' && node && (
-          <NodeDetail node={node} graph={graph} onApprove={approve} />
+          <NodeDetail node={node} graph={graph} onApprove={approve} onSpeak={speak} />
         )}
         {graph && route.view === 'node' && !node && (
           <div className="card muted">找不到节点 {route.param}</div>

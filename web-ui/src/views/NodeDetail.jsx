@@ -56,7 +56,152 @@ function Footnote({ fid, node }) {
   )
 }
 
-export default function NodeDetail({ node, onApprove }) {
+/* ── 对话 · 费曼（P1-2，core-design §四·②）──
+ * 分工：你说，AI 追问/整理。**AI 起草不算数**——organize 只产草稿进可编辑框，
+ * 「确认入正文」才调 /api/speak 写盘。对话本身不落盘，刷新即失（会话由前端带着走）。
+ */
+function ChatPanel({ node, onSpeak }) {
+  const [msgs, setMsgs] = useState([])      // [{role:'user'|'ai', content}]
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(null)
+  const [note, setNote] = useState(null)    // 成功提示（入正文后的那行绿字）
+  const [orgText, setOrgText] = useState(null) // 整理稿（非 null = 整理中）
+
+  const saidSomething = msgs.some((m) => m.role === 'user')
+
+  const send = async () => {
+    const text = draft.trim()
+    if (!text || busy) return
+    setBusy(true); setErr(null); setNote(null); setDraft('')
+    const withMe = [...msgs, { role: 'user', content: text }]
+    setMsgs(withMe)
+    try {
+      // 历史就是到目前为止的对话（前端带着走，服务端不存会话）
+      const r = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: node.title,
+          history: withMe.slice(0, -1).map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content })),
+          message: text,
+        }),
+      })
+      const j = await r.json()
+      if (!j.ok) throw new Error(j.error || '对话失败')
+      setMsgs([...withMe, { role: 'ai', content: j.reply }])
+    } catch (e) {
+      setErr(e.message)
+      setMsgs(msgs) // 我这句还在，AI 没回上来
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const organize = async () => {
+    if (busy) return
+    setBusy(true); setErr(null); setNote(null)
+    try {
+      const words = msgs.filter((m) => m.role === 'user').map((m) => m.content).join('\n')
+      const r = await fetch('/api/organize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: node.title, words }),
+      })
+      const j = await r.json()
+      if (!j.ok) throw new Error(j.error || '整理失败')
+      setOrgText(j.draft)
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirm = async () => {
+    const text = (orgText || '').trim()
+    if (!text || busy) return
+    setBusy(true); setErr(null); setNote(null)
+    try {
+      const j = await onSpeak(node.title, text)
+      setOrgText(null)
+      setMsgs([])
+      setNote(`已入正文：陈述第 ${j.statements} 条是你的话，节点 → 你的`)
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="card">
+      <h3 className="sec-title">对话 · 费曼</h3>
+      <div className="muted chat-hint">
+        看不懂就跟它聊：先用你自己的话说，AI 会追问。整理稿要你确认才写进节点——AI 起草不算数。
+        对话只在当前页面有效，刷新即失。
+      </div>
+
+      {msgs.length > 0 && (
+        <div className="chat-msgs">
+          {msgs.map((m, i) => (
+            <div key={i} className={`bubble bubble-${m.role === 'ai' ? 'ai' : 'me'}`}>{m.content}</div>
+          ))}
+          {busy && orgText === null && <div className="bubble bubble-ai muted">想…</div>}
+        </div>
+      )}
+
+      {orgText === null ? (
+        <>
+          <div className="chat-row">
+            <textarea
+              className="chat-input"
+              rows={2}
+              value={draft}
+              placeholder="用你自己的话说，多碎都行…"
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
+            />
+            <button className="chat-send" onClick={send} disabled={busy || !draft.trim()}>
+              {busy ? '想…' : '说'}
+            </button>
+          </div>
+          <button
+            className="org-btn"
+            onClick={organize}
+            disabled={busy || !saidSomething}
+            title="把我上面说过的话整理成一段陈述（只用我说过的，不添加新信息）"
+          >
+            把我的话整理成陈述
+          </button>
+        </>
+      ) : (
+        <div className="org-box">
+          <div className="org-title">整理稿 · 你改完再确认（AI 只整理你说过的，不替你写）</div>
+          <textarea
+            className="chat-input"
+            rows={4}
+            value={orgText}
+            onChange={(e) => setOrgText(e.target.value)}
+          />
+          <div className="org-actions">
+            <button className="approve-btn" onClick={confirm} disabled={busy || !orgText.trim()}>
+              确认入正文
+            </button>
+            <button className="org-cancel" onClick={() => setOrgText(null)} disabled={busy}>
+              再聊聊
+            </button>
+          </div>
+        </div>
+      )}
+
+      {err && <div className="chat-err">{err}</div>}
+      {note && <div className="chat-ok">{note}</div>}
+    </div>
+  )
+}
+
+export default function NodeDetail({ node, onApprove, onSpeak }) {
   const canApprove = node.status === '候选'
   return (
     <>
@@ -102,6 +247,8 @@ export default function NodeDetail({ node, onApprove }) {
         ))}
         {node.statements.length === 0 && <div className="muted">暂无陈述</div>}
       </div>
+
+      <ChatPanel node={node} onSpeak={onSpeak} />
 
       <div className="card">
         <h3 className="sec-title">关系（{node.edges.length}）</h3>

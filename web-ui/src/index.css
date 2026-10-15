@@ -204,3 +204,50 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   font-size: 16px;
   cursor: pointer;
 }
+
+/* ── P1-2 对话 · 费曼（core-design §四·②）── */
+.chat-hint { font-size: 13px; margin-bottom: 10px; line-height: 165%; }
+.chat-msgs { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.bubble {
+  max-width: 88%; padding: 8px 12px; border-radius: 12px;
+  font-size: 14px; line-height: 168%; white-space: pre-wrap; word-break: break-word;
+}
+.bubble-ai { align-self: flex-start; background: var(--code-bg); border-top-left-radius: 4px; }
+.bubble-me {
+  align-self: flex-end; background: var(--accent-soft);
+  color: var(--text-h); border-top-right-radius: 4px;
+}
+.chat-row { display: flex; gap: 8px; align-items: flex-end; }
+.chat-input {
+  flex: 1; resize: vertical; min-height: 46px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: 14px; line-height: 160%;
+}
+.chat-input:focus { outline: none; border-color: var(--accent); }
+.chat-send {
+  padding: 9px 16px; border-radius: 8px; border: 1px solid var(--accent);
+  color: var(--accent); font-weight: 600; white-space: nowrap;
+}
+.chat-send:hover:not(:disabled) { background: var(--accent); color: var(--bg); }
+.chat-send:disabled { opacity: 0.4; cursor: default; }
+.org-btn {
+  margin-top: 8px; width: 100%; padding: 9px; border: 1px dashed var(--accent);
+  border-radius: 8px; color: var(--accent); font-size: 14px;
+}
+.org-btn:hover:not(:disabled) { background: var(--accent-soft); }
+.org-btn:disabled { opacity: 0.4; cursor: default; }
+.org-box { border: 1px solid var(--ok); border-radius: 10px; padding: 10px; background: var(--bg-soft); }
+.org-title { font-size: 13px; color: var(--ok); margin-bottom: 8px; line-height: 160%; }
+.org-actions { display: flex; gap: 10px; margin-top: 8px; align-items: center; }
+.org-cancel { font-size: 13px; color: var(--text); opacity: 0.7; }
+.org-cancel:hover { opacity: 1; }
+.chat-err {
+  margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px;
+  border: 1px solid var(--warn); color: var(--warn); background: var(--warn-soft);
+  word-break: break-all; line-height: 160%;
+}
+.chat-ok {
+  margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px;
+  border: 1px solid var(--ok); color: var(--ok); background: rgba(15, 123, 82, 0.08);
+  line-height: 160%;
+}

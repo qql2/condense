@@ -32,6 +32,12 @@ pub const DEFAULT_MODEL: &str = "deepseek-flash"; // P0-1 关账定档（finding
 pub const MAX_TOKENS: i64 = 65536; // P0-1 实测渠道上限（16384 会截断）
 pub const TIMEOUT_SECS: u64 = 180;
 
+/// 端点默认走官方；`CONDENSE_API_BASE` 可覆盖（接代理/镜像，或测试时指向本地 mock）。
+/// key 仍只从环境变量读，永不落盘。
+fn api_base() -> String {
+    std::env::var("CONDENSE_API_BASE").unwrap_or_else(|_| BASE_URL.to_string())
+}
+
 /* ── Cortex §3.1 检索参数（原值移植） ── */
 /// 短名阈值：归一化后 < 4 字符（ref / Vue / SSR）只认整词边界命中，
 /// 否则 ref 会污染 preference。
@@ -363,7 +369,7 @@ pub fn call_model(api_key: &str, model: &str, doc_name: &str, numbered: &str, kn
 }
 
 pub fn post_once(api_key: &str, body: &str) -> Result<ureq::Response, String> {
-    ureq::post(BASE_URL)
+    ureq::post(&api_base())
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .set("Authorization", &format!("Bearer {api_key}"))
         .set("Content-Type", "application/json")
