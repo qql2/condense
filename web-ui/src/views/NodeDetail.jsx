@@ -7,6 +7,13 @@ const KIND_META = {
   user: { label: '你的话', cls: 'k-user' },
 }
 
+/* P1-2b：替换成功后告诉用户旧版是什么（旧段进历史，kind 留痕） */
+const OLD_KIND_LABEL = {
+  ai_written: 'AI 有据的旧版',
+  ai_inferred: 'AI 推断的旧版',
+  user: '你的旧版',
+}
+
 const fmtTime = (t) => (t || '').replace('T', ' ')
 
 const EDGE_LABEL = {
@@ -59,16 +66,21 @@ function Footnote({ fid, node }) {
 /* ── 对话 · 费曼（P1-2，core-design §四·②）──
  * 分工：你说，AI 追问/整理。**AI 起草不算数**——organize 只产草稿进可编辑框，
  * 「确认入正文」才调 /api/speak 写盘。对话本身不落盘，刷新即失（会话由前端带着走）。
+ *
+ * P1-2b：带 target（某条陈述的脚注 id）进来时是**目标模式**——聊完按的是
+ * 「确认替换」：这条陈述换成你的话，旧版连依据进历史（决策 #6）。
+ * 确认门还是同一个：AI 起草不算数，你点确认才写盘。
  */
-function ChatPanel({ node, onSpeak }) {
+function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace }) {
   const [msgs, setMsgs] = useState([])      // [{role:'user'|'ai', content}]
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
-  const [note, setNote] = useState(null)    // 成功提示（入正文后的那行绿字）
+  const [note, setNote] = useState(null)    // 成功提示（入正文/替换后的那行绿字）
   const [orgText, setOrgText] = useState(null) // 整理稿（非 null = 整理中）
 
   const saidSomething = msgs.some((m) => m.role === 'user')
+  const targetField = target ? { target: target.footnote_id } : {}
 
   const send = async () => {
     const text = draft.trim()
@@ -85,6 +97,7 @@ function ChatPanel({ node, onSpeak }) {
           title: node.title,
           history: withMe.slice(0, -1).map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content })),
           message: text,
+          ...targetField,
         }),
       })
       const j = await r.json()
@@ -106,7 +119,7 @@ function ChatPanel({ node, onSpeak }) {
       const r = await fetch('/api/organize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: node.title, words }),
+        body: JSON.stringify({ title: node.title, words, ...targetField }),
       })
       const j = await r.json()
       if (!j.ok) throw new Error(j.error || '整理失败')
@@ -123,10 +136,23 @@ function ChatPanel({ node, onSpeak }) {
     if (!text || busy) return
     setBusy(true); setErr(null); setNote(null)
     try {
-      const j = await onSpeak(node.title, text)
-      setOrgText(null)
-      setMsgs([])
-      setNote(`已入正文：陈述第 ${j.statements} 条是你的话，节点 → 你的`)
+      if (target) {
+        // 确认替换：旧段进历史，这条换成你的话（writeback::replace）
+        const j = await onReplace(node.title, target.footnote_id, text)
+        setOrgText(null)
+        setMsgs([])
+        setNote(
+          j.outcome === 'already_yours'
+            ? '这条已经是你的原话了，无操作'
+            : `已替换：${OLD_KIND_LABEL[j.old_kind] || '旧版'}进历史，这条现在是你的话`
+        )
+        onCancelTarget()
+      } else {
+        const j = await onSpeak(node.title, text)
+        setOrgText(null)
+        setMsgs([])
+        setNote(`已入正文：陈述第 ${j.statements} 条是你的话，节点 → 你的`)
+      }
     } catch (e) {
       setErr(e.message)
     } finally {
@@ -137,6 +163,17 @@ function ChatPanel({ node, onSpeak }) {
   return (
     <div className="card">
       <h3 className="sec-title">对话 · 费曼</h3>
+
+      {target && (
+        <div className="target-banner">
+          <div className="target-label">要替换的陈述（你的话将覆盖它，旧版连依据进历史）：</div>
+          <div className="target-text">{target.text}</div>
+          <button className="org-cancel" onClick={onCancelTarget} disabled={busy}>
+            取消替换，回到随便聊
+          </button>
+        </div>
+      )}
+
       <div className="muted chat-hint">
         看不懂就跟它聊：先用你自己的话说，AI 会追问。整理稿要你确认才写进节点——AI 起草不算数。
         对话只在当前页面有效，刷新即失。
@@ -177,7 +214,10 @@ function ChatPanel({ node, onSpeak }) {
         </>
       ) : (
         <div className="org-box">
-          <div className="org-title">整理稿 · 你改完再确认（AI 只整理你说过的，不替你写）</div>
+          <div className="org-title">
+            整理稿 · 你改完再确认（AI 只整理你说过的，不替你写）
+            {target && ' · 确认后将替换上面那条陈述，旧版进历史'}
+          </div>
           <textarea
             className="chat-input"
             rows={4}
@@ -186,7 +226,7 @@ function ChatPanel({ node, onSpeak }) {
           />
           <div className="org-actions">
             <button className="approve-btn" onClick={confirm} disabled={busy || !orgText.trim()}>
-              确认入正文
+              {target ? '确认替换' : '确认入正文'}
             </button>
             <button className="org-cancel" onClick={() => setOrgText(null)} disabled={busy}>
               再聊聊
@@ -201,8 +241,20 @@ function ChatPanel({ node, onSpeak }) {
   )
 }
 
-export default function NodeDetail({ node, onApprove, onSpeak }) {
+export default function NodeDetail({ node, onApprove, onSpeak, onReplace }) {
   const canApprove = node.status === '候选'
+  // 「用我的话说」的焦点：{footnote_id, text} | null（P1-2b，决策 #6）
+  const [target, setTarget] = useState(null)
+
+  const startReplace = (s) => {
+    setTarget({ footnote_id: s.footnote_id, text: s.text })
+    // 对话面板在陈述列表下方，滚过去让用户直接开始说
+    setTimeout(
+      () => document.getElementById('chat-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+      0
+    )
+  }
+
   return (
     <>
       <button className="back" onClick={() => goto('graph')}>← 返回图谱</button>
@@ -243,12 +295,27 @@ export default function NodeDetail({ node, onApprove, onSpeak }) {
           <p key={s.footnote_id} className="statement">
             {s.text}
             <Footnote fid={s.footnote_id} node={node} />
+            <button
+              className="replace-btn"
+              title="跟 AI 聊这一条，用你自己的话替换它——旧版连依据一起进历史（core-design 决策 #6）"
+              onClick={() => startReplace(s)}
+            >
+              用我的话说
+            </button>
           </p>
         ))}
         {node.statements.length === 0 && <div className="muted">暂无陈述</div>}
       </div>
 
-      <ChatPanel node={node} onSpeak={onSpeak} />
+      <div id="chat-panel">
+        <ChatPanel
+          node={node}
+          target={target}
+          onCancelTarget={() => setTarget(null)}
+          onSpeak={onSpeak}
+          onReplace={onReplace}
+        />
+      </div>
 
       <div className="card">
         <h3 className="sec-title">关系（{node.edges.length}）</h3>

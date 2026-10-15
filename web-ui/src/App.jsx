@@ -86,6 +86,20 @@ export default function App() {
     return j
   }
 
+  // 替换入正文：某条陈述换成你的话，旧段连旧引文进历史（P1-2b，决策 #6）。
+  // 与 speak 同一条纪律——写盘由后端 /api/replace 做，前端只发请求和刷新快照。
+  const replace = async (title, footnoteId, text) => {
+    const r = await fetch('/api/replace', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, footnote_id: footnoteId, text }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '替换失败')
+    await reload()
+    return j
+  }
+
   const node = graph?.nodes.find((n) => n.title === route.param)
 
   return (
@@ -123,7 +137,7 @@ export default function App() {
         {!graph && !error && <div className="muted center">加载中…</div>}
         {graph && route.view === 'graph' && <GraphView graph={graph} />}
         {graph && route.view === 'node' && node && (
-          <NodeDetail node={node} graph={graph} onApprove={approve} onSpeak={speak} />
+          <NodeDetail node={node} graph={graph} onApprove={approve} onSpeak={speak} onReplace={replace} />
         )}
         {graph && route.view === 'node' && !node && (
           <div className="card muted">找不到节点 {route.param}</div>

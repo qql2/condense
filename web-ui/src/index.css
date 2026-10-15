@@ -251,3 +251,29 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   border: 1px solid var(--ok); color: var(--ok); background: rgba(15, 123, 82, 0.08);
   line-height: 160%;
 }
+
+/* P1-2b：每条陈述旁的「用我的话说」——低调，不抢陈述本身 */
+.replace-btn {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  opacity: 0.55;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.replace-btn:hover { opacity: 1; color: var(--accent); border-color: var(--accent); }
+
+/* P1-2b：目标模式横幅——钉着要替换的那条陈述（旧版连依据进历史） */
+.target-banner {
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: var(--accent-soft);
+}
+.target-label { font-size: 12.5px; color: var(--accent); margin-bottom: 4px; }
+.target-text { font-size: 14px; line-height: 160%; margin-bottom: 8px; }
