@@ -23,6 +23,7 @@ export default function App() {
   const [route, setRoute] = useState(parseHash())
   const [graph, setGraph] = useState(null)
   const [error, setError] = useState(null)
+  const [toast, setToast] = useState(null) // {kind:'ok'|'err', text}
 
   useEffect(() => {
     const onHash = () => setRoute(parseHash())
@@ -39,6 +40,37 @@ export default function App() {
       .then(setGraph)
       .catch((e) => setError(e.message))
   }, [])
+
+  const reload = () =>
+    fetch('/graph.json')
+      .then((r) => r.json())
+      .then(setGraph)
+      .catch((e) => setError(e.message))
+
+  // 认可：候选 → 正式，节点 + 它连出去的边一起（core-design §3.3）。
+  // 写盘由后端 /api/approve 做，前端只负责发请求和刷新快照——不自己改 md。
+  const approve = async (title) => {
+    setToast(null)
+    try {
+      const r = await fetch('/api/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+      })
+      const j = await r.json()
+      if (!j.ok) throw new Error(j.error || '认可失败')
+      await reload()
+      const text =
+        j.outcome === 'approved'
+          ? `已认可「${title}」→ 正式${j.edges ? `（连带 ${j.edges} 条边）` : ''}`
+          : j.outcome === 'already_formal'
+            ? '已经是正式，无操作'
+            : '已经是「你的」，不需要认可'
+      setToast({ kind: 'ok', text })
+    } catch (e) {
+      setToast({ kind: 'err', text: e.message })
+    }
+  }
 
   const node = graph?.nodes.find((n) => n.title === route.param)
 
@@ -65,10 +97,20 @@ export default function App() {
       </header>
 
       <main className="content">
+        {toast && (
+          <div className={toast.kind === 'ok' ? 'toast toast-ok' : 'toast toast-err'}>
+            {toast.text}
+            <button className="toast-x" onClick={() => setToast(null)}>
+              ×
+            </button>
+          </div>
+        )}
         {error && <div className="card error-card">加载失败：{error}</div>}
         {!graph && !error && <div className="muted center">加载中…</div>}
         {graph && route.view === 'graph' && <GraphView graph={graph} />}
-        {graph && route.view === 'node' && node && <NodeDetail node={node} graph={graph} />}
+        {graph && route.view === 'node' && node && (
+          <NodeDetail node={node} graph={graph} onApprove={approve} />
+        )}
         {graph && route.view === 'node' && !node && (
           <div className="card muted">找不到节点 {route.param}</div>
         )}

@@ -168,3 +168,39 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   font-size: 12.5px; padding: 6px 0; border-bottom: 1px dashed var(--border);
   word-break: break-all; font-family: ui-monospace, Consolas, monospace;
 }
+
+/* ── P1-3 认可：候选 → 正式（节点 + 边一起） ── */
+.approve-btn {
+  margin-left: auto;
+  padding: 6px 14px;
+  border: 1px solid var(--ok);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ok);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.approve-btn:hover { background: var(--ok); color: var(--bg); }
+.approve-note { margin-left: auto; font-size: 13px; white-space: nowrap; }
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.toast-ok { border: 1px solid var(--ok); color: var(--ok); background: var(--bg-soft); }
+.toast-err { border: 1px solid var(--warn); color: var(--warn); background: var(--warn-soft); }
+.toast-x {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}

@@ -56,7 +56,8 @@ function Footnote({ fid, node }) {
   )
 }
 
-export default function NodeDetail({ node }) {
+export default function NodeDetail({ node, onApprove }) {
+  const canApprove = node.status === '候选'
   return (
     <>
       <button className="back" onClick={() => goto('graph')}>← 返回图谱</button>
@@ -67,6 +68,19 @@ export default function NodeDetail({ node }) {
           <span className={`badge s-${node.status === '正式' ? 'ok' : node.status === '你的' ? 'mine' : 'cand'}`}>
             {node.status}
           </span>
+          {canApprove ? (
+            <button
+              className="approve-btn"
+              title="认可 = 节点 + 它连出去的边一起转正（core-design §3.3）"
+              onClick={() => onApprove(node.title)}
+            >
+              认可
+            </button>
+          ) : (
+            <span className="muted approve-note">
+              {node.status === '你的' ? '你的 · 终态' : '已认可 · 进复习队列'}
+            </span>
+          )}
         </div>
         <div className="built-line">
           {node.built.map((b, i) => (
