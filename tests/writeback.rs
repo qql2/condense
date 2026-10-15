@@ -10,7 +10,8 @@ use condense::node_file::{
     read_node, write_node, CondenseNode, Footnote, SourceKind, Statement, Srs,
 };
 use condense::writeback::{
-    approve_node, replace, speak, ApproveOutcome, ReplaceOutcome, STATUS_FORMAL, STATUS_YOURS,
+    approve_node, date_plus_days, replace, review, schedule_srs, speak, ApproveOutcome, Rating,
+    ReplaceOutcome, STATUS_FORMAL, STATUS_YOURS,
 };
 use std::fs;
 
@@ -449,5 +450,143 @@ fn 替换自己的旧话_旧版也进历史() {
     assert_eq!(f.history[0].kind, SourceKind::User, "旧版是你的话，kind 也留痕");
     assert_eq!(f.history[0].content, "第一版理解。");
     assert!(f.history[0].citation.is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ───────────────────────── P1-4 复习（D9） ─────────────────────────
+
+use condense::writeback::ReviewOutcome;
+
+fn new_srs() -> Srs {
+    Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 }
+}
+
+#[test]
+fn 日期加天_跨月跨年闰年() {
+    assert_eq!(date_plus_days("2026-10-15", 1), "2026-10-16");
+    assert_eq!(date_plus_days("2026-12-31", 1), "2027-01-01", "跨年");
+    assert_eq!(date_plus_days("2026-10-31", 1), "2026-11-01", "跨月");
+    assert_eq!(date_plus_days("2028-02-28", 1), "2028-02-29", "闰年");
+    assert_eq!(date_plus_days("2026-02-28", 1), "2026-03-01", "平年 2 月");
+    assert_eq!(date_plus_days("2026-10-15", 18), "2026-11-02", "「记得」路径 1→3→7→18");
+}
+
+#[test]
+fn 调度_新卡首评四档() {
+    // 新卡 {due:null, interval:0, ease:2.5}：D9 表首评——记得 1 天 / 太简单 4 天 / 有点难 1 天 / 忘了明天
+    let out = schedule_srs(&new_srs(), Rating::Good, "2026-10-15");
+    assert_eq!(out.interval, 1.0);
+    assert_eq!(out.due.as_deref(), Some("2026-10-16"));
+    assert_eq!(out.ease, 2.5, "记得不动 ease");
+    assert_eq!(out.reps, 1.0);
+
+    let out = schedule_srs(&new_srs(), Rating::Easy, "2026-10-15");
+    assert_eq!(out.interval, 4.0, "太简单首评 4 天");
+    assert_eq!(out.due.as_deref(), Some("2026-10-19"));
+    assert_eq!(out.ease, 2.65);
+
+    let out = schedule_srs(&new_srs(), Rating::Hard, "2026-10-15");
+    assert_eq!(out.interval, 1.0);
+    assert_eq!(out.ease, 2.35);
+
+    let out = schedule_srs(&new_srs(), Rating::Forgot, "2026-10-15");
+    assert_eq!(out.interval, 0.0, "忘了：间隔重置");
+    assert_eq!(out.due.as_deref(), Some("2026-10-16"), "但明天就来");
+    assert_eq!(out.ease, 2.3);
+}
+
+#[test]
+fn 调度_老卡路径与ease边界() {
+    // 老卡 interval=3, ease=2.5
+    let old = Srs { due: Some("2026-10-15".into()), interval: 3.0, ease: 2.5, reps: 2.0 };
+    let out = schedule_srs(&old, Rating::Good, "2026-10-15");
+    assert_eq!(out.interval, 8.0, "round(3×2.5)=8");
+    assert_eq!(out.due.as_deref(), Some("2026-10-23"));
+
+    let out = schedule_srs(&old, Rating::Easy, "2026-10-15");
+    assert_eq!(out.interval, 10.0, "round(3×2.5×1.3)=10");
+    assert_eq!(out.ease, 2.65);
+
+    let out = schedule_srs(&old, Rating::Hard, "2026-10-15");
+    assert_eq!(out.interval, 4.0, "round(3×1.2)=4");
+
+    let out = schedule_srs(&old, Rating::Forgot, "2026-10-15");
+    assert_eq!(out.interval, 0.0);
+    assert_eq!(out.reps, 3.0, "reps 只加不减");
+
+    // ease 边界：下限 1.3、上限 3.0
+    let floor = Srs { due: None, interval: 3.0, ease: 1.35, reps: 9.0 };
+    assert_eq!(schedule_srs(&floor, Rating::Forgot, "2026-10-15").ease, 1.3, "下限 1.3");
+    let ceil = Srs { due: None, interval: 3.0, ease: 2.95, reps: 9.0 };
+    assert_eq!(schedule_srs(&ceil, Rating::Easy, "2026-10-15").ease, 3.0, "上限 3.0");
+
+    // 「记得」长跑：1 → 3 → 8 → 20 天（ease 2.5 不变时 ×2.5 取整）
+    let s1 = schedule_srs(&new_srs(), Rating::Good, "2026-10-15");
+    let s2 = schedule_srs(&s1, Rating::Good, "2026-10-16");
+    let s3 = schedule_srs(&s2, Rating::Good, "2026-10-19");
+    let s4 = schedule_srs(&s3, Rating::Good, "2026-10-27");
+    assert_eq!((s1.interval, s2.interval, s3.interval, s4.interval), (1.0, 3.0, 8.0, 20.0));
+}
+
+#[test]
+fn 复习_只动srs行_其余逐字节不动() {
+    let dir = make_node("复习保真");
+    approve_node(&dir, "复习保真").unwrap();
+    let p = dir.join("复习保真.md");
+    let before = fs::read_to_string(&p).unwrap();
+    let body_before = before.split("---").last().unwrap().to_string();
+    let built_before = read_node(&before).unwrap().built.len();
+
+    let out = review(&dir, "复习保真", Rating::Good).unwrap();
+    assert_eq!(out.status, STATUS_FORMAL, "复习不改状态");
+    assert_eq!(out.srs.interval, 1.0);
+
+    let after = fs::read_to_string(&p).unwrap();
+    let body_after = after.split("---").last().unwrap();
+    assert_eq!(body_after, body_before, "正文+脚注区逐字节不变");
+
+    let n = read_node(&after).unwrap();
+    assert_eq!(n.srs.interval, 1.0);
+    assert_eq!(n.srs.due, out.srs.due);
+    assert_eq!(n.srs.reps, 1.0);
+    assert_eq!(n.built.len(), built_before, "复习不进 built——行为不是内容变更");
+    assert_eq!(n.statements[0].text, "这是一个陈述。");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 复习_连续评分按间隔推进() {
+    let dir = make_node("复习连评");
+    approve_node(&dir, "复习连评").unwrap();
+
+    // 今天评「记得」（1 天）→ 没到期还能再评（重复评分允许：改主意就改 srs）
+    review(&dir, "复习连评", Rating::Good).unwrap();
+    let n = read_node(&fs::read_to_string(dir.join("复习连评.md")).unwrap()).unwrap();
+    assert_eq!(n.srs.reps, 1.0);
+
+    // 再评「太简单」：此时 interval=1 已是老卡，round(1×2.65×1.3)=3
+    let out = review(&dir, "复习连评", Rating::Easy).unwrap();
+    assert_eq!(out.srs.reps, 2.0);
+    assert_eq!(out.srs.interval, 3.0);
+    assert_eq!(out.srs.ease, 2.65, "第一次记得没动 ease，这次太简单 +0.15");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 复习_候选拒绝() {
+    let dir = make_node("复习拒绝");
+    let e = review(&dir, "复习拒绝", Rating::Good).unwrap_err();
+    assert!(e.0.contains("候选"), "得到: {}", e.0);
+    // 没写进去
+    let n = read_node(&fs::read_to_string(dir.join("复习拒绝.md")).unwrap()).unwrap();
+    assert_eq!(n.srs.reps, 0.0, "被拒的评分不落盘");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 复习_找不到节点() {
+    let dir = make_node("复习不存在");
+    let e = review(&dir, "根本没有这个节点", Rating::Good).unwrap_err();
+    assert!(e.0.contains("找不到"), "得到: {}", e.0);
     let _ = fs::remove_dir_all(&dir);
 }

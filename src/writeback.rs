@@ -20,7 +20,7 @@ use std::path::Path;
 use crate::extract::{now_shanghai, slug};
 use crate::node_file::{
     read_node, title_to_filename, write_node, BuiltEntry, Footnote, HistoryEntry, NodeFileError,
-    SourceKind, Statement,
+    SourceKind, Srs, Statement,
 };
 
 pub const STATUS_CANDIDATE: &str = "候选";
@@ -312,4 +312,153 @@ pub fn replace(
     let out = write_node(&node)?;
     fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(ReplaceOutcome::Replaced { old_kind })
+}
+
+/**
+ * 复习（P1-4，D9）：Anki 同款间隔重复，天粒度简化 SM-2。
+ *
+ * 与 approve/speak/replace 的本质差异：**复习是行为不是内容变更**——
+ * 只动 frontmatter 的 srs 行，正文/脚注/边/built 一概不碰，status 也不动
+ * （不进 built：built 记「这段内容怎么来的」，复习不产生内容）。
+ *
+ * 调度参数就写在 D9 的表里（task_plan），不满意单点调：
+ *   忘了   ease−0.20（下限 1.3）  interval 重置 0      due=明天
+ *   有点难 ease−0.15（下限 1.3）  interval=max(1,×1.2) due=今天+interval
+ *   记得   ease 不变              interval=max(1,×ease)（首评 1）
+ *   太简单 ease+0.15（上限 3.0）  interval=max(1,×ease×1.3)（首评 4）
+ */
+
+/// 四档评分（Anki 同款）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rating {
+    Forgot, // 忘了
+    Hard,   // 有点难
+    Good,   // 记得
+    Easy,   // 太简单
+}
+
+impl Rating {
+    /// API 层的字符串 → 评分。未知值返回 None（HTTP 400）。
+    pub fn parse(s: &str) -> Option<Rating> {
+        match s {
+            "forgot" => Some(Rating::Forgot),
+            "hard" => Some(Rating::Hard),
+            "good" => Some(Rating::Good),
+            "easy" => Some(Rating::Easy),
+            _ => None,
+        }
+    }
+}
+
+/// 复习写回的结果。
+#[derive(Debug, PartialEq)]
+pub struct ReviewOutcome {
+    pub srs: Srs,
+    pub status: String,
+}
+
+/// days_from_civil：civil 日期 → 自 1970-01-01 的天数（Howard Hinnant 算法，
+/// 与 extract::now_shanghai 同源；这里是它的逆运算配对，天粒度排程够用）。
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // [0, 399]
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// civil_from_days：days_from_civil 的逆运算（同源 Hinnant）。
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+/// YYYY-MM-DD 加 N 天（跨月/跨年/闰年由 civil 历法保证）。
+/// 解析失败原样返回——宁可 due 不动，也不要把节点文件写坏。
+pub fn date_plus_days(date: &str, days: i64) -> String {
+    let parts: Vec<i64> = date.split('-').filter_map(|p| p.parse().ok()).collect();
+    let (y, m, d) = match parts.as_slice() {
+        [y, m, d] => (*y, *m, *d),
+        _ => return date.to_string(),
+    };
+    let (y2, m2, d2) = civil_from_days(days_from_civil(y, m, d) + days);
+    format!("{y2:04}-{m2:02}-{d2:02}")
+}
+
+/// now_shanghai()（"YYYY-MM-DDTHH:MM"）的日期部分。
+fn today_date(now: &str) -> String {
+    now.split('T').next().unwrap_or(now).to_string()
+}
+
+/// 调度核心（纯函数，D9 表的直接翻译）。today 只用于算 due。
+pub fn schedule_srs(srs: &Srs, rating: Rating, today: &str) -> Srs {
+    let mut ease = srs.ease;
+    let interval: f64 = match rating {
+        Rating::Forgot => {
+            ease = (ease - 0.20).max(1.3);
+            0.0
+        }
+        Rating::Hard => {
+            ease = (ease - 0.15).max(1.3);
+            if srs.interval < 1.0 { 1.0 } else { (srs.interval * 1.2).round() }
+        }
+        Rating::Good => {
+            if srs.interval < 1.0 { 1.0 } else { (srs.interval * srs.ease).round() }
+        }
+        Rating::Easy => {
+            ease = (ease + 0.15).min(3.0);
+            if srs.interval < 1.0 { 4.0 } else { (srs.interval * srs.ease * 1.3).round() }
+        }
+    };
+    // 「忘了」interval 归零但明天就来（Anki 的 lapse：间隔重置，快速再测）；
+    // 其余三档 due = 今天 + interval（首评 1/4 天落在表里）
+    let days = match rating {
+        Rating::Forgot => 1,
+        _ => interval.max(1.0) as i64,
+    };
+    Srs {
+        due: Some(date_plus_days(today, days)),
+        interval,
+        ease,
+        reps: srs.reps + 1.0,
+    }
+}
+
+/// 复习：给节点打一次分，srs 按调度表推进，其余一个字节不动。
+///
+/// 候选拒绝评分（core-design ③：候选没过你的眼，不算数，不进复习队列）——
+/// 排队规则在前端按 status 过滤，这里是最后一道闸。
+pub fn review(dir: &Path, title: &str, rating: Rating) -> Result<ReviewOutcome, NodeFileError> {
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!("找不到节点文件（title={title}）: {}", p.display())));
+    }
+    let md =
+        fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let mut node = read_node(&md)?;
+
+    if node.status == STATUS_CANDIDATE {
+        return Err(NodeFileError(format!(
+            "节点「{title}」还是候选——候选不进复习队列，先在图谱里认可它"
+        )));
+    }
+
+    let today = today_date(&now_shanghai());
+    node.srs = schedule_srs(&node.srs, rating, &today);
+
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(ReviewOutcome {
+        srs: node.srs.clone(),
+        status: node.status,
+    })
 }

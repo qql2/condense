@@ -26,7 +26,9 @@ use crate::dialogue;
 use crate::extract::{run_export, DEFAULT_MODEL};
 use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
-use crate::writeback::{approve_node, replace, speak, ApproveOutcome, ReplaceOutcome};
+use crate::writeback::{
+    approve_node, replace, review, speak, ApproveOutcome, Rating, ReplaceOutcome,
+};
 
 pub struct ServeConfig {
     pub dist: PathBuf,           // 静态站点根目录（web-ui/dist）
@@ -404,6 +406,65 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                             &format!(r#"{{"ok":false,"error":"已替换，但刷新快照失败: {}"}}"#, json_escape(&e)),
                         ),
                     }
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)),
+                ),
+            }
+        }
+        ("POST", "/api/review") => {
+            // P1-4 复习（D9）：四档评分 → 调度表推进 srs → 只动 frontmatter 的 srs 行。
+            // 队列不加 GET——graph.json 带 status+srs，前端自己算。复习不调 LLM，毫秒级。
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#, json_escape(&e.to_string())),
+                    );
+                    return;
+                }
+            };
+            let (Some(title), Some(rating)) = (field_str(&j, "title"), field_str(&j, "rating")) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title 或 rating"}"#);
+                return;
+            };
+            let r = match Rating::parse(&rating) {
+                Some(r) => r,
+                None => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        r#"{"ok":false,"error":"rating 只认 forgot|hard|good|easy"}"#,
+                    );
+                    return;
+                }
+            };
+            match review(&cfg.nodes, &title, r) {
+                Ok(out) => {
+                    if let Err(e) = refresh_snapshot(&cfg) {
+                        eprintln!("[serve] 快照刷新失败: {}", e);
+                    }
+                    let due = match &out.srs.due {
+                        Some(d) => format!(r#""{}""#, json_escape(d)),
+                        None => "null".into(),
+                    };
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"rating":"{}","status":"{}","srs":{{"due":{},"interval":{},"ease":{},"reps":{}}}}}"#,
+                            rating, json_escape(&out.status), due,
+                            out.srs.interval, out.srs.ease, out.srs.reps
+                        ),
+                    );
                 }
                 Err(e) => respond_json(
                     &mut stream,

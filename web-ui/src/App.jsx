@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react'
 import GraphView from './views/GraphView.jsx'
 import NodeDetail from './views/NodeDetail.jsx'
 import Review from './views/Review.jsx'
+import Recall, { buildQueue, todayStr } from './views/Recall.jsx'
 
 const TABS = [
   ['graph', '图谱'],
+  ['recall', '复习'],
   ['review', '质检台'],
 ]
 
@@ -100,6 +102,18 @@ export default function App() {
     return j
   }
 
+  // 复习评分（P1-4，D9）：写盘由后端 /api/review 做（只动 srs 行），前端发请求+刷新。
+  const reviewSrs = async (title, rating) => {
+    const r = await fetch('/api/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, rating }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '评分失败')
+    await reload()
+  }
+
   const node = graph?.nodes.find((n) => n.title === route.param)
 
   return (
@@ -118,6 +132,9 @@ export default function App() {
               {label}
               {key === 'review' && graph?.counts?.ai_inferred > 0 && (
                 <span className="badge warn-badge">{graph.counts.ai_inferred}</span>
+              )}
+              {key === 'recall' && graph && buildQueue(graph.nodes, todayStr()).length > 0 && (
+                <span className="badge warn-badge">{buildQueue(graph.nodes, todayStr()).length}</span>
               )}
             </button>
           ))}
@@ -143,6 +160,7 @@ export default function App() {
           <div className="card muted">找不到节点 {route.param}</div>
         )}
         {graph && route.view === 'review' && <Review graph={graph} />}
+        {graph && route.view === 'recall' && <Recall graph={graph} onRate={reviewSrs} />}
       </main>
     </div>
   )

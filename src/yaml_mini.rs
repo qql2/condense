@@ -307,7 +307,17 @@ pub fn flow_value(v: &YamlValue) -> String {
         YamlValue::Num(n) => format!("{}", n),
         YamlValue::Bool(b) => b.to_string(),
         YamlValue::Str(s) => {
+            // 裸日期（YYYY-MM-DD）在 YAML 1.1 里会被解析成 date 而非 string——
+            // Obsidian/其他标准工具读 frontmatter 时类型就变了，必须加引号。
+            // （built.at 带 T 不匹配本模式，无需处理）
+            let is_bare_date = s.len() == 10
+                && s.as_bytes()[4] == b'-'
+                && s.as_bytes()[7] == b'-'
+                && s.bytes().enumerate().all(|(i, c)| {
+                    if i == 4 || i == 7 { true } else { c.is_ascii_digit() }
+                });
             let needs_quote = s.is_empty()
+                || is_bare_date
                 || s.starts_with(|c| {
                     matches!(c, ',' | '{' | '}' | '[' | ']' | '#' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`')
                 })
