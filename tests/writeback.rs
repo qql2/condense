@@ -7,7 +7,7 @@
 
 use condense::extract::{process_content, NodeStore};
 use condense::node_file::{read_node, write_node};
-use condense::writeback::{approve_node, ApproveOutcome, STATUS_FORMAL, STATUS_YOURS};
+use condense::writeback::{approve_node, speak, ApproveOutcome, STATUS_FORMAL, STATUS_YOURS};
 use std::fs;
 
 fn llm_json(title: &str, stmt: &str, quote: &str, line: i64, edges: &str) -> String {
@@ -127,5 +127,96 @@ fn 节点不存在_报错且说清是哪个() {
     let dir = make_node("存在测试");
     let e = approve_node(&dir, "根本没这个节点").unwrap_err();
     assert!(e.0.contains("找不到节点文件") && e.0.contains("根本没这个节点"), "得到: {}", e.0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/* ────────────────── 口述写回（P1-2）：你的话进正文，节点转「你的」 ────────────────── */
+
+#[test]
+fn 口述_追加user陈述_节点转你的() {
+    let dir = make_node("口述测试");
+    let out = speak(&dir, "口述测试", "我的理解：ref 就是个带 .value 的盒子。", "qql2").unwrap();
+
+    let p = dir.join("口述测试.md");
+    let n = read_node(&fs::read_to_string(&p).unwrap()).unwrap();
+    assert_eq!(n.status, STATUS_YOURS, "口述过就是终态");
+    assert_eq!(n.statements.len(), 2, "原 1 条 + 新 1 条");
+    assert_eq!(out.statements, 2);
+    assert_eq!(out.footnote_id, "口述测试-s2", "编号连着现有陈述排，不复用");
+
+    let st = n.statements.last().unwrap();
+    assert_eq!(st.text, "我的理解：ref 就是个带 .value 的盒子。");
+    let f = n.footnotes.iter().find(|f| f.id == out.footnote_id).unwrap();
+    assert_eq!(f.kind, Some(condense::node_file::SourceKind::User));
+    assert_eq!(f.by.as_deref(), Some("qql2"));
+    assert!(f.at.is_some(), "要记时间");
+    assert_eq!(f.text, "原话「我的理解：ref 就是个带 .value 的盒子。」");
+    assert!(f.citations.is_empty(), "你的理解不用核对，不带引文");
+
+    let b = n.built.last().unwrap();
+    assert_eq!((b.by.as_str(), b.via.as_str()), ("user", "speak"), "built 要记账");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 口述多次_编号连排不复用_都在() {
+    let dir = make_node("连排测试");
+    let a = speak(&dir, "连排测试", "第一句我的理解。", "qql2").unwrap();
+    let b = speak(&dir, "连排测试", "第二句我的理解。", "qql2").unwrap();
+    assert_eq!(a.footnote_id, "连排测试-s2");
+    assert_eq!(b.footnote_id, "连排测试-s3", "第二次接着排，不复用 s2");
+
+    let n = read_node(&fs::read_to_string(dir.join("连排测试.md")).unwrap()).unwrap();
+    assert_eq!(n.statements.len(), 3);
+    assert_eq!(n.footnotes.iter().filter(|f| f.kind == Some(condense::node_file::SourceKind::User)).count(), 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 口述后重跑extract_你的和口述都不丢() {
+    // 与认可同一条硬规则：用户的内容不能被流水线悄悄冲掉
+    let dir = make_node("冲掉测试");
+    speak(&dir, "冲掉测试", "这是我的话，重跑也不许丢。", "qql2").unwrap();
+
+    let mut store = NodeStore::new();
+    store.load_dir(&dir).unwrap();
+    for node in store.nodes.values() {
+        let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(&node.title)));
+        fs::write(&p, write_node(node).unwrap()).unwrap();
+    }
+
+    let n = read_node(&fs::read_to_string(dir.join("冲掉测试.md")).unwrap()).unwrap();
+    assert_eq!(n.status, STATUS_YOURS, "重跑不得把「你的」打回候选");
+    assert_eq!(n.statements.len(), 2, "口述的陈述不许被冲掉");
+    assert!(n.statements.iter().any(|s| s.text == "这是我的话，重跑也不许丢。"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 口述拒绝换行_空文本_脚注标记() {
+    let dir = make_node("拒绝测试");
+    // 换行会把陈述行切成两半，reader 下次就把下半句当孤儿行
+    let e = speak(&dir, "拒绝测试", "第一行\n第二行", "qql2").unwrap_err();
+    assert!(e.0.contains("不能含换行"), "得到: {}", e.0);
+    // [^ 会跟脚注标记混
+    let e = speak(&dir, "拒绝测试", "看这里[^ref-s1]", "qql2").unwrap_err();
+    assert!(e.0.contains("[^"), "得到: {}", e.0);
+    // 空
+    let e = speak(&dir, "拒绝测试", "   ", "qql2").unwrap_err();
+    assert!(e.0.contains("不能为空"), "得到: {}", e.0);
+    // 都没写进去
+    let n = read_node(&fs::read_to_string(dir.join("拒绝测试.md")).unwrap()).unwrap();
+    assert_eq!(n.statements.len(), 1, "被拒的都不能落盘");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 含斜杠标题也能口述() {
+    // 标题故意跟「标题含斜杠也能认可」错开——临时目录按 title 建，并行跑会撞
+    let dir = make_node("口述 / 斜杠");
+    speak(&dir, "口述 / 斜杠", "getter 管读，setter 管写。", "qql2").unwrap();
+    let n = read_node(&fs::read_to_string(dir.join("口述 ／ 斜杠.md")).unwrap()).unwrap();
+    assert_eq!(n.status, STATUS_YOURS);
+    assert_eq!(n.statements.last().unwrap().footnote_id, "口述斜杠-s2", "slug 去掉斜杠后排");
     let _ = fs::remove_dir_all(&dir);
 }

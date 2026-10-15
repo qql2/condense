@@ -362,7 +362,7 @@ pub fn call_model(api_key: &str, model: &str, doc_name: &str, numbered: &str, kn
     })
 }
 
-fn post_once(api_key: &str, body: &str) -> Result<ureq::Response, String> {
+pub fn post_once(api_key: &str, body: &str) -> Result<ureq::Response, String> {
     ureq::post(BASE_URL)
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .set("Authorization", &format!("Bearer {api_key}"))
@@ -385,7 +385,7 @@ pub fn slug(title: &str) -> String {
     if s.is_empty() { "n".into() } else { s }
 }
 
-fn now_shanghai() -> String {
+pub fn now_shanghai() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 + 8 * 3600;
     let days = secs.div_euclid(86400) as i64;
     let (h, m) = ((secs.rem_euclid(86400) / 3600), ((secs.rem_euclid(86400) % 3600) / 60));

@@ -22,12 +22,13 @@ fn main() {
         Some("extract") => cmd_extract(&args[2..]),
         Some("export") => cmd_export(&args[2..]),
         Some("approve") => cmd_approve(&args[2..]),
+        Some("speak") => cmd_speak(&args[2..]),
         Some("serve") => cmd_serve(&args[2..]),
         Some("--help" | "-h") | None => {
-            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]");
+            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]\n  speak <title> <text> [--nodes data/nodes] [--user 名字]\n  serve [--host 0.0.0.0] [--port 8080] [--nodes data/nodes] [--raw data/raw]\n\n  环境变量：PACKY_API_KEY（对话调模型用，不落盘）· CONDENSE_USER（口述落款）");
         }
         Some(other) => {
-            eprintln!("未知子命令: {other}（可用: extract, export）");
+            eprintln!("未知子命令: {other}（可用: extract, export, approve, speak, serve）");
             exit(2);
         }
     }
@@ -52,18 +53,36 @@ fn cmd_export(args: &[String]) {
     }
 }
 
-/// 起服务：静态托管 dist + /api/approve。默认监听 0.0.0.0（局域网/域名可访问）。
+/// 起服务：静态托管 dist + /api/approve + 对话三接口。默认监听 0.0.0.0（局域网/域名可访问）。
+/// PACKY_API_KEY 从环境变量读（对话用；没有也能起，只是对话接口不可用）。
+/// CONDENSE_USER 决定口述落款是谁；没配就取 git config user.name，再没有就 "me"。
 fn cmd_serve(args: &[String]) {
     let arg = |name: &str, default: &str| -> std::path::PathBuf {
         arg_value(args, name).map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(default))
     };
     let dist = arg("--dist", "web-ui/dist");
+    let api_key = std::env::var("PACKY_API_KEY").ok().filter(|k| !k.is_empty());
+    let user = std::env::var("CONDENSE_USER")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            std::process::Command::new("git")
+                .args(["config", "user.name"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|u| !u.is_empty())
+        })
+        .unwrap_or_else(|| "me".to_string());
     let cfg = condense::server::ServeConfig {
         nodes: arg("--nodes", "data/nodes"),
         raw: arg("--raw", "data/raw"),
         snapshot: arg("--snapshot", "web-ui/public/graph.json"),
         dist,
+        api_key,
+        user,
     };
     let host = arg_value(args, "--host").unwrap_or_else(|| "0.0.0.0".to_string());
     let port: u16 = arg_value(args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8080);
@@ -97,6 +116,31 @@ fn cmd_approve(args: &[String]) {
         }
         Err(e) => {
             eprintln!("[approve] 失败: {e}");
+            exit(1);
+        }
+    }
+}
+
+/// 口述：把一段（用户确认过的）话追加为 user 陈述，节点转「你的」（core-design §3.3）。
+/// CLI 主要给不开服务的时候用；UI 走 /api/speak，同一个 writeback::speak。
+fn cmd_speak(args: &[String]) {
+    let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    if positional.len() < 2 {
+        eprintln!("用法: condense speak <title> <text> [--nodes data/nodes] [--user 名字]");
+        exit(2);
+    }
+    let title = positional[0].clone();
+    let text = positional[1].clone();
+    let nodes = arg_value(args, "--nodes").map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("data/nodes"));
+    let user = arg_value(args, "--user").unwrap_or_else(|| "me".to_string());
+    match condense::writeback::speak(&nodes, &title, &text, &user) {
+        Ok(out) => println!(
+            "✅ 已口述「{title}」→ 你的（陈述 {} 条，新脚注 {}）",
+            out.statements, out.footnote_id
+        ),
+        Err(e) => {
+            eprintln!("[speak] 失败: {}", e.0);
             exit(1);
         }
     }

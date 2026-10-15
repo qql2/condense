@@ -2,11 +2,14 @@
  * server —— 最小 HTTP 服务（手写，零依赖）
  *
  * 为什么手写：crates.io 在这台机器上拉不动（static.crates.io 不可达），而引一个
- * HTTP 框架只为两个接口不划算。项目里 yaml_mini / json_mini 本来就是同一套路子。
- * 只做三件事：
+ * HTTP 框架只为几个接口不划算。项目里 yaml_mini / json_mini 本来就是同一套路子。
+ * 只做几件事：
  *   1. 静态托管 web-ui/dist（vite 的产物，前端不用重新构建就能用）
- *   2. POST /api/approve —— 认可，改 md 文件（走 writeback），随后刷新快照
- *   3. GET  /api/health
+ *   2. POST /api/approve  —— 认可，改 md 文件（走 writeback），随后刷新快照
+ *   3. POST /api/chat     —— 费曼教练对话（P1-2）
+ *   4. POST /api/organize —— 把口述整理成陈述草稿（P1-2）
+ *   5. POST /api/speak    —— 确认入正文：追加 user 陈述，节点转「你的」（P1-2）
+ *   6. GET  /api/health
  *
  * 刻意不做：鉴权、并发控制、HTTPS。这是局域网内自用的单人工具——需要登录的
  * 那天，说明它已经不是单人工具了，那时再整体重做。
@@ -18,14 +21,19 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::extract::run_export;
-use crate::writeback::{approve_node, ApproveOutcome};
+use crate::dialogue;
+use crate::extract::{run_export, DEFAULT_MODEL};
+use crate::json_mini::{parse_json, JsonValue};
+use crate::node_file::{read_node, title_to_filename, CondenseNode};
+use crate::writeback::{approve_node, speak, ApproveOutcome};
 
 pub struct ServeConfig {
-    pub dist: PathBuf,     // 静态站点根目录（web-ui/dist）
-    pub nodes: PathBuf,    // 节点目录（data/nodes）
-    pub raw: PathBuf,      // 原材料目录（data/raw）
-    pub snapshot: PathBuf, // 快照 graph.json 写到哪（dist/graph.json）
+    pub dist: PathBuf,           // 静态站点根目录（web-ui/dist）
+    pub nodes: PathBuf,          // 节点目录（data/nodes）
+    pub raw: PathBuf,            // 原材料目录（data/raw）
+    pub snapshot: PathBuf,       // 快照 graph.json 写到哪（web-ui/public/graph.json）
+    pub api_key: Option<String>, // PACKY_API_KEY；没有只是对话不可用，浏览/认可不受影响
+    pub user: String,            // 口述落款是谁（CONDENSE_USER → git config → me）
 }
 
 /// 刷新快照：导出到 public/graph.json（构建的输入源），再同步一份到 dist 供服务直接读。
@@ -96,6 +104,39 @@ fn extract_title(body: &str) -> Option<String> {
     let a = rest.find('"')?;
     let b = rest[a + 1..].find('"')? + a + 1;
     Some(rest[a + 1..b].to_string())
+}
+
+/// 对话三个接口的请求体有嵌套结构（history 是对象数组），extract_title 那种
+/// 字符串查找不够用——这里直接上 json_mini（本来就是零依赖自己人）。
+fn field_str(j: &JsonValue, key: &str) -> Option<String> {
+    j.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+/// history: [{"role":"user","content":"…"}, …] → [(role, content)]。
+/// 脏条目（缺 role/content）跳过而不是报错——前端多带一条空消息不该让整轮对话失败。
+fn parse_history(j: &JsonValue) -> Vec<(String, String)> {
+    j.get("history")
+        .and_then(|h| h.as_arr())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let role = m.get("role").and_then(|v| v.as_str())?;
+                    let content = m.get("content").and_then(|v| v.as_str())?;
+                    Some((role.to_string(), content.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 按 title 找节点文件并读出来（走 title_to_filename，含 / 的标题也能找到）。
+fn load_node(cfg: &ServeConfig, title: &str) -> Result<CondenseNode, String> {
+    let p = cfg.nodes.join(format!("{}.md", title_to_filename(title)));
+    if !p.exists() {
+        return Err(format!("找不到节点「{title}」（{}）", p.display()));
+    }
+    let md = fs::read_to_string(&p).map_err(|e| format!("读 {} 失败: {e}", p.display()))?;
+    read_node(&md).map_err(|e| e.0)
 }
 
 fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
@@ -185,6 +226,127 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             };
             respond_json(&mut stream, code, reason, &res);
         }
+        ("POST", "/api/chat") | ("POST", "/api/organize") => {
+            let organize = path == "/api/organize";
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#, json_escape(&e.to_string())),
+                    );
+                    return;
+                }
+            };
+            let title = match field_str(&j, "title") {
+                Some(t) => t,
+                None => {
+                    respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title"}"#);
+                    return;
+                }
+            };
+            // 没配 key 就说清楚是服务端没配——不是用户的错，也不是节点的问题
+            let Some(key) = cfg.api_key.clone() else {
+                respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"ok":false,"error":"服务端未配置 PACKY_API_KEY（启动时注入），对话不可用；浏览与认可不受影响"}"#,
+                );
+                return;
+            };
+            let node = match load_node(cfg, &title) {
+                Ok(n) => n,
+                Err(e) => {
+                    respond_json(&mut stream, 400, "Bad Request", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)));
+                    return;
+                }
+            };
+            let ctx = dialogue::build_context(&node);
+            let result = if organize {
+                let words = field_str(&j, "words").unwrap_or_default();
+                if words.trim().is_empty() {
+                    Err("words 不能为空（还没说话呢）".to_string())
+                } else {
+                    dialogue::organize(&key, DEFAULT_MODEL, &ctx, &words)
+                }
+            } else {
+                let message = field_str(&j, "message").unwrap_or_default();
+                if message.trim().is_empty() {
+                    Err("message 不能为空".to_string())
+                } else {
+                    let history = parse_history(&j);
+                    dialogue::chat(&key, DEFAULT_MODEL, &ctx, &history, &message)
+                }
+            };
+            match result {
+                Ok(text) => {
+                    let key = if organize { "draft" } else { "reply" };
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(r#"{{"ok":true,"{}":"{}"}}"#, key, json_escape(&text)),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    502,
+                    "Bad Gateway",
+                    &format!(r#"{{"ok":false,"error":"模型调用失败: {}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/speak") => {
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#, json_escape(&e.to_string())),
+                    );
+                    return;
+                }
+            };
+            let (Some(title), Some(text)) = (field_str(&j, "title"), field_str(&j, "text")) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title 或 text"}"#);
+                return;
+            };
+            match speak(&cfg.nodes, &title, &text, &cfg.user) {
+                Ok(out) => {
+                    // 与 approve 同一条：改完 md 就刷新快照，前端拿到的是新状态
+                    let snap = refresh_snapshot(cfg);
+                    match snap {
+                        Ok(_) => respond_json(
+                            &mut stream,
+                            200,
+                            "OK",
+                            &format!(
+                                r#"{{"ok":true,"footnote_id":"{}","statements":{},"status":"你的"}}"#,
+                                json_escape(&out.footnote_id),
+                                out.statements
+                            ),
+                        ),
+                        Err(e) => respond_json(
+                            &mut stream,
+                            500,
+                            "Internal Server Error",
+                            &format!(r#"{{"ok":false,"error":"已入正文，但刷新快照失败: {}"}}"#, json_escape(&e)),
+                        ),
+                    }
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)),
+                ),
+            }
+        }
         (m, p) if m == "GET" => {
             // 静态文件：拒绝 .. 路径穿越
             if p.contains("..") {
@@ -215,7 +377,10 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let listener = TcpListener::bind(&addr).map_err(|e| format!("绑定 {addr} 失败: {e}"))?;
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
-    println!("[serve] 接口: GET /api/health · POST /api/approve {{\"title\":\"…\"}}");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak");
+    if cfg.api_key.is_none() {
+        println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话接口不可用（浏览/认可正常）");
+    }
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {

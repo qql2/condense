@@ -1,0 +1,220 @@
+/**
+ * dialogue —— P1-2 对话·费曼
+ *
+ * 分工照 core-design §四·②，一条都不含糊：
+ *   AI  —— 综合多个来源、逼你表态、把你的话整理成通顺段落
+ *   你  —— 用你自己的话说，说得多碎多口语都行
+ *   ⚠️   AI 起草的那版不算数，你确认后才入正文——所以 organize 只产草稿，
+ *        写盘的唯一入口是 writeback::speak（由 /api/speak 调，UI 上就是
+ *        「确认入正文」那个按钮）。
+ *
+ * 本文件只负责「跟模型说人话」：造上下文、发请求、收回复。落盘在 writeback。
+ *
+ * 会话历史由前端带着走（history: &[(role, content)]），服务端不存会话——
+ * 单人自用的工具，重启丢会话是可以接受的代价，换来的是服务端零状态。
+ */
+
+use crate::extract::{json_escape, post_once, DEFAULT_MODEL};
+use crate::json_mini::parse_json;
+use crate::node_file::CondenseNode;
+
+/// 费曼教练。温度 0.3——要比提取高一点（提取要确定性，教练要像个活人），
+/// 但不能放飞，它手里的依据原文是学生的材料，胡说会直接误导。
+pub const TUTOR_SYSTEM_PROMPT: &str = r#"你是「凝结」里的费曼学习教练。学生在学一个概念节点，你的工作是逼他把学到的东西用自己的话讲出来。
+
+硬规则：
+1. 学生还没用自己的话解释之前，不许直接给完整答案。先问：「用你自己的话说，这说的是什么？」
+2. 学生说对了，明确指出对在哪（具体到句子），再追问下一个模糊点。
+3. 学生说错或有遗漏，用提问引导他想到，不给现成答案。一次只追一个问题。
+4. 确实需要材料外的背景知识才能讲清时，补上，但必须明确标注「（AI 补充，不在你的材料里）」。
+5. 学生说「我不会」「看不懂」，就把上下文里最短的那条依据原文读给他，让他从复述那句开始。
+6. 语气平视，像同学讨论，不奉承、不滥用感叹号。回复控制在两三句话以内，除非学生要求展开。
+7. 只聊这个节点的话题。学生问别的，提醒他回到当前节点。
+
+上下文里有：节点标题与状态、全部陈述（含 kind 与依据原文）、关系边。依据原文是学生自己的材料，引用时说明是哪份材料哪一行。"#;
+
+/// 整理员。温度 0.1——这是改写任务，越保守越好；「只整理、不添加」是它的全部纪律。
+pub const ORGANIZE_SYSTEM_PROMPT: &str = r#"你是「凝结」里的整理员。学生刚用自己的话解释了一个概念，把他的话整理成一段通顺的陈述。
+
+硬规则：
+1. 只使用学生说过的话里的信息。禁止添加任何新信息——包括上下文材料里的也不行（材料里的内容归 ai_written 陈述，不归学生）。
+2. 保持学生的原意、关键措辞和判断。他说的顺序可以调，意思不许变。
+3. 他碎成几句的，合成一段；他口语化的，改成书面一点，但别改成教科书的腔。
+4. 输出只有一段纯文本：不要引号、不要编号、不要「整理后：」这类前缀、任何解释都不要。
+5. 学生其实什么都没说清（比如只有「我不会」），原样输出他最接近的那半句，不要替他编。"#;
+
+/// 对话用的节点上下文：标题 + 状态 + 陈述（含依据原文）+ 关系边。
+/// 纯函数——不碰网络不碰盘，测试直接喂节点。
+///
+/// 不重读 raw 目录：引文已经在脚注里了（file:line + quote），再读一遍原材料
+/// 等于把「可核对」这条线绕开，让教练拿着学生没审过的全文说话。
+pub fn build_context(node: &CondenseNode) -> String {
+    let mut s = format!("节点：{}\n状态：{}\n", node.title, node.status);
+    s.push_str("\n陈述（每条附它的依据原文）：\n");
+    for (i, st) in node.statements.iter().enumerate() {
+        let f = node.footnotes.iter().find(|f| f.id == st.footnote_id);
+        let kind = f.and_then(|f| f.kind).map(|k| k.as_str()).unwrap_or("?");
+        s.push_str(&format!("{}. [{}] {}\n", i + 1, kind, st.text));
+        if let Some(f) = f {
+            for c in &f.citations {
+                // 引文压成一行：多行引文进上下文会撑爆 prompt，逐字内容一个字不改
+                s.push_str(&format!(
+                    "   依据《{}:{}》：{}\n",
+                    c.file,
+                    c.line,
+                    c.quote.replace('\n', " ")
+                ));
+            }
+        }
+    }
+    if node.statements.is_empty() {
+        s.push_str("（暂无陈述）\n");
+    }
+    if !node.edges.is_empty() {
+        s.push_str("\n关系：\n");
+        for e in &node.edges {
+            s.push_str(&format!("- {} → {}：{}\n", e.r#type, e.to, e.note_text));
+        }
+    }
+    s
+}
+
+/// 发一轮对话。history 是前端带过来的 [{role, content}]（不含本轮 message）。
+pub fn chat(
+    api_key: &str,
+    model: &str,
+    context: &str,
+    history: &[(String, String)],
+    message: &str,
+) -> Result<String, String> {
+    let mut msgs: Vec<(String, String)> = Vec::with_capacity(history.len() + 2);
+    msgs.push((
+        "system".into(),
+        format!("{TUTOR_SYSTEM_PROMPT}\n\n===== 上下文 =====\n{context}"),
+    ));
+    msgs.extend(history.iter().cloned());
+    msgs.push(("user".into(), message.to_string()));
+    call_chat(api_key, model, &msgs, 0.3, 2048)
+}
+
+/// 把学生的口述整理成一段陈述草稿。**只是草稿**——写盘必须经用户确认（speak）。
+pub fn organize(
+    api_key: &str,
+    model: &str,
+    context: &str,
+    words: &str,
+) -> Result<String, String> {
+    let msgs = vec![
+        (
+            "system".into(),
+            format!("{ORGANIZE_SYSTEM_PROMPT}\n\n===== 上下文（仅供对照，不许把它的内容写进整理稿） =====\n{context}"),
+        ),
+        ("user".into(), format!("这是我的原话：\n{words}")),
+    ];
+    call_chat(api_key, model, &msgs, 0.1, 2048)
+}
+
+/// 共用的 chat/completions 调用：拼 body → post_once（extract 里提取用的同一个）→ 取 content。
+fn call_chat(
+    api_key: &str,
+    model: &str,
+    msgs: &[(String, String)],
+    temperature: f64,
+    max_tokens: i64,
+) -> Result<String, String> {
+    let messages: Vec<String> = msgs
+        .iter()
+        .map(|(role, content)| {
+            format!(
+                r#"{{"role":"{}","content":"{}"}}"#,
+                json_escape(role),
+                json_escape(content)
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"{{"model":"{}","messages":[{}],"temperature":{},"max_tokens":{}}}"#,
+        json_escape(model),
+        messages.join(","),
+        temperature,
+        max_tokens
+    );
+    let resp = post_once(api_key, &body)?;
+    let text = resp
+        .into_string()
+        .map_err(|e| format!("读响应失败: {e}"))?;
+    let j = parse_json(&text).map_err(|e| format!("响应 JSON 解析失败: {e}"))?;
+    j.get("choices")
+        .and_then(|c| c.as_arr())
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| format!("响应缺 choices[0].message.content: {}", &text[..text.len().min(200)]))
+}
+
+/// 默认模型跟提取同一个档（P0-1 关账：deepseek-flash @65536）。
+/// 对话不需要 65536——回复就两三句话，2048 封顶；截断了说明教练该挨骂。
+pub fn default_model() -> &'static str {
+    DEFAULT_MODEL
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node_file::{Citation, Footnote, SourceKind, Statement, Srs};
+
+    fn sample() -> CondenseNode {
+        CondenseNode {
+            title: "`ref()`".into(),
+            status: "候选".into(),
+            srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+            edges: vec![],
+            built: vec![],
+            statements: vec![Statement {
+                text: "`ref()` 接收参数，并将其包裹在一个带有 `.value` 属性的 ref 对象中返回。".into(),
+                footnote_id: "ref-s1".into(),
+            }],
+            footnotes: vec![Footnote {
+                id: "ref-s1".into(),
+                kind: Some(SourceKind::AiWritten),
+                at: Some("2026-10-14T23:43".into()),
+                by: Some("deepseek-flash".into()),
+                text: String::new(),
+                citations: vec![Citation {
+                    file: "官方-响应式基础.md".into(),
+                    line: 79,
+                    quote: "`ref()` 接收参数，并将其包裹在一个带有 `.value` 属性的 ref 对象中返回：".into(),
+                }],
+                history: vec![],
+            }],
+        }
+    }
+
+    #[test]
+    fn 上下文含标题_陈述_依据与行号() {
+        let ctx = build_context(&sample());
+        assert!(ctx.contains("节点：`ref()`"), "缺标题");
+        assert!(ctx.contains("状态：候选"), "缺状态");
+        assert!(ctx.contains("[ai_written]"), "缺 kind");
+        assert!(ctx.contains("官方-响应式基础.md:79"), "缺 file:line");
+        assert!(ctx.contains("包裹在一个带有"), "缺引文原文");
+    }
+
+    #[test]
+    fn 多行引文压成一行但内容不改() {
+        let mut n = sample();
+        n.footnotes[0].citations[0].quote = "第一行\n  第二行\n    第三行".into();
+        let ctx = build_context(&n);
+        // \n → 一个空格；引文自己的前导空白（缩进）原样留着，一个字不改
+        assert!(ctx.contains("第一行   第二行     第三行"), "压行后内容要原样: {ctx}");
+        assert!(!ctx.contains("第一行\n"), "上下文里不许留裸换行");
+    }
+
+    #[test]
+    fn 无边时上下文不出现关系段() {
+        let ctx = build_context(&sample());
+        assert!(!ctx.contains("关系："), "没有边就不该有关系段");
+    }
+}
