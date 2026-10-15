@@ -21,8 +21,9 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("extract") => cmd_extract(&args[2..]),
         Some("export") => cmd_export(&args[2..]),
+        Some("approve") => cmd_approve(&args[2..]),
         Some("--help" | "-h") | None => {
-            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]");
+            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]");
         }
         Some(other) => {
             eprintln!("未知子命令: {other}（可用: extract, export）");
@@ -45,6 +46,35 @@ fn cmd_export(args: &[String]) {
         ),
         Err(e) => {
             eprintln!("[export] 失败: {e}");
+            exit(1);
+        }
+    }
+}
+
+/// 认可：候选 → 正式，节点 + 它连出去的边一起（core-design §3.3）。
+/// 重复认可是无操作，不是报错。
+fn cmd_approve(args: &[String]) {
+    let title = match args.first() {
+        Some(t) => t.clone(),
+        None => {
+            eprintln!("用法: condense approve <title> [--nodes data/nodes]");
+            exit(2);
+        }
+    };
+    let nodes = arg_value(args, "--nodes").map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("data/nodes"));
+    match condense::writeback::approve_node(&nodes, &title) {
+        Ok(condense::writeback::ApproveOutcome::Approved { edges }) => {
+            println!("✅ 已认可「{title}」→ 正式（连带认可 {edges} 条边）");
+        }
+        Ok(condense::writeback::ApproveOutcome::AlreadyFormal) => {
+            println!("「{title}」已经是正式，无操作");
+        }
+        Ok(condense::writeback::ApproveOutcome::AlreadyYours) => {
+            println!("「{title}」已经是「你的」（终态），不需要认可");
+        }
+        Err(e) => {
+            eprintln!("[approve] 失败: {e}");
             exit(1);
         }
     }
