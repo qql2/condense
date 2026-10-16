@@ -50,13 +50,36 @@ fn 覆盖率准入与截断记账() {
 
 #[test]
 fn known_concepts渲染契约() {
-    assert_eq!(render_known_concepts(&[], 0), "", "空清单整段省略");
-    let s = render_known_concepts(&["ref()".into()], 3);
+    let no_srcs = std::collections::HashMap::new();
+    assert_eq!(render_known_concepts(&[], &no_srcs, 0), "", "空清单整段省略");
+    let s = render_known_concepts(&["ref()".into()], &no_srcs, 3);
     assert!(s.contains("<known_concepts>"));
     assert!(s.contains("ref()"));
     assert!(s.contains("不是可截取素材"), "隔离标注锚点");
     assert!(s.contains("逐字等于规范名"), "纪律①锚点");
     assert!(s.contains("3 个候选因上限截断"), "截断记账进渲染");
+}
+
+#[test]
+fn known_concepts_同名消歧_来源标注与纪律可见() {
+    let mut srcs = std::collections::HashMap::new();
+    srcs.insert("异步组件".to_string(), "官方-异步组件.md".to_string());
+    let s = render_known_concepts(&["异步组件".into()], &srcs, 0);
+    assert!(s.contains("异步组件（已收材料：官方-异步组件.md）"), "来源标注让模型看得出技术栈归属");
+    assert!(s.contains("限定定语"), "消歧纪律④进渲染块");
+    assert!(s.contains("绝不复用旧名"), "同名不同物不许并");
+    // 无来源的概念退化为裸名（用户口述建的节点没有 via_src）
+    let s2 = render_known_concepts(&["手工概念".into()], &srcs, 0);
+    assert!(s2.contains("\n- 手工概念\n"), "无来源 → 不硬造标注");
+}
+
+#[test]
+fn 系统提示词_消歧规则在位() {
+    let p = EXTRACTION_SYSTEM_PROMPT;
+    assert!(p.contains("同名消歧"), "规则 7 在系统提示词里");
+    assert!(p.contains("React 异步组件"), "正例带定语");
+    assert!(p.contains("互相污染"), "反例说清后果");
+    assert!(p.contains("宁拆勿并"), "tie-break：判断不了就加定语新建");
 }
 
 #[test]

@@ -72,7 +72,13 @@ pub const EXTRACTION_SYSTEM_PROMPT: &str = r#"你是知识图谱编译引擎（�
      ① 标题自带所属语境：写「defineModel 的 default 值导致父子不同步」，不写「default 值导致的父子不同步」——
         脱离所属概念就不知道在说谁的，标题一律带上它的概念前缀。
      ② 带不上语境的（或带上前缀后标题已不像一个概念），说明它压根不是独立概念——**别拆**，
-        留在所属概念的陈述里，用一条陈述讲清楚。"#;
+        留在所属概念的陈述里，用一条陈述讲清楚。
+7. 同名消歧（跨技术栈防混锅，违反即废品）：
+   - <known_concepts> 里每个规范名标了它已收的材料。与你手里的「原材料文件」对比：不同技术栈/库/生态（例如图谱里的「异步组件」收的是 Vue 官方文档，你手里是 React 文档），同名即不同物。
+   - 新概念的 title 必须带限定定语：「React 异步组件」「Vue 的 Suspense」，绝不复用旧名——旧节点里的 Vue 陈述会和你的 React 陈述混在一个节点里，互相污染拆不干净。
+   - 判断不了同不同：加定语新建。宁拆勿并——拆开的节点各自干净，顶多多一个节点；混并的节点两种框架的陈述交错，拆不回来。
+   - 正例：清单有「异步组件（已收材料：官方-异步组件.md）」，你切的是 React-异步组件.md → 新建「React 异步组件」，它和「异步组件」之间想建立关系就建 Mention/Contradicts 边。
+   - 反例：把 React 的陈述直接写进「异步组件」——两种框架的定义互相污染。"#;
 
 pub const FORMAT_ANCHOR: &str = "\n\n输出要求：只输出一个 JSON 对象，禁止 markdown 代码围栏和任何解释文字。结构：\
 {\"nodes\":[{\"title\":\"概念名\",\"statements\":[{\"content\":\"…\",\"kind\":\"ai_written 或 ai_inferred\",\
@@ -151,15 +157,25 @@ pub fn select_known_concepts(doc_text: &str, existing_titles: &[String]) -> (Vec
 }
 
 /// 渲染 `<known_concepts>` 段（Cortex 契约：空清单整段省略；隔离标注；纪律锚点）。
-pub fn render_known_concepts(known: &[String], dropped: usize) -> String {
+pub fn render_known_concepts(
+    known: &[String],
+    srcs: &std::collections::HashMap<String, String>,
+    dropped: usize,
+) -> String {
     if known.is_empty() {
         return String::new();
     }
-    let mut s = String::from("\n\n<known_concepts>\n下面是知识图谱里已经存在的概念名（规范名）。\n\
+    let mut s = String::from("\n\n<known_concepts>\n下面是知识图谱里已经存在的概念名（规范名）及各自已收的材料。\n\
         纪律：① 如果你要切的实体与其中某个是同一个东西，该节点的 title 必须逐字等于规范名，不许用文档里的另一种叫法另起名字；\n\
         ② 如果讲的是不同的东西，就照常新建，不要硬凑；\n\
-        ③ 这段清单只是名字参考，不是可截取素材——不许从这段里切任何陈述或引文。\n规范名：");
-    s.push_str(&known.join("、"));
+        ③ 这段清单只是名字参考，不是可截取素材——不许从这段里切任何陈述或引文；\n\
+        ④ 消歧：对比规范名已收的材料与你手里的「原材料文件」——不同技术栈/库/生态则同名即不同物，新概念 title 必须带限定定语（如「React 异步组件」），绝不复用旧名。\n规范名：");
+    for k in known {
+        match srcs.get(k) {
+            Some(v) => s.push_str(&format!("\n- {k}（已收材料：{v}）")),
+            None => s.push_str(&format!("\n- {k}")),
+        }
+    }
     if dropped > 0 {
         s.push_str(&format!("\n（另有 {dropped} 个候选因上限截断未列出）"));
     }
@@ -627,6 +643,16 @@ pub fn run_extract(
     let mut store = NodeStore::new();
     store.load_dir(nodes_dir)?;
 
+    // D13 同名消歧：每个已存在概念的来源材料清单（built 里的 via_src），渲染进 known_concepts
+    let srcs: std::collections::HashMap<String, String> = store
+        .nodes
+        .values()
+        .filter_map(|n| {
+            let v: Vec<String> = n.built.iter().filter_map(|b| b.src.clone()).collect();
+            if v.is_empty() { None } else { Some((n.title.clone(), v.join("、"))) }
+        })
+        .collect();
+
     let mut files: Vec<_> = fs::read_dir(raw_dir).map_err(|e| format!("读 {raw_dir:?}: {e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().map_or(false, |x| x == "md"))
@@ -657,7 +683,7 @@ pub fn run_extract(
             let titles = store.existing_titles();
             let (known, dropped) = select_known_concepts(&text, &titles);
             if dropped > 0 { known_dropped.push((name.clone(), dropped)); }
-            let section = render_known_concepts(&known, dropped);
+            let section = render_known_concepts(&known, &srcs, dropped);
             let r = call_model(api_key, model, &name, &numbered, &section)?;
             if r.finish_reason == "length" { truncated.push(name.clone()); }
             let record = format!(
