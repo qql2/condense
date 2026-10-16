@@ -133,10 +133,11 @@ fn move_dir(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 /// 移除一份未提取的原材料（P2-3 补充，qql2 2026-10-17）。不硬删——整体挪进归档目录，可随时搬回。
-/// 已提取的拒绝：图谱引文链挂在材料上，删了链就断；缓存判据与 summarize 的 extracted 一致。
+/// 「已提取」的判据是语义真值：任何节点的 built 里记了这份材料贡献过（via_src）→ 拒绝。
+/// 不用缓存判据——缓存可能与节点不同步（手工搭的仓库、只清了缓存的场景），via_src 才是引文链的真账本。
 pub fn remove_raw(
     raw_dir: &Path,
-    cache_dir: &Path,
+    nodes_dir: &Path,
     archive_root: &Path,
     name: &str,
 ) -> Result<String, String> {
@@ -147,10 +148,18 @@ pub fn remove_raw(
     if !src.exists() {
         return Err(format!("原材料「{name}」不存在"));
     }
-    if cache_dir.join(format!("{name}.json")).exists() {
-        return Err(
-            "该材料已提取过（图谱里的引文链挂在它上面），不支持移除；确要清理请用「清空工作数据」".into(),
-        );
+    let mut store = crate::extract::NodeStore::new();
+    if nodes_dir.exists() && store.load_dir(nodes_dir).is_ok() {
+        let contributed = store.nodes.values().any(|n| {
+            n.built
+                .iter()
+                .any(|b| b.via == "extract" && b.src.as_deref() == Some(name))
+        });
+        if contributed {
+            return Err(
+                "该材料已贡献过图谱内容（有节点的引文链挂在它上面），不支持移除；确要清理请用「清空工作数据」".into(),
+            );
+        }
     }
     let stamp = archive_stamp();
     let mut dst_dir = archive_root.join(format!("removed-raw-{stamp}"));

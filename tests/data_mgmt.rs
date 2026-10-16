@@ -189,7 +189,7 @@ fn 移除未提取原材料_进归档可找回() {
     put(&raw, "没用上.md", "还没提取的材料");
     put(&cache, "别的.md.json", "{}");
 
-    let to = remove_raw(&raw, &cache, &arch, "没用上.md").unwrap();
+    let to = remove_raw(&raw, &nodes, &arch, "没用上.md").unwrap();
     let to = PathBuf::from(&to);
     assert!(to.is_file(), "归档里是文件本体: {}", to.display());
     assert!(!raw.join("没用上.md").exists(), "raw 里已移走");
@@ -198,13 +198,25 @@ fn 移除未提取原材料_进归档可找回() {
 }
 
 #[test]
-fn 移除已提取的拒绝() {
+fn 移除已贡献过的拒绝_via_src是语义真值() {
+    use condense::extract::run_extract;
     let d = tmp("rm2");
-    let (raw, cache, arch) = (d.join("raw"), d.join("cache"), d.join("archive"));
-    put(&raw, "甲.md", "已提取的材料");
-    put(&cache, "甲.md.json", "{}");
-    let err = remove_raw(&raw, &cache, &arch, "甲.md").unwrap_err();
-    assert!(err.contains("已提取"), "拒绝理由要说清引文链: {err}");
+    let (raw, nodes, cache, arch) = (d.join("raw"), d.join("nodes"), d.join("cache"), d.join("archive"));
+    fs::create_dir_all(&raw).unwrap();
+    fs::create_dir_all(&nodes).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(raw.join("甲.md"), "甲的内容一句话").unwrap();
+    // 真提取一次（预填缓存不触网），甲.md 由此在图谱里留下 via_src 记录
+    let body = format!(
+        r#"{{"nodes":[{{"title":"甲","statements":[{{"content":"甲是测试概念。","kind":"ai_written","citations":[{{"file":"甲.md","line":1,"quote":"甲的内容一句话"}}]}}]}}],"edges":[]}}"#
+    );
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    fs::write(cache.join("甲.md.json"), format!(r#"{{"meta":{{}},"content":"{}"}}"#, esc(&body))).unwrap();
+    run_extract(&raw, &nodes, &cache, "k", "test-model", false, None).unwrap();
+    // 即使缓存被单独清掉，via_src 账本也拦得住
+    std::fs::remove_file(cache.join("甲.md.json")).unwrap();
+    let err = remove_raw(&raw, &nodes, &arch, "甲.md").unwrap_err();
+    assert!(err.contains("已贡献过"), "拒绝理由要说清引文链: {err}");
     assert!(raw.join("甲.md").exists(), "文件分毫未动");
     fs::remove_dir_all(&d).unwrap();
 }
@@ -212,10 +224,11 @@ fn 移除已提取的拒绝() {
 #[test]
 fn 移除拒绝路径穿越与不存在的名字() {
     let d = tmp("rm3");
-    let (raw, cache, arch) = (d.join("raw"), d.join("cache"), d.join("archive"));
+    let (raw, nodes, cache, arch) = (d.join("raw"), d.join("nodes"), d.join("cache"), d.join("archive"));
+    fs::create_dir_all(&nodes).unwrap();
     put(&raw, "甲.md", "x");
-    assert!(remove_raw(&raw, &cache, &arch, "../x.md").is_err(), "路径穿越拒绝");
-    assert!(remove_raw(&raw, &cache, &arch, "不存在.md").is_err(), "不存在的名字拒绝");
+    assert!(remove_raw(&raw, &nodes, &arch, "../x.md").is_err(), "路径穿越拒绝");
+    assert!(remove_raw(&raw, &nodes, &arch, "不存在.md").is_err(), "不存在的名字拒绝");
     assert!(raw.join("甲.md").exists());
     fs::remove_dir_all(&d).unwrap();
 }
@@ -223,11 +236,12 @@ fn 移除拒绝路径穿越与不存在的名字() {
 #[test]
 fn 移除归档目录撞名加序号() {
     let d = tmp("rm4");
-    let (raw, cache, arch) = (d.join("raw"), d.join("cache"), d.join("archive"));
+    let (raw, nodes, cache, arch) = (d.join("raw"), d.join("nodes"), d.join("cache"), d.join("archive"));
+    fs::create_dir_all(&nodes).unwrap();
     put(&raw, "甲.md", "一");
     put(&raw, "乙.md", "二");
-    let to1 = remove_raw(&raw, &cache, &arch, "甲.md").unwrap();
-    let to2 = remove_raw(&raw, &cache, &arch, "乙.md").unwrap();
+    let to1 = remove_raw(&raw, &nodes, &arch, "甲.md").unwrap();
+    let to2 = remove_raw(&raw, &nodes, &arch, "乙.md").unwrap();
     assert_ne!(to1, to2, "同一分钟两次移除不撞目录");
     assert!(PathBuf::from(&to1).is_file() && PathBuf::from(&to1).file_name().unwrap() == "甲.md");
     assert!(PathBuf::from(&to2).is_file() && PathBuf::from(&to2).file_name().unwrap() == "乙.md");

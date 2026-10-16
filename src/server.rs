@@ -1177,7 +1177,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 name"}"#);
                 return;
             };
-            match remove_raw(&repo.raw, &repo.cache, &repo.archive, name) {
+            match remove_raw(&repo.raw, &repo.nodes, &repo.archive, name) {
                 Ok(to) => respond_json(
                     &mut stream,
                     200,
