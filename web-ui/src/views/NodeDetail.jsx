@@ -365,6 +365,17 @@ export default function NodeDetail({
     0,
   )
 
+  // 入边明细（qql2 2026-10-17：看 B 时要能看到 A→B）。边是源节点文件的字段，
+  // graph.json 里每个节点只带自己的出边——入边只能扫全图算（与 Recall 邻居区同一条路）。
+  // 只读展示，编辑去源节点——边归源节点所有，不在两处开两个写入口。
+  const incomingEdges = (graph?.nodes || [])
+    .filter((x) => x.title !== node.title)
+    .flatMap((x) =>
+      (x.edges || [])
+        .filter((e) => e.to === node.title)
+        .map((e) => ({ from: x.title, type: e.type, note_text: e.note_text, status: e.status })),
+    )
+
   const submitRename = async () => {
     setRenameErr(null)
     try {
@@ -517,7 +528,7 @@ export default function NodeDetail({
       </div>
 
       <div className="card">
-        <h3 className="sec-title">关系（{node.edges.length}）· 可直接改</h3>
+        <h3 className="sec-title">指出的关系（出边 {node.edges.length}）· 可直接改</h3>
         {node.edges.map((e, i) => {
           const editing = edgeForm && edgeForm.note_id === e.note_id
           return (
@@ -622,6 +633,23 @@ export default function NodeDetail({
           )}
         </div>
         {edgeErr && <div className="err-line">{edgeErr}</div>}
+
+        <h3 className="sec-title">被指向的关系（入边 {incomingEdges.length}）· 只读，去源头节点改</h3>
+        {incomingEdges.length === 0 && (
+          <div className="muted">暂时没有别的节点指向「{node.title}」</div>
+        )}
+        {incomingEdges.map((e, i) => (
+          <div key={i} className="edge-item edge-in">
+            <span className="edge-sel edge-type-ro">{EDGE_LABEL[e.type] || e.type}</span>
+            <span className="edge-to" onClick={() => goto('node', e.from)} title="点开看那个节点（关系在它那边编辑）">
+              ← {e.from}
+            </span>
+            <div className="edge-note">{e.note_text}</div>
+            <span className={'badge s-' + (e.status === '正式' ? 'ok' : e.status === '你的' ? 'mine' : 'cand')}>
+              {e.status}
+            </span>
+          </div>
+        ))}
       </div>
     </>
   )

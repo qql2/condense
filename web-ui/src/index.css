@@ -379,3 +379,6 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .dm-segs { display: flex; gap: 2px; margin-top: 6px; flex-wrap: wrap; }
 .dm-seg { flex: 1 1 14px; height: 10px; background: #4a90d9; border-radius: 2px; min-width: 6px; }
 .dm-seg.seg-cached { background: #c9c9c9; }
+
+.edge-in .edge-type-ro { border: none; background: #f4f4f4; padding: 2px 8px; border-radius: 4px; }
+.edge-in { flex-wrap: wrap; }
