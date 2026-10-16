@@ -119,32 +119,63 @@ fn start_extract(cfg: &Arc<ServeConfig>) -> Result<(), String> {
             cfg2.nodes.display(),
             cfg2.cache.display()
         );
-        let outcome = match run_extract(&cfg2.raw, &cfg2.nodes, &cfg2.cache, &key, DEFAULT_MODEL, false) {
-            Ok(r) => JobOutcome {
-                ok: true,
-                finished_at: now_shanghai(),
-                seconds: t0.elapsed().as_secs_f64(),
-                files: r.files,
-                skipped: r.skipped,
-                nodes_written: r.nodes_written,
-                statements: r.statements,
-                ai_inferred: r.ai_inferred,
-                citation_errors: r.citation_errors,
-                error: None,
-            },
-            Err(e) => JobOutcome {
-                ok: false,
-                finished_at: now_shanghai(),
-                seconds: t0.elapsed().as_secs_f64(),
-                files: 0,
-                skipped: 0,
-                nodes_written: 0,
-                statements: 0,
-                ai_inferred: 0,
-                citation_errors: vec![],
-                error: Some(e),
-            },
-        };
+        // 网络抖动是已知常态（P2-1 首跑同样栽过）：网络类错误自动重试，
+        // 断点缓存保证重试只补没跑完的，不重复花钱；非网络错误不重试，立即报。
+        let mut outcome = None;
+        for attempt in 1..=4 {
+            match run_extract(&cfg2.raw, &cfg2.nodes, &cfg2.cache, &key, DEFAULT_MODEL, false) {
+                Ok(r) => {
+                    outcome = Some(JobOutcome {
+                        ok: true,
+                        finished_at: now_shanghai(),
+                        seconds: t0.elapsed().as_secs_f64(),
+                        files: r.files,
+                        skipped: r.skipped,
+                        nodes_written: r.nodes_written,
+                        statements: r.statements,
+                        ai_inferred: r.ai_inferred,
+                        citation_errors: r.citation_errors,
+                        error: None,
+                    });
+                    break;
+                }
+                Err(e) => {
+                    let transient = e.to_lowercase().contains("network error")
+                        || e.to_lowercase().contains("timed out");
+                    if !transient || attempt == 4 {
+                        outcome = Some(JobOutcome {
+                            ok: false,
+                            finished_at: now_shanghai(),
+                            seconds: t0.elapsed().as_secs_f64(),
+                            files: 0,
+                            skipped: 0,
+                            nodes_written: 0,
+                            statements: 0,
+                            ai_inferred: 0,
+                            citation_errors: vec![],
+                            error: Some(format!("{e}（第 {attempt} 次尝试）")),
+                        });
+                        break;
+                    }
+                    eprintln!(
+                        "[serve] 提取第 {attempt}/4 次尝试网络失败，15s 后自动续跑（断点缓存，不重复花钱）: {e}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                }
+            }
+        }
+        let outcome = outcome.unwrap_or_else(|| JobOutcome {
+            ok: false,
+            finished_at: now_shanghai(),
+            seconds: t0.elapsed().as_secs_f64(),
+            files: 0,
+            skipped: 0,
+            nodes_written: 0,
+            statements: 0,
+            ai_inferred: 0,
+            citation_errors: vec![],
+            error: Some("内部错误：重试循环未产生结果".into()),
+        });
         if let Err(e) = refresh_snapshot(&cfg2) {
             eprintln!("[serve] 提取后刷新快照失败: {e}");
         }
