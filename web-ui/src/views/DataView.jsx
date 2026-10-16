@@ -198,6 +198,30 @@ export default function DataView({ onReload }) {
           逐篇调模型（25 篇约 35-40 分钟）· 断点缓存：中断后重新点开始，已提取的不花钱
         </span>
         {running && <div className="dm-hint">开始于 {ex.started_at}——可以离开页面，后台继续</div>}
+        {ex?.progress && (
+          <>
+            <div className="dm-bar">
+              <div
+                className="dm-bar-fill"
+                style={{ width: `${Math.round((ex.progress.done / Math.max(1, ex.progress.total)) * 100)}%` }}
+              />
+            </div>
+            <div className="dm-hint">
+              已完成 {ex.progress.done}/{ex.progress.total} 篇 · 累计{' '}
+              {ex.progress.events[ex.progress.events.length - 1]?.nodes ?? 0} 节点{' '}
+              {ex.progress.events[ex.progress.events.length - 1]?.statements ?? 0} 句
+            </div>
+            <div className="dm-segs">
+              {ex.progress.events.map((e, i) => (
+                <span
+                  key={i}
+                  className={'dm-seg' + (e.cached ? ' seg-cached' : '')}
+                  title={`${e.file} · 本篇 ${Math.round(e.secs)}s · ${e.cached ? '缓存' : '新调用'} · 累计 ${e.nodes} 节点 ${e.statements} 句`}
+                />
+              ))}
+            </div>
+          </>
+        )}
         {ex?.last && (
           <div className={'dm-report' + (ex.last.ok ? '' : ' dm-err')}>
             上次提取（{ex.last.finished_at}，用时 {Math.round(ex.last.seconds)}s）：材料 {ex.last.files}{' '}

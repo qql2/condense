@@ -602,6 +602,19 @@ pub fn process_content(
     Ok(count)
 }
 
+/// 逐篇提取进度（D12）：每完成一篇（含缓存命中）回调一次。
+/// nodes/statements 是图内累计值（含存量与合并），secs 是本篇耗时。
+#[derive(Clone, Debug)]
+pub struct ExtractProgress {
+    pub done: usize,
+    pub total: usize,
+    pub file: String,
+    pub cached: bool,
+    pub nodes: usize,
+    pub statements: usize,
+    pub secs: f64,
+}
+
 pub fn run_extract(
     raw_dir: &Path,
     nodes_dir: &Path,
@@ -609,6 +622,7 @@ pub fn run_extract(
     api_key: &str,
     model: &str,
     force: bool,
+    on_progress: Option<&dyn Fn(ExtractProgress)>,
 ) -> Result<ExtractReport, String> {
     let mut store = NodeStore::new();
     store.load_dir(nodes_dir)?;
@@ -625,10 +639,13 @@ pub fn run_extract(
     let mut known_dropped: Vec<(String, usize)> = Vec::new();
     let at = now_shanghai();
 
-    for path in &files {
+    let mut stmt_total = 0usize;
+    for (idx, path) in files.iter().enumerate() {
+        let t_file = std::time::Instant::now();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let cache = out_dir.join(format!("{name}.json"));
-        let content = if cache.exists() && !force {
+        let cached = cache.exists() && !force;
+        let content = if cached {
             skipped += 1;
             let raw = fs::read_to_string(&cache).map_err(|e| format!("读 {cache:?}: {e}"))?;
             let j = parse_json(&raw).map_err(|e| format!("{cache:?}: {e}"))?;
@@ -651,7 +668,19 @@ pub fn run_extract(
                 .map_err(|e| format!("写 {cache:?}: {e}"))?;
             r.content
         };
-        process_content(&mut store, &name, &content, model, &at, force)?;
+        let added = process_content(&mut store, &name, &content, model, &at, force)?;
+        stmt_total += added;
+        if let Some(cb) = on_progress {
+            cb(ExtractProgress {
+                done: idx + 1,
+                total: files.len(),
+                file: name.clone(),
+                cached,
+                nodes: store.nodes.len(),
+                statements: stmt_total,
+                secs: t_file.elapsed().as_secs_f64(),
+            });
+        }
     }
 
     store.apply_edges();

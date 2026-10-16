@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::data_mgmt::{archive_data, import_files, summarize};
 use crate::dialogue;
-use crate::extract::{now_shanghai, run_export, run_extract, DEFAULT_MODEL};
+use crate::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
 use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
@@ -34,6 +34,14 @@ use crate::writeback::{
     add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace, review,
     speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
 };
+
+/// 提取进度的事件累积（D12）：一次任务一份，新任务开始清空。
+#[derive(Default)]
+pub struct ExtractProgressState {
+    pub total: usize,
+    pub done: usize,
+    pub events: Vec<ExtractProgress>,
+}
 
 pub struct ServeConfig {
     pub dist: PathBuf,           // 静态站点根目录（web-ui/dist）
@@ -43,6 +51,7 @@ pub struct ServeConfig {
     pub cache: PathBuf,          // 提取断点缓存目录（--cache，默认 scripts/out/p03；D11-4）
     pub archive: PathBuf,        // 清空归档目录（--archive，默认 data/archive；D11-1）
     pub job: Mutex<JobState>,    // 提取后台任务状态（D11-3，全局单任务）
+    pub progress: Arc<Mutex<Option<ExtractProgressState>>>, // 逐篇进度（D12；独立于 job 锁，回调闭包要 'static）
     pub api_key: Option<String>, // PACKY_API_KEY；没有只是对话不可用，浏览/认可不受影响
     pub user: String,            // 口述落款是谁（CONDENSE_USER → git config → me）
 }
@@ -109,6 +118,9 @@ fn start_extract(cfg: &Arc<ServeConfig>) -> Result<(), String> {
     job.running = true;
     job.started_at = Some(now_shanghai());
     drop(job);
+    if let Ok(mut g) = cfg.progress.lock() {
+        *g = None; // 新任务从零计进度
+    }
 
     let cfg2 = Arc::clone(cfg);
     std::thread::spawn(move || {
@@ -123,7 +135,15 @@ fn start_extract(cfg: &Arc<ServeConfig>) -> Result<(), String> {
         // 断点缓存保证重试只补没跑完的，不重复花钱；非网络错误不重试，立即报。
         let mut outcome = None;
         for attempt in 1..=4 {
-            match run_extract(&cfg2.raw, &cfg2.nodes, &cfg2.cache, &key, DEFAULT_MODEL, false) {
+            let prog_slot = Arc::clone(&cfg2.progress);
+            let on_progress = move |p: ExtractProgress| {
+                if let Ok(mut g) = prog_slot.lock() {
+                    let slot = g.get_or_insert_with(|| ExtractProgressState { total: p.total, done: 0, events: Vec::new() });
+                    slot.done = p.done;
+                    slot.events.push(p);
+                }
+            };
+            match run_extract(&cfg2.raw, &cfg2.nodes, &cfg2.cache, &key, DEFAULT_MODEL, false, Some(&on_progress)) {
                 Ok(r) => {
                     outcome = Some(JobOutcome {
                         ok: true,
@@ -201,6 +221,27 @@ fn extract_state_json(cfg: &ServeConfig) -> String {
         Some(s) => format!(r#""{}""#, json_escape(s)),
         None => "null".into(),
     };
+    let prog = match cfg.progress.lock() {
+        Ok(g) => match g.as_ref() {
+            Some(p) => format!(
+                r#"{{"total":{},"done":{},"events":[{}]}}"#,
+                p.total,
+                p.done,
+                p.events
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            r#"{{"file":"{}","secs":{:.1},"cached":{},"nodes":{},"statements":{}}}"#,
+                            json_escape(&e.file), e.secs, e.cached, e.nodes, e.statements
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            None => "null".into(),
+        },
+        Err(_) => "null".into(),
+    };
     let last = match &job.last {
         Some(l) => {
             let errs = l
@@ -230,8 +271,8 @@ fn extract_state_json(cfg: &ServeConfig) -> String {
         None => "null".into(),
     };
     format!(
-        r#"{{"running":{},"started_at":{},"last":{}}}"#,
-        job.running, started, last
+        r#"{{"running":{},"started_at":{},"progress":{},"last":{}}}"#,
+        job.running, started, prog, last
     )
 }
 

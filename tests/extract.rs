@@ -176,3 +176,47 @@ fn 材料级幂等_force_可绕过() {
     assert_eq!(node.statements.len(), 2, "force 下允许重复贡献");
     assert!(store.notes.skipped_contrib.is_empty());
 }
+
+#[test]
+fn 进度回调_逐篇触发且累计正确() {
+    use std::cell::RefCell;
+    let d = std::env::temp_dir().join(format!(
+        "condense-prog-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    ));
+    let (raw, nodes, cache) = (d.join("raw"), d.join("nodes"), d.join("cache"));
+    fs::create_dir_all(&raw).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+    fs::create_dir_all(&nodes).unwrap(); // run_extract 读存量目录，缺了会报错
+    material(&raw, "甲.md", &["甲的内容一句话"]);
+    material(&raw, "乙.md", &["乙的内容一句话"]);
+    let mk = |title: &str, stmt: &str, quote: &str, file: &str| {
+        format!(
+            r#"{{"nodes":[{{"title":"{title}","statements":[{{"content":"{stmt}","kind":"ai_written","citations":[{{"file":"{file}","line":1,"quote":"{quote}"}}]}}]}}],"edges":[]}}"#
+        )
+    };
+    // 预写缓存（不触网）：形状与 run_extract 落盘一致 {"meta":…,"content":"…"}
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    for (name, body) in [
+        ("甲.md.json", mk("甲", "甲是测试概念。", "甲的内容一句话", "甲.md")),
+        ("乙.md.json", mk("乙", "乙是测试概念。", "乙的内容一句话", "乙.md")),
+    ] {
+        fs::write(cache.join(name), format!(r#"{{"meta":{{}},"content":"{}"}}"#, esc(&body))).unwrap();
+    }
+    let events: RefCell<Vec<ExtractProgress>> = RefCell::new(Vec::new());
+    let sink = |p: ExtractProgress| events.borrow_mut().push(p);
+    let rep = run_extract(&raw, &nodes, &cache, "k", "test-model", false, Some(&sink)).unwrap();
+    let ev = events.into_inner();
+    assert_eq!(ev.len(), 2, "每篇回调一次");
+    assert_eq!(ev[0].done, 1);
+    assert_eq!(ev[1].done, 2);
+    assert_eq!(ev[1].total, 2);
+    assert!(ev.iter().all(|e| e.cached), "预填缓存 → 全部 cached");
+    assert_eq!(ev[1].nodes, rep.nodes_written, "累计节点与最终报告一致");
+    assert_eq!(ev[1].statements, rep.statements, "累计陈述与最终报告一致");
+    let _ = fs::remove_dir_all(&d);
+}

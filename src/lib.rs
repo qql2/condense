@@ -22,6 +22,7 @@ pub mod server;
 pub mod writeback;
 pub mod yaml_mini;
 
+pub use extract::ExtractProgress;
 pub use node_file::{
     read_node, validate_citations, write_node, BuiltEntry, Citation, CondenseNode, Edge, Footnote,
     HistoryEntry, NodeFileError, SourceKind, Statement, Srs, ValidateResult,

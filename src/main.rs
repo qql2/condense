@@ -88,6 +88,7 @@ fn cmd_serve(args: &[String]) {
         api_key,
         user,
         job: Default::default(),
+        progress: Default::default(),
     };
     let host = arg_value(args, "--host").unwrap_or_else(|| "0.0.0.0".to_string());
     let port: u16 = arg_value(args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8080);
@@ -190,7 +191,13 @@ fn cmd_extract(args: &[String]) {
 
     eprintln!("[extract] model={model} raw={} out={} cache={}", raw_dir.display(), nodes_dir.display(), out_json.display());
     let t0 = std::time::Instant::now();
-    match condense::extract::run_extract(&raw_dir, &nodes_dir, &out_json, &api_key, &model, force) {
+    let on_progress = |p: condense::extract::ExtractProgress| {
+        eprintln!(
+            "[{}/{}] {}（{}，本篇 {:.0}s，累计 {} 节点 {} 句）",
+            p.done, p.total, p.file, if p.cached { "缓存" } else { "新调用" }, p.secs, p.nodes, p.statements
+        );
+    };
+    match condense::extract::run_extract(&raw_dir, &nodes_dir, &out_json, &api_key, &model, force, Some(&on_progress)) {
         Ok(r) => {
             println!("\n===== P0-3 提取报告 =====");
             println!("材料: {} 份（缓存复用 {}，真调用 {}）", r.files, r.skipped, r.files - r.skipped);
