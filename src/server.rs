@@ -28,8 +28,8 @@ use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
 use crate::writeback::{
-    add_edge, approve_node, edit_edge, remove_edge, rename, replace, review, speak, ApproveOutcome,
-    EdgeOutcome, Rating, ReplaceOutcome,
+    add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace, review,
+    speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
 };
 
 pub struct ServeConfig {
@@ -115,6 +115,46 @@ fn extract_title(body: &str) -> Option<String> {
 /// 字符串查找不够用——这里直接上 json_mini（本来就是零依赖自己人）。
 fn field_str(j: &JsonValue, key: &str) -> Option<String> {
     j.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+/// 结构变更提案只走白名单字段——模型塞进来的其它东西一律丢掉，不往下传。
+/// 字段名与 /api/rename、/api/edge 的请求体对齐，前端拿到就能原样转发。
+fn action_to_json(j: &JsonValue) -> Option<String> {
+    let op = j.get("op")?.as_str()?;
+    if !["rename", "add_edge", "remove_edge", "edit_edge"].contains(&op) {
+        return None; // 不认识的 op 当没提案，不吓学生
+    }
+    let mut out = format!(r#"{{"op":"{}""#, json_escape(op));
+    for k in ["title", "new_title", "to", "type", "note", "note_id"] {
+        if let Some(v) = j.get(k).and_then(|v| v.as_str()) {
+            out.push_str(&format!(r#","{}":"{}""#, k, json_escape(v)));
+        }
+    }
+    out.push('}');
+    Some(out)
+}
+
+/// 从教练回复里剥出 ```condense {...}``` 结构变更提案块。
+/// 返回 (给学生看的纯文本回复, 提案 JSON)。解析不出来就当整个回复是纯文本——
+/// AI 起草不算数，但也不能因为格式没对上就把对话弄丢。
+fn split_action(reply: &str) -> (String, Option<String>) {
+    let marker = "```condense";
+    let Some(start) = reply.find(marker) else {
+        return (reply.trim().to_string(), None);
+    };
+    let body = start + marker.len();
+    let Some(rel) = reply[body..].find("```") else {
+        return (reply.trim().to_string(), None); // 没闭合 = 没提案
+    };
+    let end = body + rel;
+    let action = parse_json(reply[body..end].trim()).ok().and_then(|j| action_to_json(&j));
+    let Some(action) = action else {
+        return (reply.trim().to_string(), None);
+    };
+    let text = format!("{}{}", reply[..start].trim_end(), reply[end + 3..].trim())
+        .trim()
+        .to_string();
+    (text, Some(action))
 }
 
 /// history: [{"role":"user","content":"…"}, …] → [(role, content)]。
@@ -290,13 +330,28 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             };
             match result {
                 Ok(text) => {
-                    let key = if organize { "draft" } else { "reply" };
-                    respond_json(
-                        &mut stream,
-                        200,
-                        "OK",
-                        &format!(r#"{{"ok":true,"{}":"{}"}}"#, key, json_escape(&text)),
-                    );
+                    if organize {
+                        respond_json(
+                            &mut stream,
+                            200,
+                            "OK",
+                            &format!(r#"{{"ok":true,"draft":"{}"}}"#, json_escape(&text)),
+                        );
+                    } else {
+                        // 教练可能顺带给了结构变更提案（P1-5 AI 代理路径）——
+                        // 剥出来单独给前端，前端显示成「AI 提议」卡片等你确认
+                        let (reply, action) = split_action(&text);
+                        let extra = match action {
+                            Some(a) => format!(r#","action":{a}"#),
+                            None => String::new(),
+                        };
+                        respond_json(
+                            &mut stream,
+                            200,
+                            "OK",
+                            &format!(r#"{{"ok":true,"reply":"{}"{}}}"#, json_escape(&reply), extra),
+                        );
+                    }
                 }
                 Err(e) => respond_json(
                     &mut stream,
@@ -494,15 +549,54 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     })
                 }
                 "remove" => {
-                    let Some(note_id) = field_str(&j, "note_id") else {
-                        respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"remove 缺 note_id"}"#);
-                        return;
+                    // note_id（UI 直接编辑）或 to（AI 提案 / 用户的说法：指向谁的那条边）
+                    let note_id = match field_str(&j, "note_id") {
+                        Some(id) => id,
+                        None => match field_str(&j, "to") {
+                            Some(to) => match find_edge_note_id(
+                                &cfg.nodes,
+                                &title,
+                                &to,
+                                field_str(&j, "type").as_deref(),
+                            ) {
+                                Ok(id) => id,
+                                Err(e) => {
+                                    respond_json(&mut stream, 400, "Bad Request",
+                                        &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)));
+                                    return;
+                                }
+                            },
+                            None => {
+                                respond_json(&mut stream, 400, "Bad Request",
+                                    r#"{"ok":false,"error":"remove 缺 note_id 或 to"}"#);
+                                return;
+                            }
+                        },
                     };
                     remove_edge(&cfg.nodes, &title, &note_id, &cfg.user).map(|_| String::new())
                 }
                 "edit" => {
-                    let Some(note_id) = field_str(&j, "note_id") else {
-                        respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"edit 缺 note_id"}"#);
+                    let Some(note_id) = (match field_str(&j, "note_id") {
+                        Some(id) => Some(id),
+                        None => match field_str(&j, "to") {
+                            Some(to) => match find_edge_note_id(
+                                &cfg.nodes,
+                                &title,
+                                &to,
+                                None,
+                            ) {
+                                Ok(id) => Some(id),
+                                Err(e) => {
+                                    respond_json(&mut stream, 400, "Bad Request",
+                                        &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)));
+                                    return;
+                                }
+                            },
+                            None => None,
+                        },
+                    }) else {
+                        respond_json(&mut stream, 400, "Bad Request",
+                            r#"{"ok":false,"error":"edit 缺 note_id 或 to"}"#);
                         return;
                     };
                     let ty = field_str(&j, "type");

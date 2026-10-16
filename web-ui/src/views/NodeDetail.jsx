@@ -83,13 +83,15 @@ function Footnote({ fid, node }) {
  * 「确认替换」：这条陈述换成你的话，旧版连依据进历史（决策 #6）。
  * 确认门还是同一个：AI 起草不算数，你点确认才写盘。
  */
-function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace }) {
+function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge }) {
   const [msgs, setMsgs] = useState([])      // [{role:'user'|'ai', content}]
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const [note, setNote] = useState(null)    // 成功提示（入正文/替换后的那行绿字）
   const [orgText, setOrgText] = useState(null) // 整理稿（非 null = 整理中）
+  // P1-5 AI 代理路径：教练顺带给的结构变更提案。**提案不算数**，你点确认才执行
+  const [proposal, setProposal] = useState(null)
 
   const saidSomething = msgs.some((m) => m.role === 'user')
   const targetField = target ? { target: target.footnote_id } : {}
@@ -115,9 +117,74 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace }) {
       const j = await r.json()
       if (!j.ok) throw new Error(j.error || '对话失败')
       setMsgs([...withMe, { role: 'ai', content: j.reply }])
+      setProposal(j.action || null) // 教练这轮有没有顺带提议改结构
     } catch (e) {
       setErr(e.message)
       setMsgs(msgs) // 我这句还在，AI 没回上来
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // 把提案翻译成人话（op + 字段 → 一句话），确认前你看得懂自己在认什么
+  const describeProposal = (a) => {
+    if (!a) return null
+    switch (a.op) {
+      case 'rename':
+        return <>把节点名改成「<b>{a.new_title}</b>」（指向它的边会一起改过去）</>
+      case 'add_edge':
+        return (
+          <>
+            加一条关系：→ <b>{a.to}</b>（{EDGE_LABEL[a.type] || a.type}）—「{a.note}」
+          </>
+        )
+      case 'remove_edge':
+        return (
+          <>
+            删掉指向 <b>{a.to}</b> 的那条关系（它的说明脚注会一起删）
+          </>
+        )
+      case 'edit_edge':
+        return (
+          <>
+            改指向 <b>{a.to}</b> 的那条关系：
+            {a.type ? <>类型 → {EDGE_LABEL[a.type] || a.type}；</> : null}
+            {a.note ? <>说明 →「{a.note}」</> : null}
+          </>
+        )
+      default:
+        return null
+    }
+  }
+
+  const acceptProposal = async () => {
+    if (!proposal || busy) return
+    setBusy(true); setErr(null); setNote(null)
+    try {
+      if (proposal.op === 'rename') {
+        await onRename(proposal.title || node.title, proposal.new_title)
+        setNote('已改名（AI 提议，你确认）')
+      } else if (proposal.op === 'add_edge') {
+        await onEdge('add', proposal.title || node.title, {
+          to: proposal.to,
+          type: proposal.type,
+          note: proposal.note,
+        })
+        setNote('已加上这条关系')
+      } else if (proposal.op === 'remove_edge') {
+        await onEdge('remove', proposal.title || node.title, { to: proposal.to })
+        setNote('已删掉这条关系')
+      } else if (proposal.op === 'edit_edge') {
+        await onEdge('edit', proposal.title || node.title, {
+          to: proposal.to,
+          type: proposal.type,
+          note: proposal.note,
+        })
+        setNote('已改这条关系')
+      }
+      setProposal(null)
+    } catch (e) {
+      setErr(e.message)
     } finally {
       setBusy(false)
     }
@@ -198,6 +265,21 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace }) {
             <div key={i} className={`bubble bubble-${m.role === 'ai' ? 'ai' : 'me'}`}>{m.content}</div>
           ))}
           {busy && orgText === null && <div className="bubble bubble-ai muted">想…</div>}
+        </div>
+      )}
+
+      {orgText === null && proposal && describeProposal(proposal) && (
+        <div className="proposal-box">
+          <div className="proposal-label">AI 提议改这个结构（它说了不算，你确认才改）：</div>
+          <div className="proposal-text">{describeProposal(proposal)}</div>
+          <div className="org-actions">
+            <button className="approve-btn" onClick={acceptProposal} disabled={busy}>
+              确认这么改
+            </button>
+            <button className="org-cancel" onClick={() => setProposal(null)} disabled={busy}>
+              不改，聊别的
+            </button>
+          </div>
         </div>
       )}
 
@@ -429,6 +511,8 @@ export default function NodeDetail({
           onCancelTarget={() => setTarget(null)}
           onSpeak={onSpeak}
           onReplace={onReplace}
+          onRename={onRename}
+          onEdge={onEdge}
         />
       </div>
 

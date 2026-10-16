@@ -748,3 +748,21 @@ pub fn edit_edge(
     fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(EdgeOutcome::Edited)
 }
+
+/// 按**目标节点名**找一条边的 note_id。
+///
+/// AI 提案和用户的说法都是「指向那个节点的边」，note_id 是内部标识，不该暴露给模型——
+/// 所以让双方都用 to（+可选的 type 消歧）来指认，这里翻译成 note_id。
+pub fn find_edge_note_id(
+    dir: &Path,
+    title: &str,
+    to: &str,
+    ty: Option<&str>,
+) -> Result<String, NodeFileError> {
+    let (_p, node) = load_node(dir, title)?;
+    node.edges
+        .iter()
+        .find(|e| e.to == to && ty.map_or(true, |t| e.r#type == t))
+        .map(|e| e.note_id.clone())
+        .ok_or_else(|| NodeFileError(format!("「{title}」没有指向「{to}」的边")))
+}
