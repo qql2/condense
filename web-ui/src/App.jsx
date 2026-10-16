@@ -3,11 +3,13 @@ import GraphView from './views/GraphView.jsx'
 import NodeDetail from './views/NodeDetail.jsx'
 import Review from './views/Review.jsx'
 import Recall, { buildQueue, todayStr } from './views/Recall.jsx'
+import DataView from './views/DataView.jsx'
 
 const TABS = [
   ['graph', '图谱'],
   ['recall', '复习'],
   ['review', '质检台'],
+  ['data', '数据'],
 ]
 
 // hash 路由：#/graph、#/node/<title>、#/review
@@ -202,6 +204,7 @@ export default function App() {
         )}
         {graph && route.view === 'review' && <Review graph={graph} />}
         {graph && route.view === 'recall' && <Recall graph={graph} onRate={reviewSrs} />}
+        {route.view === 'data' && <DataView onReload={reload} />}
       </main>
     </div>
   )
