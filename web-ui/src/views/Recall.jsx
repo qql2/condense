@@ -67,6 +67,8 @@ export default function Recall({ graph, onRate }) {
   const [idx, setIdx] = useState(0)
   const [revealed, setRevealed] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [openNb, setOpenNb] = useState(null) // 就地展开的邻居 title（展开看陈述+就地评分，不跳页）
+  const [justRated, setJustRated] = useState([]) // 本轮就地复习过的邻居 title
 
   const formal = useMemo(
     () => graph.nodes.filter((n) => n.status === '正式' || n.status === '你的'),
@@ -92,14 +94,14 @@ export default function Recall({ graph, onRate }) {
       if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault()
         setRevealed(true)
-      } else if (revealed && ['1', '2', '3', '4'].includes(e.key)) {
+      } else if (revealed && !openNb && ['1', '2', '3', '4'].includes(e.key)) {
         e.preventDefault()
         rate(RATINGS[Number(e.key) - 1][0])
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [stage, revealed, idx, queue, busy])
+  }, [stage, revealed, openNb, idx, queue, busy])
 
   const rate = async (rating) => {
     if (busy || idx >= queue.length) return
@@ -109,6 +111,22 @@ export default function Recall({ graph, onRate }) {
       setRevealed(false)
       if (idx + 1 >= queue.length) setStage('done')
       else setIdx(idx + 1)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // 就地复习邻居（问题 1）：写盘仍走 onRate（POST /api/review，同一条纪律），
+  // 但不推进主卡进度——顺手复习邻居不该打乱主队列节奏。
+  // 若它排在主卡之后，评完从队列摘掉：复习过就不用再排一次（摘前面的会挪动 idx，故只摘后面的）。
+  const rateNeighbor = async (title, rating) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await onRate(title, rating)
+      setJustRated((prev) => (prev.includes(title) ? prev : [...prev, title]))
+      setQueue((q) => (q.indexOf(title) > idx ? q.filter((t) => t !== title) : q))
+      setOpenNb(null)
     } finally {
       setBusy(false)
     }
@@ -217,28 +235,71 @@ export default function Recall({ graph, onRate }) {
 
             {neighbors.length > 0 && (
               <div style={{ marginTop: 14 }}>
-                <div className="sec-title">邻居 · {neighbors.length}</div>
+                <div className="sec-title">邻居 · {neighbors.length}（点标题就地展开，不跳页）</div>
                 {neighbors.map((nb) => {
                   const n = graph.nodes.find((x) => x.title === nb.title)
                   if (!n) return null
                   const label = dueLabel(n, today)
                   const due = label === '今天到期' || label.startsWith('逾期')
+                  const ratedNow = justRated.includes(nb.title)
                   const pending = queue.slice(idx + 1).includes(nb.title)
+                  const open = openNb === nb.title
+                  const canRate = n.status === '正式' || n.status === '你的'
                   return (
-                    <div key={nb.title} className="recall-neighbor">
-                      <span className="rn-dir">{nb.dir}</span>
-                      <span className="rn-title" onClick={() => goto('node', nb.title)}>
-                        {nb.title}
-                      </span>
-                      <span className={'rn-due' + (due ? ' rn-due-now' : '')}>{label}</span>
-                      {due &&
-                        (pending ? (
-                          <span className="rn-due">已排队</span>
-                        ) : (
-                          <button className="rn-now" onClick={() => handleNeighbor(nb.title)}>
-                            当场处理
-                          </button>
-                        ))}
+                    <div key={nb.title}>
+                      <div className="recall-neighbor">
+                        <span className="rn-dir">{nb.dir}</span>
+                        <span className="rn-title" onClick={() => setOpenNb(open ? null : nb.title)}>
+                          {open ? '▾' : '▸'} {nb.title}
+                        </span>
+                        {ratedNow && <span className="rn-rated">✓ 刚复习</span>}
+                        <span className={'rn-due' + (due ? ' rn-due-now' : '')}>{label}</span>
+                        {due &&
+                          !ratedNow &&
+                          (pending ? (
+                            <span className="rn-due">已排队</span>
+                          ) : (
+                            <button className="rn-now" onClick={() => handleNeighbor(nb.title)}>
+                              加入队列
+                            </button>
+                          ))}
+                      </div>
+                      {open && (
+                        <div className="rn-open">
+                          {n.statements.length > 0 ? (
+                            n.statements.map((st) => (
+                              <div key={st.footnote_id} className="rn-st">
+                                {st.text}
+                              </div>
+                            ))
+                          ) : (
+                            <div className="muted small">（这个节点还没有陈述）</div>
+                          )}
+                          {canRate ? (
+                            <>
+                              <div className="rn-rate-hint muted small">
+                                就这一张打分，不动上面那张的进度：
+                              </div>
+                              <div className="recall-rating rn-rate">
+                                {RATINGS.map(([key, label2]) => (
+                                  <button
+                                    key={key}
+                                    className={`rate-btn rate-${key}`}
+                                    disabled={busy}
+                                    onClick={() => rateNeighbor(nb.title, key)}
+                                  >
+                                    {label2}
+                                  </button>
+                                ))}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="rn-rate-hint muted small">
+                              候选还不能复习——先认可它（core-design ③：只有正式/你的才进队列）
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )
                 })}
