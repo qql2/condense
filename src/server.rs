@@ -1059,6 +1059,14 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
 
 /// 阻塞运行。host 传 0.0.0.0 即对局域网开放（域名 server.qql2.top 就是这么用的）。
 pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
+    // 全新数据目录（首次使用/还没提取过）也能起服务：缺目录补上，快照才有得导
+    for dir in [&cfg.nodes, &cfg.raw] {
+        if !dir.exists() {
+            if let Err(e) = fs::create_dir_all(dir) {
+                eprintln!("[serve] 建 {} 失败（继续启动）: {e}", dir.display());
+            }
+        }
+    }
     match refresh_snapshot(&cfg) {
         Ok(s) => println!("[serve] 快照已刷新: {s}"),
         Err(e) => eprintln!("[serve] 启动前刷新快照失败（继续启动）: {e}"),
