@@ -85,7 +85,14 @@ pub fn archive_data(
             nodes_dir.display()
         ));
     }
-    let dst_root = archive_root.join(archive_stamp());
+    // 同一分钟内两次清空会算出同一个时间戳——已存在的归档自动加序号（-2、-3…），不打架
+    let stamp = archive_stamp();
+    let mut dst_root = archive_root.join(&stamp);
+    let mut n = 2;
+    while dst_root.exists() {
+        dst_root = archive_root.join(format!("{stamp}-{n}"));
+        n += 1;
+    }
     let dst_nodes = dst_root.join("nodes");
     let dst_cache = dst_root.join("cache");
     let dst_raw = dst_root.join("raw");

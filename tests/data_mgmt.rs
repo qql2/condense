@@ -73,6 +73,28 @@ fn 归档连原材料() {
 }
 
 #[test]
+fn 归档_同一分钟两次清空自动加序号不打架() {
+    let d = tmp("arch4");
+    let (nodes, cache, raw, arch) = (d.join("nodes"), d.join("cache"), d.join("raw"), d.join("archive"));
+    put(&nodes, "甲.md", "# 甲");
+    put(&raw, "甲.md", "原材料");
+
+    archive_data(&nodes, &cache, &raw, false, &arch).unwrap();
+    // 第一次清空后 nodes/raw 是空目录，再清空也不该与上一个归档撞名
+    let out2 = archive_data(&nodes, &cache, &raw, true, &arch).unwrap();
+    let mut names: Vec<String> = fs::read_dir(&arch)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "应有两个归档目录: {names:?}");
+    assert!(names[1].ends_with("-2"), "第二个加 -2 后缀: {names:?}");
+    assert!(PathBuf::from(&out2).join("raw").exists(), "第二次连原材料归档");
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn 归档中止_nodes不存在时报错且不动其他目录() {
     let d = tmp("arch3");
     let (nodes, cache, raw, arch) = (d.join("nodes"), d.join("cache"), d.join("raw"), d.join("archive"));
