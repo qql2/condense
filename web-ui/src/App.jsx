@@ -162,6 +162,25 @@ export default function App() {
     return j
   }
 
+  // 结构操作四件套（D16）：AI 提案确认后走 /api/graph/apply，op 与提案块一一对应。
+  const graphOp = async (proposal) => {
+    const r = await fetch('/api/graph/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        op: proposal.op,
+        title: proposal.title,
+        footnote_id: proposal.footnote_id,
+        to: proposal.to,
+        new_title: proposal.new_title,
+      }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '执行失败')
+    await reload()
+    return j
+  }
+
   // 复习评分（P1-4，D9）：写盘由后端 /api/review 做（只动 srs 行），前端发请求+刷新。
   const reviewSrs = async (title, rating) => {
     const r = await fetch('/api/review', {
@@ -228,6 +247,7 @@ export default function App() {
             onRename={rename}
             onEdge={editEdge}
             onDelStmt={delStmt}
+            onGraphOp={graphOp}
           />
         )}
         {graph && route.view === 'node' && !node && (

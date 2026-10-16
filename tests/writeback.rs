@@ -7,12 +7,13 @@
 
 use condense::extract::{process_content, slug, NodeStore};
 use condense::node_file::{
-    read_node, write_node, CondenseNode, Footnote, SourceKind, Statement, Srs,
+    read_node, write_node, CondenseNode, Edge, Footnote, SourceKind, Statement, Srs,
 };
 use condense::writeback::{
-    add_edge, approve_node, date_plus_days, delete_stmt, edit_edge, remove_edge, rename, replace,
-    review, schedule_srs, speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
-    STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
+    add_edge, approve_node, create_node, date_plus_days, delete_node, delete_stmt, edit_edge,
+    move_stmt, remove_edge, rename, replace, review, schedule_srs, split_stmt, speak,
+    ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, STATUS_CANDIDATE, STATUS_FORMAL,
+    STATUS_YOURS,
 };
 use std::fs;
 
@@ -983,5 +984,122 @@ fn 删陈述_目标不存在报错() {
     let dir = make_3stmt_node("删陈述丁");
     let err = delete_stmt(&dir, "删陈述丁", "删陈述丁-s9", "qql2", false).unwrap_err();
     assert!(err.0.contains("没有脚注"), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 建节点_空节点合法且可读回() {
+    let dir = make_node("建节点甲");
+    let name = create_node(&dir, "全新概念", "qql2").unwrap();
+    assert_eq!(name, "全新概念");
+    let node = read_node(&fs::read_to_string(dir.join("全新概念.md")).unwrap()).unwrap();
+    assert_eq!(node.statements.len(), 0, "空陈述是合法状态（D16）");
+    assert_eq!(node.status, STATUS_CANDIDATE);
+    assert!(node.built.iter().any(|b| b.via == "create_node"));
+    assert!(create_node(&dir, "全新概念", "qql2").is_err(), "同名拒绝");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 挪陈述_脚注与引文原样搬迁_id不变() {
+    let dir = make_3stmt_node("挪陈述甲");
+    create_node(&dir, "新家", "qql2").unwrap();
+    let kind = move_stmt(&dir, "挪陈述甲", "挪陈述甲-s1", "新家", "qql2").unwrap();
+    assert!(kind == SourceKind::AiWritten);
+    // 源：少一条，built 留痕
+    let src = read_node(&fs::read_to_string(dir.join("挪陈述甲.md")).unwrap()).unwrap();
+    assert_eq!(src.statements.len(), 2);
+    assert!(src.statements.iter().all(|s| s.footnote_id != "挪陈述甲-s1"));
+    assert!(src.built.iter().any(|b| b.via == "move_stmt" && b.src.as_deref() == Some("新家#挪陈述甲-s1")));
+    // 目标：原样收到（id 与 kind 不变）
+    let dst = read_node(&fs::read_to_string(dir.join("新家.md")).unwrap()).unwrap();
+    assert_eq!(dst.statements.len(), 1);
+    assert_eq!(dst.statements[0].footnote_id, "挪陈述甲-s1", "脚注 id 稳定");
+    assert_eq!(dst.statements[0].text, "AI 有据的第一句。");
+    assert!(dst.footnotes.iter().any(|f| f.id == "挪陈述甲-s1" && f.kind == Some(SourceKind::AiWritten)));
+    assert!(dst.built.iter().any(|b| b.via == "move_stmt" && b.src.as_deref() == Some("挪陈述甲#挪陈述甲-s1")));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 挪陈述_源至少留一条_目标不存在_自身拒绝() {
+    let dir = make_node("挪陈述乙"); // 只有 1 条陈述
+    create_node(&dir, "新家", "qql2").unwrap();
+    assert!(move_stmt(&dir, "挪陈述乙", "挪陈述乙-s1", "新家", "qql2")
+        .unwrap_err()
+        .0
+        .contains("至少"));
+    assert!(move_stmt(&dir, "挪陈述乙", "挪陈述乙-s1", "不存在的节点", "qql2").is_err());
+    assert!(move_stmt(&dir, "挪陈述乙", "挪陈述乙-s1", "挪陈述乙", "qql2").is_err(), "自己挪给自己拒绝");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 拆陈述_新节点候选_源少一条_双向留痕() {
+    let dir = make_3stmt_node("拆陈述甲");
+    let nt = split_stmt(&dir, "拆陈述甲", "拆陈述甲-s2", "拆出来的独立概念", "qql2").unwrap();
+    assert_eq!(nt, "拆出来的独立概念");
+    let src = read_node(&fs::read_to_string(dir.join("拆陈述甲.md")).unwrap()).unwrap();
+    assert_eq!(src.statements.len(), 2);
+    assert!(src.built.iter().any(|b| b.via == "split_stmt" && b.src.as_deref() == Some("拆出来的独立概念#拆陈述甲-s2")));
+    let fresh = read_node(&fs::read_to_string(dir.join("拆出来的独立概念.md")).unwrap()).unwrap();
+    assert_eq!(fresh.status, STATUS_CANDIDATE, "新节点候选");
+    assert_eq!(fresh.statements.len(), 1);
+    assert_eq!(fresh.statements[0].footnote_id, "拆陈述甲-s2", "脚注 id 稳定");
+    assert!(fresh.built.iter().any(|b| b.via == "split_stmt" && b.src.as_deref() == Some("拆陈述甲#拆陈述甲-s2")));
+    assert!(split_stmt(&dir, "拆陈述甲", "拆陈述甲-s1", "拆出来的独立概念", "qql2").is_err(), "撞名拒绝");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 删节点_文件与指向它的边连带清理_有学生话拒绝() {
+    let dir = make_3stmt_node("删节点甲"); // 里面有 user 陈述
+    // 邻居节点带着指向它的边
+    let nb = CondenseNode {
+        title: "邻居".into(),
+        status: STATUS_CANDIDATE.into(),
+        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        edges: vec![Edge {
+            r#type: "Base".into(),
+            to: "删节点甲".into(),
+            status: "候选".into(),
+            note_id: "e-1".into(),
+            note_text: "指向它的说明。".into(),
+        }],
+        built: vec![],
+        statements: vec![Statement { text: "邻居的陈述。".into(), footnote_id: "邻居-s1".into() }],
+        footnotes: vec![
+            Footnote {
+                id: "邻居-s1".into(),
+                kind: Some(SourceKind::AiWritten),
+                at: Some("t".into()),
+                by: Some("ai".into()),
+                text: String::new(),
+                citations: vec![],
+                history: vec![],
+            },
+            Footnote {
+                id: "e-1".into(),
+                kind: None,
+                at: None,
+                by: None,
+                text: String::new(),
+                citations: vec![],
+                history: vec![],
+            },
+        ],
+    };
+    fs::write(dir.join("邻居.md"), write_node(&nb).unwrap()).unwrap();
+
+    // 有学生的话 → 拒绝
+    let err = delete_node(&dir, "删节点甲", "qql2").unwrap_err();
+    assert!(err.0.contains("你自己的话"), "{err}");
+    assert!(dir.join("删节点甲.md").exists());
+
+    // 换一个没有学生话的节点：建 → 删 → 边连带清
+    create_node(&dir, "临时节点", "qql2").unwrap();
+    let n = delete_node(&dir, "临时节点", "qql2").unwrap();
+    assert_eq!(n, 0, "没有指向它的边");
+    assert!(!dir.join("临时节点.md").exists(), "文件已删");
     fs::remove_dir_all(&dir).unwrap();
 }

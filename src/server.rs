@@ -33,7 +33,8 @@ use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
 use crate::writeback::{
     add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace, review,
-    speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, delete_stmt,
+    speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, create_node, delete_node,
+    delete_stmt, move_stmt, split_stmt,
 };
 
 pub struct ServeConfig {
@@ -319,7 +320,10 @@ fn field_str(j: &JsonValue, key: &str) -> Option<String> {
 /// 字段名与 /api/rename、/api/edge 的请求体对齐，前端拿到就能原样转发。
 fn action_to_json(j: &JsonValue) -> Option<String> {
     let op = j.get("op")?.as_str()?;
-    if !["rename", "add_edge", "remove_edge", "edit_edge", "delete_stmt"].contains(&op) {
+    if !["rename", "add_edge", "remove_edge", "edit_edge", "delete_stmt", "create_node",
+        "move_stmt", "split_stmt", "delete_node",
+    ].contains(&op)
+    {
         return None; // 不认识的 op 当没提案，不吓学生
     }
     let mut out = format!(r#"{{"op":"{}""#, json_escape(op));
@@ -1146,6 +1150,79 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("POST", "/api/graph/apply") => {
+            // D16 结构操作四件套（AI 提案确认后走这里）：op 与提案块一一对应，边界在 writeback 层
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(
+                            r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#,
+                            json_escape(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let Some(op) = j.get("op").and_then(|v| v.as_str()).map(String::from) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 op"}"#);
+                return;
+            };
+            let get = |k: &str| j.get(k).and_then(|v| v.as_str()).map(String::from);
+            let res: Result<String, String> = match op.as_str() {
+                "create_node" => match get("title") {
+                    Some(t) => create_node(&repo.nodes, &t, &cfg.user)
+                        .map(|_| format!("节点「{t}」已创建（候选）"))
+                        .map_err(|e| e.0),
+                    None => Err("缺 title".into()),
+                },
+                "delete_node" => match get("title") {
+                    Some(t) => delete_node(&repo.nodes, &t, &cfg.user)
+                        .map(|n| format!("节点「{t}」已删，连带清理 {n} 条指向它的边"))
+                        .map_err(|e| e.0),
+                    None => Err("缺 title".into()),
+                },
+                "move_stmt" => match (get("title"), get("footnote_id"), get("to")) {
+                    (Some(f), Some(fid), Some(to)) => move_stmt(&repo.nodes, &f, &fid, &to, &cfg.user)
+                        .map(|k| format!("陈述已挪到「{to}」（{}）", k.as_str()))
+                        .map_err(|e| e.0),
+                    _ => Err("缺 title / footnote_id / to".into()),
+                },
+                "split_stmt" => match (get("title"), get("footnote_id"), get("new_title")) {
+                    (Some(f), Some(fid), Some(nt)) => split_stmt(&repo.nodes, &f, &fid, &nt, &cfg.user)
+                        .map(|nt| format!("已拆出独立节点「{nt}」"))
+                        .map_err(|e| e.0),
+                    _ => Err("缺 title / footnote_id / new_title".into()),
+                },
+                other => Err(format!("未知 op: {other}")),
+            };
+            match res {
+                Ok(msg) => {
+                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                        eprintln!("[serve] 结构操作后刷新快照失败: {e}");
+                    }
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"op":"{}","message":"{}"}}"#,
+                            json_escape(&op),
+                            json_escape(&msg)
+                        ),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
         ("POST", "/api/statement/delete") => {
             // D15：删除陈述（陈述行 + 依据脚注一起删）。via_ai=true 走 AI 提案路径——
             // 学生自己的话后端也拦（「AI 不替你删你自己的话」），手动删除不受限。
@@ -1348,7 +1425,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
     println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }

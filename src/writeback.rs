@@ -381,6 +381,267 @@ pub fn delete_stmt(
     Ok(kind)
 }
 
+/* ───── 结构操作四件套（D16，AI 提案专用）───── */
+
+/// 新建空候选节点。空陈述是合法状态（学生以后往里说、或让 AI 挪陈述进来）。
+/// 同名（净化后同文件）已存在 → 拒绝。
+pub fn create_node(dir: &Path, title: &str, by: &str) -> Result<String, NodeFileError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(NodeFileError("节点名不能为空".into()));
+    }
+    let p = node_path(dir, title);
+    if p.exists() {
+        return Err(NodeFileError(format!(
+            "节点「{title}」已存在（同名或净化后同文件）"
+        )));
+    }
+    let node = CondenseNode {
+        title: title.to_string(),
+        status: STATUS_CANDIDATE.to_string(),
+        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        edges: vec![],
+        built: vec![BuiltEntry {
+            by: by.to_string(),
+            model: None,
+            at: now_shanghai(),
+            via: "create_node".into(),
+            src: None,
+        }],
+        statements: vec![],
+        footnotes: vec![],
+    };
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(title.to_string())
+}
+
+/// 删除整个节点：文件删掉 + 全图指向它的边连带清理（边的说明脚注一起清，不留孤儿）。
+/// 节点里有学生自己的话（user 陈述）→ 拒绝：AI 不碰学生的话，先挪走或用清空。
+/// 返回清理掉的「别的节点指向它」的边数。
+pub fn delete_node(dir: &Path, title: &str, by: &str) -> Result<usize, NodeFileError> {
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!(
+            "找不到节点文件（title={title}）: {}",
+            p.display()
+        )));
+    }
+    let md = fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let node = read_node(&md)?;
+    if node.footnotes.iter().any(|f| f.kind == Some(SourceKind::User)) {
+        return Err(NodeFileError(
+            "节点里有你自己的话（user 陈述），AI 不删；先把它们挪到别的节点，或用「清空工作数据」".into(),
+        ));
+    }
+    let mut cleaned = 0usize;
+    let entries =
+        fs::read_dir(dir).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", dir.display())))?;
+    for e in entries {
+        let ep = match e {
+            Ok(e) => e.path(),
+            Err(_) => continue,
+        };
+        if ep.extension().map_or(true, |x| x != "md") || ep == p {
+            continue;
+        }
+        let m = match fs::read_to_string(&ep) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let mut other = match read_node(&m) {
+            Ok(n) => n,
+            Err(_) => continue, // 手改坏的文件不挡路，质检台看得见
+        };
+        let removed_notes: Vec<String> = other
+            .edges
+            .iter()
+            .filter(|e| e.to == title)
+            .map(|e| e.note_id.clone())
+            .collect();
+        if removed_notes.is_empty() {
+            continue;
+        }
+        other.edges.retain(|e| e.to != title);
+        other.footnotes.retain(|f| !removed_notes.contains(&f.id));
+        other.built.push(BuiltEntry {
+            by: by.to_string(),
+            model: None,
+            at: now_shanghai(),
+            via: "delete_node_cascade".into(),
+            src: Some(title.to_string()),
+        });
+        let out = write_node(&other)?;
+        fs::write(&ep, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", ep.display())))?;
+        cleaned += removed_notes.len();
+    }
+    fs::remove_file(&p).map_err(|e| NodeFileError(format!("删 {} 失败: {e}", p.display())))?;
+    Ok(cleaned)
+}
+
+/// 挪陈述：从 from 摘出（陈述行 + 脚注块原样），挂到已存在的 to。
+/// 脚注 id 不变（稳定标识，D2），依据引文与历史原样带走——可核对链不断。
+/// 学生自己的话可以挪（内容原样保留，不是删除）。源节点至少留一条陈述。
+pub fn move_stmt(
+    dir: &Path,
+    from: &str,
+    footnote_id: &str,
+    to: &str,
+    by: &str,
+) -> Result<SourceKind, NodeFileError> {
+    if from == to {
+        return Err(NodeFileError("源节点和目标节点是同一个".into()));
+    }
+    let pf = node_path(dir, from);
+    if !pf.exists() {
+        return Err(NodeFileError(format!(
+            "找不到节点文件（title={from}）: {}",
+            pf.display()
+        )));
+    }
+    let pt = node_path(dir, to);
+    if !pt.exists() {
+        return Err(NodeFileError(format!(
+            "目标节点「{to}」不存在（可先让 AI 建一个）"
+        )));
+    }
+    let md = fs::read_to_string(&pf).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", pf.display())))?;
+    let mut src = read_node(&md)?;
+    if src.statements.len() <= 1 {
+        return Err(NodeFileError("源节点至少要保留一条陈述".into()));
+    }
+    let st_idx = src
+        .statements
+        .iter()
+        .position(|s| s.footnote_id == footnote_id)
+        .ok_or_else(|| {
+            NodeFileError(format!("节点「{from}」里没有脚注为 [^{footnote_id}] 的陈述"))
+        })?;
+    let f_idx = src
+        .footnotes
+        .iter()
+        .position(|f| f.id == footnote_id)
+        .ok_or_else(|| NodeFileError(format!("脚注 [^{footnote_id}] 不存在（文件不完整）")))?;
+    if src.footnotes[f_idx].kind.is_none() {
+        return Err(NodeFileError(format!(
+            "脚注 [^{footnote_id}] 没有 kind 首行（不是陈述脚注，不能挪）"
+        )));
+    }
+    let st = src.statements.remove(st_idx);
+    let footnote = src.footnotes.remove(f_idx);
+    let kind = footnote.kind.clone().ok_or_else(|| {
+        NodeFileError(format!("脚注 [^{footnote_id}] 没有 kind（不是陈述脚注）"))
+    })?;
+    src.built.push(BuiltEntry {
+        by: by.to_string(),
+        model: None,
+        at: now_shanghai(),
+        via: "move_stmt".into(),
+        src: Some(format!("{to}#{footnote_id}")),
+    });
+    let out = write_node(&src)?;
+    fs::write(&pf, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pf.display())))?;
+
+    let mdt =
+        fs::read_to_string(&pt).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", pt.display())))?;
+    let mut dst = read_node(&mdt)?;
+    dst.statements.push(st);
+    dst.footnotes.push(footnote);
+    dst.built.push(BuiltEntry {
+        by: by.to_string(),
+        model: None,
+        at: now_shanghai(),
+        via: "move_stmt".into(),
+        src: Some(format!("{from}#{footnote_id}")),
+    });
+    let out = write_node(&dst)?;
+    fs::write(&pt, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pt.display())))?;
+    Ok(kind)
+}
+
+/// 拆陈述：把它挪进一个新建的独立节点（new_title），源节点至少留一条。
+/// 新节点候选；脚注 id 与依据原样保留；双向 built 留痕（{from}#{脚注id}）。
+pub fn split_stmt(
+    dir: &Path,
+    from: &str,
+    footnote_id: &str,
+    new_title: &str,
+    by: &str,
+) -> Result<String, NodeFileError> {
+    let new_title = new_title.trim();
+    if new_title.is_empty() {
+        return Err(NodeFileError("新节点名不能为空".into()));
+    }
+    if new_title == from {
+        return Err(NodeFileError("新节点名和源节点一样".into()));
+    }
+    let pn = node_path(dir, new_title);
+    if pn.exists() {
+        return Err(NodeFileError(format!(
+            "节点「{new_title}」已存在（同名或净化后同文件）；要挪进现有节点用挪陈述"
+        )));
+    }
+    let pf = node_path(dir, from);
+    if !pf.exists() {
+        return Err(NodeFileError(format!(
+            "找不到节点文件（title={from}）: {}",
+            pf.display()
+        )));
+    }
+    let md = fs::read_to_string(&pf).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", pf.display())))?;
+    let mut src = read_node(&md)?;
+    if src.statements.len() <= 1 {
+        return Err(NodeFileError("源节点至少要保留一条陈述".into()));
+    }
+    let st_idx = src
+        .statements
+        .iter()
+        .position(|s| s.footnote_id == footnote_id)
+        .ok_or_else(|| {
+            NodeFileError(format!("节点「{from}」里没有脚注为 [^{footnote_id}] 的陈述"))
+        })?;
+    let f_idx = src
+        .footnotes
+        .iter()
+        .position(|f| f.id == footnote_id)
+        .ok_or_else(|| NodeFileError(format!("脚注 [^{footnote_id}] 不存在（文件不完整）")))?;
+    if src.footnotes[f_idx].kind.is_none() {
+        return Err(NodeFileError(format!(
+            "脚注 [^{footnote_id}] 没有 kind 首行（不是陈述脚注，不能拆）"
+        )));
+    }
+    let st = src.statements.remove(st_idx);
+    let footnote = src.footnotes.remove(f_idx);
+    src.built.push(BuiltEntry {
+        by: by.to_string(),
+        model: None,
+        at: now_shanghai(),
+        via: "split_stmt".into(),
+        src: Some(format!("{new_title}#{footnote_id}")),
+    });
+    let out = write_node(&src)?;
+    fs::write(&pf, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pf.display())))?;
+
+    let fresh = CondenseNode {
+        title: new_title.to_string(),
+        status: STATUS_CANDIDATE.to_string(),
+        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        edges: vec![],
+        built: vec![BuiltEntry {
+            by: by.to_string(),
+            model: None,
+            at: now_shanghai(),
+            via: "split_stmt".into(),
+            src: Some(format!("{from}#{footnote_id}")),
+        }],
+        statements: vec![st],
+        footnotes: vec![footnote],
+    };
+    let out = write_node(&fresh)?;
+    fs::write(&pn, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pn.display())))?;
+    Ok(new_title.to_string())
+}
+
 /**
  * 复习（P1-4，D9）：Anki 同款间隔重复，天粒度简化 SM-2。
  *

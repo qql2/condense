@@ -158,6 +158,30 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
             删掉陈述 [<b>{a.footnote_id}</b>]（它的依据脚注一起删）。你自己的话 AI 提不了这个案。
           </>
         )
+      case 'create_node':
+        return (
+          <>
+            新建空节点「<b>{a.title}</b>」（候选状态；之后可以往里口述、或让 AI 挪陈述进来）
+          </>
+        )
+      case 'move_stmt':
+        return (
+          <>
+            把陈述 [<b>{a.footnote_id}</b>] 挪到「<b>{a.to}</b>」（依据与来历原样带走，源节点至少留一条）
+          </>
+        )
+      case 'split_stmt':
+        return (
+          <>
+            把陈述 [<b>{a.footnote_id}</b>] 拆成独立节点「<b>{a.new_title}</b>」（依据原样带走）
+          </>
+        )
+      case 'delete_node':
+        return (
+          <>
+            删除整个节点「<b>{a.title}</b>」（指向它的边一起清；有你的话的节点删不了）
+          </>
+        )
       default:
         return null
     }
@@ -190,6 +214,11 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
       } else if (proposal.op === 'delete_stmt') {
         await onDelStmt(proposal.title || node.title, proposal.footnote_id, true)
         setNote('已删除这条陈述（AI 提议，你确认）')
+      } else if (
+        ['create_node', 'move_stmt', 'split_stmt', 'delete_node'].includes(proposal.op)
+      ) {
+        const j = await onGraphOp(proposal)
+        setNote(j.message || '已按提案执行')
       }
       setProposal(null)
     } catch (e) {
@@ -354,6 +383,7 @@ export default function NodeDetail({
   onRename,
   onEdge,
   onDelStmt,
+  onGraphOp,
 }) {
   const canApprove = node.status === '候选'
   // 「用我的话说」的焦点：{footnote_id, text} | null（P1-2b，决策 #6）
