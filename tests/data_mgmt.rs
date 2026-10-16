@@ -1,0 +1,161 @@
+/**
+ * P2-3 数据自助管理测试（纯文件操作，临时目录，不触网不烧 token）
+ *
+ * 覆盖：
+ *   1. 归档：nodes+cache 搬进归档目录，原位重建空目录，raw 默认保留
+ *   2. 归档连原材料：include_raw 时 raw 也搬走并重建
+ *   3. 归档中止：nodes 目录不存在 → 报错且不动任何东西
+ *   4. 导入：净化落盘 + 补 .md；同名跳过不覆盖；空内容/超限/纯空白跳过
+ *   5. 盘点：extracted 判定（缓存同名 .json）、计数、.txt 不算原材料、归档列表
+ */
+
+use condense::data_mgmt::*;
+use std::fs;
+use std::path::PathBuf;
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "condense-dm-{}-{}-{}",
+        tag,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    ));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn put(dir: &PathBuf, name: &str, content: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(name), content).unwrap();
+}
+
+#[test]
+fn 归档搬走节点与缓存并重建空目录_raw默认保留() {
+    let d = tmp("arch1");
+    let (nodes, cache, raw, arch) = (d.join("nodes"), d.join("cache"), d.join("raw"), d.join("archive"));
+    put(&nodes, "甲.md", "# 甲");
+    put(&nodes, "乙.md", "# 乙");
+    put(&cache, "甲.md.json", "{}");
+    put(&raw, "甲.md", "原材料");
+
+    let out = archive_data(&nodes, &cache, &raw, false, &arch).unwrap();
+    let out = PathBuf::from(&out);
+    assert!(out.join("nodes/甲.md").exists());
+    assert!(out.join("nodes/乙.md").exists());
+    assert!(out.join("cache/甲.md.json").exists());
+    assert!(!out.join("raw").exists(), "include_raw=false 时不搬 raw");
+    // 原位重建为空目录（export 与后续提取要求目录存在）
+    assert!(nodes.is_dir() && fs::read_dir(&nodes).unwrap().next().is_none());
+    assert!(cache.is_dir() && fs::read_dir(&cache).unwrap().next().is_none());
+    // raw 原样保留
+    assert!(raw.join("甲.md").exists());
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn 归档连原材料() {
+    let d = tmp("arch2");
+    let (nodes, cache, raw, arch) = (d.join("nodes"), d.join("cache"), d.join("raw"), d.join("archive"));
+    put(&nodes, "甲.md", "# 甲");
+    put(&raw, "甲.md", "原材料");
+    put(&raw, "乙.md", "原材料2");
+
+    archive_data(&nodes, &cache, &raw, true, &arch).unwrap();
+    let stamp_dir = fs::read_dir(&arch).unwrap().next().unwrap().unwrap().path();
+    assert!(stamp_dir.join("raw/甲.md").exists());
+    assert!(stamp_dir.join("raw/乙.md").exists());
+    assert!(raw.is_dir() && fs::read_dir(&raw).unwrap().next().is_none());
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn 归档中止_nodes不存在时报错且不动其他目录() {
+    let d = tmp("arch3");
+    let (nodes, cache, raw, arch) = (d.join("nodes"), d.join("cache"), d.join("raw"), d.join("archive"));
+    put(&raw, "甲.md", "原材料");
+    let err = archive_data(&nodes, &cache, &raw, false, &arch).unwrap_err();
+    assert!(err.contains("无需清空"), "报错要说清原因: {err}");
+    assert!(!arch.exists(), "不该建出归档目录");
+    assert!(raw.join("甲.md").exists(), "原材料分毫未动");
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn 导入净化落盘与同名跳过() {
+    let d = tmp("imp1");
+    let raw = d.join("raw");
+    let (imp, skip) = import_files(&raw, &[("官方/组件:基础".into(), "内容A".into())]).unwrap();
+    assert!(skip.is_empty(), "首导不应有跳过: {skip:?}");
+    assert_eq!(imp.len(), 1);
+    assert!(imp[0].ends_with(".md"), "统一 .md 后缀: {}", imp[0]);
+    assert!(!imp[0].contains('/'), "文件名要净化: {}", imp[0]);
+    let p = raw.join(&imp[0]);
+    assert_eq!(fs::read_to_string(&p).unwrap(), "内容A");
+
+    // 同名（净化后同名）跳过，旧文件不被覆盖；另一份正常进
+    let (imp2, skip2) = import_files(
+        &raw,
+        &[
+            ("官方/组件:基础".into(), "别的版本".into()),
+            ("新概念".into(), "内容B".into()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(imp2, vec!["新概念.md".to_string()]);
+    assert_eq!(skip2.len(), 1);
+    assert!(skip2[0].1.contains("同名"), "跳过原因要能看懂: {}", skip2[0].1);
+    assert_eq!(fs::read_to_string(&p).unwrap(), "内容A", "同名绝不静默覆盖");
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn 导入拒空内容与超限与纯空白() {
+    let d = tmp("imp2");
+    let raw = d.join("raw");
+    let big = "x".repeat(2 * 1024 * 1024 + 1);
+    let (imp, skip) = import_files(
+        &raw,
+        &[
+            ("空.md".into(), "".into()),
+            ("大.md".into(), big),
+            ("只有空白".into(), "  \n\t ".into()),
+        ],
+    )
+    .unwrap();
+    assert!(imp.is_empty());
+    assert_eq!(skip.len(), 3);
+    assert!(skip.iter().any(|(n, r)| n == "大.md" && r.contains("上限")));
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn 盘点_extracted判定与计数与归档列表() {
+    let d = tmp("sum1");
+    let (nodes, cache, raw, arch) = (d.join("nodes"), d.join("cache"), d.join("raw"), d.join("archive"));
+    put(&nodes, "甲.md", "# 甲");
+    put(&nodes, "乙.md", "# 乙");
+    put(&cache, "甲.md.json", "{}");
+    put(&raw, "甲.md", "原材料");
+    put(&raw, "乙.md", "原材料2");
+    put(&raw, "忽略.txt", "不是md");
+
+    let s = summarize(&nodes, &cache, &raw, &arch).unwrap();
+    assert_eq!(s.nodes_count, 2);
+    assert_eq!(s.cache_count, 1);
+    assert_eq!(s.raw.len(), 2, ".txt 不算原材料");
+    let jia = s.raw.iter().find(|r| r.name == "甲.md").unwrap();
+    assert!(jia.extracted, "缓存有同名 .json → extracted");
+    let yi = s.raw.iter().find(|r| r.name == "乙.md").unwrap();
+    assert!(!yi.extracted);
+    assert!(s.archives.is_empty());
+
+    archive_data(&nodes, &cache, &raw, false, &arch).unwrap();
+    let s2 = summarize(&nodes, &cache, &raw, &arch).unwrap();
+    assert_eq!(s2.archives.len(), 1);
+    assert_eq!(s2.nodes_count, 0, "归档后节点清零");
+    fs::remove_dir_all(&d).unwrap();
+}

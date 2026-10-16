@@ -1,0 +1,187 @@
+/**
+ * data_mgmt —— 数据自助管理（P2-3，D11）：清空（归档式）/ 导入原材料 / 概况盘点。
+ *
+ * 全部是纯文件操作，不碰 HTTP——server.rs 只做接线，这里全部可测。
+ * 纪律（D11-1）：清空 = 归档不删除。先归档成功才动原位；归档失败即中止，
+ * 已搬走的留在归档目录里，整体 mv 回来即回滚。
+ * 纪律（D11-2）：文件名 = via_src 材料身份（材料级幂等的记账键），同名跳过不覆盖。
+ */
+
+use crate::extract::now_shanghai;
+use crate::node_file::title_to_filename;
+use std::path::Path;
+
+/// 单文件导入上限（文本）：再大 LLM 上下文也装不下，多半是传错了文件。
+pub const IMPORT_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// 归档目录名：上海时间滤掉文件系统不友好字符 → 20261016T2152。
+pub fn archive_stamp() -> String {
+    now_shanghai().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
+pub struct RawEntry {
+    pub name: String,
+    pub bytes: u64,
+    pub extracted: bool,
+}
+
+pub struct DataSummary {
+    pub raw: Vec<RawEntry>,
+    pub nodes_count: usize,
+    pub cache_count: usize,
+    pub archives: Vec<String>,
+}
+
+/// 导入一批原材料（D11-2）。返回（成功名, 跳过（原名, 原因））。
+/// stem 过 title_to_filename 净化；统一 .md 后缀；同名已存在跳过，绝不静默覆盖。
+pub fn import_files(
+    raw_dir: &Path,
+    files: &[(String, String)],
+) -> Result<(Vec<String>, Vec<(String, String)>), String> {
+    std::fs::create_dir_all(raw_dir)
+        .map_err(|e| format!("建 {} 失败: {e}", raw_dir.display()))?;
+    let mut imported = Vec::new();
+    let mut skipped: Vec<(String, String)> = Vec::new();
+    for (name, content) in files {
+        if content.trim().is_empty() {
+            skipped.push((name.clone(), "内容为空".into()));
+            continue;
+        }
+        if content.len() > IMPORT_MAX_BYTES {
+            skipped.push((name.clone(), format!("超过 {}MB 上限", IMPORT_MAX_BYTES / 1024 / 1024)));
+            continue;
+        }
+        let stem = name.strip_suffix(".md").unwrap_or(name);
+        let clean = title_to_filename(stem);
+        if clean.is_empty() || clean == "untitled" {
+            skipped.push((name.clone(), "文件名净化后为空".into()));
+            continue;
+        }
+        let final_name = format!("{clean}.md");
+        let dst = raw_dir.join(&final_name);
+        if dst.exists() {
+            skipped.push((name.clone(), format!("同名原材料已存在：{final_name}")));
+            continue;
+        }
+        std::fs::write(&dst, content).map_err(|e| format!("写 {} 失败: {e}", dst.display()))?;
+        imported.push(final_name);
+    }
+    Ok((imported, skipped))
+}
+
+/// 清空工作数据（D11-1）：归档后原位重建空目录。
+/// 顺序：建归档目录 → mv nodes → mv cache →（可选）mv raw → 重建空目录。
+/// 任何一步失败即中止；快照刷新由调用方负责（本函数不碰 graph.json）。
+pub fn archive_data(
+    nodes_dir: &Path,
+    cache_dir: &Path,
+    raw_dir: &Path,
+    include_raw: bool,
+    archive_root: &Path,
+) -> Result<String, String> {
+    if !nodes_dir.exists() {
+        return Err(format!(
+            "nodes 目录不存在（{}），无需清空",
+            nodes_dir.display()
+        ));
+    }
+    let dst_root = archive_root.join(archive_stamp());
+    let dst_nodes = dst_root.join("nodes");
+    let dst_cache = dst_root.join("cache");
+    let dst_raw = dst_root.join("raw");
+    std::fs::create_dir_all(&dst_nodes)
+        .map_err(|e| format!("建 {} 失败: {e}", dst_nodes.display()))?;
+    if cache_dir.exists() {
+        std::fs::create_dir_all(&dst_cache)
+            .map_err(|e| format!("建 {} 失败: {e}", dst_cache.display()))?;
+    }
+    if include_raw && raw_dir.exists() {
+        std::fs::create_dir_all(&dst_raw)
+            .map_err(|e| format!("建 {} 失败: {e}", dst_raw.display()))?;
+    }
+
+    move_dir(nodes_dir, &dst_nodes)?;
+    if cache_dir.exists() {
+        move_dir(cache_dir, &dst_cache)?;
+    }
+    if include_raw && raw_dir.exists() {
+        move_dir(raw_dir, &dst_raw)?;
+    }
+
+    // 原位重建空目录：快照刷新与后续提取都要求目录存在（缺目录会让 export 直接报错）
+    std::fs::create_dir_all(nodes_dir)
+        .map_err(|e| format!("重建 {} 失败: {e}", nodes_dir.display()))?;
+    std::fs::create_dir_all(cache_dir)
+        .map_err(|e| format!("重建 {} 失败: {e}", cache_dir.display()))?;
+    if include_raw {
+        std::fs::create_dir_all(raw_dir)
+            .map_err(|e| format!("重建 {} 失败: {e}", raw_dir.display()))?;
+    }
+    Ok(dst_root.display().to_string())
+}
+
+fn move_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::rename(src, dst)
+        .map_err(|e| format!("移动 {} → {} 失败: {e}", src.display(), dst.display()))
+}
+
+/// 概况盘点（GET /api/data/list 的数据面）。
+/// extracted 判定：缓存目录里存在同名 `<文件名>.json`（断点缓存按材料名落盘）。
+pub fn summarize(
+    nodes_dir: &Path,
+    cache_dir: &Path,
+    raw_dir: &Path,
+    archive_root: &Path,
+) -> Result<DataSummary, String> {
+    let mut raw: Vec<RawEntry> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(raw_dir) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.extension().map_or(false, |x| x == "md") {
+                let name = p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let bytes = e.metadata().map(|m| m.len()).unwrap_or(0);
+                let extracted = cache_dir.join(format!("{name}.json")).exists();
+                raw.push(RawEntry { name, bytes, extracted });
+            }
+        }
+    }
+    raw.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let count = |dir: &Path, only_md: bool| -> usize {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| {
+                        let p = e.path();
+                        if only_md {
+                            p.extension().map_or(false, |x| x == "md")
+                        } else {
+                            p.is_file()
+                        }
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+
+    let mut archives: Vec<String> = std::fs::read_dir(archive_root)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    archives.sort();
+    archives.reverse(); // 最新在前
+
+    Ok(DataSummary {
+        raw,
+        nodes_count: count(nodes_dir, true),
+        cache_count: count(cache_dir, false),
+        archives,
+    })
+}

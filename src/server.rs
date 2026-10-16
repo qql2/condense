@@ -10,7 +10,9 @@
  *   4. POST /api/organize —— 把口述整理成陈述草稿（P1-2；同样可选 target）
  *   5. POST /api/speak    —— 确认入正文：追加 user 陈述，节点转「你的」（P1-2）
  *   6. POST /api/replace  —— 确认替换：某条陈述换成你的话，旧段进历史（P1-2b）
- *   6. GET  /api/health
+ *   7. GET  /api/health
+ *   8. 数据自助管理（P2-3，D11）：GET /api/data/list · POST /api/data/import ·
+ *      POST /api/data/clear（归档式清空）· POST /api/extract/run · GET /api/extract/status
  *
  * 刻意不做：鉴权、并发控制、HTTPS。这是局域网内自用的单人工具——需要登录的
  * 那天，说明它已经不是单人工具了，那时再整体重做。
@@ -20,10 +22,11 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use crate::data_mgmt::{archive_data, import_files, summarize};
 use crate::dialogue;
-use crate::extract::{run_export, DEFAULT_MODEL};
+use crate::extract::{now_shanghai, run_export, run_extract, DEFAULT_MODEL};
 use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
@@ -37,6 +40,9 @@ pub struct ServeConfig {
     pub nodes: PathBuf,          // 节点目录（data/nodes）
     pub raw: PathBuf,            // 原材料目录（data/raw）
     pub snapshot: PathBuf,       // 快照 graph.json 写到哪（web-ui/public/graph.json）
+    pub cache: PathBuf,          // 提取断点缓存目录（--cache，默认 scripts/out/p03；D11-4）
+    pub archive: PathBuf,        // 清空归档目录（--archive，默认 data/archive；D11-1）
+    pub job: Mutex<JobState>,    // 提取后台任务状态（D11-3，全局单任务）
     pub api_key: Option<String>, // PACKY_API_KEY；没有只是对话不可用，浏览/认可不受影响
     pub user: String,            // 口述落款是谁（CONDENSE_USER → git config → me）
 }
@@ -54,6 +60,148 @@ fn refresh_snapshot(cfg: &ServeConfig) -> Result<String, String> {
         }
     }
     Ok(format!("节点 {} · 陈述 {} · 待审 {}", s.nodes, s.statements, s.ai_inferred))
+}
+
+/// 提取后台任务状态（D11-3）。全局单任务：单人工具，不做排队。
+#[derive(Default)]
+pub struct JobState {
+    pub running: bool,
+    pub started_at: Option<String>,
+    pub last: Option<JobOutcome>,
+}
+
+#[derive(Clone)]
+pub struct JobOutcome {
+    pub ok: bool,
+    pub finished_at: String,
+    pub seconds: f64,
+    pub files: usize,
+    pub skipped: usize,
+    pub nodes_written: usize,
+    pub statements: usize,
+    pub ai_inferred: usize,
+    pub citation_errors: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl JobState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// 把提取任务挂到后台线程（D11-3）。已在跑 → Err；没 key → Err。
+/// 线程结束自动刷新快照并把结果写回 job。serve 被杀则提取中断——
+/// 断点缓存按材料落盘，重启再提取即可续跑（已提取的材料不重新花钱）。
+fn start_extract(cfg: &Arc<ServeConfig>) -> Result<(), String> {
+    let mut job = cfg
+        .job
+        .lock()
+        .map_err(|_| "任务状态锁损坏".to_string())?;
+    if job.running {
+        return Err("提取已在进行中".into());
+    }
+    let Some(key) = cfg.api_key.clone().filter(|k| !k.is_empty()) else {
+        return Err(
+            "未配置 PACKY_API_KEY（启动 serve 的环境变量，不落盘）——提取要调模型".into(),
+        );
+    };
+    job.running = true;
+    job.started_at = Some(now_shanghai());
+    drop(job);
+
+    let cfg2 = Arc::clone(cfg);
+    std::thread::spawn(move || {
+        let t0 = std::time::Instant::now();
+        eprintln!(
+            "[serve] 后台提取开始: raw={} nodes={} cache={}",
+            cfg2.raw.display(),
+            cfg2.nodes.display(),
+            cfg2.cache.display()
+        );
+        let outcome = match run_extract(&cfg2.raw, &cfg2.nodes, &cfg2.cache, &key, DEFAULT_MODEL, false) {
+            Ok(r) => JobOutcome {
+                ok: true,
+                finished_at: now_shanghai(),
+                seconds: t0.elapsed().as_secs_f64(),
+                files: r.files,
+                skipped: r.skipped,
+                nodes_written: r.nodes_written,
+                statements: r.statements,
+                ai_inferred: r.ai_inferred,
+                citation_errors: r.citation_errors,
+                error: None,
+            },
+            Err(e) => JobOutcome {
+                ok: false,
+                finished_at: now_shanghai(),
+                seconds: t0.elapsed().as_secs_f64(),
+                files: 0,
+                skipped: 0,
+                nodes_written: 0,
+                statements: 0,
+                ai_inferred: 0,
+                citation_errors: vec![],
+                error: Some(e),
+            },
+        };
+        if let Err(e) = refresh_snapshot(&cfg2) {
+            eprintln!("[serve] 提取后刷新快照失败: {e}");
+        }
+        eprintln!("[serve] 后台提取结束: ok={} 用时 {:.1}s", outcome.ok, outcome.seconds);
+        match cfg2.job.lock() {
+            Ok(mut job) => {
+                job.running = false;
+                job.last = Some(outcome);
+            }
+            Err(_) => eprintln!("[serve] 任务状态锁损坏，提取结果丢失"),
+        }
+    });
+    Ok(())
+}
+
+/// 提取任务状态的 JSON（{"running":…,"started_at":…,"last":…}），list 与 status 共用。
+fn extract_state_json(cfg: &ServeConfig) -> String {
+    let job = match cfg.job.lock() {
+        Ok(j) => j,
+        Err(_) => return r#"{"running":false,"started_at":null,"last":null}"#.into(),
+    };
+    let started = match &job.started_at {
+        Some(s) => format!(r#""{}""#, json_escape(s)),
+        None => "null".into(),
+    };
+    let last = match &job.last {
+        Some(l) => {
+            let errs = l
+                .citation_errors
+                .iter()
+                .map(|e| format!(r#""{}""#, json_escape(e)))
+                .collect::<Vec<_>>()
+                .join(",");
+            let err = match &l.error {
+                Some(e) => format!(r#""{}""#, json_escape(e)),
+                None => "null".into(),
+            };
+            format!(
+                r#"{{"ok":{},"finished_at":"{}","seconds":{:.1},"files":{},"skipped":{},"nodes_written":{},"statements":{},"ai_inferred":{},"citation_errors":[{}],"error":{}}}"#,
+                l.ok,
+                json_escape(&l.finished_at),
+                l.seconds,
+                l.files,
+                l.skipped,
+                l.nodes_written,
+                l.statements,
+                l.ai_inferred,
+                errs,
+                err
+            )
+        }
+        None => "null".into(),
+    };
+    format!(
+        r#"{{"running":{},"started_at":{},"last":{}}}"#,
+        job.running, started, last
+    )
 }
 
 fn json_escape(s: &str) -> String {
@@ -705,6 +853,190 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("GET", "/api/data/list") => {
+            // P2-3（D11）：数据概况 + 提取任务状态，数据管理页一次拉全
+            match summarize(&cfg.nodes, &cfg.cache, &cfg.raw, &cfg.archive) {
+                Ok(s) => {
+                    let raw_items = s
+                        .raw
+                        .iter()
+                        .map(|r| {
+                            format!(
+                                r#"{{"name":"{}","bytes":{},"extracted":{}}}"#,
+                                json_escape(&r.name),
+                                r.bytes,
+                                r.extracted
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let archives = s
+                        .archives
+                        .iter()
+                        .map(|a| format!(r#""{}""#, json_escape(a)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"raw":[{}],"nodes_count":{},"cache_count":{},"archives":[{}],"extract":{}}}"#,
+                            raw_items,
+                            s.nodes_count,
+                            s.cache_count,
+                            archives,
+                            extract_state_json(cfg)
+                        ),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/data/import") => {
+            // P2-3（D11-2）：前端 FileReader 读文本，JSON 上传；文件名=材料身份，同名跳过不覆盖
+            let parsed = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(
+                            r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#,
+                            json_escape(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let mut pairs: Vec<(String, String)> = Vec::new();
+            if let Some(files) = parsed.get("files").and_then(|v| v.as_arr()) {
+                for f in files {
+                    let (Some(name), Some(content)) = (
+                        f.get("name").and_then(|v| v.as_str()),
+                        f.get("content").and_then(|v| v.as_str()),
+                    ) else {
+                        continue;
+                    };
+                    pairs.push((name.to_string(), content.to_string()));
+                }
+            }
+            if pairs.is_empty() {
+                respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"ok":false,"error":"files 里没有有效条目（每条要 name + content 文本）"}"#,
+                );
+                return;
+            }
+            let n = pairs.len();
+            match import_files(&cfg.raw, &pairs) {
+                Ok((imported, skipped)) => {
+                    let imp = imported
+                        .iter()
+                        .map(|x| format!(r#""{}""#, json_escape(x)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let skip = skipped
+                        .iter()
+                        .map(|(x, r)| {
+                            format!(r#"{{"name":"{}","reason":"{}"}}"#, json_escape(x), json_escape(r))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"received":{},"imported":[{}],"skipped":[{}]}}"#,
+                            n, imp, skip
+                        ),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/data/clear") => {
+            // P2-3（D11-1）：归档式清空。提取进行中拒绝——一边写 nodes 一边 mv 会打架
+            let running = cfg.job.lock().map(|j| j.running).unwrap_or(false);
+            if running {
+                respond_json(
+                    &mut stream,
+                    409,
+                    "Conflict",
+                    r#"{"ok":false,"error":"提取正在进行，等它结束再清空"}"#,
+                );
+                return;
+            }
+            let include_raw = parse_json(&body)
+                .ok()
+                .and_then(|j| j.get("include_raw").cloned())
+                .map_or(false, |v| match v {
+                    JsonValue::Bool(b) => b,
+                    JsonValue::Num(n) => n != 0.0,
+                    _ => false,
+                });
+            match archive_data(&cfg.nodes, &cfg.cache, &cfg.raw, include_raw, &cfg.archive) {
+                Ok(path) => {
+                    if let Err(e) = refresh_snapshot(cfg) {
+                        eprintln!("[serve] 清空后刷新快照失败: {e}");
+                    }
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(r#"{{"ok":true,"archive_path":"{}"}}"#, json_escape(&path)),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/extract/run") => {
+            // P2-3（D11-3）：后台线程跑 run_extract，立即返回；进度轮询 /api/extract/status
+            match start_extract(cfg) {
+                Ok(()) => respond_json(&mut stream, 200, "OK", r#"{"ok":true,"running":true}"#),
+                Err(e) => {
+                    let running = cfg.job.lock().map(|j| j.running).unwrap_or(false);
+                    let (code, reason) = if running {
+                        (409, "Conflict")
+                    } else {
+                        (400, "Bad Request")
+                    };
+                    respond_json(
+                        &mut stream,
+                        code,
+                        reason,
+                        &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                    );
+                }
+            }
+        }
+        ("GET", "/api/extract/status") => {
+            respond_json(
+                &mut stream,
+                200,
+                "OK",
+                &format!(r#"{{"ok":true,"extract":{}}}"#, extract_state_json(cfg)),
+            );
+        }
         (m, p) if m == "GET" => {
             // 静态文件：拒绝 .. 路径穿越
             if p.contains("..") {
@@ -735,9 +1067,9 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let listener = TcpListener::bind(&addr).map_err(|e| format!("绑定 {addr} 失败: {e}"))?;
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status");
     if cfg.api_key.is_none() {
-        println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话接口不可用（浏览/认可正常）");
+        println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }
     for stream in listener.incoming() {
         match stream {

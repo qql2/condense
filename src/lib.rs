@@ -5,6 +5,7 @@
  *   node_file  —— 节点文件（Markdown + 具名脚注）的读写与引文校验（P0-2）
  *   writeback  —— 用户动作（认可/口述）落到 md 的写入层（P1-3 地基）
  *   dialogue   —— 对话·费曼：节点上下文 + 教练/整理两份提示词 + 调模型（P1-2）
+ *   data_mgmt  —— 数据自助管理：归档式清空 / 导入原材料 / 概况盘点（P2-3，D11）
  *   server     —— 最小 HTTP 服务（手写，零依赖）：静态托管 dist + /api/approve + 对话三接口
  *   yaml_mini  —— frontmatter 的 YAML 子集解析器（手写，零依赖）
  *   json_mini  —— 极简 JSON 解析器（手写，零依赖；读 P0-1 探针输出用）
@@ -12,6 +13,7 @@
  * 格式规范的唯一事实源是 docs/core-design.md §五；本库是它的可执行版本。
  */
 
+pub mod data_mgmt;
 pub mod dialogue;
 pub mod extract;
 pub mod json_mini;

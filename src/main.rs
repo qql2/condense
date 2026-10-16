@@ -25,7 +25,9 @@ fn main() {
         Some("speak") => cmd_speak(&args[2..]),
         Some("serve") => cmd_serve(&args[2..]),
         Some("--help" | "-h") | None => {
-            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]\n  speak <title> <text> [--nodes data/nodes] [--user 名字]\n  serve [--host 0.0.0.0] [--port 8080] [--nodes data/nodes] [--raw data/raw]\n\n  环境变量：PACKY_API_KEY（对话调模型用，不落盘）· CONDENSE_USER（口述落款）");
+            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]\n  speak <title> <text> [--nodes data/nodes] [--user 名字]\n  serve [--host 0.0.0.0] [--port 8080] [--nodes data/nodes] [--raw data/raw]
+        [--cache scripts/out/p03] [--archive data/archive]
+\n  环境变量：PACKY_API_KEY（对话调模型用，不落盘）· CONDENSE_USER（口述落款）");
         }
         Some(other) => {
             eprintln!("未知子命令: {other}（可用: extract, export, approve, speak, serve）");
@@ -79,10 +81,13 @@ fn cmd_serve(args: &[String]) {
     let cfg = condense::server::ServeConfig {
         nodes: arg("--nodes", "data/nodes"),
         raw: arg("--raw", "data/raw"),
+        cache: arg("--cache", "scripts/out/p03"),
+        archive: arg("--archive", "data/archive"),
         snapshot: arg("--snapshot", "web-ui/public/graph.json"),
         dist,
         api_key,
         user,
+        job: Default::default(),
     };
     let host = arg_value(args, "--host").unwrap_or_else(|| "0.0.0.0".to_string());
     let port: u16 = arg_value(args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8080);
