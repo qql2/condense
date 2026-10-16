@@ -3,3 +3,6 @@ Cargo.lock
 target/
 .DS_Store
 .env
+
+# P2-3 清空归档（可回滚的旧数据副本，不进 git——git 历史里已有）
+data/archive/
