@@ -5,13 +5,14 @@
  * 悄悄打回候选，比没做认可功能还糟（他以为认过了）。这条必须钉死。
  */
 
-use condense::extract::{process_content, NodeStore};
+use condense::extract::{process_content, slug, NodeStore};
 use condense::node_file::{
     read_node, write_node, CondenseNode, Footnote, SourceKind, Statement, Srs,
 };
 use condense::writeback::{
-    approve_node, date_plus_days, replace, review, schedule_srs, speak, ApproveOutcome, Rating,
-    ReplaceOutcome, STATUS_FORMAL, STATUS_YOURS,
+    add_edge, approve_node, date_plus_days, edit_edge, remove_edge, rename, replace, review,
+    schedule_srs, speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, STATUS_CANDIDATE,
+    STATUS_FORMAL, STATUS_YOURS,
 };
 use std::fs;
 
@@ -588,5 +589,289 @@ fn 复习_找不到节点() {
     let dir = make_node("复习不存在");
     let e = review(&dir, "根本没有这个节点", Rating::Good).unwrap_err();
     assert!(e.0.contains("找不到"), "得到: {}", e.0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/* ────────────────── 结构写回（P1-5 / D10）：改名 + 边增删改 ────────────────── */
+
+/// 造一个「有条边指向 target」的节点（手工搭——extract 管线不造悬空边，但改名级联测的就是这个）
+fn make_pointer(dir: &std::path::Path, title: &str, target: &str) {
+    let s = slug(title);
+    let node = CondenseNode {
+        title: title.into(),
+        status: STATUS_CANDIDATE.into(),
+        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        edges: vec![condense::node_file::Edge {
+            r#type: "Base".into(),
+            to: target.into(),
+            status: STATUS_CANDIDATE.into(),
+            note_id: format!("{s}-e1"),
+            note_text: format!("{title} 建立在 {target} 之上。"),
+        }],
+        built: vec![],
+        statements: vec![Statement {
+            text: "一句陈述。".into(),
+            footnote_id: format!("{s}-s1"),
+        }],
+        footnotes: vec![
+            Footnote {
+                id: format!("{s}-s1"),
+                kind: Some(SourceKind::AiWritten),
+                at: Some("2026-10-14T10:00".into()),
+                by: Some("deepseek-flash".into()),
+                text: String::new(),
+                citations: vec![],
+                history: vec![],
+            },
+            // 边说明脚注（kind 为空是 node_file 的约定）；缺了 write_node 会拒
+            Footnote {
+                id: format!("{s}-e1"),
+                kind: None,
+                at: None,
+                by: None,
+                text: format!("{title} 建立在 {target} 之上。"),
+                citations: vec![],
+                history: vec![],
+            },
+        ],
+    };
+    let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
+    fs::write(&p, write_node(&node).unwrap()).unwrap();
+}
+
+/// 造一个孤立节点（无边）——给 make_node 自带的邻居占位，避免全图扫描误报
+fn make_stub(dir: &std::path::Path, title: &str) {
+    let s = slug(title);
+    let node = CondenseNode {
+        title: title.into(),
+        status: STATUS_CANDIDATE.into(),
+        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        edges: vec![],
+        built: vec![],
+        statements: vec![Statement {
+            text: "占位陈述。".into(),
+            footnote_id: format!("{s}-s1"),
+        }],
+        footnotes: vec![Footnote {
+            id: format!("{s}-s1"),
+            kind: Some(SourceKind::AiWritten),
+            at: Some("2026-10-14T10:00".into()),
+            by: Some("deepseek-flash".into()),
+            text: String::new(),
+            citations: vec![],
+            history: vec![],
+        }],
+    };
+    let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
+    fs::write(&p, write_node(&node).unwrap()).unwrap();
+}
+
+fn load(dir: &std::path::Path, title: &str) -> CondenseNode {
+    let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
+    read_node(&fs::read_to_string(&p).unwrap()).unwrap()
+}
+
+/// 全图扫一遍：不允许有指向不存在节点的悬空边
+fn assert_no_dangling(dir: &std::path::Path) {
+    for f in fs::read_dir(dir).unwrap() {
+        let fp = f.unwrap().path();
+        if fp.extension().map_or(true, |x| x != "md") {
+            continue;
+        }
+        let n = read_node(&fs::read_to_string(&fp).unwrap()).unwrap();
+        for e in &n.edges {
+            assert!(
+                dir.join(format!("{}.md", condense::node_file::title_to_filename(&e.to))).exists(),
+                "悬空边：{} → {}（目标不存在）",
+                n.title,
+                e.to
+            );
+        }
+    }
+}
+
+#[test]
+fn 改名_级联更新指向它的边_不留悬空() {
+    let dir = make_node("被改名");
+    make_pointer(&dir, "指向者", "被改名");
+    // make_node 自带 2 条边指向 邻居甲/乙——先把它们建出来，
+    // 否则全图扫描会把脚手架自带的悬空算到「改名没级联」头上
+    make_stub(&dir, "邻居甲");
+    make_stub(&dir, "邻居乙");
+
+    let out = rename(&dir, "被改名", "改后的名", "qql2").unwrap();
+    assert_eq!(out.edges_updated, 1, "指向者那条边要被同步");
+
+    assert!(!dir.join("被改名.md").exists(), "旧文件要删掉");
+    assert!(dir.join("改后的名.md").exists(), "新文件要在");
+    assert_eq!(load(&dir, "指向者").edges[0].to, "改后的名", "边要指到新名");
+    assert_no_dangling(&dir);
+
+    let n = load(&dir, "改后的名");
+    assert_eq!(n.title, "改后的名");
+    assert!(n.built.last().unwrap().via == "rename", "built 要记账");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 改名_脚注id不变_正文引用不断() {
+    // 具名脚注是稳定标识：重排会把正文 [^id] 引用全打断
+    let dir = make_node("改名脚注");
+    let before = load(&dir, "改名脚注");
+    let old_fid = before.statements[0].footnote_id.clone();
+    let old_eid = before.edges[0].note_id.clone();
+
+    rename(&dir, "改名脚注", "改名之后", "qql2").unwrap();
+
+    let n = load(&dir, "改名之后");
+    assert_eq!(n.statements[0].footnote_id, old_fid, "陈述脚注 id 不该跟着改名");
+    assert_eq!(n.edges[0].note_id, old_eid, "边脚注 id 不该跟着改名");
+    assert!(n.footnotes.iter().any(|f| f.id == old_fid), "脚注定义要还在");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 改名_roundtrip幂等() {
+    let dir = make_node("改名幂等");
+    rename(&dir, "改名幂等", "新名", "qql2").unwrap();
+    let once = fs::read_to_string(dir.join("新名.md")).unwrap();
+    let twice = write_node(&read_node(&once).unwrap()).unwrap();
+    assert_eq!(once, twice, "write(read(x)) == x");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 改名_拒绝空名_同名_撞名_且不改文件() {
+    let dir = make_node("改名拒绝");
+    make_pointer(&dir, "已存在", "改名拒绝");
+
+    let e = rename(&dir, "改名拒绝", "   ", "qql2").unwrap_err();
+    assert!(e.0.contains("不能为空"), "得到: {}", e.0);
+    let e = rename(&dir, "改名拒绝", "改名拒绝", "qql2").unwrap_err();
+    assert!(e.0.contains("一样"), "得到: {}", e.0);
+    let e = rename(&dir, "改名拒绝", "已存在", "qql2").unwrap_err();
+    assert!(e.0.contains("已经有一个节点叫"), "说清撞了谁: {}", e.0);
+
+    assert!(dir.join("改名拒绝.md").exists(), "被拒的都不能落盘");
+    assert!(dir.join("已存在.md").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 加边_续号与脚注一起落盘() {
+    let dir = make_node("加边测试");
+    make_pointer(&dir, "加边的目标", "加边测试");
+
+    let out = add_edge(&dir, "加边测试", "加边的目标", "Use", "用到了它。", "qql2").unwrap();
+    assert_eq!(
+        out,
+        EdgeOutcome::Added { note_id: "e-3".into() },
+        "已有 e-1/e-2，续到 e-3"
+    );
+
+    let n = load(&dir, "加边测试");
+    assert_eq!(n.edges.len(), 3);
+    let e = n.edges.iter().find(|e| e.note_id == "e-3").unwrap();
+    assert_eq!((e.r#type.as_str(), e.to.as_str()), ("Use", "加边的目标"));
+    assert!(
+        n.footnotes.iter().any(|f| f.id == "e-3" && f.text == "用到了它。"),
+        "边说明要落进具名脚注"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 加边_拒绝空说明_非法类型_连自己_目标不存在() {
+    let dir = make_node("加边拒绝");
+    let e = add_edge(&dir, "加边拒绝", "邻居甲", "Base", "  ", "qql2").unwrap_err();
+    assert!(e.0.contains("不能为空"), "得到: {}", e.0);
+    let e = add_edge(&dir, "加边拒绝", "邻居甲", "Related", "说明", "qql2").unwrap_err();
+    assert!(e.0.contains("边类型只能是"), "得到: {}", e.0);
+    let e = add_edge(&dir, "加边拒绝", "加边拒绝", "Base", "说明", "qql2").unwrap_err();
+    assert!(e.0.contains("不能连到自己"), "得到: {}", e.0);
+    let e = add_edge(&dir, "加边拒绝", "根本不存在的节点", "Base", "说明", "qql2").unwrap_err();
+    assert!(e.0.contains("不存在"), "悬空边要挡住: {}", e.0);
+    assert_eq!(load(&dir, "加边拒绝").edges.len(), 2, "被拒的一条都不许加");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 删边_连带删脚注_不留孤儿() {
+    let dir = make_node("删边测试");
+    let eid = load(&dir, "删边测试").edges[0].note_id.clone();
+
+    assert_eq!(remove_edge(&dir, "删边测试", &eid, "qql2").unwrap(), EdgeOutcome::Removed);
+
+    let n = load(&dir, "删边测试");
+    assert_eq!(n.edges.len(), 1);
+    assert!(!n.footnotes.iter().any(|f| f.id == eid), "边脚注要跟着删");
+    let raw = fs::read_to_string(dir.join("删边测试.md")).unwrap();
+    assert!(!raw.contains(&format!("[^{eid}]")), "正文/边里不许残留对它的引用");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 改边_只动目标边_且不动认可状态() {
+    let dir = make_node("改边测试");
+    approve_node(&dir, "改边测试").unwrap(); // 先认可：两条边都转正
+    let before = load(&dir, "改边测试");
+    let eid = before.edges[0].note_id.clone();
+    let other_type = before.edges[1].r#type.clone();
+
+    edit_edge(
+        &dir,
+        "改边测试",
+        &eid,
+        Some("Contradicts"),
+        Some("其实是矛盾关系。"),
+        "qql2",
+    )
+    .unwrap();
+
+    let n = load(&dir, "改边测试");
+    assert_eq!(n.edges[0].r#type, "Contradicts");
+    assert_eq!(n.edges[0].note_text, "其实是矛盾关系。");
+    assert_eq!(n.edges[0].status, STATUS_FORMAL, "改内容不该把认可打回去");
+    assert_eq!(n.edges[1].r#type, other_type, "第二条边不许被碰");
+    assert!(
+        n.footnotes.iter().any(|f| f.id == eid && f.text == "其实是矛盾关系。"),
+        "脚注文本要同步改"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 改边_拒绝空说明与非法类型_不存在的边() {
+    let dir = make_node("改边拒绝");
+    let eid = load(&dir, "改边拒绝").edges[0].note_id.clone();
+    let e = edit_edge(&dir, "改边拒绝", &eid, None, Some(" "), "qql2").unwrap_err();
+    assert!(e.0.contains("不能为空"), "得到: {}", e.0);
+    let e = edit_edge(&dir, "改边拒绝", &eid, Some("Nope"), None, "qql2").unwrap_err();
+    assert!(e.0.contains("边类型只能是"), "得到: {}", e.0);
+    let e = edit_edge(&dir, "改边拒绝", "e-99", Some("Use"), None, "qql2").unwrap_err();
+    assert!(e.0.contains("没有脚注为"), "得到: {}", e.0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 改结构后重跑extract_用户加的边不丢() {
+    // 与「认可后重跑」「口述后重跑」同一条硬规则：用户的东西不能被流水线悄悄冲掉
+    let dir = make_node("结构重跑");
+    make_pointer(&dir, "指向它的", "结构重跑");
+    add_edge(&dir, "结构重跑", "指向它的", "Use", "用户自己加的边。", "qql2").unwrap();
+
+    let mut store = NodeStore::new();
+    store.load_dir(&dir).unwrap();
+    for node in store.nodes.values() {
+        let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(&node.title)));
+        fs::write(&p, write_node(node).unwrap()).unwrap();
+    }
+
+    let n = load(&dir, "结构重跑");
+    assert_eq!(n.edges.len(), 3, "用户加的边不能丢");
+    assert!(
+        n.footnotes.iter().any(|f| f.text == "用户自己加的边。"),
+        "边的说明脚注也要在"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

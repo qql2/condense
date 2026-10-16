@@ -26,8 +26,10 @@ use crate::dialogue;
 use crate::extract::{run_export, DEFAULT_MODEL};
 use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
+use crate::node_file::NodeFileError;
 use crate::writeback::{
-    approve_node, replace, review, speak, ApproveOutcome, Rating, ReplaceOutcome,
+    add_edge, approve_node, edit_edge, remove_edge, rename, replace, review, speak, ApproveOutcome,
+    EdgeOutcome, Rating, ReplaceOutcome,
 };
 
 pub struct ServeConfig {
@@ -415,6 +417,141 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        // ── P1-5 结构写回：改名 / 边增删改（写盘 + 刷新快照，与 approve/speak 同一条纪律）──
+        ("POST", "/api/rename") => {
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#, json_escape(&e.to_string())),
+                    );
+                    return;
+                }
+            };
+            let (Some(title), Some(new_title)) = (field_str(&j, "title"), field_str(&j, "new_title")) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title 或 new_title"}"#);
+                return;
+            };
+            match rename(&cfg.nodes, &title, &new_title, &cfg.user) {
+                Ok(out) => match refresh_snapshot(cfg) {
+                    // edges_updated 回给前端：让 UI 能说清「这次改名连带改了几条边」
+                    Ok(_) => respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"title":"{}","edges_updated":{}}}"#,
+                            json_escape(&new_title),
+                            out.edges_updated
+                        ),
+                    ),
+                    Err(e) => respond_json(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        &format!(r#"{{"ok":false,"error":"已改名，但刷新快照失败: {}"}}"#, json_escape(&e)),
+                    ),
+                },
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)),
+                ),
+            }
+        }
+        ("POST", "/api/edge") => {
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#, json_escape(&e.to_string())),
+                    );
+                    return;
+                }
+            };
+            let (Some(action), Some(title)) = (field_str(&j, "action"), field_str(&j, "title")) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 action 或 title"}"#);
+                return;
+            };
+            let res: Result<String, NodeFileError> = match action.as_str() {
+                "add" => {
+                    let (Some(to), Some(ty), Some(note)) =
+                        (field_str(&j, "to"), field_str(&j, "type"), field_str(&j, "note"))
+                    else {
+                        respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"add 缺 to / type / note"}"#);
+                        return;
+                    };
+                    add_edge(&cfg.nodes, &title, &to, &ty, &note, &cfg.user).map(|o| match o {
+                        EdgeOutcome::Added { note_id } => format!(r#""note_id":"{}""#, json_escape(&note_id)),
+                        _ => String::new(),
+                    })
+                }
+                "remove" => {
+                    let Some(note_id) = field_str(&j, "note_id") else {
+                        respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"remove 缺 note_id"}"#);
+                        return;
+                    };
+                    remove_edge(&cfg.nodes, &title, &note_id, &cfg.user).map(|_| String::new())
+                }
+                "edit" => {
+                    let Some(note_id) = field_str(&j, "note_id") else {
+                        respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"edit 缺 note_id"}"#);
+                        return;
+                    };
+                    let ty = field_str(&j, "type");
+                    let note = field_str(&j, "note");
+                    if ty.is_none() && note.is_none() {
+                        respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"edit 至少要有 type 或 note 之一"}"#);
+                        return;
+                    }
+                    edit_edge(&cfg.nodes, &title, &note_id, ty.as_deref(), note.as_deref(), &cfg.user)
+                        .map(|_| String::new())
+                }
+                other => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"未知 action: {}（可用 add / remove / edit）"}}"#, json_escape(other)),
+                    );
+                    return;
+                }
+            };
+            match res {
+                Ok(extra) => match refresh_snapshot(cfg) {
+                    Ok(_) => respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"action":"{}","title":"{}"{}}}"#,
+                            json_escape(&action),
+                            json_escape(&title),
+                            if extra.is_empty() { String::new() } else { format!(",{extra}") }
+                        ),
+                    ),
+                    Err(e) => respond_json(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        &format!(r#"{{"ok":false,"error":"已改，但刷新快照失败: {}"}}"#, json_escape(&e)),
+                    ),
+                },
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)),
+                ),
+            }
+        }
         ("POST", "/api/review") => {
             // P1-4 复习（D9）：四档评分 → 调度表推进 srs → 只动 frontmatter 的 srs 行。
             // 队列不加 GET——graph.json 带 status+srs，前端自己算。复习不调 LLM，毫秒级。
@@ -504,7 +641,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let listener = TcpListener::bind(&addr).map_err(|e| format!("绑定 {addr} 失败: {e}"))?;
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话接口不可用（浏览/认可正常）");
     }

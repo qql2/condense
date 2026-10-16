@@ -19,8 +19,8 @@ use std::path::Path;
 
 use crate::extract::{now_shanghai, slug};
 use crate::node_file::{
-    read_node, title_to_filename, write_node, BuiltEntry, Footnote, HistoryEntry, NodeFileError,
-    SourceKind, Srs, Statement,
+    read_node, title_to_filename, write_node, BuiltEntry, CondenseNode, Edge, Footnote,
+    HistoryEntry, NodeFileError, SourceKind, Srs, Statement,
 };
 
 pub const STATUS_CANDIDATE: &str = "候选";
@@ -461,4 +461,290 @@ pub fn review(dir: &Path, title: &str, rating: Rating) -> Result<ReviewOutcome, 
         srs: node.srs.clone(),
         status: node.status,
     })
+}
+
+/* ────────────────── 结构写回（P1-5 / D10）：改名 + 边增删改 ──────────────────
+ *
+ * AI 建的是「大致结构」，用户要能改它。到 P1-4 为止用户只能改**内容**
+ * （replace 改陈述、speak 加陈述），title 和边一律动不了——这里补上。
+ *
+ * 关键：title 不是普通字段。D1「title 即身份」——edges[].to 引用的就是它，
+ * 所以改名必须**级联**改掉全图指向旧名的边，否则那些边会变成悬空引用。
+ */
+
+/// 改名的结果。`edges_updated` 是**别的节点**里指向旧名的边被同步改掉的条数。
+#[derive(Debug, PartialEq, Eq)]
+pub struct RenameOutcome {
+    pub edges_updated: usize,
+}
+
+/// 改节点名。
+///
+/// 三条纪律：
+///   1. **脚注 id 不动**——具名脚注是稳定标识，重排会把正文 `[^id]` 引用全打断
+///   2. **级联改边**——不改就是悬空引用
+///   3. 撞名报错——身份不能撞车
+pub fn rename(dir: &Path, old: &str, new: &str, by: &str) -> Result<RenameOutcome, NodeFileError> {
+    let new = new.trim();
+    if new.is_empty() {
+        return Err(NodeFileError("新名字不能为空".into()));
+    }
+    if new.contains('\n') {
+        return Err(NodeFileError("新名字不能含换行".into()));
+    }
+    if new == old {
+        return Err(NodeFileError("新名字和现在一样".into()));
+    }
+
+    let old_p = node_path(dir, old);
+    if !old_p.exists() {
+        return Err(NodeFileError(format!("没有节点「{old}」")));
+    }
+    let new_p = node_path(dir, new);
+    if new_p.exists() {
+        return Err(NodeFileError(format!("已经有一个节点叫「{new}」了")));
+    }
+
+    let raw = fs::read_to_string(&old_p)
+        .map_err(|e| NodeFileError(format!("读 {} 失败: {e}", old_p.display())))?;
+    let mut node = read_node(&raw)?;
+    node.title = new.to_string();
+    node.built.push(BuiltEntry {
+        by: by.to_string(),
+        model: None,
+        at: now_shanghai(),
+        via: "rename".into(),
+        src: Some(old.to_string()),
+    });
+    let out = write_node(&node)?;
+    fs::write(&new_p, out)
+        .map_err(|e| NodeFileError(format!("写 {} 失败: {e}", new_p.display())))?;
+    fs::remove_file(&old_p).map_err(|e| NodeFileError(format!("删旧文件失败: {e}")))?;
+
+    // 级联：别的节点里指向旧名的边
+    let mut edges_updated = 0;
+    let entries = fs::read_dir(dir).map_err(|e| NodeFileError(format!("读目录失败: {e}")))?;
+    for ent in entries {
+        let p = ent
+            .map_err(|e| NodeFileError(format!("读目录项失败: {e}")))?
+            .path();
+        if p.extension().map_or(true, |x| x != "md") || p == new_p {
+            continue;
+        }
+        let raw = fs::read_to_string(&p)
+            .map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+        let mut n = read_node(&raw)?;
+        let mut changed = false;
+        for e in &mut n.edges {
+            if e.to == old {
+                e.to = new.to_string();
+                changed = true;
+                edges_updated += 1;
+            }
+        }
+        if changed {
+            let out = write_node(&n)?;
+            fs::write(&p, out)
+                .map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+        }
+    }
+
+    Ok(RenameOutcome { edges_updated })
+}
+
+/* ────────────────── 边：加 / 删 / 改 ────────────────── */
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum EdgeOutcome {
+    Added { note_id: String },
+    Removed,
+    Edited,
+}
+
+/// 边的五种类型（core-design：写不出具体关系就别建边）
+pub const EDGE_TYPES: [&str; 5] = ["Base", "Child", "Use", "Mention", "Contradicts"];
+
+/// 边说明脚注续号：e-{现有最大 N + 1}（与陈述脚注 s-N 互不干扰）
+fn next_edge_note_id(node: &CondenseNode) -> String {
+    let mut max = 0usize;
+    for f in &node.footnotes {
+        if let Some(rest) = f.id.strip_prefix("e-") {
+            if let Ok(n) = rest.parse::<usize>() {
+                max = max.max(n);
+            }
+        }
+    }
+    for e in &node.edges {
+        if let Some(rest) = e.note_id.strip_prefix("e-") {
+            if let Ok(n) = rest.parse::<usize>() {
+                max = max.max(n);
+            }
+        }
+    }
+    format!("e-{}", max + 1)
+}
+
+fn load_node(dir: &Path, title: &str) -> Result<(std::path::PathBuf, CondenseNode), NodeFileError> {
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!("没有节点「{title}」")));
+    }
+    let raw = fs::read_to_string(&p)
+        .map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let node = read_node(&raw)?;
+    Ok((p, node))
+}
+
+/// 加一条边（本节点 → to）。关系说明存为具名脚注 e-N（边脚注无来源标记）。
+pub fn add_edge(
+    dir: &Path,
+    from: &str,
+    to: &str,
+    edge_type: &str,
+    note: &str,
+    by: &str,
+) -> Result<EdgeOutcome, NodeFileError> {
+    let note = note.trim();
+    if note.is_empty() {
+        return Err(NodeFileError("关系说明不能为空".into()));
+    }
+    if note.contains('\n') || note.contains("[^") {
+        return Err(NodeFileError("关系说明不能含换行或脚注标记 [^".into()));
+    }
+    if !EDGE_TYPES.contains(&edge_type) {
+        return Err(NodeFileError(format!(
+            "边类型只能是 {} 之一",
+            EDGE_TYPES.join(" / ")
+        )));
+    }
+    if from == to {
+        return Err(NodeFileError("不能连到自己".into()));
+    }
+    if !node_path(dir, to).exists() {
+        return Err(NodeFileError(format!(
+            "目标节点「{to}」不存在——先建它，或换个目标"
+        )));
+    }
+
+    let (p, mut node) = load_node(dir, from)?;
+    let note_id = next_edge_note_id(&node);
+    node.edges.push(Edge {
+        r#type: edge_type.to_string(),
+        to: to.to_string(),
+        status: STATUS_CANDIDATE.to_string(),
+        note_id: note_id.clone(),
+        note_text: note.to_string(),
+    });
+    node.footnotes.push(Footnote {
+        id: note_id.clone(),
+        kind: None, // 边说明脚注没有来源标记（node_file 的约定）
+        at: None,
+        by: None,
+        text: note.to_string(),
+        citations: vec![],
+        history: vec![],
+    });
+    node.built.push(BuiltEntry {
+        by: by.to_string(),
+        model: None,
+        at: now_shanghai(),
+        via: "add_edge".into(),
+        src: Some(to.to_string()),
+    });
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(EdgeOutcome::Added { note_id })
+}
+
+/// 删一条边（连带删它的说明脚注，不留孤儿脚注）
+pub fn remove_edge(
+    dir: &Path,
+    from: &str,
+    note_id: &str,
+    by: &str,
+) -> Result<EdgeOutcome, NodeFileError> {
+    let (p, mut node) = load_node(dir, from)?;
+    let before = node.edges.len();
+    node.edges.retain(|e| e.note_id != note_id);
+    if node.edges.len() == before {
+        return Err(NodeFileError(format!(
+            "这个节点没有脚注为 {note_id} 的边"
+        )));
+    }
+    node.footnotes.retain(|f| f.id != note_id);
+    node.built.push(BuiltEntry {
+        by: by.to_string(),
+        model: None,
+        at: now_shanghai(),
+        via: "remove_edge".into(),
+        src: Some(note_id.to_string()),
+    });
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(EdgeOutcome::Removed)
+}
+
+/// 改一条边的类型 / 关系说明（可只改其一）。
+/// **不动 status**——改内容是改内容，认可是认可，两码事。
+pub fn edit_edge(
+    dir: &Path,
+    from: &str,
+    note_id: &str,
+    new_type: Option<&str>,
+    new_note: Option<&str>,
+    by: &str,
+) -> Result<EdgeOutcome, NodeFileError> {
+    if new_type.is_none() && new_note.is_none() {
+        return Err(NodeFileError("没有要改的内容".into()));
+    }
+    if let Some(t) = new_type {
+        if !EDGE_TYPES.contains(&t) {
+            return Err(NodeFileError(format!(
+                "边类型只能是 {} 之一",
+                EDGE_TYPES.join(" / ")
+            )));
+        }
+    }
+    let note = match new_note {
+        Some(n) => {
+            let n = n.trim();
+            if n.is_empty() {
+                return Err(NodeFileError("关系说明不能为空".into()));
+            }
+            if n.contains('\n') || n.contains("[^") {
+                return Err(NodeFileError("关系说明不能含换行或脚注标记 [^".into()));
+            }
+            Some(n.to_string())
+        }
+        None => None,
+    };
+
+    let (p, mut node) = load_node(dir, from)?;
+    let edge = node
+        .edges
+        .iter_mut()
+        .find(|e| e.note_id == note_id)
+        .ok_or_else(|| NodeFileError(format!("这个节点没有脚注为 {note_id} 的边")))?;
+    if let Some(t) = new_type {
+        edge.r#type = t.to_string();
+    }
+    if let Some(n) = &note {
+        edge.note_text = n.clone();
+    }
+    // 边说明实际存在脚注里，两边要一起改
+    if let Some(n) = &note {
+        if let Some(f) = node.footnotes.iter_mut().find(|f| f.id == note_id) {
+            f.text = n.clone();
+        }
+    }
+    node.built.push(BuiltEntry {
+        by: by.to_string(),
+        model: None,
+        at: now_shanghai(),
+        via: "edit_edge".into(),
+        src: Some(note_id.to_string()),
+    });
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(EdgeOutcome::Edited)
 }

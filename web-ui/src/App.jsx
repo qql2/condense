@@ -88,6 +88,39 @@ export default function App() {
     return j
   }
 
+  // 结构写回（P1-5）：改名 / 边增删改。与 approve/speak 同一条纪律——
+  // 写盘由后端做（级联改边、删孤儿脚注都在后端），前端只发请求和刷新快照。
+  const rename = async (title, newTitle) => {
+    const r = await fetch('/api/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, new_title: newTitle }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '改名失败')
+    await reload()
+    // 改名后节点身份变了，路由要跟着走（否则详情页显示「找不到节点」）；
+    // 「连带改了几条边」用全局 toast 说——跳走之后节点页自己的 state 就没了
+    setToast({
+      kind: 'ok',
+      text: `已改名「${title}」→「${newTitle}」，连带更新 ${j.edges_updated} 条指向它的边`,
+    })
+    goto('node', newTitle)
+    return j
+  }
+
+  const editEdge = async (action, title, payload) => {
+    const r = await fetch('/api/edge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, title, ...payload }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '改关系失败')
+    await reload()
+    return j
+  }
+
   // 替换入正文：某条陈述换成你的话，旧段连旧引文进历史（P1-2b，决策 #6）。
   // 与 speak 同一条纪律——写盘由后端 /api/replace 做，前端只发请求和刷新快照。
   const replace = async (title, footnoteId, text) => {
@@ -154,7 +187,15 @@ export default function App() {
         {!graph && !error && <div className="muted center">加载中…</div>}
         {graph && route.view === 'graph' && <GraphView graph={graph} />}
         {graph && route.view === 'node' && node && (
-          <NodeDetail node={node} graph={graph} onApprove={approve} onSpeak={speak} onReplace={replace} />
+          <NodeDetail
+            node={node}
+            graph={graph}
+            onApprove={approve}
+            onSpeak={speak}
+            onReplace={replace}
+            onRename={rename}
+            onEdge={editEdge}
+          />
         )}
         {graph && route.view === 'node' && !node && (
           <div className="card muted">找不到节点 {route.param}</div>

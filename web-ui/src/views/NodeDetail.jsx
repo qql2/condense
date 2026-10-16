@@ -19,6 +19,18 @@ const fmtTime = (t) => (t || '').replace('T', ' ')
 const EDGE_LABEL = {
   Base: '基于', Child: '子话题', Use: '用到', Mention: '提及', Contradicts: '矛盾',
 }
+// P1-5 结构编辑：边类型下拉（与后端 writeback::EDGE_TYPES 对齐）
+const EDGE_TYPES = ['Base', 'Child', 'Use', 'Mention', 'Contradicts']
+
+// 构建记录的 via → 人话。用户的动作不止「口述」一种，改名/改边都得说清楚是谁干的
+const VIA_LABEL = {
+  speak: '口述录入',
+  replace: '替换陈述',
+  rename: '改名',
+  add_edge: '加关系',
+  remove_edge: '删关系',
+  edit_edge: '改关系',
+}
 
 function Footnote({ fid, node }) {
   const [open, setOpen] = useState(false)
@@ -242,10 +254,75 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace }) {
   )
 }
 
-export default function NodeDetail({ node, onApprove, onSpeak, onReplace }) {
+export default function NodeDetail({
+  node,
+  graph,
+  onApprove,
+  onSpeak,
+  onReplace,
+  onRename,
+  onEdge,
+}) {
   const canApprove = node.status === '候选'
   // 「用我的话说」的焦点：{footnote_id, text} | null（P1-2b，决策 #6）
   const [target, setTarget] = useState(null)
+
+  // P1-5 结构编辑（降级路径：不经过 LLM，用户直接改）
+  const [renaming, setRenaming] = useState(false)
+  const [newTitle, setNewTitle] = useState('')
+  const [renameErr, setRenameErr] = useState(null)
+  const [renameNote, setRenameNote] = useState(null)
+  const [edgeForm, setEdgeForm] = useState(null) // {note_id, type, note} 正在编辑的那条边
+  const [adding, setAdding] = useState(false)
+  const [addForm, setAddForm] = useState({ to: '', type: 'Use', note: '' })
+  const [edgeErr, setEdgeErr] = useState(null)
+
+  // 改名影响面：有多少条**别的节点**的边指向它——title 即身份（D1），这些边要一起改
+  const incoming = (graph?.nodes || []).reduce(
+    (n, x) => n + (x.edges || []).filter((e) => e.to === node.title).length,
+    0,
+  )
+
+  const submitRename = async () => {
+    setRenameErr(null)
+    try {
+      const j = await onRename(node.title, newTitle.trim())
+      setRenaming(false)
+      setRenameNote(`已改名，连带更新了 ${j.edges_updated} 条指向它的边`)
+    } catch (e) {
+      setRenameErr(e.message)
+    }
+  }
+
+  const saveEdge = async (note_id) => {
+    setEdgeErr(null)
+    try {
+      await onEdge('edit', node.title, { note_id, type: edgeForm.type, note: edgeForm.note })
+      setEdgeForm(null)
+    } catch (e) {
+      setEdgeErr(e.message)
+    }
+  }
+
+  const delEdge = async (note_id) => {
+    setEdgeErr(null)
+    try {
+      await onEdge('remove', node.title, { note_id })
+    } catch (e) {
+      setEdgeErr(e.message)
+    }
+  }
+
+  const submitAdd = async () => {
+    setEdgeErr(null)
+    try {
+      await onEdge('add', node.title, addForm)
+      setAddForm({ to: '', type: 'Use', note: '' })
+      setAdding(false)
+    } catch (e) {
+      setEdgeErr(e.message)
+    }
+  }
 
   const startReplace = (s) => {
     setTarget({ footnote_id: s.footnote_id, text: s.text })
@@ -279,11 +356,48 @@ export default function NodeDetail({ node, onApprove, onSpeak, onReplace }) {
               {node.status === '你的' ? '你的 · 终态' : '已认可 · 进复习队列'}
             </span>
           )}
+          <button
+            className="rename-btn"
+            title="改节点名——title 即身份（D1），指向它的边会一起改过去"
+            onClick={() => {
+              setRenaming(!renaming)
+              setNewTitle(node.title)
+              setRenameErr(null)
+              setRenameNote(null)
+            }}
+          >
+            改名
+          </button>
         </div>
+
+        {renaming && (
+          <div className="rename-box">
+            <input
+              className="chat-input"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="新的节点名"
+            />
+            <div className="muted small">
+              有 {incoming} 条别的节点的边指向它——改名会把它们一起改过去，不会留悬空引用。
+            </div>
+            <div className="org-actions">
+              <button className="approve-btn" onClick={submitRename} disabled={!newTitle.trim()}>
+                确认改名
+              </button>
+              <button className="org-cancel" onClick={() => setRenaming(false)}>
+                取消
+              </button>
+            </div>
+          </div>
+        )}
+        {renameNote && <div className="ok-line">{renameNote}</div>}
+        {renameErr && <div className="err-line">{renameErr}</div>}
         <div className="built-line">
           {node.built.map((b, i) => (
             <div key={i} className="muted">
-              {b.by === 'ai' ? `AI 提取 · ${b.model || ''}` : '口述录入'} · {fmtTime(b.at)}
+              {b.by === 'ai' ? `AI 提取 · ${b.model || ''}` : VIA_LABEL[b.via] || '口述录入'} ·
+              {fmtTime(b.at)}
               {b.src && ` · 来自 ${b.src}`}
             </div>
           ))}
@@ -319,15 +433,111 @@ export default function NodeDetail({ node, onApprove, onSpeak, onReplace }) {
       </div>
 
       <div className="card">
-        <h3 className="sec-title">关系（{node.edges.length}）</h3>
-        {node.edges.map((e, i) => (
-          <div key={i} className="edge-item" onClick={() => goto('node', e.to)}>
-            <span className={`edge-type t-${e.type}`}>{EDGE_LABEL[e.type] || e.type}</span>
-            <span className="edge-to">{e.to}</span>
-            <div className="edge-note">{e.note_text}</div>
-          </div>
-        ))}
+        <h3 className="sec-title">关系（{node.edges.length}）· 可直接改</h3>
+        {node.edges.map((e, i) => {
+          const editing = edgeForm && edgeForm.note_id === e.note_id
+          return (
+            <div key={i} className="edge-item">
+              <select
+                className="edge-sel"
+                value={editing ? edgeForm.type : e.type}
+                disabled={!editing}
+                onChange={(ev) => setEdgeForm({ ...edgeForm, type: ev.target.value })}
+              >
+                {EDGE_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {EDGE_LABEL[t] || t}
+                  </option>
+                ))}
+              </select>
+              <span className="edge-to" onClick={() => goto('node', e.to)} title="点开看那个节点">
+                → {e.to}
+              </span>
+              {editing ? (
+                <>
+                  <input
+                    className="chat-input edge-note-input"
+                    value={edgeForm.note}
+                    onChange={(ev) => setEdgeForm({ ...edgeForm, note: ev.target.value })}
+                    placeholder="一句话说清这两个概念到底是什么关系"
+                  />
+                  <button className="rn-now" onClick={() => saveEdge(e.note_id)}>
+                    保存
+                  </button>
+                  <button className="org-cancel" onClick={() => setEdgeForm(null)}>
+                    取消
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="edge-note">{e.note_text}</div>
+                  <button
+                    className="replace-btn"
+                    title="改这条边的类型或关系说明（不经过 AI）"
+                    onClick={() => setEdgeForm({ note_id: e.note_id, type: e.type, note: e.note_text })}
+                  >
+                    改
+                  </button>
+                  <button
+                    className="replace-btn"
+                    title="删这条边（它的说明脚注会一起删，不留孤儿）"
+                    onClick={() => delEdge(e.note_id)}
+                  >
+                    删
+                  </button>
+                </>
+              )}
+            </div>
+          )
+        })}
         {node.edges.length === 0 && <div className="muted">暂无边</div>}
+
+        <div className="edge-add">
+          {adding ? (
+            <>
+              <input
+                className="chat-input"
+                list="condense-node-titles"
+                value={addForm.to}
+                onChange={(e) => setAddForm({ ...addForm, to: e.target.value })}
+                placeholder="目标节点名（必须已存在）"
+              />
+              <datalist id="condense-node-titles">
+                {(graph?.nodes || []).map((n) => (
+                  <option key={n.title} value={n.title} />
+                ))}
+              </datalist>
+              <select
+                className="edge-sel"
+                value={addForm.type}
+                onChange={(e) => setAddForm({ ...addForm, type: e.target.value })}
+              >
+                {EDGE_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {EDGE_LABEL[t] || t}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="chat-input edge-note-input"
+                value={addForm.note}
+                onChange={(e) => setAddForm({ ...addForm, note: e.target.value })}
+                placeholder="一句话说清什么关系（写不出具体关系就别建这条边）"
+              />
+              <button className="approve-btn" onClick={submitAdd} disabled={!addForm.to.trim()}>
+                加这条边
+              </button>
+              <button className="org-cancel" onClick={() => setAdding(false)}>
+                取消
+              </button>
+            </>
+          ) : (
+            <button className="replace-btn" onClick={() => setAdding(true)}>
+              + 加一条关系
+            </button>
+          )}
+        </div>
+        {edgeErr && <div className="err-line">{edgeErr}</div>}
       </div>
     </>
   )
