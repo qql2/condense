@@ -30,7 +30,10 @@ use crate::node_file::{
 pub const BASE_URL: &str = "https://www.packyapi.ai/v1/chat/completions";
 pub const DEFAULT_MODEL: &str = "deepseek-flash"; // P0-1 关账定档（findings §七）
 pub const MAX_TOKENS: i64 = 65536; // P0-1 实测渠道上限（16384 会截断）
-pub const TIMEOUT_SECS: u64 = 180;
+/// 单次模型调用的总时长上限。ureq 的 .timeout() 是整次调用（连接+发送+读完），
+/// 不是读空闲——v3 提示词输出大（单篇 15-20 节点的 JSON），大文档生成远超 3 分钟，
+/// 180s 会把「正在正常生成」的大文档掐死（23:40 全量重跑实测：10/25 反复栽在同一类文档）。
+pub const TIMEOUT_SECS: u64 = 900;
 
 /// 端点默认走官方；`CONDENSE_API_BASE` 可覆盖（接代理/镜像，或测试时指向本地 mock）。
 /// key 仍只从环境变量读，永不落盘。
