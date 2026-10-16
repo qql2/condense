@@ -2,6 +2,7 @@
  * condense —— 凝结的后端库（Rust）
  *
  * 模块：
+ *   repos      —— 多仓库：注册表/目录约定/切换（P2-4，D14）
  *   node_file  —— 节点文件（Markdown + 具名脚注）的读写与引文校验（P0-2）
  *   writeback  —— 用户动作（认可/口述）落到 md 的写入层（P1-3 地基）
  *   dialogue   —— 对话·费曼：节点上下文 + 教练/整理两份提示词 + 调模型（P1-2）
@@ -15,6 +16,7 @@
 
 pub mod data_mgmt;
 pub mod dialogue;
+pub mod repos;
 pub mod extract;
 pub mod json_mini;
 pub mod node_file;
@@ -23,6 +25,7 @@ pub mod writeback;
 pub mod yaml_mini;
 
 pub use extract::ExtractProgress;
+pub use repos::{ExtractProgressState, JobOutcome, JobState, Repo, RepoInfo, RepoRegistry};
 pub use node_file::{
     read_node, validate_citations, write_node, BuiltEntry, Citation, CondenseNode, Edge, Footnote,
     HistoryEntry, NodeFileError, SourceKind, Statement, Srs, ValidateResult,

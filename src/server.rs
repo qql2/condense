@@ -22,10 +22,11 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::data_mgmt::{archive_data, import_files, summarize};
 use crate::dialogue;
+use crate::repos::{ExtractProgressState, JobOutcome, Repo, RepoRegistry};
 use crate::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
 use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
@@ -35,115 +36,83 @@ use crate::writeback::{
     speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
 };
 
-/// 提取进度的事件累积（D12）：一次任务一份，新任务开始清空。
-#[derive(Default)]
-pub struct ExtractProgressState {
-    pub total: usize,
-    pub done: usize,
-    pub events: Vec<ExtractProgress>,
-}
-
 pub struct ServeConfig {
     pub dist: PathBuf,           // 静态站点根目录（web-ui/dist）
-    pub nodes: PathBuf,          // 节点目录（data/nodes）
-    pub raw: PathBuf,            // 原材料目录（data/raw）
-    pub snapshot: PathBuf,       // 快照 graph.json 写到哪（web-ui/public/graph.json）
-    pub cache: PathBuf,          // 提取断点缓存目录（--cache，默认 scripts/out/p03；D11-4）
-    pub archive: PathBuf,        // 清空归档目录（--archive，默认 data/archive；D11-1）
-    pub job: Mutex<JobState>,    // 提取后台任务状态（D11-3，全局单任务）
-    pub progress: Arc<Mutex<Option<ExtractProgressState>>>, // 逐篇进度（D12；独立于 job 锁，回调闭包要 'static）
-    pub api_key: Option<String>, // PACKY_API_KEY；没有只是对话不可用，浏览/认可不受影响
+    pub repos: RepoRegistry,     // 多仓库注册表（D14）：nodes/raw/cache/archive/snapshot 都从当前仓库解析
+    pub api_key: Option<String>, // PACKY_API_KEY；没有只是对话/提取不可用，浏览/认可不受影响
     pub user: String,            // 口述落款是谁（CONDENSE_USER → git config → me）
 }
 
-/// 刷新快照：导出到 public/graph.json（构建的输入源），再同步一份到 dist 供服务直接读。
+/// 刷新当前仓库快照：导出到该仓库的 graph.json（构建的输入源），再同步一份到 dist 供服务直接读。
 /// 只写 dist 的话，下次 npm run build 会用旧的 public/ 把新数据覆盖掉。
-fn refresh_snapshot(cfg: &ServeConfig) -> Result<String, String> {
-    let s = run_export(&cfg.nodes, &cfg.raw, &cfg.snapshot)?;
-    if let Some(parent) = cfg.snapshot.parent() {
-        if parent.exists() {
-            let served = cfg.dist.join("graph.json");
-            if let Err(e) = fs::copy(&cfg.snapshot, &served) {
-                return Err(format!("同步快照到 {} 失败: {e}", served.display()));
-            }
+fn refresh_snapshot(repo: &Repo, dist: &Path) -> Result<String, String> {
+    let s = run_export(&repo.nodes, &repo.raw, &repo.snapshot)?;
+    if let Some(parent) = repo.snapshot.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("建 {} 失败: {e}", parent.display()))?;
+        let served = dist.join("graph.json");
+        if let Err(e) = fs::copy(&repo.snapshot, &served) {
+            return Err(format!("同步快照到 {} 失败: {e}", served.display()));
         }
     }
     Ok(format!("节点 {} · 陈述 {} · 待审 {}", s.nodes, s.statements, s.ai_inferred))
 }
 
-/// 提取后台任务状态（D11-3）。全局单任务：单人工具，不做排队。
-#[derive(Default)]
-pub struct JobState {
-    pub running: bool,
-    pub started_at: Option<String>,
-    pub last: Option<JobOutcome>,
-}
-
-#[derive(Clone)]
-pub struct JobOutcome {
-    pub ok: bool,
-    pub finished_at: String,
-    pub seconds: f64,
-    pub files: usize,
-    pub skipped: usize,
-    pub nodes_written: usize,
-    pub statements: usize,
-    pub ai_inferred: usize,
-    pub citation_errors: Vec<String>,
-    pub error: Option<String>,
-}
-
-impl JobState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-/// 把提取任务挂到后台线程（D11-3）。已在跑 → Err；没 key → Err。
-/// 线程结束自动刷新快照并把结果写回 job。serve 被杀则提取中断——
-/// 断点缓存按材料落盘，重启再提取即可续跑（已提取的材料不重新花钱）。
-fn start_extract(cfg: &Arc<ServeConfig>) -> Result<(), String> {
-    let mut job = cfg
-        .job
-        .lock()
-        .map_err(|_| "任务状态锁损坏".to_string())?;
-    if job.running {
-        return Err("提取已在进行中".into());
-    }
-    let Some(key) = cfg.api_key.clone().filter(|k| !k.is_empty()) else {
-        return Err(
-            "未配置 PACKY_API_KEY（启动 serve 的环境变量，不落盘）——提取要调模型".into(),
-        );
+/// 把提取任务挂到后台线程（D11-3/D14）。任务归仓库所有：切走仓库，任务继续写它自己的目录。
+fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String> {
+    let key = {
+        let mut job = repo.job.lock().map_err(|_| "任务状态锁损坏".to_string())?;
+        if job.running {
+            return Err("提取已在进行中".into());
+        }
+        let key = cfg
+            .api_key
+            .clone()
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| "未配置 PACKY_API_KEY（启动 serve 的环境变量，不落盘）——提取要调模型".to_string())?;
+        job.running = true;
+        job.started_at = Some(now_shanghai());
+        if let Ok(mut g) = repo.progress.lock() {
+            *g = None; // 新任务从零计进度
+        }
+        key
     };
-    job.running = true;
-    job.started_at = Some(now_shanghai());
-    drop(job);
-    if let Ok(mut g) = cfg.progress.lock() {
-        *g = None; // 新任务从零计进度
-    }
 
-    let cfg2 = Arc::clone(cfg);
+    let repo2 = Arc::clone(repo);
+    let dist = cfg.dist.clone();
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
         eprintln!(
-            "[serve] 后台提取开始: raw={} nodes={} cache={}",
-            cfg2.raw.display(),
-            cfg2.nodes.display(),
-            cfg2.cache.display()
+            "[serve] 后台提取开始（仓库 {}）: raw={} nodes={} cache={}",
+            repo2.name,
+            repo2.raw.display(),
+            repo2.nodes.display(),
+            repo2.cache.display()
         );
+        let prog_repo = Arc::clone(&repo2);
+        let on_progress = move |p: ExtractProgress| {
+            if let Ok(mut g) = prog_repo.progress.lock() {
+                let slot = g.get_or_insert_with(|| ExtractProgressState {
+                    total: p.total,
+                    done: 0,
+                    events: Vec::new(),
+                });
+                slot.done = p.done;
+                slot.events.push(p);
+            }
+        };
         // 网络抖动是已知常态（P2-1 首跑同样栽过）：网络类错误自动重试，
         // 断点缓存保证重试只补没跑完的，不重复花钱；非网络错误不重试，立即报。
         let mut outcome = None;
         for attempt in 1..=4 {
-            let prog_slot = Arc::clone(&cfg2.progress);
-            let on_progress = move |p: ExtractProgress| {
-                if let Ok(mut g) = prog_slot.lock() {
-                    let slot = g.get_or_insert_with(|| ExtractProgressState { total: p.total, done: 0, events: Vec::new() });
-                    slot.done = p.done;
-                    slot.events.push(p);
-                }
-            };
-            match run_extract(&cfg2.raw, &cfg2.nodes, &cfg2.cache, &key, DEFAULT_MODEL, false, Some(&on_progress)) {
+            match run_extract(
+                &repo2.raw,
+                &repo2.nodes,
+                &repo2.cache,
+                &key,
+                DEFAULT_MODEL,
+                false,
+                Some(&on_progress),
+            ) {
                 Ok(r) => {
                     outcome = Some(JobOutcome {
                         ok: true,
@@ -196,11 +165,14 @@ fn start_extract(cfg: &Arc<ServeConfig>) -> Result<(), String> {
             citation_errors: vec![],
             error: Some("内部错误：重试循环未产生结果".into()),
         });
-        if let Err(e) = refresh_snapshot(&cfg2) {
+        if let Err(e) = refresh_snapshot(&repo2, &dist) {
             eprintln!("[serve] 提取后刷新快照失败: {e}");
         }
-        eprintln!("[serve] 后台提取结束: ok={} 用时 {:.1}s", outcome.ok, outcome.seconds);
-        match cfg2.job.lock() {
+        eprintln!(
+            "[serve] 后台提取结束（仓库 {}）: ok={} 用时 {:.1}s",
+            repo2.name, outcome.ok, outcome.seconds
+        );
+        match repo2.job.lock() {
             Ok(mut job) => {
                 job.running = false;
                 job.last = Some(outcome);
@@ -211,17 +183,19 @@ fn start_extract(cfg: &Arc<ServeConfig>) -> Result<(), String> {
     Ok(())
 }
 
-/// 提取任务状态的 JSON（{"running":…,"started_at":…,"last":…}），list 与 status 共用。
-fn extract_state_json(cfg: &ServeConfig) -> String {
-    let job = match cfg.job.lock() {
+/// 提取任务状态的 JSON（{"running":…,"started_at":…,"progress":…,"last":…}），list 与 status 共用。
+fn extract_state_json(repo: &Repo) -> String {
+    let job = match repo.job.lock() {
         Ok(j) => j,
-        Err(_) => return r#"{"running":false,"started_at":null,"last":null}"#.into(),
+        Err(_) => {
+            return r#"{"running":false,"started_at":null,"progress":null,"last":null}"#.into()
+        }
     };
     let started = match &job.started_at {
         Some(s) => format!(r#""{}""#, json_escape(s)),
         None => "null".into(),
     };
-    let prog = match cfg.progress.lock() {
+    let prog = match repo.progress.lock() {
         Ok(g) => match g.as_ref() {
             Some(p) => format!(
                 r#"{{"total":{},"done":{},"events":[{}]}}"#,
@@ -232,7 +206,11 @@ fn extract_state_json(cfg: &ServeConfig) -> String {
                     .map(|e| {
                         format!(
                             r#"{{"file":"{}","secs":{:.1},"cached":{},"nodes":{},"statements":{}}}"#,
-                            json_escape(&e.file), e.secs, e.cached, e.nodes, e.statements
+                            json_escape(&e.file),
+                            e.secs,
+                            e.cached,
+                            e.nodes,
+                            e.statements
                         )
                     })
                     .collect::<Vec<_>>()
@@ -396,7 +374,8 @@ fn parse_history(j: &JsonValue) -> Vec<(String, String)> {
 
 /// 按 title 找节点文件并读出来（走 title_to_filename，含 / 的标题也能找到）。
 fn load_node(cfg: &ServeConfig, title: &str) -> Result<CondenseNode, String> {
-    let p = cfg.nodes.join(format!("{}.md", title_to_filename(title)));
+    let repo = cfg.repos.current();
+    let p = repo.nodes.join(format!("{}.md", title_to_filename(title)));
     if !p.exists() {
         return Err(format!("找不到节点「{title}」（{}）", p.display()));
     }
@@ -447,6 +426,9 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
 
     let path = target.split('?').next().unwrap_or("/");
 
+    // 当前仓库（D14）：每个请求解析一次，请求内视图一致
+    let repo = cfg.repos.current();
+
     match (method.as_str(), path) {
         ("GET", "/api/health") => {
             respond_json(&mut stream, 200, "OK", r#"{"ok":true}"#);
@@ -459,10 +441,10 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     return;
                 }
             };
-            let res = match approve_node(&cfg.nodes, &title) {
+            let res = match approve_node(&repo.nodes, &title) {
                 Ok(outcome) => {
                     // 改完 md 就刷新快照，前端拿到的是新状态，不用重启服务
-                    let snap = refresh_snapshot(cfg);
+                    let snap = refresh_snapshot(&repo, &cfg.dist);
                     match (&outcome, snap) {
                         (ApproveOutcome::Approved { edges }, Ok(_)) => format!(
                             r#"{{"ok":true,"outcome":"approved","edges":{},"title":"{}"}}"#,
@@ -598,10 +580,10 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title 或 text"}"#);
                 return;
             };
-            match speak(&cfg.nodes, &title, &text, &cfg.user) {
+            match speak(&repo.nodes, &title, &text, &cfg.user) {
                 Ok(out) => {
                     // 与 approve 同一条：改完 md 就刷新快照，前端拿到的是新状态
-                    let snap = refresh_snapshot(cfg);
+                    let snap = refresh_snapshot(&repo, &cfg.dist);
                     match snap {
                         Ok(_) => respond_json(
                             &mut stream,
@@ -652,10 +634,10 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title、footnote_id 或 text"}"#);
                 return;
             };
-            match replace(&cfg.nodes, &title, &footnote_id, &text, &cfg.user) {
+            match replace(&repo.nodes, &title, &footnote_id, &text, &cfg.user) {
                 Ok(out) => {
                     // 与 approve/speak 同一条：改完 md 就刷新快照
-                    let snap = refresh_snapshot(cfg);
+                    let snap = refresh_snapshot(&repo, &cfg.dist);
                     match snap {
                         Ok(_) => {
                             let (outcome, old_kind) = match &out {
@@ -710,8 +692,8 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title 或 new_title"}"#);
                 return;
             };
-            match rename(&cfg.nodes, &title, &new_title, &cfg.user) {
-                Ok(out) => match refresh_snapshot(cfg) {
+            match rename(&repo.nodes, &title, &new_title, &cfg.user) {
+                Ok(out) => match refresh_snapshot(&repo, &cfg.dist) {
                     // edges_updated 回给前端：让 UI 能说清「这次改名连带改了几条边」
                     Ok(_) => respond_json(
                         &mut stream,
@@ -763,7 +745,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"add 缺 to / type / note"}"#);
                         return;
                     };
-                    add_edge(&cfg.nodes, &title, &to, &ty, &note, &cfg.user).map(|o| match o {
+                    add_edge(&repo.nodes, &title, &to, &ty, &note, &cfg.user).map(|o| match o {
                         EdgeOutcome::Added { note_id } => format!(r#""note_id":"{}""#, json_escape(&note_id)),
                         _ => String::new(),
                     })
@@ -774,7 +756,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         Some(id) => id,
                         None => match field_str(&j, "to") {
                             Some(to) => match find_edge_note_id(
-                                &cfg.nodes,
+                                &repo.nodes,
                                 &title,
                                 &to,
                                 field_str(&j, "type").as_deref(),
@@ -793,14 +775,14 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                             }
                         },
                     };
-                    remove_edge(&cfg.nodes, &title, &note_id, &cfg.user).map(|_| String::new())
+                    remove_edge(&repo.nodes, &title, &note_id, &cfg.user).map(|_| String::new())
                 }
                 "edit" => {
                     let Some(note_id) = (match field_str(&j, "note_id") {
                         Some(id) => Some(id),
                         None => match field_str(&j, "to") {
                             Some(to) => match find_edge_note_id(
-                                &cfg.nodes,
+                                &repo.nodes,
                                 &title,
                                 &to,
                                 None,
@@ -825,7 +807,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"edit 至少要有 type 或 note 之一"}"#);
                         return;
                     }
-                    edit_edge(&cfg.nodes, &title, &note_id, ty.as_deref(), note.as_deref(), &cfg.user)
+                    edit_edge(&repo.nodes, &title, &note_id, ty.as_deref(), note.as_deref(), &cfg.user)
                         .map(|_| String::new())
                 }
                 other => {
@@ -839,7 +821,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 }
             };
             match res {
-                Ok(extra) => match refresh_snapshot(cfg) {
+                Ok(extra) => match refresh_snapshot(&repo, &cfg.dist) {
                     Ok(_) => respond_json(
                         &mut stream,
                         200,
@@ -897,9 +879,9 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     return;
                 }
             };
-            match review(&cfg.nodes, &title, r) {
+            match review(&repo.nodes, &title, r) {
                 Ok(out) => {
-                    if let Err(e) = refresh_snapshot(&cfg) {
+                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
                         eprintln!("[serve] 快照刷新失败: {}", e);
                     }
                     let due = match &out.srs.due {
@@ -925,9 +907,132 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("GET", "/api/repos") => {
+            // P2-4（D14）：仓库列表 + 当前仓库；数据 tab 的仓库区一次拉全
+            let items = cfg
+                .repos
+                .list()
+                .iter()
+                .map(|r| {
+                    format!(
+                        r#"{{"name":"{}","nodes_count":{},"raw_count":{},"extracting":{},"is_current":{}}}"#,
+                        json_escape(&r.name),
+                        r.nodes_count,
+                        r.raw_count,
+                        r.extracting,
+                        r.is_current
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            respond_json(
+                &mut stream,
+                200,
+                "OK",
+                &format!(
+                    r#"{{"ok":true,"legacy":{},"current":"{}","repos":[{}]}}"#,
+                    cfg.repos.legacy_mode,
+                    json_escape(&cfg.repos.current().name),
+                    items
+                ),
+            );
+        }
+        ("POST", "/api/repos/create") => {
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(
+                            r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#,
+                            json_escape(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let Some(name) = j.get("name").and_then(|v| v.as_str()).map(String::from) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 name"}"#);
+                return;
+            };
+            let copy_raw = j.get("copy_raw").map_or(false, |v| matches!(v, JsonValue::Bool(true)));
+            let from = if copy_raw { Some(cfg.repos.current()) } else { None };
+            match cfg.repos.create(&name, from.as_deref()) {
+                Ok(repo) => {
+                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                        eprintln!("[serve] 切换后刷新快照失败: {e}");
+                    }
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(r#"{{"ok":true,"current":"{}"}}"#, json_escape(&repo.name)),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/repos/switch") => {
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(
+                            r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#,
+                            json_escape(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let Some(name) = j.get("name").and_then(|v| v.as_str()) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 name"}"#);
+                return;
+            };
+            match cfg.repos.switch(name) {
+                Ok(repo) => match refresh_snapshot(&repo, &cfg.dist) {
+                    Ok(s) => respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"current":"{}","snapshot":"{}"}}"#,
+                            json_escape(&repo.name),
+                            json_escape(&s)
+                        ),
+                    ),
+                    Err(e) => respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"current":"{}","snapshot_warn":"{}"}}"#,
+                            json_escape(&repo.name),
+                            json_escape(&e)
+                        ),
+                    ),
+                },
+                Err(e) => respond_json(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
         ("GET", "/api/data/list") => {
             // P2-3（D11）：数据概况 + 提取任务状态，数据管理页一次拉全
-            match summarize(&cfg.nodes, &cfg.cache, &cfg.raw, &cfg.archive) {
+            match summarize(&repo.nodes, &repo.cache, &repo.raw, &repo.archive) {
                 Ok(s) => {
                     let raw_items = s
                         .raw
@@ -958,7 +1063,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                             s.nodes_count,
                             s.cache_count,
                             archives,
-                            extract_state_json(cfg)
+                            extract_state_json(&repo)
                         ),
                     );
                 }
@@ -1009,7 +1114,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 return;
             }
             let n = pairs.len();
-            match import_files(&cfg.raw, &pairs) {
+            match import_files(&repo.raw, &pairs) {
                 Ok((imported, skipped)) => {
                     let imp = imported
                         .iter()
@@ -1043,7 +1148,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
         }
         ("POST", "/api/data/clear") => {
             // P2-3（D11-1）：归档式清空。提取进行中拒绝——一边写 nodes 一边 mv 会打架
-            let running = cfg.job.lock().map(|j| j.running).unwrap_or(false);
+            let running = repo.job.lock().map(|j| j.running).unwrap_or(false);
             if running {
                 respond_json(
                     &mut stream,
@@ -1061,9 +1166,9 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     JsonValue::Num(n) => n != 0.0,
                     _ => false,
                 });
-            match archive_data(&cfg.nodes, &cfg.cache, &cfg.raw, include_raw, &cfg.archive) {
+            match archive_data(&repo.nodes, &repo.cache, &repo.raw, include_raw, &repo.archive) {
                 Ok(path) => {
-                    if let Err(e) = refresh_snapshot(cfg) {
+                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
                         eprintln!("[serve] 清空后刷新快照失败: {e}");
                     }
                     respond_json(
@@ -1083,10 +1188,10 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
         }
         ("POST", "/api/extract/run") => {
             // P2-3（D11-3）：后台线程跑 run_extract，立即返回；进度轮询 /api/extract/status
-            match start_extract(cfg) {
+            match start_extract(cfg, &repo) {
                 Ok(()) => respond_json(&mut stream, 200, "OK", r#"{"ok":true,"running":true}"#),
                 Err(e) => {
-                    let running = cfg.job.lock().map(|j| j.running).unwrap_or(false);
+                    let running = repo.job.lock().map(|j| j.running).unwrap_or(false);
                     let (code, reason) = if running {
                         (409, "Conflict")
                     } else {
@@ -1106,7 +1211,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 &mut stream,
                 200,
                 "OK",
-                &format!(r#"{{"ok":true,"extract":{}}}"#, extract_state_json(cfg)),
+                &format!(r#"{{"ok":true,"extract":{}}}"#, extract_state_json(&repo)),
             );
         }
         (m, p) if m == "GET" => {
@@ -1131,23 +1236,19 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
 
 /// 阻塞运行。host 传 0.0.0.0 即对局域网开放（域名 server.qql2.top 就是这么用的）。
 pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
-    // 全新数据目录（首次使用/还没提取过）也能起服务：缺目录补上，快照才有得导
-    for dir in [&cfg.nodes, &cfg.raw] {
-        if !dir.exists() {
-            if let Err(e) = fs::create_dir_all(dir) {
-                eprintln!("[serve] 建 {} 失败（继续启动）: {e}", dir.display());
-            }
-        }
-    }
-    match refresh_snapshot(&cfg) {
-        Ok(s) => println!("[serve] 快照已刷新: {s}"),
+    // 当前仓库缺目录兜底 + 启动即刷新快照（全新数据目录也能起服务）
+    let start_repo = cfg.repos.current();
+    start_repo.ensure_dirs();
+    match refresh_snapshot(&start_repo, &cfg.dist) {
+        Ok(s) => println!("[serve] 快照已刷新（仓库 {}）: {s}", start_repo.name),
         Err(e) => eprintln!("[serve] 启动前刷新快照失败（继续启动）: {e}"),
     }
     let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr).map_err(|e| format!("绑定 {addr} 失败: {e}"))?;
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status");
+    println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }

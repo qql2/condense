@@ -25,7 +25,8 @@ fn main() {
         Some("speak") => cmd_speak(&args[2..]),
         Some("serve") => cmd_serve(&args[2..]),
         Some("--help" | "-h") | None => {
-            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]\n  speak <title> <text> [--nodes data/nodes] [--user 名字]\n  serve [--host 0.0.0.0] [--port 8080] [--nodes data/nodes] [--raw data/raw]
+            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]\n  speak <title> <text> [--nodes data/nodes] [--user 名字]\n  serve [--host 0.0.0.0] [--port 8080] [--repo <name>] [--repos-root data/repos]
+        （给 --nodes/--raw 则退回旧式单仓库模式）
         [--cache scripts/out/p03] [--archive data/archive]
 \n  环境变量：PACKY_API_KEY（对话调模型用，不落盘）· CONDENSE_USER（口述落款）");
         }
@@ -78,17 +79,34 @@ fn cmd_serve(args: &[String]) {
                 .filter(|u| !u.is_empty())
         })
         .unwrap_or_else(|| "me".to_string());
-    let cfg = condense::server::ServeConfig {
-        nodes: arg("--nodes", "data/nodes"),
-        raw: arg("--raw", "data/raw"),
+    let legacy = condense::repos::LegacyLayout {
+        nodes: PathBuf::from("data/nodes"),
+        raw: PathBuf::from("data/raw"),
         cache: arg("--cache", "scripts/out/p03"),
         archive: arg("--archive", "data/archive"),
         snapshot: arg("--snapshot", "web-ui/public/graph.json"),
+    };
+    let repos = if args.iter().any(|a| a == "--nodes" || a == "--raw") {
+        // 旧式旗标：不落盘的匿名单仓库（回归与脚本零影响）
+        condense::repos::RepoRegistry::single_anonymous(condense::repos::LegacyLayout {
+            nodes: arg("--nodes", "data/nodes"),
+            raw: arg("--raw", "data/raw"),
+            cache: legacy.cache.clone(),
+            archive: legacy.archive.clone(),
+            snapshot: legacy.snapshot.clone(),
+        })
+    } else {
+        condense::repos::RepoRegistry::load(
+            arg("--repos-root", "data/repos"),
+            legacy,
+            arg_value(args, "--repo"),
+        )
+    };
+    let cfg = condense::server::ServeConfig {
         dist,
+        repos,
         api_key,
         user,
-        job: Default::default(),
-        progress: Default::default(),
     };
     let host = arg_value(args, "--host").unwrap_or_else(|| "0.0.0.0".to_string());
     let port: u16 = arg_value(args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8080);

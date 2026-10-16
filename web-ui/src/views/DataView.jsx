@@ -15,6 +15,9 @@ export default function DataView({ onReload }) {
   const [clearMsg, setClearMsg] = useState(null)
   const [includeRaw, setIncludeRaw] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [repos, setRepos] = useState(null)
+  const [newRepo, setNewRepo] = useState('')
+  const [copyRaw, setCopyRaw] = useState(true)
   const fileRef = useRef(null)
   const wasRunning = useRef(false)
 
@@ -31,8 +34,20 @@ export default function DataView({ onReload }) {
     []
   )
 
+  const loadRepos = useCallback(
+    () =>
+      fetch('/api/repos')
+        .then((r) => r.json())
+        .then((j) => {
+          if (j.ok) setRepos(j)
+        })
+        .catch(() => {}),
+    []
+  )
+
   useEffect(() => {
     load()
+    loadRepos()
     const t = setInterval(() => {
       fetch('/api/extract/status')
         .then((r) => r.json())
@@ -42,7 +57,7 @@ export default function DataView({ onReload }) {
         .catch(() => {})
     }, 3000)
     return () => clearInterval(t)
-  }, [load])
+  }, [load, loadRepos])
 
   // 提取从「进行中」转「完成」→ 图谱已在后端重导出，这里刷新 App 的 graph 状态
   useEffect(() => {
@@ -99,6 +114,41 @@ export default function DataView({ onReload }) {
     }
   }
 
+  // 仓库切换/新建（D14）：成功后整页刷新——graph.json 与数据概况都属于新仓库
+  const switchRepo = async (name) => {
+    setBusy(true)
+    try {
+      const r = await fetch('/api/repos/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      })
+      const j = await r.json()
+      if (!j.ok) throw new Error(j.error || '切换失败')
+      window.location.reload()
+    } catch (e) {
+      setErr(e.message)
+      setBusy(false)
+    }
+  }
+
+  const createRepo = async () => {
+    setBusy(true)
+    try {
+      const r = await fetch('/api/repos/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: newRepo.trim(), copy_raw: copyRaw }),
+      })
+      const j = await r.json()
+      if (!j.ok) throw new Error(j.error || '创建失败')
+      window.location.reload()
+    } catch (e) {
+      setErr(e.message)
+      setBusy(false)
+    }
+  }
+
   const doClear = async () => {
     setBusy(true)
     try {
@@ -126,6 +176,59 @@ export default function DataView({ onReload }) {
 
   return (
     <>
+      <div className="sec-title">仓库（数据互相独立，可随时切换对照）</div>
+      <div className="card" style={{ padding: 12 }}>
+        {(repos?.repos || []).map((r) => (
+          <div key={r.name} className="dm-row">
+            <span className="dm-name">
+              {r.name} {r.is_current && <span className="badge s-ok">当前</span>}
+              {r.extracting && <span className="badge warn-badge">提取中</span>}
+            </span>
+            <span className="dm-hint">
+              {r.nodes_count} 节点 · {r.raw_count} 材料
+            </span>
+            {!r.is_current && (
+              <button className="chip" onClick={() => switchRepo(r.name)}>
+                切到这个
+              </button>
+            )}
+          </div>
+        ))}
+        {!repos?.legacy && (
+          <div className="dm-confirm" style={{ marginTop: 8 }}>
+            <div className="dm-hint" style={{ marginLeft: 0 }}>
+              新建空仓库试新材料的提取效果；勾选则把当前仓库（{repos?.current ?? '…'}）的原材料复制过去，
+              图从零开始、缓存独立——同批材料直接对照新旧提取逻辑
+            </div>
+            <div className="dm-btns">
+              <input
+                className="chat-input"
+                style={{ maxWidth: 240 }}
+                value={newRepo}
+                onChange={(e) => setNewRepo(e.target.value)}
+                placeholder="新仓库名字，如 react-test"
+              />
+              <label className="dm-hint" style={{ marginLeft: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={copyRaw}
+                  onChange={(e) => setCopyRaw(e.target.checked)}
+                />{' '}
+                复制原材料
+              </label>
+              <button className="chip" onClick={createRepo} disabled={!newRepo.trim() || busy}>
+                新建并切换
+              </button>
+            </div>
+          </div>
+        )}
+        {repos?.legacy && (
+          <div className="dm-hint" style={{ marginLeft: 0 }}>
+            当前以旧式 --nodes 旗标启动，多仓库不可用；去掉旗标重启即启用
+          </div>
+        )}
+      </div>
+
       <div className="stats-row">
         <div className="stat">
           <b>{data ? data.raw.length : '–'}</b>
@@ -245,8 +348,8 @@ export default function DataView({ onReload }) {
         ) : (
           <div className="dm-confirm">
             <div>
-              将把<b>节点图谱 + 提取缓存</b>移入 <code>data/archive/时间戳/</code>
-              ，然后从零开始{includeRaw ? '，连原材料一起归档' : '，原材料保留'}。
+              将把当前仓库「{repos?.current ?? '…'}」的<b>节点图谱 + 提取缓存</b>移入该仓库的归档目录（时间戳子目录）
+              ，然后从零开始{includeRaw ? '，连原材料一起归档' : '，原材料保留'}。只影响这个仓库，其他仓库不动。
             </div>
             <label className="dm-hint">
               <input

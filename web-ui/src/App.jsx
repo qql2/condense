@@ -35,6 +35,17 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
+  // 当前仓库名（D14）：顶栏常显，切换在「数据」页做
+  const [repoName, setRepoName] = useState(null)
+  useEffect(() => {
+    fetch('/api/repos')
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.ok) setRepoName(j.current)
+      })
+      .catch(() => {})
+  }, [])
+
   useEffect(() => {
     fetch('/graph.json')
       .then((r) => {
@@ -156,6 +167,11 @@ export default function App() {
       <header className="topbar">
         <div className="brand" onClick={() => goto('graph')}>
           Condense <span className="brand-sub">凝结</span>
+          {repoName && (
+            <span className="repo-badge" title="当前仓库（在「数据」页切换）">
+              {repoName}
+            </span>
+          )}
         </div>
         <nav className="tabs">
           {TABS.map(([key, label]) => (
