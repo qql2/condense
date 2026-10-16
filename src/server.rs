@@ -33,7 +33,7 @@ use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
 use crate::writeback::{
     add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace, review,
-    speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
+    speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, delete_stmt,
 };
 
 pub struct ServeConfig {
@@ -319,11 +319,11 @@ fn field_str(j: &JsonValue, key: &str) -> Option<String> {
 /// 字段名与 /api/rename、/api/edge 的请求体对齐，前端拿到就能原样转发。
 fn action_to_json(j: &JsonValue) -> Option<String> {
     let op = j.get("op")?.as_str()?;
-    if !["rename", "add_edge", "remove_edge", "edit_edge"].contains(&op) {
+    if !["rename", "add_edge", "remove_edge", "edit_edge", "delete_stmt"].contains(&op) {
         return None; // 不认识的 op 当没提案，不吓学生
     }
     let mut out = format!(r#"{{"op":"{}""#, json_escape(op));
-    for k in ["title", "new_title", "to", "type", "note", "note_id"] {
+    for k in ["title", "new_title", "to", "type", "note", "note_id", "footnote_id"] {
         if let Some(v) = j.get(k).and_then(|v| v.as_str()) {
             out.push_str(&format!(r#","{}":"{}""#, k, json_escape(v)));
         }
@@ -1146,6 +1146,60 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("POST", "/api/statement/delete") => {
+            // D15：删除陈述（陈述行 + 依据脚注一起删）。via_ai=true 走 AI 提案路径——
+            // 学生自己的话后端也拦（「AI 不替你删你自己的话」），手动删除不受限。
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(
+                            r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#,
+                            json_escape(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let (Some(title), Some(footnote_id)) = (
+                j.get("title").and_then(|v| v.as_str()),
+                j.get("footnote_id").and_then(|v| v.as_str()),
+            ) else {
+                respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"ok":false,"error":"缺 title 或 footnote_id"}"#,
+                );
+                return;
+            };
+            let via_ai = j.get("via_ai").map_or(false, |v| matches!(v, JsonValue::Bool(true)));
+            match delete_stmt(&repo.nodes, title, footnote_id, &cfg.user, via_ai) {
+                Ok(kind) => {
+                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                        eprintln!("[serve] 删陈述后刷新快照失败: {e}");
+                    }
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"kind":"{}"}}"#,
+                            json_escape(kind.as_str())
+                        ),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)),
+                ),
+            }
+        }
         ("POST", "/api/data/raw/remove") => {
             // P2-3 补充（qql2 2026-10-17）：移除未提取的原材料。提取进行中拒绝——跑到一半的文件列表会被掏空
             let running = repo.job.lock().map(|j| j.running).unwrap_or(false);
@@ -1294,7 +1348,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
     println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }

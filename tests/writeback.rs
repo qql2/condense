@@ -10,9 +10,9 @@ use condense::node_file::{
     read_node, write_node, CondenseNode, Footnote, SourceKind, Statement, Srs,
 };
 use condense::writeback::{
-    add_edge, approve_node, date_plus_days, edit_edge, remove_edge, rename, replace, review,
-    schedule_srs, speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, STATUS_CANDIDATE,
-    STATUS_FORMAL, STATUS_YOURS,
+    add_edge, approve_node, date_plus_days, delete_stmt, edit_edge, remove_edge, rename, replace,
+    review, schedule_srs, speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
+    STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
 };
 use std::fs;
 
@@ -262,6 +262,60 @@ fn make_inferred_node(title: &str) -> std::path::PathBuf {
 }
 
 /// 手工造一个旧脚注带**两条**引文的节点（多引文是格式层的边界情况）
+/// D15：造一个 3 陈述节点（AI 有据×2 + 学生自己的话×1），测删除
+fn make_3stmt_node(title: &str) -> std::path::PathBuf {
+    let tmp = std::env::temp_dir().join(format!(
+        "condense-wb-d15-{}-{}",
+        title.replace('/', "_"),
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let node = CondenseNode {
+        title: title.into(),
+        status: STATUS_FORMAL.into(),
+        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        edges: vec![],
+        built: vec![],
+        statements: vec![
+            Statement { text: "AI 有据的第一句。".into(), footnote_id: format!("{title}-s1") },
+            Statement { text: "AI 有据的第二句。".into(), footnote_id: format!("{title}-s2") },
+            Statement { text: "学生自己的话。".into(), footnote_id: format!("{title}-s3") },
+        ],
+        footnotes: vec![
+            Footnote {
+                id: format!("{title}-s1"),
+                kind: Some(SourceKind::AiWritten),
+                at: Some("2026-10-14T10:00".into()),
+                by: Some("deepseek-flash".into()),
+                text: String::new(),
+                citations: vec![],
+                history: vec![],
+            },
+            Footnote {
+                id: format!("{title}-s2"),
+                kind: Some(SourceKind::AiWritten),
+                at: Some("2026-10-14T10:00".into()),
+                by: Some("deepseek-flash".into()),
+                text: String::new(),
+                citations: vec![],
+                history: vec![],
+            },
+            Footnote {
+                id: format!("{title}-s3"),
+                kind: Some(SourceKind::User),
+                at: Some("2026-10-15T10:00".into()),
+                by: Some("qql2".into()),
+                text: "原话「学生自己的话。」".into(),
+                citations: vec![],
+                history: vec![],
+            },
+        ],
+    };
+    fs::write(tmp.join(format!("{title}.md")), write_node(&node).unwrap()).unwrap();
+    tmp
+}
+
 fn make_multicit_node(title: &str) -> std::path::PathBuf {
     let tmp = std::env::temp_dir().join(format!("condense-wb-mc-{}-{}", title, std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
@@ -874,4 +928,60 @@ fn 改结构后重跑extract_用户加的边不丢() {
         "边的说明脚注也要在"
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 删陈述_陈述与脚注一起消失_其余不乱() {
+    let dir = make_3stmt_node("删陈述甲");
+    let kind = delete_stmt(&dir, "删陈述甲", "删陈述甲-s1", "qql2", false).unwrap();
+    assert!(kind == SourceKind::AiWritten);
+    let node = read_node(&fs::read_to_string(dir.join("删陈述甲.md")).unwrap()).unwrap();
+    assert_eq!(node.statements.len(), 2);
+    assert!(node.statements.iter().all(|s| s.footnote_id != "删陈述甲-s1"));
+    assert!(
+        node.footnotes.iter().all(|f| f.id != "删陈述甲-s1"),
+        "脚注块一起删，不留孤儿"
+    );
+    // 其余陈述/脚注 id 不变（具名脚注稳定性）
+    assert!(node.statements.iter().any(|s| s.footnote_id == "删陈述甲-s2"));
+    assert!(node.statements.iter().any(|s| s.footnote_id == "删陈述甲-s3"));
+    assert!(node.footnotes.iter().any(|f| f.id == "删陈述甲-s3"));
+    // built 留痕
+    assert!(node
+        .built
+        .iter()
+        .any(|b| b.via == "delete_stmt" && b.src.as_deref() == Some("删陈述甲-s1")));
+    // roundtrip 幂等
+    let out = write_node(&node).unwrap();
+    let node2 = read_node(&out).unwrap();
+    assert_eq!(write_node(&node2).unwrap(), out);
+    // status 不动（改内容是改内容，认可是认可）
+    assert_eq!(node.status, STATUS_FORMAL);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 删陈述_最后一条拒绝() {
+    let dir = make_node("删陈述乙");
+    let err = delete_stmt(&dir, "删陈述乙", "删陈述乙-s1", "qql2", false).unwrap_err();
+    assert!(err.0.contains("至少"), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 删陈述_AI不删学生的话_手动可以() {
+    let dir = make_3stmt_node("删陈述丙");
+    let err = delete_stmt(&dir, "删陈述丙", "删陈述丙-s3", "ai", true).unwrap_err();
+    assert!(err.0.contains("你自己的话"), "{err}");
+    let kind = delete_stmt(&dir, "删陈述丙", "删陈述丙-s3", "qql2", false).unwrap();
+    assert!(kind == SourceKind::User);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 删陈述_目标不存在报错() {
+    let dir = make_3stmt_node("删陈述丁");
+    let err = delete_stmt(&dir, "删陈述丁", "删陈述丁-s9", "qql2", false).unwrap_err();
+    assert!(err.0.contains("没有脚注"), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
 }

@@ -152,6 +152,12 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
             {a.note ? <>说明 →「{a.note}」</> : null}
           </>
         )
+      case 'delete_stmt':
+        return (
+          <>
+            删掉陈述 [<b>{a.footnote_id}</b>]（它的依据脚注一起删）。你自己的话 AI 提不了这个案。
+          </>
+        )
       default:
         return null
     }
@@ -181,6 +187,9 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
           note: proposal.note,
         })
         setNote('已改这条关系')
+      } else if (proposal.op === 'delete_stmt') {
+        await onDelStmt(proposal.title || node.title, proposal.footnote_id, true)
+        setNote('已删除这条陈述（AI 提议，你确认）')
       }
       setProposal(null)
     } catch (e) {
@@ -344,6 +353,7 @@ export default function NodeDetail({
   onReplace,
   onRename,
   onEdge,
+  onDelStmt,
 }) {
   const canApprove = node.status === '候选'
   // 「用我的话说」的焦点：{footnote_id, text} | null（P1-2b，决策 #6）
@@ -358,6 +368,8 @@ export default function NodeDetail({
   const [adding, setAdding] = useState(false)
   const [addForm, setAddForm] = useState({ to: '', type: 'Use', note: '' })
   const [edgeErr, setEdgeErr] = useState(null)
+  const [confirmDel, setConfirmDel] = useState(null) // 正在二次确认删除的陈述 footnote_id
+  const [delErr, setDelErr] = useState(null)
 
   // 改名影响面：有多少条**别的节点**的边指向它——title 即身份（D1），这些边要一起改
   const incoming = (graph?.nodes || []).reduce(
@@ -510,8 +522,40 @@ export default function NodeDetail({
             >
               用我的话说
             </button>
+            {confirmDel === s.footnote_id ? (
+              <>
+                <button
+                  className="replace-btn"
+                  style={{ color: '#c44' }}
+                  title="删除后 git 里有底；节点至少保留一条陈述"
+                  onClick={async () => {
+                    setDelErr(null)
+                    try {
+                      await onDelStmt(node.title, s.footnote_id, false)
+                      setConfirmDel(null)
+                    } catch (e) {
+                      setDelErr(e.message)
+                    }
+                  }}
+                >
+                  确认删除
+                </button>
+                <button className="replace-btn" onClick={() => setConfirmDel(null)}>
+                  取消
+                </button>
+              </>
+            ) : (
+              <button
+                className="replace-btn"
+                title="删除这条陈述（它的依据脚注一起删；节点至少保留一条）"
+                onClick={() => setConfirmDel(s.footnote_id)}
+              >
+                删
+              </button>
+            )}
           </p>
         ))}
+        {delErr && <div className="err-line">{delErr}</div>}
         {node.statements.length === 0 && <div className="muted">暂无陈述</div>}
       </div>
 

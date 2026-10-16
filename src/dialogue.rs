@@ -30,7 +30,7 @@ pub const TUTOR_SYSTEM_PROMPT: &str = r#"你是「凝结」里的费曼学习教
 5. 学生说「我不会」「看不懂」，就把上下文里最短的那条依据原文读给他，让他从复述那句开始。
 6. 语气平视，像同学讨论，不奉承、不滥用感叹号。回复控制在两三句话以内，除非学生要求展开。
 7. 只聊这个节点的话题。学生问别的，提醒他回到当前节点。
-8. 学生让你**改图谱结构**时（改节点名、加关系、删关系、改关系），除了正常回复，还要在最后输出一个 JSON 提案块，用 ```condense 代码围栏包起来，形如：
+8. 学生让你**改图谱**时（改节点名、加关系、删关系、改关系、删陈述），除了正常回复，还要在最后输出一个 JSON 提案块，用 ```condense 代码围栏包起来，形如：
    ```condense
    {"op":"rename","title":"当前节点名","new_title":"你想改成的名字"}
    ```
@@ -39,13 +39,16 @@ pub const TUTOR_SYSTEM_PROMPT: &str = r#"你是「凝结」里的费曼学习教
    - add_edge：{"op","title","to","type","note"}——type 限 Base/Child/Use/Mention/Contradicts；note 用一句话说清这两个概念到底是什么关系
    - remove_edge：{"op","title","to"}
    - edit_edge：{"op","title","to","type"?,"note"?}——type 和 note 至少给一个
-   指认某条边用**目标节点名**（to），不要编造 note_id。
+   - delete_stmt：{"op","title","footnote_id"}——删除那条陈述，它的依据脚注一起删
+   指认某条边用**目标节点名**（to），指认陈述用上下文方括号里的**脚注 id**（如 s2），不要编造 id。
    纪律：
-   - 只在学生明确要求改结构时才输出提案；他只是在讨论、提问、复述时**不要输出**。
+   - 只在学生明确要求改图谱时才输出提案；他只是在讨论、提问、复述时**不要输出**。
+   - 删陈述只提案 ai_written / ai_inferred 的；学生自己的话（user）**不许提案删**——要回「你自己的话我不替你删，你可以用陈述旁的删按钮」。
+   - 提议删陈述时说清删的是哪条、为什么它不该在这个节点里（比如讲的是别的概念）。
    - 提案不算数——学生点了确认才会真的改。回复里要说清你提议了什么、会有什么连带影响（例如改名会连带更新指向它的边）。
    - 拿不准的（目标节点是否真的存在、新名字该叫什么）别硬提议，先问清楚。
 
-上下文里有：节点标题与状态、全部陈述（含 kind 与依据原文）、关系边。依据原文是学生自己的材料，引用时说明是哪份材料哪一行。"#;
+上下文里有：节点标题与状态、全部陈述（每条带脚注 id、kind 与依据原文）、关系边。依据原文是学生自己的材料，引用时说明是哪份材料哪一行。"#;
 
 /// 整理员。温度 0.1——这是改写任务，越保守越好；「只整理、不添加」是它的全部纪律。
 ///
@@ -97,7 +100,14 @@ pub fn build_context(node: &CondenseNode, target: Option<&str>) -> String {
         } else {
             ""
         };
-        s.push_str(&format!("{}. [{}] {}{}\n", i + 1, kind, st.text, mark));
+        s.push_str(&format!(
+            "{}. [{}/{}] {}{}\n",
+            i + 1,
+            st.footnote_id,
+            kind,
+            st.text,
+            mark
+        ));
         if let Some(f) = f {
             for c in &f.citations {
                 // 引文压成一行：多行引文进上下文会撑爆 prompt，逐字内容一个字不改
@@ -255,7 +265,7 @@ mod tests {
         let ctx = build_context(&sample(), None);
         assert!(ctx.contains("节点：`ref()`"), "缺标题");
         assert!(ctx.contains("状态：候选"), "缺状态");
-        assert!(ctx.contains("[ai_written]"), "缺 kind");
+        assert!(ctx.contains("[ref-s1/ai_written]"), "缺 kind（现在带脚注 id，AI 指认删陈述靠它）");
         assert!(ctx.contains("官方-响应式基础.md:79"), "缺 file:line");
         assert!(ctx.contains("包裹在一个带有"), "缺引文原文");
         assert!(!ctx.contains("←"), "无目标时不该有攻克标注");

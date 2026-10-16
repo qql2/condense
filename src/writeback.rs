@@ -314,6 +314,73 @@ pub fn replace(
     Ok(ReplaceOutcome::Replaced { old_kind })
 }
 
+/// 删除陈述（D15，qql2 2026-10-17）：陈述行 + 它的脚注块一起删，不留孤儿脚注。
+/// 规则：
+///   - 节点至少保留一条陈述（全删了节点就空了；删节点是另一个操作，还没做）
+///   - status 不动（改内容是改内容，认可是认可——与 P1-5 边编辑同一条）
+///   - built 记 {via: delete_stmt, src: 脚注id}（留痕；删掉的内容 git 里有底，图谱也可由缓存再生）
+///   - via_ai=true 时拒绝删 user 陈述：学生自己的话 AI 不碰（手动删除不受限——数据是用户自己的）
+/// 返回被删陈述的 kind（UI 提示用）。
+pub fn delete_stmt(
+    dir: &Path,
+    title: &str,
+    footnote_id: &str,
+    by: &str,
+    via_ai: bool,
+) -> Result<SourceKind, NodeFileError> {
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!(
+            "找不到节点文件（title={title}）: {}",
+            p.display()
+        )));
+    }
+    let md = fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let mut node = read_node(&md)?;
+
+    if node.statements.len() <= 1 {
+        return Err(NodeFileError(
+            "节点至少要保留一条陈述；想清空整个节点请用「清空工作数据」重建".into(),
+        ));
+    }
+    let st_idx = node
+        .statements
+        .iter()
+        .position(|s| s.footnote_id == footnote_id)
+        .ok_or_else(|| {
+            NodeFileError(format!("节点「{title}」里没有脚注为 [^{footnote_id}] 的陈述"))
+        })?;
+    let f_idx = node
+        .footnotes
+        .iter()
+        .position(|f| f.id == footnote_id)
+        .ok_or_else(|| NodeFileError(format!("脚注 [^{footnote_id}] 不存在（文件不完整）")))?;
+    let kind = node.footnotes[f_idx].kind.ok_or_else(|| {
+        NodeFileError(format!(
+            "脚注 [^{footnote_id}] 没有 kind 首行（不是陈述脚注，不能删）"
+        ))
+    })?;
+    if via_ai && kind == SourceKind::User {
+        return Err(NodeFileError(
+            "这是你自己的话，AI 不替你删；确要删请用陈述旁的「删」按钮自己来".into(),
+        ));
+    }
+
+    node.statements.remove(st_idx);
+    node.footnotes.remove(f_idx);
+    node.built.push(BuiltEntry {
+        by: by.to_string(),
+        model: None,
+        at: now_shanghai(),
+        via: "delete_stmt".into(),
+        src: Some(footnote_id.to_string()),
+    });
+
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(kind)
+}
+
 /**
  * 复习（P1-4，D9）：Anki 同款间隔重复，天粒度简化 SM-2。
  *

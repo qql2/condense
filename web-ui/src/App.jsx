@@ -148,6 +148,20 @@ export default function App() {
     return j
   }
 
+  // 删除陈述（D15）：写盘由后端 /api/statement/delete 做（陈述行+依据脚注一起删），前端发请求+刷新。
+  // via_ai=true 是 AI 提案路径——学生自己的话后端也会拦。
+  const delStmt = async (title, footnoteId, viaAi) => {
+    const r = await fetch('/api/statement/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, footnote_id: footnoteId, via_ai: viaAi }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '删除失败')
+    await reload()
+    return j
+  }
+
   // 复习评分（P1-4，D9）：写盘由后端 /api/review 做（只动 srs 行），前端发请求+刷新。
   const reviewSrs = async (title, rating) => {
     const r = await fetch('/api/review', {
@@ -213,6 +227,7 @@ export default function App() {
             onReplace={replace}
             onRename={rename}
             onEdge={editEdge}
+            onDelStmt={delStmt}
           />
         )}
         {graph && route.view === 'node' && !node && (
