@@ -24,7 +24,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::data_mgmt::{archive_data, import_files, summarize};
+use crate::data_mgmt::{archive_data, import_files, remove_raw, summarize};
 use crate::dialogue;
 use crate::repos::{ExtractProgressState, JobOutcome, Repo, RepoRegistry};
 use crate::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
@@ -1142,6 +1142,52 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     &mut stream,
                     500,
                     "Internal Server Error",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/data/raw/remove") => {
+            // P2-3 补充（qql2 2026-10-17）：移除未提取的原材料。提取进行中拒绝——跑到一半的文件列表会被掏空
+            let running = repo.job.lock().map(|j| j.running).unwrap_or(false);
+            if running {
+                respond_json(
+                    &mut stream,
+                    409,
+                    "Conflict",
+                    r#"{"ok":false,"error":"提取正在进行，等它结束再移除原材料"}"#,
+                );
+                return;
+            }
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(
+                            r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#,
+                            json_escape(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let Some(name) = j.get("name").and_then(|v| v.as_str()) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 name"}"#);
+                return;
+            };
+            match remove_raw(&repo.raw, &repo.cache, &repo.archive, name) {
+                Ok(to) => respond_json(
+                    &mut stream,
+                    200,
+                    "OK",
+                    &format!(r#"{{"ok":true,"archived_to":"{}"}}"#, json_escape(&to)),
+                ),
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
                     &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
                 ),
             }

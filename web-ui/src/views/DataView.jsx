@@ -18,6 +18,7 @@ export default function DataView({ onReload }) {
   const [repos, setRepos] = useState(null)
   const [newRepo, setNewRepo] = useState('')
   const [copyRaw, setCopyRaw] = useState(true)
+  const [confirmRemove, setConfirmRemove] = useState(null) // 正在二次确认移除的原材料名
   const fileRef = useRef(null)
   const wasRunning = useRef(false)
 
@@ -149,6 +150,26 @@ export default function DataView({ onReload }) {
     }
   }
 
+  // 移除未提取的原材料（P2-3 补充）：后端挪进归档目录可找回；已提取的会被后端拒绝
+  const removeRaw = async (name) => {
+    setBusy(true)
+    try {
+      const r = await fetch('/api/data/raw/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      })
+      const j = await r.json()
+      if (!j.ok) throw new Error(j.error || '移除失败')
+      setConfirmRemove(null)
+      await load()
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const doClear = async () => {
     setBusy(true)
     try {
@@ -259,7 +280,7 @@ export default function DataView({ onReload }) {
           style={{ display: 'none' }}
           onChange={(e) => doImport(e.target.files)}
         />
-        <span className="dm-hint">同名跳过不覆盖 · 单文件 ≤ 2MB · 文件名是材料的身份，导入后别改名</span>
+        <span className="dm-hint">同名跳过不覆盖 · 单文件 ≤ 2MB · 文件名是材料的身份，导入后别改名 · 未提取的可移除（进归档可找回）</span>
         {importResult?.error && <div className="dm-err">{importResult.error}</div>}
         {importResult && !importResult.error && (
           <div className="dm-hint">
@@ -278,6 +299,25 @@ export default function DataView({ onReload }) {
               <span className={'badge ' + (f.extracted ? 's-ok' : 's-cand')}>
                 {f.extracted ? '已提取' : '未提取'}
               </span>
+              {!f.extracted &&
+                (confirmRemove === f.name ? (
+                  <>
+                    <button className="chip dm-danger" onClick={() => removeRaw(f.name)}>
+                      确认移除
+                    </button>
+                    <button className="chip" onClick={() => setConfirmRemove(null)}>
+                      取消
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="chip"
+                    title="移入归档目录，可随时找回；已提取的材料不可移除"
+                    onClick={() => setConfirmRemove(f.name)}
+                  >
+                    移除
+                  </button>
+                ))}
             </div>
           ))}
           {data && data.raw.length === 0 && (

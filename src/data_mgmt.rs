@@ -132,6 +132,39 @@ fn move_dir(src: &Path, dst: &Path) -> Result<(), String> {
         .map_err(|e| format!("移动 {} → {} 失败: {e}", src.display(), dst.display()))
 }
 
+/// 移除一份未提取的原材料（P2-3 补充，qql2 2026-10-17）。不硬删——整体挪进归档目录，可随时搬回。
+/// 已提取的拒绝：图谱引文链挂在材料上，删了链就断；缓存判据与 summarize 的 extracted 一致。
+pub fn remove_raw(
+    raw_dir: &Path,
+    cache_dir: &Path,
+    archive_root: &Path,
+    name: &str,
+) -> Result<String, String> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("非法的文件名".into());
+    }
+    let src = raw_dir.join(name);
+    if !src.exists() {
+        return Err(format!("原材料「{name}」不存在"));
+    }
+    if cache_dir.join(format!("{name}.json")).exists() {
+        return Err(
+            "该材料已提取过（图谱里的引文链挂在它上面），不支持移除；确要清理请用「清空工作数据」".into(),
+        );
+    }
+    let stamp = archive_stamp();
+    let mut dst_dir = archive_root.join(format!("removed-raw-{stamp}"));
+    let mut n = 2;
+    while dst_dir.exists() {
+        dst_dir = archive_root.join(format!("removed-raw-{stamp}-{n}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&dst_dir).map_err(|e| format!("建 {} 失败: {e}", dst_dir.display()))?;
+    let dst = dst_dir.join(name);
+    std::fs::rename(&src, &dst).map_err(|e| format!("移动 {} 失败: {e}", src.display()))?;
+    Ok(dst.display().to_string())
+}
+
 /// 概况盘点（GET /api/data/list 的数据面）。
 /// extracted 判定：缓存目录里存在同名 `<文件名>.json`（断点缓存按材料名落盘）。
 pub fn summarize(
