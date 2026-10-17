@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use crate::data_mgmt::{archive_data, import_files, remove_raw, summarize};
 use crate::compare;
+use crate::edge_types;
 use crate::dialogue;
 use crate::repos::{ExtractProgressState, JobOutcome, Repo, RepoRegistry};
 use crate::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
@@ -186,6 +187,19 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
                         repo2.name, pp
                     ),
                     Err(e) => eprintln!("[serve] 比对报告失败（不影响提取）: {e}"),
+                }
+            }
+        }
+        // D21a 边类型提名：词表外的 type 进质检台待批（幂等，无新类型零动作）
+        {
+            let base = repo2.nodes.parent();
+            let vp = base.map(|p| p.join("edge_types.json"));
+            let pp = base.map(|p| p.join("proposals.json"));
+            if let (Some(vp), Some(pp)) = (vp, pp) {
+                match edge_types::scan_and_nominate(&repo2.nodes, &vp, &pp) {
+                    Ok(n) if n > 0 => eprintln!("[serve] 边类型提名（仓库 {}）: {n} 个词表外类型待批", repo2.name),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("[serve] 边类型扫描失败（不影响提取）: {e}"),
                 }
             }
         }
@@ -1012,6 +1026,59 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
                 ),
             }
+        }
+        ("POST", "/api/edge_types/approve") => {
+            // D21a：批准一个词表外类型入表（可选补定义），并从提案里撤掉对应提名
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(_) => {
+                    respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"坏 JSON"}"#);
+                    return;
+                }
+            };
+            let Some(t) = j.get("type").and_then(|v| v.as_str()).map(str::trim).filter(|x| !x.is_empty()) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 type"}"#);
+                return;
+            };
+            let definition = j
+                .get("definition")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| "（批准时未补定义）".into());
+            let base = repo.nodes.parent().map(|p| p.to_path_buf());
+            let Some(base) = base else {
+                respond_json(&mut stream, 404, "Not Found", r#"{"ok":false,"error":"无仓库目录"}"#);
+                return;
+            };
+            let vp = base.join("edge_types.json");
+            let mut vocab = edge_types::load(&vp);
+            if !edge_types::is_known(&vocab, t) {
+                vocab.push(edge_types::EdgeType {
+                    name: t.to_string(),
+                    definition,
+                });
+                vocab.sort_by(|a, b| a.name.cmp(&b.name));
+                if let Err(e) = edge_types::save(&vp, &vocab) {
+                    respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)));
+                    return;
+                }
+            }
+            // 撤提名：按 kind=type + 类型名匹配（old_title 带出现次数，不拼 id 字符串）
+            let pp = base.join("proposals.json");
+            let (gen_at, list) = compare::read_proposals(&pp);
+            let rest: Vec<_> = list
+                .into_iter()
+                .filter(|p| {
+                    !(matches!(p.kind, compare::ProposalKind::Type) && p.new_title == t)
+                })
+                .collect();
+            let _ = compare::write_proposals(&pp, &gen_at.unwrap_or_else(now_shanghai), &rest);
+            respond_json(
+                &mut stream,
+                200,
+                "OK",
+                &format!(r#"{{"ok":true,"vocab_size":{}}}"#, vocab.len()),
+            );
         }
         ("GET", "/api/repos") => {
             // P2-4（D14）：仓库列表 + 当前仓库；数据 tab 的仓库区一次拉全

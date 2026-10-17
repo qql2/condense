@@ -140,6 +140,8 @@ pub enum ProposalKind {
     Conflict,
     Merge,
     Relation,
+    /// D21a：新边类型提名（词表外首次出现，批准才入词表）
+    Type,
 }
 
 impl ProposalKind {
@@ -148,6 +150,7 @@ impl ProposalKind {
             ProposalKind::Conflict => "conflict",
             ProposalKind::Merge => "merge",
             ProposalKind::Relation => "relation",
+            ProposalKind::Type => "type",
         }
     }
     pub fn parse(s: &str) -> Option<ProposalKind> {
@@ -155,6 +158,7 @@ impl ProposalKind {
             "conflict" => Some(ProposalKind::Conflict),
             "merge" => Some(ProposalKind::Merge),
             "relation" => Some(ProposalKind::Relation),
+            "type" => Some(ProposalKind::Type),
             _ => None,
         }
     }

@@ -10,6 +10,7 @@
  */
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 
 use crate::json_mini::{parse_json, JsonValue};
@@ -110,9 +111,136 @@ pub fn collect_used_types(content: &str) -> BTreeMap<String, usize> {
     out
 }
 
+/// 词表落盘（覆盖写）。手拼 JSON——每类一个 {type, definition}。
+pub fn save(path: &Path, vocab: &[EdgeType]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("建 {parent:?}: {e}"))?;
+    }
+    let items: Vec<String> = vocab
+        .iter()
+        .map(|t| {
+            format!(
+                r#"{{"type":"{}","definition":"{}"}}"#,
+                crate::extract::json_escape(&t.name),
+                crate::extract::json_escape(&t.definition)
+            )
+        })
+        .collect();
+    let text = format!(r#"{{"types":[{}]}}"#, items.join(","));
+    std::fs::write(path, text).map_err(|e| format!("写 {}: {e}", path.display()))?;
+    Ok(())
+}
+
+/* ────────────────── 提名流转：扫描落盘节点 → 词表外 type → proposals.json ────────────────── */
+
+/// 扫描节点目录里词表外的边类型，生成提名并入 proposals.json（同 id 去重）。
+/// 在 serve 提取线程里比对报告之后调用；返回本次提名的类型数。
+/// 提名只是草稿：批准走 /api/edge_types/approve（写词表），忽略走既有 dismiss。
+pub fn scan_and_nominate(
+    nodes_dir: &Path,
+    vocab_path: &Path,
+    proposals_path: &Path,
+) -> Result<usize, String> {
+    let vocab = load(vocab_path);
+    let mut names: Vec<_> = std::fs::read_dir(nodes_dir)
+        .map_err(|e| format!("读 {nodes_dir:?}: {e}"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().map_or(false, |x| x == "md"))
+        .collect();
+    names.sort();
+    // 聚合：type → (边数, 用它的节点列表)
+    let mut used: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+    for p in &names {
+        let md = std::fs::read_to_string(p).map_err(|e| format!("读 {p:?}: {e}"))?;
+        let node = crate::node_file::read_node(&md)
+            .map_err(|e| format!("{} 解析失败: {e}", p.display()))?;
+        for e in &node.edges {
+            if is_known(&vocab, &e.r#type) {
+                continue;
+            }
+            let entry = used.entry(e.r#type.clone()).or_insert((0, Vec::new()));
+            entry.0 += 1;
+            if !entry.1.contains(&node.title) {
+                entry.1.push(node.title.clone());
+            }
+        }
+    }
+    if used.is_empty() {
+        return Ok(0);
+    }
+    // 组提案（kind=type），与现有 proposals.json 合并去重
+    let (_, mut existing) = crate::compare::read_proposals(proposals_path);
+    let mut nominated = 0usize;
+    for (t, (count, nodes_using)) in &used {
+        let p = crate::compare::Proposal {
+            kind: crate::compare::ProposalKind::Type,
+            new_title: t.clone(),
+            new_footnote_id: String::new(),
+            old_title: format!("出现 {count} 次"),
+            old_footnote_id: None,
+            rationale: format!(
+                "提取输出里出现了词表外的边类型「{t}」，用于 {} 等节点（边数 {count}）。词条表里没有它，不批准的话下次提取还会再提名。",
+                nodes_using
+                    .iter()
+                    .take(3)
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ),
+            suggestion: "确认这是你想要的语义就批准入表（可以补一句定义）；否则忽略，并考虑在节点里改用词表内类型。".into(),
+        };
+        let id = p.id();
+        let existed = existing.iter().any(|x| x.id() == id);
+        existing.retain(|x| x.id() != id);
+        existing.push(p);
+        if !existed {
+            nominated += 1; // 只有真正新增才算——重扫同一词表外类型不算新增（幂等）
+        }
+    }
+    crate::compare::write_proposals(
+        proposals_path,
+        &crate::extract::now_shanghai(),
+        &existing,
+    )?;
+    Ok(nominated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 提名扫描_词表外类型进提案_批准后幂等() {
+        let tmp = std::env::temp_dir().join(format!("condense-et-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("nodes")).unwrap();
+        let vp = tmp.join("edge_types.json");
+        let pp = tmp.join("proposals.json");
+        let vocab = load(&vp); // 默认 5 类
+        save(&vp, &vocab).unwrap();
+
+        // 造一个节点：1 条已知类型边 + 1 条词表外（Supersedes）
+        let md = "---\ntitle: A\nstatus: 正式\nsrs: {due: null, interval: 0, ease: 2.5, reps: 0}\nedges:\n- {type: Use, to: B, status: 正式, note: \"[^e-1]\"}\n- {type: Supersedes, to: C, status: 候选, note: \"[^e-2]\"}\nbuilt:\n- {by: ai, at: 2026-10-17T20:00, via: extract, model: deepseek-flash, src: m.md}\n---\n\n# A\n\n陈述一。[^a-s1]\n\n<!-- ── 脚注区：正文不显示，点角标才展开 ── -->\n\n[^a-s1]: ai_written · 2026-10-17T20:00 · deepseek-flash\n     依据《m.md:1》\n     > x\n\n[^e-1]: 边说明一\n\n[^e-2]: 边说明二\n";
+        fs::write(tmp.join("nodes").join("A.md"), md).unwrap();
+
+        let n = scan_and_nominate(tmp.join("nodes").as_path(), &vp, &pp).unwrap();
+        assert_eq!(n, 1, "只有 Supersedes 一个词表外类型");
+        let (_, list) = crate::compare::read_proposals(&pp);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].kind, crate::compare::ProposalKind::Type);
+        assert_eq!(list[0].new_title, "Supersedes");
+        assert!(list[0].old_title.contains("1 次"));
+
+        // 幂等：重扫不再新增
+        assert_eq!(scan_and_nominate(tmp.join("nodes").as_path(), &vp, &pp).unwrap(), 0);
+
+        // 模拟批准：词表加 Supersedes → 再扫零提名
+        let mut v2 = vocab;
+        v2.push(EdgeType { name: "Supersedes".into(), definition: "取代".into() });
+        save(&vp, &v2).unwrap();
+        assert_eq!(scan_and_nominate(tmp.join("nodes").as_path(), &vp, &pp).unwrap(), 0);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 
     #[test]
     fn 默认词表_校验与prompt段() {

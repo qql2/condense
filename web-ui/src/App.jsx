@@ -243,6 +243,16 @@ export default function App() {
   useEffect(() => {
     reloadProposals()
   }, [graph])
+  const approveEdgeType = async (type) => {
+    const r = await fetch('/api/edge_types/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '批准失败')
+    setProposals((p) => ({ ...p, proposals: p.proposals.filter((x) => !(x.kind === 'type' && x.new_title === type)) }))
+  }
   const dismissProposal = async (id) => {
     const r = await fetch('/api/proposals/dismiss', {
       method: 'POST',
@@ -315,7 +325,7 @@ export default function App() {
           <div className="card muted">找不到节点 {route.param}</div>
         )}
         {graph && route.view === 'review' && (
-          <Review graph={graph} proposals={proposals} onDismiss={dismissProposal} />
+          <Review graph={graph} proposals={proposals} onDismiss={dismissProposal} onApproveType={approveEdgeType} />
         )}
         {graph && route.view === 'recall' && (
           <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} onQuizAsk={quizAsk} onQuizGrade={quizGrade} />

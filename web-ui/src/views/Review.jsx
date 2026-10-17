@@ -4,9 +4,10 @@ const KIND_META = {
   conflict: { badge: '⚠ 矛盾', cls: 'k-conflict' },
   merge: { badge: '🔗 融合', cls: 'k-merge' },
   relation: { badge: '➕ 新关系', cls: 'k-relation' },
+  type: { badge: '🏷 新边类型', cls: 'k-type' },
 }
 
-export default function Review({ graph, proposals, onDismiss }) {
+export default function Review({ graph, proposals, onDismiss, onApproveType }) {
   const inferred = graph.review.ai_inferred
   const warnings = graph.review.warnings
   const plist = proposals?.proposals || []
@@ -42,6 +43,15 @@ export default function Review({ graph, proposals, onDismiss }) {
                 <div className="review-stmt">{p.rationale}</div>
                 <div className="review-suggest">
                   建议：{p.suggestion}
+                  {p.kind === 'type' ? (
+                    <button
+                      className="chip"
+                      onClick={() => onApproveType(p.new_title)}
+                      title="批准后进入词表，之后的提取就可以用这个类型"
+                    >
+                      批准入表
+                    </button>
+                  ) : null}
                   <button className="chip" onClick={() => onDismiss(p.id)}>忽略</button>
                 </div>
               </div>
