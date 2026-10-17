@@ -9,3 +9,6 @@ data/archive/
 
 # 多仓库运行数据（每个仓库是独立可再生的数据目录）
 data/repos/
+
+# SSR 渲染冒烟检查产物
+web-ui/.ssr-out/

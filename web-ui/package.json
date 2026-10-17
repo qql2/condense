@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "ssr-check": "vite build --config ssr-vite.config.mjs && node .ssr-out/ssr-check.cjs"
   },
   "dependencies": {
     "react": "^19.2.8",

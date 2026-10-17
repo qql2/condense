@@ -113,7 +113,7 @@ export default function Recall({ graph, onRate, onSnooze }) {
         // 埋卡中的卡不进队列（后端 srs.snooze 记到期时间），时间一过自然回来
         (n) => !n.srs?.snooze || new Date(n.srs.snooze) <= new Date(),
       ),
-    [graph, today, sortMode, skipMap],
+    [graph, today, sortMode],
   )
   // 连接数展示（度数 = 出边 + 入边）
   const degreeOf = useMemo(() => {
