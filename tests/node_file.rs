@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use condense::json_mini::parse_json;
 use condense::node_file::{
     plan_filenames, read_node, title_to_filename, validate_citations, write_node, BuiltEntry,
-    Citation, CondenseNode, Edge, Footnote, NodeFileError, SourceKind, Statement,
+    Citation, CondenseNode, Edge, Footnote, NodeFileError, SourceKind, Statement, Srs,
 };
 
 fn root() -> PathBuf {
@@ -124,6 +124,8 @@ fn real_ref_node() -> CondenseNode {
             ease: 2.5,
             reps: 0.0,
         },
+        srs_stmt: std::collections::BTreeMap::new(),
+        srs_edge: std::collections::BTreeMap::new(),
         edges: vec![Edge {
             r#type: "Base".to_string(),
             to: "依赖追踪的响应式系统".to_string(),
@@ -380,4 +382,50 @@ fn 引文缩进保真_重跑不得吃掉前导空白() {
     let md2 = write_node(&back).unwrap();
     assert_eq!(md1, md2, "写→读→写 必须逐字节相等，否则重跑会扰动数据");
     assert!(md2.contains(">   hydrate()"), "写出仍带缩进: {}", md2);
+}
+
+/* ────────────────── D19 细颗粒调度：srs_stmt / srs_edge ────────────────── */
+
+#[test]
+fn 细颗粒调度_写入读回往返幂等() {
+    let mut node = real_ref_node();
+    let sid = node.statements[0].footnote_id.clone();
+    node.srs_stmt.insert(
+        sid.clone(),
+        Srs { due: Some("2026-10-19".into()), snooze: None, interval: 1.0, ease: 2.5, reps: 1.0 },
+    );
+    let eid = node.footnotes.iter().find(|f| f.id.starts_with("e-")).map(|f| f.id.clone()).unwrap();
+    node.srs_edge.insert(
+        eid.clone(),
+        Srs { due: Some("2026-10-18".into()), snooze: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+    );
+
+    let md = write_node(&node).unwrap();
+    assert!(md.contains(&format!("srs_stmt.{}: {{due: \"2026-10-19\"", sid)), "陈述调度行: {}", md.lines().find(|l| l.contains("srs_stmt")).unwrap_or("?"));
+    assert!(md.contains(&format!("srs_edge.{}: {{due: \"2026-10-18\"", eid)));
+
+    let back = read_node(&md).unwrap();
+    assert_eq!(back.srs_stmt.get(&sid).unwrap().due.as_deref(), Some("2026-10-19"));
+    assert_eq!(back.srs_stmt.get(&sid).unwrap().reps, 1.0);
+    assert_eq!(back.srs_edge.get(&eid).unwrap().due.as_deref(), Some("2026-10-18"));
+    assert_eq!(back.srs_edge.get(&eid).unwrap().reps, 0.0);
+
+    // 写→读→写逐字节幂等（BTreeMap 键序稳定）
+    assert_eq!(write_node(&back).unwrap(), md);
+}
+
+#[test]
+fn 细颗粒调度_非法id跳过_空map不写() {
+    let mut node = real_ref_node();
+    node.srs_stmt.insert("bad:id".into(), Srs::fresh()); // 含冒号 → 顶层键会被解析错切，跳过
+    node.srs_stmt.insert("good_id".into(), Srs::fresh());
+    let md = write_node(&node).unwrap();
+    assert!(!md.contains("srs_stmt.bad:id"), "含冒号的 id 不得落盘");
+    assert!(md.contains("srs_stmt.good_id: {due: null"));
+
+    // 无细颗粒记录的节点：一个键都不写，旧文件格式不受影响
+    let plain = real_ref_node();
+    let md2 = write_node(&plain).unwrap();
+    assert!(!md2.contains("srs_stmt."));
+    assert!(!md2.contains("srs_edge."));
 }

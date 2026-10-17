@@ -323,6 +323,8 @@ mod tests {
             title: "`ref()`".into(),
             status: "候选".into(),
             srs: Srs::fresh(),
+                srs_stmt: std::collections::BTreeMap::new(),
+                srs_edge: std::collections::BTreeMap::new(),
             edges: vec![],
             built: vec![],
             statements: vec![Statement {

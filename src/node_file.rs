@@ -123,6 +123,10 @@ pub struct CondenseNode {
     pub title: String,
     pub status: String, // 候选 / 正式 / 你的
     pub srs: Srs,
+    /// 陈述级调度（D19 细颗粒复习）：键 = 陈述脚注 id，只存评过分的（无条目 = 未排期）
+    pub srs_stmt: BTreeMap<String, Srs>,
+    /// 边说明级调度（D19）：键 = 边 note 脚注 id
+    pub srs_edge: BTreeMap<String, Srs>,
     pub edges: Vec<Edge>,
     pub built: Vec<BuiltEntry>,
     pub statements: Vec<Statement>,
@@ -581,12 +585,17 @@ pub fn read_node(md: &str) -> Result<CondenseNode, NodeFileError> {
         ease: num_field(&srs_raw, "ease", 2.5),
         reps: num_field(&srs_raw, "reps", 0.0),
     };
+    // D19 细颗粒调度：扁平键 `srs_stmt.<id>: {due:…}` / `srs_edge.<id>: {…}`
+    let srs_stmt = collect_srs_map(&fm, "srs_stmt.");
+    let srs_edge = collect_srs_map(&fm, "srs_edge.");
 
     let body_lines: Vec<String> = body.split('\n').map(str::to_string).collect();
     let mut node = CondenseNode {
         title: title.clone(),
         status,
         srs,
+        srs_stmt,
+        srs_edge,
         edges: fm_to_edges(fm.get("edges"))?,
         built: fm_to_built(fm.get("built"))?,
         statements: Vec::new(),
@@ -769,6 +778,49 @@ fn str_val(s: &str) -> YamlValue {
     YamlValue::Str(s.to_string())
 }
 
+/// D19：从 frontmatter 收集扁平键细颗粒调度（`srs_stmt.<id>: {due:…}`）。
+/// 值不是流式映射的条目忽略（容忍手改坏行，不让整个文件读不出来）。
+fn collect_srs_map(fm: &YamlMap, prefix: &str) -> BTreeMap<String, Srs> {
+    fm.iter()
+        .filter(|(k, _)| k.starts_with(prefix))
+        .filter_map(|(k, v)| match v {
+            YamlValue::Map(m) => Some((k[prefix.len()..].to_string(), srs_from_map(m))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn srs_from_map(m: &YamlMap) -> Srs {
+    Srs {
+        due: m.get("due").and_then(as_str).map(str::to_string),
+        snooze: m.get("snooze").and_then(as_str).map(str::to_string),
+        interval: num_field(m, "interval", 0.0),
+        ease: num_field(m, "ease", 2.5),
+        reps: num_field(m, "reps", 0.0),
+    }
+}
+
+/// D19：细颗粒调度一行（`srs_stmt.<id>: {…}`）。BTreeMap 保证输出按 id 序稳定。
+/// id 含会破坏顶层键解析的字符（: { } , [ ] # 空白）时跳过不写——调度不丢内容，只是该条暂不排期。
+fn srs_item_line(prefix: &str, id: &str, s: &Srs) -> Option<String> {
+    if id.is_empty() || id.chars().any(|c| ":{}[],# \t".contains(c)) {
+        return None;
+    }
+    let mut pairs: Vec<(&str, YamlValue)> = vec![
+        (
+            "due",
+            s.due.as_ref().map(|x| str_val(x)).unwrap_or(YamlValue::Null),
+        ),
+        ("interval", YamlValue::Num(s.interval)),
+        ("ease", YamlValue::Num(s.ease)),
+        ("reps", YamlValue::Num(s.reps)),
+    ];
+    if let Some(x) = &s.snooze {
+        pairs.push(("snooze", str_val(x)));
+    }
+    Some(format!("{}.{}: {}", prefix, id, flow_map(&pairs)))
+}
+
 pub fn write_node(node: &CondenseNode) -> Result<String, NodeFileError> {
     let mut l: Vec<String> = Vec::new();
     l.push("---".into());
@@ -792,6 +844,17 @@ pub fn write_node(node: &CondenseNode) -> Result<String, NodeFileError> {
         srs_pairs.push(("snooze", str_val(s)));
     }
     l.push(format!("srs: {}", flow_map(&srs_pairs)));
+    // D19 细颗粒调度：只写有记录的条目（无条目 = 未排期，不占文件）；空 map 一个键都不写，旧文件逐字节不变
+    for (id, s) in &node.srs_stmt {
+        if let Some(line) = srs_item_line("srs_stmt", id, s) {
+            l.push(line);
+        }
+    }
+    for (id, s) in &node.srs_edge {
+        if let Some(line) = srs_item_line("srs_edge", id, s) {
+            l.push(line);
+        }
+    }
     l.push("edges:".into());
     for e in &node.edges {
         l.push(format!(

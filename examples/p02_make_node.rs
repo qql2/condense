@@ -106,6 +106,8 @@ fn main() {
             ease: 2.5,
             reps: 0.0,
         },
+        srs_stmt: std::collections::BTreeMap::new(),
+        srs_edge: std::collections::BTreeMap::new(),
         edges: vec![Edge {
             r#type: "Base".to_string(),
             to: "依赖追踪的响应式系统".to_string(),

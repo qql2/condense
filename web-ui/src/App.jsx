@@ -217,11 +217,12 @@ export default function App() {
   }
 
   // 复习评分（P1-4，D9）：写盘由后端 /api/review 做（只动 srs 行），前端发请求+刷新。
-  const reviewSrs = async (title, rating) => {
+  // D19：opts = { target: 'stmt'|'edge', id } 时打在陈述/边说明的独立 srs 上；缺省 = 节点级。
+  const reviewSrs = async (title, rating, opts) => {
     const r = await fetch('/api/review', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, rating }),
+      body: JSON.stringify(opts ? { title, rating, ...opts } : { title, rating }),
     })
     const j = await r.json()
     if (!j.ok) throw new Error(j.error || '评分失败')

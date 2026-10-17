@@ -14,6 +14,7 @@
  * 状态机见 core-design §3.3：候选 ──[认可]──→ 正式 ──[对话修订]──→ 你的（终态）。
  */
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -400,6 +401,8 @@ pub fn create_node(dir: &Path, title: &str, by: &str) -> Result<String, NodeFile
         title: title.to_string(),
         status: STATUS_CANDIDATE.to_string(),
         srs: Srs::fresh(),
+        srs_stmt: BTreeMap::new(),
+        srs_edge: BTreeMap::new(),
         edges: vec![],
         built: vec![BuiltEntry {
             by: by.to_string(),
@@ -626,6 +629,8 @@ pub fn split_stmt(
         title: new_title.to_string(),
         status: STATUS_CANDIDATE.to_string(),
         srs: Srs::fresh(),
+        srs_stmt: BTreeMap::new(),
+        srs_edge: BTreeMap::new(),
         edges: vec![],
         built: vec![BuiltEntry {
             by: by.to_string(),
@@ -812,6 +817,73 @@ pub fn review(dir: &Path, title: &str, rating: Rating) -> Result<ReviewOutcome, 
         srs: node.srs.clone(),
         status: node.status,
     })
+}
+
+/* ────────────────── D19 细颗粒复习：陈述 / 边说明独立调度 ──────────────────
+ *
+ * 调度记在节点 frontmatter 的扁平键里（srs_stmt.<id> / srs_edge.<id>），
+ * 只存评过分的条目——无条目 = 未排期。评分表与节点级共用 schedule_srs。
+ */
+
+/// 细颗粒复习目标：一条陈述（脚注 id）或一条边的人话说明（note 脚注 id）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewItem {
+    Statement(String),
+    Edge(String),
+}
+
+/// 细颗粒复习：给节点内的某条陈述/边说明打一次分，该条 srs 独立推进，其余分毫不动。
+/// 返回 (该条的 srs, 节点 status)——status 与节点级 review 对齐，前端刷新用。
+///
+/// 校验：id 必须真实存在于该节点（防幽灵 id 写出孤儿调度）；候选拒绝（与节点级同闸）。
+pub fn review_item(
+    dir: &Path,
+    title: &str,
+    item: &ReviewItem,
+    rating: Rating,
+) -> Result<(Srs, String), NodeFileError> {
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!(
+            "找不到节点文件（title={title}）: {}",
+            p.display()
+        )));
+    }
+    let md =
+        fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let mut node = read_node(&md)?;
+
+    if node.status == STATUS_CANDIDATE {
+        return Err(NodeFileError(format!(
+            "节点「{title}」还是候选——候选不进复习队列，先在图谱里认可它"
+        )));
+    }
+
+    let (id, map) = match item {
+        ReviewItem::Statement(id) => {
+            if !node.statements.iter().any(|s| &s.footnote_id == id) {
+                return Err(NodeFileError(format!(
+                    "节点「{title}」没有陈述脚注 [{id}]"
+                )));
+            }
+            (id, &mut node.srs_stmt)
+        }
+        ReviewItem::Edge(id) => {
+            if !node.edges.iter().any(|e| &e.note_id == id) {
+                return Err(NodeFileError(format!("节点「{title}」没有边说明 [{id}]")));
+            }
+            (id, &mut node.srs_edge)
+        }
+    };
+
+    let today = today_date(&now_shanghai());
+    let entry = map.entry(id.clone()).or_insert_with(Srs::fresh);
+    let srs = schedule_srs(entry, rating, &today);
+    *entry = srs.clone();
+
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok((srs, node.status))
 }
 
 /* ────────────────── 结构写回（P1-5 / D10）：改名 + 边增删改 ──────────────────

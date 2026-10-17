@@ -14,6 +14,32 @@ export function todayStr(offsetDays = 0) {
 /** 复习队列：只排「正式/你的」（候选没过你的眼，不算数，core-design ③）。
  *  mode='due'（默认）：新卡（due 空）排最前，其余按 due 升序（逾期的自然排最前面）。
  *  mode='degree'（D17）：连接数（出边+入边）降序——枢纽节点先复习；同度数再按到期升序 → 新卡前 → title。 */
+/** D19 细颗粒：节点内陈述/边说明的到期日集合（无记录 = 未排期）。
+ *  快照结构：每条 statement/edge 自带 srs 字段（无调度则该字段为 null）。 */
+export function itemDueList(n) {
+  const out = []
+  for (const s of n.statements || []) if (s.srs?.due) out.push(s.srs.due)
+  for (const e of n.edges || []) if (e.srs?.due) out.push(e.srs.due)
+  return out
+}
+
+/** D19：该节点有多少条陈述/边说明今天已到期 */
+export function itemDueCount(n, today) {
+  return itemDueList(n).filter((d) => d <= today).length
+}
+
+/** D19：节点级与细颗粒合并的最早到期日（排序用；null = 全部未排期 = 新卡） */
+export function earliestDue(n) {
+  const all = [...(n.srs?.due ? [n.srs.due] : []), ...itemDueList(n)]
+  return all.length ? [...all].sort()[0] : null
+}
+
+/**
+ * 复习队列构建（D17 排序 + D19 细颗粒准入）。
+ *  mode='due'（默认）：新卡（最早到期为空）排最前，其余按最早到期升序（逾期的自然排最前面）。
+ *  mode='degree'（D17）：连接数（出边+入边）降序——枢纽节点先复习；同度数再按最早到期升序 → 新卡前 → title。
+ * 准入：节点 srs 到期，或节点内有到期的陈述/边说明（D19）——细颗粒到期也能把节点拉进队列。
+ */
 export function buildQueue(nodes, today, mode = 'due') {
   const inMap = new Map()
   for (const n of nodes) {
@@ -21,25 +47,33 @@ export function buildQueue(nodes, today, mode = 'due') {
   }
   const degree = (n) => (n.edges?.length || 0) + (inMap.get(n.title) || 0)
   const list = nodes
-    .filter((n) => (n.status === '正式' || n.status === '你的') && (!n.srs.due || n.srs.due <= today))
+    .filter(
+      (n) =>
+        (n.status === '正式' || n.status === '你的') &&
+        (!n.srs.due || n.srs.due <= today || itemDueCount(n, today) > 0),
+    )
+  const key = (n) => {
+    const ed = earliestDue(n)
+    return { isNew: !ed, due: ed }
+  }
   if (mode === 'degree') {
     return list.sort((a, b) => {
       const d = degree(b) - degree(a)
       if (d !== 0) return d
-      const an = !a.srs.due
-      const bn = !b.srs.due
-      if (an !== bn) return an ? -1 : 1
-      if (!an && a.srs.due !== b.srs.due) return a.srs.due < b.srs.due ? -1 : 1
+      const ka = key(a)
+      const kb = key(b)
+      if (ka.isNew !== kb.isNew) return ka.isNew ? -1 : 1
+      if (!ka.isNew && ka.due !== kb.due) return ka.due < kb.due ? -1 : 1
       return a.title.localeCompare(b.title)
     })
   }
   return list.sort((a, b) => {
-      const an = !a.srs.due
-      const bn = !b.srs.due
-      if (an !== bn) return an ? -1 : 1
-      if (!an && a.srs.due !== b.srs.due) return a.srs.due < b.srs.due ? -1 : 1
-      return a.title.localeCompare(b.title)
-    })
+    const ka = key(a)
+    const kb = key(b)
+    if (ka.isNew !== kb.isNew) return ka.isNew ? -1 : 1
+    if (!ka.isNew && ka.due !== kb.due) return ka.due < kb.due ? -1 : 1
+    return a.title.localeCompare(b.title)
+  })
 }
 
 /** 邻居：出边 + 入边（学习辅助取全集——「旁边是什么往往比它本身更容易想起来」） */
@@ -101,6 +135,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   const [busy, setBusy] = useState(false)
   const [openNb, setOpenNb] = useState(null) // 就地展开的邻居 title（展开看陈述+就地评分，不跳页）
   const [justRated, setJustRated] = useState([]) // 本轮就地复习过的邻居 title
+  const [justRatedItems, setJustRatedItems] = useState([]) // D19：本轮就地评分过的陈述/边说明 id
   const [skippedCount, setSkippedCount] = useState(0) // 本次会话跳过几张（完成页报数用）
   const [cardErr, setCardErr] = useState(null) // 卡片页操作失败的红字（埋卡/评分失败不再静默）
   const [quiz, setQuiz] = useState(null) // AI 考试（D18）：null | {stage:'asking'} | {stage:'answer',question,answer} | {stage:'graded',question,feedback,suggested}
@@ -238,6 +273,21 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
     }
   }
 
+  // D19 细颗粒：陈述/边说明就地评分——调度记在该条自己的 srs 上（target=id），
+  // 不动节点卡的四档进度（与邻居就地评分同一纪律：主卡进度不丢）。
+  const rateItem = async (target, id, rating) => {
+    if (busy) return
+    setBusy(true); setCardErr(null)
+    try {
+      await onRate(node.title, rating, { target, id })
+      setJustRatedItems((prev) => (prev.includes(id) ? prev : [...prev, id]))
+    } catch (e) {
+      setCardErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   // ── 队列页 ──
   if (stage === 'queue') {
     const newCount = dueToday.filter((n) => !n.srs.due).length
@@ -339,6 +389,11 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
         {!revealed ? (
           <div style={{ marginTop: 18 }}>
             <div className="muted small">回忆这个概念的内容，想不起来再翻面。</div>
+            {itemDueCount(node, today) > 0 && (
+              <div className="item-due" style={{ marginTop: 6, display: 'inline-block' }}>
+                内含 {itemDueCount(node, today)} 条陈述/关系到期——翻面可逐条评分
+              </div>
+            )}
             <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
               <button className="recall-start" onClick={() => setRevealed(true)}>
                 显示答案（空格）
@@ -403,12 +458,89 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
               </div>
             )}
             <div style={{ marginTop: 8 }}>
-              {node.statements.map((st) => (
-                <div key={st.footnote_id} className="statement">
-                  {st.text}
-                </div>
-              ))}
+              {node.statements.map((st) => {
+                const sr = st.srs
+                const due = sr?.due && sr.due <= today
+                const ratedNow = justRatedItems.includes(st.footnote_id)
+                return (
+                  <div key={st.footnote_id} className="statement stmt-item">
+                    <div>{st.text}</div>
+                    <div className="stmt-srs">
+                      <span className="stmt-srs-state">
+                        {ratedNow ? (
+                          <span className="rn-rated">✓ 刚评分</span>
+                        ) : due ? (
+                          <span className="item-due">该条到期</span>
+                        ) : sr?.due ? (
+                          <span className="muted small">下复习 {sr.due}</span>
+                        ) : (
+                          <span className="muted small">未排期</span>
+                        )}
+                      </span>
+                      <div className="recall-rating rn-rate stmt-rate">
+                        {RATINGS.map(([key, label2]) => (
+                          <button
+                            key={key}
+                            className={`rate-btn rate-${key}`}
+                            disabled={busy}
+                            title={`这条陈述：${label2}`}
+                            onClick={() => rateItem('stmt', st.footnote_id, key)}
+                          >
+                            {label2}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
+
+            {node.edges.length > 0 && (
+              <div style={{ marginTop: 14 }}>
+                <div className="sec-title">关系 · {node.edges.length}（边说明逐条评）</div>
+                {node.edges.map((e) => {
+                  const sr = e.srs
+                  const due = sr?.due && sr.due <= today
+                  const ratedNow = justRatedItems.includes(e.note_id)
+                  return (
+                    <div key={e.note_id} className="statement stmt-item">
+                      <div>
+                        <span className="rn-dir">→</span> <b>{e.to}</b>
+                        <span className="muted small">（{e.type}）</span>
+                      </div>
+                      {e.note_text && <div className="muted small">{e.note_text}</div>}
+                      <div className="stmt-srs">
+                        <span className="stmt-srs-state">
+                          {ratedNow ? (
+                            <span className="rn-rated">✓ 刚评分</span>
+                          ) : due ? (
+                            <span className="item-due">该条到期</span>
+                          ) : sr?.due ? (
+                            <span className="muted small">下复习 {sr.due}</span>
+                          ) : (
+                            <span className="muted small">未排期</span>
+                          )}
+                        </span>
+                        <div className="recall-rating rn-rate stmt-rate">
+                          {RATINGS.map(([key, label2]) => (
+                            <button
+                              key={key}
+                              className={`rate-btn rate-${key}`}
+                              disabled={busy}
+                              title={`这条关系说明：${label2}`}
+                              onClick={() => rateItem('edge', e.note_id, key)}
+                            >
+                              {label2}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
 
             {neighbors.length > 0 && (
               <div style={{ marginTop: 14 }}>

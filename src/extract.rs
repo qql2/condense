@@ -559,6 +559,8 @@ impl NodeStore {
             title: raw.title,
             status: "候选".into(),
             srs: Srs::fresh(),
+            srs_stmt: BTreeMap::new(),
+            srs_edge: BTreeMap::new(),
             edges: Vec::new(),
             built: vec![built],
             statements,
@@ -777,6 +779,14 @@ fn jopt(s: &Option<String>) -> String {
     }
 }
 
+/// D19：细颗粒调度摘要 json（陈述/边各一条）
+fn srs_json(s: &Srs) -> String {
+    let due = s.due.as_ref().map(|d| jstr(d)).unwrap_or_else(|| "null".into());
+    let snooze = s.snooze.as_ref().map(|d| jstr(d)).unwrap_or_else(|| "null".into());
+    format!("{{\"due\":{},\"snooze\":{},\"interval\":{},\"ease\":{},\"reps\":{}}}",
+        due, snooze, s.interval, s.ease, s.reps)
+}
+
 /// 把节点目录导出成 UI 用的静态快照。
 /// 质检清单在这里一并算好：ai_inferred 全量 + 引文警告（validate 的 warnings）。
 pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<ExportStats, String> {
@@ -798,9 +808,14 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
         warnings.extend(v.warnings);
         if !v.ok { warnings.extend(v.errors.clone()); }
 
-        // 陈述
+        // 陈述（D19：带该条的细颗粒调度摘要——无记录则 srs 为 null）
         let sts: Vec<String> = node.statements.iter()
-            .map(|s| format!("{{\"text\":{},\"footnote_id\":{}}}", jstr(&s.text), jstr(&s.footnote_id)))
+            .map(|s| {
+                let sr = node.srs_stmt.get(&s.footnote_id)
+                    .map(|x| srs_json(x))
+                    .unwrap_or_else(|| "null".into());
+                format!("{{\"text\":{},\"footnote_id\":{},\"srs\":{}}}", jstr(&s.text), jstr(&s.footnote_id), sr)
+            })
             .collect();
         statements_total += node.statements.len();
 
@@ -833,8 +848,13 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
 
         // 边
         let es: Vec<String> = node.edges.iter()
-            .map(|e| format!("{{\"type\":{},\"to\":{},\"status\":{},\"note_id\":{},\"note_text\":{}}}",
-                jstr(&e.r#type), jstr(&e.to), jstr(&e.status), jstr(&e.note_id), jstr(&e.note_text)))
+            .map(|e| {
+                let sr = node.srs_edge.get(&e.note_id)
+                    .map(|x| srs_json(x))
+                    .unwrap_or_else(|| "null".into());
+                format!("{{\"type\":{},\"to\":{},\"status\":{},\"note_id\":{},\"note_text\":{},\"srs\":{}}}",
+                    jstr(&e.r#type), jstr(&e.to), jstr(&e.status), jstr(&e.note_id), jstr(&e.note_text), sr)
+            })
             .collect();
 
         // built 历史

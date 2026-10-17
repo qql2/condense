@@ -33,8 +33,8 @@ use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
 use crate::writeback::{
     add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace, review,
-    speak, snooze, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, create_node,
-    delete_node, delete_stmt, move_stmt, split_stmt,
+    review_item, speak, snooze, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
+    ReviewItem, create_node, delete_node, delete_stmt, move_stmt, split_stmt,
 };
 
 pub struct ServeConfig {
@@ -884,12 +884,36 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 }
             };
             eprintln!("[serve] 评分请求: title={title} rating={rating}");
-            match review(&repo.nodes, &title, r) {
-                Ok(out) => {
+            // D19 细颗粒：可选 target=stmt|edge + id——打在陈述/边说明的独立 srs 上；缺省 = 节点级
+            let target = field_str(&j, "target");
+            let item_id = field_str(&j, "id");
+            let result = match (target.as_deref(), item_id.as_deref()) {
+                (None, _) | (Some("node"), _) => review(&repo.nodes, &title, r).map(|out| (out.srs, out.status)),
+                (Some("stmt"), Some(id)) => review_item(
+                    &repo.nodes,
+                    &title,
+                    &ReviewItem::Statement(id.to_string()),
+                    r,
+                ),
+                (Some("edge"), Some(id)) => {
+                    review_item(&repo.nodes, &title, &ReviewItem::Edge(id.to_string()), r)
+                }
+                (Some(t), _) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"target 只认 node|stmt|edge（收到 {t}）；stmt/edge 必须带 id"}}"#),
+                    );
+                    return;
+                }
+            };
+            match result {
+                Ok((srs, status)) => {
                     if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
                         eprintln!("[serve] 快照刷新失败: {}", e);
                     }
-                    let due = match &out.srs.due {
+                    let due = match &srs.due {
                         Some(d) => format!(r#""{}""#, json_escape(d)),
                         None => "null".into(),
                     };
@@ -899,8 +923,8 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         "OK",
                         &format!(
                             r#"{{"ok":true,"rating":"{}","status":"{}","srs":{{"due":{},"interval":{},"ease":{},"reps":{}}}}}"#,
-                            rating, json_escape(&out.status), due,
-                            out.srs.interval, out.srs.ease, out.srs.reps
+                            rating, json_escape(&status), due,
+                            srs.interval, srs.ease, srs.reps
                         ),
                     );
                 }

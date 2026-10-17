@@ -11,10 +11,11 @@ use condense::node_file::{
 };
 use condense::writeback::{
     add_edge, approve_node, create_node, date_plus_days, delete_node, delete_stmt, edit_edge,
-    move_stmt, remove_edge, rename, replace, review, schedule_srs, snooze, split_stmt, speak,
-    ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, STATUS_CANDIDATE, STATUS_FORMAL,
-    STATUS_YOURS,
+    move_stmt, remove_edge, rename, replace, review, review_item, schedule_srs, snooze,
+    split_stmt, speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, ReviewItem,
+    STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
 };
+use std::collections::BTreeMap;
 use std::fs;
 
 fn llm_json(title: &str, stmt: &str, quote: &str, line: i64, edges: &str) -> String {
@@ -245,6 +246,8 @@ fn make_inferred_node(title: &str) -> std::path::PathBuf {
         title: title.into(),
         status: "候选".into(),
         srs: Srs::fresh(),
+        srs_stmt: BTreeMap::new(),
+        srs_edge: BTreeMap::new(),
         edges: vec![],
         built: vec![],
         statements: vec![Statement { text: "AI 猜的一句，没有依据。".into(), footnote_id: format!("{title}-s1") }],
@@ -276,6 +279,8 @@ fn make_3stmt_node(title: &str) -> std::path::PathBuf {
         title: title.into(),
         status: STATUS_FORMAL.into(),
         srs: Srs::fresh(),
+        srs_stmt: BTreeMap::new(),
+        srs_edge: BTreeMap::new(),
         edges: vec![],
         built: vec![],
         statements: vec![
@@ -325,6 +330,8 @@ fn make_multicit_node(title: &str) -> std::path::PathBuf {
         title: title.into(),
         status: "正式".into(),
         srs: Srs::fresh(),
+        srs_stmt: BTreeMap::new(),
+        srs_edge: BTreeMap::new(),
         edges: vec![],
         built: vec![],
         statements: vec![Statement { text: "一句有两处依据的陈述。".into(), footnote_id: format!("{title}-s1") }],
@@ -656,6 +663,8 @@ fn make_pointer(dir: &std::path::Path, title: &str, target: &str) {
         title: title.into(),
         status: STATUS_CANDIDATE.into(),
         srs: Srs::fresh(),
+        srs_stmt: BTreeMap::new(),
+        srs_edge: BTreeMap::new(),
         edges: vec![condense::node_file::Edge {
             r#type: "Base".into(),
             to: target.into(),
@@ -701,6 +710,8 @@ fn make_stub(dir: &std::path::Path, title: &str) {
         title: title.into(),
         status: STATUS_CANDIDATE.into(),
         srs: Srs::fresh(),
+        srs_stmt: BTreeMap::new(),
+        srs_edge: BTreeMap::new(),
         edges: vec![],
         built: vec![],
         statements: vec![Statement {
@@ -1059,6 +1070,8 @@ fn 删节点_文件与指向它的边连带清理_有学生话拒绝() {
         title: "邻居".into(),
         status: STATUS_CANDIDATE.into(),
         srs: Srs::fresh(),
+        srs_stmt: BTreeMap::new(),
+        srs_edge: BTreeMap::new(),
         edges: vec![Edge {
             r#type: "Base".into(),
             to: "删节点甲".into(),
@@ -1121,5 +1134,59 @@ fn 埋卡_snooze写入_评分清除_无该字段文件重写字节不变() {
     // 无 snooze 的文件重写逐字节不变（老文件零扰动）
     let md2 = fs::read_to_string(dir.join("埋卡测试.md")).unwrap();
     assert_eq!(write_node(&read_node(&md2).unwrap()).unwrap(), md2);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/* ────────────────── D19 细颗粒复习：review_item ────────────────── */
+
+#[test]
+fn 细颗粒评分_陈述推进且节点级不受影响() {
+    let dir = make_node("细颗粒评分测试");
+    // 候选拒绝（与节点级同闸）
+    let probe = read_node(&fs::read_to_string(
+        dir.join(format!("{}.md", condense::node_file::title_to_filename("细颗粒评分测试"))),
+    ).unwrap()).unwrap();
+    let sid = probe.statements[0].footnote_id.clone();
+    let eid = probe.edges[0].note_id.clone();
+
+    let err = review_item(&dir, "细颗粒评分测试", &ReviewItem::Statement(sid.clone()), Rating::Good).unwrap_err();
+    assert!(err.0.contains("候选"), "候选节点应拒绝细颗粒评分: {}", err.0);
+
+    approve_node(&dir, "细颗粒评分测试").unwrap();
+    let (srs, status) = review_item(&dir, "细颗粒评分测试", &ReviewItem::Statement(sid.clone()), Rating::Good).unwrap();
+    assert_eq!(status, STATUS_FORMAL);
+    assert_eq!(srs.reps, 1.0, "首评「记得」reps=1");
+    assert!(srs.due.is_some());
+
+    let back = read_node(&fs::read_to_string(
+        dir.join(format!("{}.md", condense::node_file::title_to_filename("细颗粒评分测试"))),
+    ).unwrap()).unwrap();
+    // 该条有条目且推进；节点级 srs 与另一条陈述/另一条边不产生条目
+    assert_eq!(back.srs_stmt.get(&sid).unwrap().reps, 1.0);
+    assert_eq!(back.statements.len(), probe.statements.len());
+    assert_eq!(back.srs_stmt.len(), 1, "只有评分过的陈述有条目");
+    assert!(back.srs_edge.is_empty(), "边未评分不应有条目");
+    assert_eq!(back.srs.reps, 0.0, "节点级 srs 不受细颗粒评分影响");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 细颗粒评分_边说明独立推进_幽灵id拒绝() {
+    let dir = make_node("细颗粒边测试");
+    approve_node(&dir, "细颗粒边测试").unwrap();
+    let probe = read_node(&fs::read_to_string(
+        dir.join(format!("{}.md", condense::node_file::title_to_filename("细颗粒边测试"))),
+    ).unwrap()).unwrap();
+    let eid = probe.edges[1].note_id.clone();
+
+    let (srs, _) = review_item(&dir, "细颗粒边测试", &ReviewItem::Edge(eid.clone()), Rating::Hard).unwrap();
+    assert_eq!(srs.reps, 1.0);
+    assert_eq!(srs.interval, 1.0, "hard 首评间隔 1 天（调度表：interval<1 → 1.0）");
+    assert!((srs.ease - 2.35).abs() < 1e-9, "hard ease 降 0.15");
+
+    let err = review_item(&dir, "细颗粒边测试", &ReviewItem::Edge("e-99".into()), Rating::Good).unwrap_err();
+    assert!(err.0.contains("没有边说明"), "幽灵 id 应拒绝: {}", err.0);
+    let err2 = review_item(&dir, "细颗粒边测试", &ReviewItem::Statement("ghost-s1".into()), Rating::Good).unwrap_err();
+    assert!(err2.0.contains("没有陈述脚注"), "幽灵陈述 id 应拒绝: {}", err2.0);
     fs::remove_dir_all(&dir).unwrap();
 }
