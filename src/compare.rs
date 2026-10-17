@@ -1,0 +1,526 @@
+/**
+ * compare —— D20 摄入后比对报告：新材料陈述 × 已有图谱的候选召回 + 提案解析
+ *
+ * 两段式（Cortex 哲学同构：「检索只做高召回，不做合并判定」）：
+ *   1. 倒排召回（本文件，纯本地、毫秒级）：新陈述的 bigram 查陈述级倒排索引，
+ *      按重叠度取 top-k 候选对——闸门故意宽松，只负责「别漏」。
+ *   2. LLM 精判（dialogue::compare）：候选对打包送模型，产出三类提案
+ *      （⚠️矛盾 / 🔗融合 / ➕新关系）——AI 只起草，落盘全走确认门。
+ *
+ * 参照 _cortex_ref/crates/cortex-store/src/name_index.rs：
+ *   - 归一化宽口径（小写去空白标点）只承担「撞得上」，不承担「同一实体」
+ *   - 索引是派生数据：不动文件格式、不加依赖；启动/提取后构建，内存里活
+ *   - 短名（<4 字符）不做特判——陈述级查询单位是整句 bigram 集合，不是单个短名
+ */
+
+use std::collections::HashMap;
+
+use crate::node_file::{read_node, CondenseNode};
+
+/// 候选对的最小重叠：交集 bigram 数（太少的一对就算 overlap 高也是噪音）
+pub const MIN_OVERLAP_COUNT: usize = 2;
+/// 候选对的最小重叠率：交集 / min(两侧 bigram 数)——比例阈值，不是魔数调参点，宽松即可
+pub const MIN_OVERLAP_RATIO: f64 = 0.2;
+/// 每条新陈述最多带几个旧候选进 LLM（控提示词体积）
+pub const TOP_K: usize = 3;
+
+/// Cortex 同款宽口径归一：小写 + 去空白 + 去 ASCII 标点。只求「写形差异撞得上」。
+pub fn normalize_name(name: &str) -> String {
+    name.to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+        .collect()
+}
+
+/// 字符 bigram（单字名退化为空集——整条查询就没候选，与 Cortex 同态度：不硬凑）
+pub fn bigrams(s: &str) -> std::collections::HashSet<String> {
+    let c: Vec<char> = s.chars().collect();
+    if c.len() < 2 {
+        return std::collections::HashSet::new();
+    }
+    (0..c.len() - 1).map(|i| format!("{}{}", c[i], c[i + 1])).collect()
+}
+
+/// 倒排索引里的一条陈述（所属节点 + 脚注 id + 原文）
+#[derive(Debug, Clone, PartialEq)]
+pub struct StmtRef {
+    pub title: String,
+    pub footnote_id: String,
+    pub text: String,
+    /// 该陈述归一化后的 bigram 数（算重叠率用，避免查询时重算）
+    bg_count: usize,
+}
+
+/// 陈述级 bigram 倒排索引：bigram → 命中的陈述
+#[derive(Debug, Default)]
+pub struct StmtIndex {
+    postings: HashMap<String, Vec<usize>>,
+    stmts: Vec<StmtRef>,
+}
+
+impl StmtIndex {
+    /// 从整张图谱构建（全部状态都进索引——候选节点也可能有真矛盾，裁决时人看得见状态）
+    pub fn build(nodes: &[CondenseNode]) -> StmtIndex {
+        let mut idx = StmtIndex::default();
+        for n in nodes {
+            for st in &n.statements {
+                let norm = normalize_name(&st.text);
+                let bg = bigrams(&norm);
+                let bg_count = bg.len();
+                if bg_count == 0 {
+                    continue;
+                }
+                let i = idx.stmts.len();
+                idx.stmts.push(StmtRef {
+                    title: n.title.clone(),
+                    footnote_id: st.footnote_id.clone(),
+                    text: st.text.clone(),
+                    bg_count,
+                });
+                for b in bg {
+                    idx.postings.entry(b).or_default().push(i);
+                }
+            }
+        }
+        idx
+    }
+
+    pub fn len(&self) -> usize {
+        self.stmts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.stmts.is_empty()
+    }
+
+    /// 查询：一条新陈述 → top-k 候选旧陈述（按重叠率降序）。
+    /// 闸门：交集 ≥ MIN_OVERLAP_COUNT 且 overlap = 交集/min(两侧) ≥ MIN_OVERLAP_RATIO。
+    /// 高召回故意宽松——漏掉的矛盾永远没人看见，多一个错候选只多花一点 token。
+    pub fn candidates(&self, text: &str, topk: usize) -> Vec<(&StmtRef, f64)> {
+        let qb = bigrams(&normalize_name(text));
+        if qb.is_empty() {
+            return Vec::new();
+        }
+        let mut hits: HashMap<usize, usize> = HashMap::new();
+        for b in &qb {
+            if let Some(lst) = self.postings.get(b) {
+                for &i in lst {
+                    *hits.entry(i).or_default() += 1;
+                }
+            }
+        }
+        let mut out: Vec<(&StmtRef, f64)> = hits
+            .into_iter()
+            .filter_map(|(i, cnt)| {
+                if cnt < MIN_OVERLAP_COUNT {
+                    return None;
+                }
+                let s = &self.stmts[i];
+                let denom = qb.len().min(s.bg_count).max(1) as f64;
+                let overlap = cnt as f64 / denom;
+                if overlap < MIN_OVERLAP_RATIO {
+                    return None;
+                }
+                Some((s, overlap))
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        out.truncate(topk);
+        out
+    }
+}
+
+/* ────────────────────────── 提案类型与解析 ────────────────────────── */
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalKind {
+    Conflict,
+    Merge,
+    Relation,
+}
+
+impl ProposalKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProposalKind::Conflict => "conflict",
+            ProposalKind::Merge => "merge",
+            ProposalKind::Relation => "relation",
+        }
+    }
+    pub fn parse(s: &str) -> Option<ProposalKind> {
+        match s {
+            "conflict" => Some(ProposalKind::Conflict),
+            "merge" => Some(ProposalKind::Merge),
+            "relation" => Some(ProposalKind::Relation),
+            _ => None,
+        }
+    }
+}
+
+/// 一条比对提案（AI 起草的草稿——不是图谱的一部分，裁决后即销毁或转正）
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proposal {
+    pub kind: ProposalKind,
+    /// 新材料侧：节点 + 陈述脚注 id
+    pub new_title: String,
+    pub new_footnote_id: String,
+    /// 图谱侧命中（relation 类允许只指到节点）
+    pub old_title: String,
+    pub old_footnote_id: Option<String>,
+    /// AI 的人话解释（为什么判定矛盾/融合/该连边）
+    pub rationale: String,
+    /// 建议的裁决动作描述（人看得懂的选项说明）
+    pub suggestion: String,
+}
+
+impl Proposal {
+    /// 稳定 id（忽略/引用用）：kind + 双侧定位拼串
+    pub fn id(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}",
+            self.kind.as_str(),
+            self.new_title,
+            self.new_footnote_id,
+            self.old_title,
+            self.old_footnote_id.clone().unwrap_or_default()
+        )
+    }
+
+    /// 手拼 JSON（项目零依赖纪律：json_mini 只有解析器）。字段全是字符串。
+    pub fn to_json(&self) -> String {
+        let esc = |s: &str| crate::extract::json_escape(s);
+        format!(
+            r#"{{"kind":"{}","new_title":"{}","new_footnote_id":"{}","old_title":"{}","old_footnote_id":{},"rationale":"{}","suggestion":"{}","id":"{}"}}"#,
+            self.kind.as_str(),
+            esc(&self.new_title),
+            esc(&self.new_footnote_id),
+            esc(&self.old_title),
+            self.old_footnote_id
+                .as_ref()
+                .map(|x| format!(r#""{}""#, esc(x)))
+                .unwrap_or_else(|| "null".into()),
+            esc(&self.rationale),
+            esc(&self.suggestion),
+            esc(&self.id()),
+        )
+    }
+}
+
+/* ────────────────── 编排与持久化（serve 侧调用） ────────────────── */
+
+/// 读提案文件。格式 {"generated_at":"…","proposals":[…]}；不存在/坏文件 = 空。
+pub fn read_proposals(path: &std::path::Path) -> (Option<String>, Vec<Proposal>) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return (None, Vec::new()),
+    };
+    let j = match crate::json_mini::parse_json(&text) {
+        Ok(j) => j,
+        Err(_) => return (None, Vec::new()),
+    };
+    let generated_at = j.get("generated_at").and_then(|v| v.as_str()).map(String::from);
+    let list = j
+        .get("proposals")
+        .and_then(|v| v.as_arr())
+        .map(|arr| {
+            arr.iter()
+                .flat_map(|item| {
+                    // 复用解析：把单条包回**数组壳**再走 parse_proposals（字段白名单同一套）
+                    let s = serde_like(item);
+                    parse_proposals(&format!("[{s}]"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (generated_at, list)
+}
+
+/// 单条 JsonValue → 原始 JSON 文本（手拼，只拼白名单字段；缺字段给 null）
+fn serde_like(item: &crate::json_mini::JsonValue) -> String {
+    let g = |k: &str| {
+        item.get(k)
+            .and_then(|v| v.as_str())
+            .map(|s| format!(r#""{}""#, crate::extract::json_escape(s)))
+            .unwrap_or_else(|| "null".into())
+    };
+    format!(
+        r#"{{"kind":{},"new_title":{},"new_footnote_id":{},"old_title":{},"old_footnote_id":{},"rationale":{},"suggestion":{}}}"#,
+        g("kind"),
+        g("new_title"),
+        g("new_footnote_id"),
+        g("old_title"),
+        g("old_footnote_id"),
+        g("rationale"),
+        g("suggestion"),
+    )
+}
+
+/// 提案落盘（覆盖写；调用方保证已合并）。返回写入条数。
+pub fn write_proposals(
+    path: &std::path::Path,
+    generated_at: &str,
+    list: &[Proposal],
+) -> Result<usize, String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("建 {parent:?}: {e}"))?;
+    }
+    let items: Vec<String> = list.iter().map(|p| p.to_json()).collect();
+    let text = format!(
+        r#"{{"generated_at":"{}","proposals":[{}]}}"#,
+        crate::extract::json_escape(generated_at),
+        items.join(",")
+    );
+    std::fs::write(path, text).map_err(|e| format!("写 {}: {e}", path.display()))?;
+    Ok(list.len())
+}
+
+/// D20 编排入口：提取完成后比对。`since` = 本次提取开始时间（脚注 at ≥ since 的陈述 = 新摄入）。
+/// 新陈述查倒排候选 → 打包送 LLM → 提案与现有文件合并去重（同 id 覆盖）落盘。
+/// 返回（本次新陈述数, 提案总数）。失败只报错给日志，不影响提取结果。
+pub fn run_compare(
+    nodes_dir: &std::path::Path,
+    since: &str,
+    api_key: &str,
+    model: &str,
+    proposals_path: &std::path::Path,
+) -> Result<(usize, usize), String> {
+    let mut names: Vec<_> = std::fs::read_dir(nodes_dir)
+        .map_err(|e| format!("读 {nodes_dir:?}: {e}"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().map_or(false, |x| x == "md"))
+        .collect();
+    names.sort();
+    let mut nodes = Vec::new();
+    for p in &names {
+        let md = std::fs::read_to_string(p).map_err(|e| format!("读 {p:?}: {e}"))?;
+        nodes.push(read_node(&md).map_err(|e| format!("{} 解析失败: {e}", p.display()))?);
+    }
+    let idx = StmtIndex::build(&nodes);
+
+    let mut new_count = 0usize;
+    let mut blocks = String::new();
+    for n in &nodes {
+        for st in &n.statements {
+            let at = n
+                .footnotes
+                .iter()
+                .find(|f| f.id == st.footnote_id)
+                .and_then(|f| f.at.as_deref())
+                .unwrap_or("");
+            if at < since {
+                continue;
+            }
+            new_count += 1;
+            blocks.push_str(&format!(
+                "[N{new_count}] 节点「{}」 陈述 {}：{}\n",
+                n.title, st.footnote_id, st.text
+            ));
+            let cands = idx.candidates(&st.text, TOP_K);
+            if cands.is_empty() {
+                blocks.push_str(&format!("[N{new_count}] （无可比对的旧陈述）\n"));
+            }
+            for (hit, ov) in &cands {
+                blocks.push_str(&format!(
+                    "[N{new_count}] ↔ 节点「{}」 陈述 {}（重叠 {ov:.2}）：{}\n",
+                    hit.title, hit.footnote_id, hit.text
+                ));
+            }
+        }
+    }
+    if new_count == 0 {
+        return Ok((0, 0));
+    }
+    let payload = format!(
+        "新摄入的陈述：\n{blocks}\n逐对判断，输出 JSON。"
+    );
+    let raw = crate::dialogue::compare(api_key, model, &payload)?;
+    let fresh = parse_proposals(&raw);
+
+    // 合并：同 id 的旧提案被新提案覆盖（同对重新判定以最新为准），其余保留
+    let (_gen_at, existing) = read_proposals(proposals_path);
+    let merged = merge_proposals(existing, fresh);
+    let now = crate::extract::now_shanghai();
+    let total = write_proposals(proposals_path, &now, &merged)?;
+    Ok((new_count, total))
+}
+
+/// 提案合并：同 id 以 fresh 为准（同一对重新判定，最新结论覆盖旧结论），不同 id 追加。
+pub fn merge_proposals(existing: Vec<Proposal>, fresh: Vec<Proposal>) -> Vec<Proposal> {
+    let mut out = existing;
+    for p in fresh {
+        out.retain(|x| x.id() != p.id());
+        out.push(p);
+    }
+    out
+}
+
+/// 解析 LLM 返回的提案 JSON 数组（白名单字段，坏条目丢弃不炸）。
+/// 期望形态：[{"kind":"conflict","new_title":"…","new_footnote_id":"…",
+///           "old_title":"…","old_footnote_id":"…|null","rationale":"…","suggestion":"…"}]
+pub fn parse_proposals(text: &str) -> Vec<Proposal> {
+    let j = match crate::json_mini::parse_json(text) {
+        Ok(j) => j,
+        Err(_) => return Vec::new(),
+    };
+    let arr = match j.get("proposals").and_then(|v| v.as_arr()) {
+        Some(a) => a,
+        // 容忍直接返回裸数组（不包 {"proposals": …} 壳）
+        None => match j.as_arr() {
+            Some(a) => a,
+            None => return Vec::new(),
+        },
+    };
+    let s = |v: &crate::json_mini::JsonValue| v.as_str().unwrap_or("").to_string();
+    arr.iter()
+        .filter_map(|item| {
+            let kind = ProposalKind::parse(&s(item.get("kind")?))?;
+            let new_title = s(item.get("new_title")?);
+            let new_footnote_id = s(item.get("new_footnote_id")?);
+            let old_title = s(item.get("old_title")?);
+            if new_title.is_empty() || old_title.is_empty() {
+                return None;
+            }
+            let old_footnote_id = match item.get("old_footnote_id") {
+                Some(v) => {
+                    let x = s(v);
+                    if x.is_empty() || x == "null" { None } else { Some(x) }
+                }
+                None => None,
+            };
+            Some(Proposal {
+                kind,
+                new_title,
+                new_footnote_id,
+                old_title,
+                old_footnote_id,
+                rationale: s(item.get("rationale")?),
+                suggestion: s(item.get("suggestion")?),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(title: &str, stmts: &[&str]) -> CondenseNode {
+        CondenseNode {
+            title: title.into(),
+            status: "正式".into(),
+            aliases: Vec::new(),
+            srs: crate::node_file::Srs::fresh(),
+            srs_stmt: Default::default(),
+            srs_edge: Default::default(),
+            edges: vec![],
+            built: vec![],
+            statements: stmts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| crate::node_file::Statement {
+                    text: t.to_string(),
+                    footnote_id: format!("{}-s{}", crate::extract::slug(title), i + 1),
+                })
+                .collect(),
+            footnotes: vec![],
+        }
+    }
+
+    #[test]
+    fn 倒排召回_语义相近的陈述撞得上() {
+        let idx = StmtIndex::build(&[node(
+            "Boolean 类型转换",
+            &["要传入 false，即使它是静态值也必须使用 v-bind，因为 false 是 JavaScript 表达式而不是字符串。"],
+        )]);
+        // 名字不重叠、但 bigram 大量重叠的查询（同一主题换说法）
+        let hits = idx.candidates("静态的 false 传值必须走 v-bind，字符串不会转布尔", 3);
+        assert_eq!(hits.len(), 1, "应召回旧陈述: {:?}", hits);
+        assert!(hits[0].1 > 0.2);
+    }
+
+    #[test]
+    fn 倒排召回_无关陈述不撞() {
+        let idx = StmtIndex::build(&[node(
+            "Boolean 类型转换",
+            &["要传入 false，即使它是静态值也必须使用 v-bind。"],
+        )]);
+        let hits = idx.candidates("动画过渡用 transition 组件包裹插入删除的元素", 3);
+        assert!(hits.is_empty(), "不相关内容不应产生候选: {:?}", hits);
+    }
+
+    #[test]
+    fn 提案解析_白名单坏条目丢弃() {
+        let j = r#"{"proposals":[
+            {"kind":"conflict","new_title":"A","new_footnote_id":"a-s1","old_title":"B","old_footnote_id":"b-s2","rationale":"说法相左","suggestion":"留旧或换新"},
+            {"kind":"bad_kind","new_title":"A"},
+            {"kind":"merge","new_title":"","old_title":"B"},
+            {"kind":"relation","new_title":"A","new_footnote_id":"a-s2","old_title":"C","old_footnote_id":null,"rationale":"暗示连边","suggestion":"建边"}
+        ]}"#;
+        let p = parse_proposals(j);
+        assert_eq!(p.len(), 2, "bad_kind 与空 new_title 应丢弃");
+        assert_eq!(p[0].kind, ProposalKind::Conflict);
+        assert_eq!(p[0].old_footnote_id.as_deref(), Some("b-s2"));
+        assert_eq!(p[1].kind, ProposalKind::Relation);
+        assert_eq!(p[1].old_footnote_id, None);
+        assert!(p[0].id().starts_with("conflict|A|a-s1|B|b-s2"));
+    }
+
+    #[test]
+    fn 提案解析_裸数组与坏json容忍() {
+        let bare = r#"[{"kind":"merge","new_title":"A","new_footnote_id":"a-s1","old_title":"B","old_footnote_id":null,"rationale":"r","suggestion":"s"}]"#;
+        assert_eq!(parse_proposals(bare).len(), 1);
+        assert!(parse_proposals("模型输出了无关内容").is_empty());
+        assert!(parse_proposals("").is_empty());
+    }
+
+    #[test]
+    fn 提案持久化_读写往返与合并去重() {
+        let tmp = std::env::temp_dir().join(format!("condense-cmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("proposals.json");
+        let mk = |kind: ProposalKind, nt: &str, ot: &str, r: &str| Proposal {
+            kind,
+            new_title: nt.into(),
+            new_footnote_id: format!("{}-s1", nt.to_lowercase()),
+            old_title: ot.into(),
+            old_footnote_id: None,
+            rationale: r.into(),
+            suggestion: "建议动作".into(),
+        };
+        let p1 = mk(ProposalKind::Conflict, "A", "B", "旧理由");
+        assert_eq!(write_proposals(&path, "2026-10-17T15:00", &[p1.clone()]).unwrap(), 1);
+        let (at, list) = read_proposals(&path);
+        assert_eq!(at.as_deref(), Some("2026-10-17T15:00"));
+        assert_eq!(list, vec![p1.clone()]);
+
+        // 同 id 覆盖（p1 的新结论）+ 不同 id 追加（p2/p3）
+        let p1b = Proposal { rationale: "最新结论".into(), ..p1.clone() };
+        let p2 = mk(ProposalKind::Merge, "C", "D", "融合");
+        let merged = merge_proposals(vec![p1], vec![p1b, p2]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].rationale, "最新结论", "同 id 以 fresh 为准");
+        assert_eq!(merged[0].kind, ProposalKind::Conflict);
+        assert_eq!(merged[1].kind, ProposalKind::Merge);
+        write_proposals(&path, "2026-10-17T15:10", &merged).unwrap();
+        let (_, list2) = read_proposals(&path);
+        assert_eq!(list2.len(), 2);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn 倒排召回_同节点对也算候选_未排期陈述无关() {
+        let nodes = vec![
+            node("缓存", &["v-bind 缓存的 props 在变更后失效", "另一条无关陈述"]),
+            node("重渲染", &["props 变化触发组件重渲染"]),
+        ];
+        let idx = StmtIndex::build(&nodes);
+        // 查询句与「缓存」节点第一条高重叠，与「重渲染」第一条也有共同 bigram
+        let hits = idx.candidates("v-bind 缓存的 props 在变更后失效", 5);
+        assert_eq!(hits[0].0.title, "缓存");
+        assert_eq!(hits[0].0.footnote_id, "缓存-s1");
+        assert!(hits[0].1 > 0.99, "同句 overlap 应为 1.0：{}", hits[0].1);
+        // top-k 生效
+        assert!(idx.candidates("完全无关的一句话内容", 3).is_empty());
+    }
+}

@@ -1,8 +1,15 @@
 import { goto } from '../App.jsx'
 
-export default function Review({ graph }) {
+const KIND_META = {
+  conflict: { badge: '⚠ 矛盾', cls: 'k-conflict' },
+  merge: { badge: '🔗 融合', cls: 'k-merge' },
+  relation: { badge: '➕ 新关系', cls: 'k-relation' },
+}
+
+export default function Review({ graph, proposals, onDismiss }) {
   const inferred = graph.review.ai_inferred
   const warnings = graph.review.warnings
+  const plist = proposals?.proposals || []
 
   return (
     <>
@@ -10,6 +17,38 @@ export default function Review({ graph }) {
         <b>这里只展示，不改数据。</b> 每条的「建议裁决」是参考——在对话里直接说你的裁决
         （如「第 2 条删除，其余认可」），AI 会批量改 md 文件并提交，重跑 export 后这里刷新。
       </div>
+
+      {plist.length > 0 && (
+        <div className="card">
+          <h3 className="sec-title">比对发现 · {plist.length} 条</h3>
+          <div className="muted small">
+            新摄入的陈述与已有图谱的关系（AI 起草，你裁决）。裁决去对应节点页：
+            换话用「用我的话说」，建边/改结构在「关系」区确认。
+          </div>
+          {plist.map((p) => {
+            const meta = KIND_META[p.kind] || { badge: p.kind, cls: '' }
+            return (
+              <div key={p.id} className="review-item">
+                <div className="review-head">
+                  <span className={`badge ${meta.cls}`}>{meta.badge}</span>
+                  <span className="review-node" onClick={() => goto('node', p.new_title)}>
+                    {p.new_title} ›
+                  </span>
+                  <span className="muted small">vs</span>
+                  <span className="review-node" onClick={() => goto('node', p.old_title)}>
+                    {p.old_title} ›
+                  </span>
+                </div>
+                <div className="review-stmt">{p.rationale}</div>
+                <div className="review-suggest">
+                  建议：{p.suggestion}
+                  <button className="chip" onClick={() => onDismiss(p.id)}>忽略</button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
 
       <div className="card">
         <h3 className="sec-title">⚠ AI 推断（无原文依据）· {inferred.length} 条</h3>

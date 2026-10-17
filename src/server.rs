@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::data_mgmt::{archive_data, import_files, remove_raw, summarize};
+use crate::compare;
 use crate::dialogue;
 use crate::repos::{ExtractProgressState, JobOutcome, Repo, RepoRegistry};
 use crate::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
@@ -82,6 +83,7 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
     let dist = cfg.dist.clone();
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
+        let started_at = now_shanghai(); // D20 比对口径：脚注 at ≥ 它 = 本次新摄入
         eprintln!(
             "[serve] 后台提取开始（仓库 {}）: raw={} nodes={} cache={}",
             repo2.name,
@@ -173,6 +175,20 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
             "[serve] 后台提取结束（仓库 {}）: ok={} 用时 {:.1}s",
             repo2.name, outcome.ok, outcome.seconds
         );
+        // D20 比对报告：提取成功后自动跑（新陈述 = 脚注 at ≥ 提取开始时间）。
+        // 失败只记日志，不影响提取结果；无 key 不会进到这里（提取线程前置挡了）。
+        if outcome.ok {
+            let proposals_path = repo2.nodes.parent().map(|p| p.join("proposals.json"));
+            if let Some(pp) = proposals_path {
+                match compare::run_compare(&repo2.nodes, &started_at, &key, DEFAULT_MODEL, &pp) {
+                    Ok((n, total)) => eprintln!(
+                        "[serve] 比对报告（仓库 {}）: 新陈述 {n} 条，提案共 {total} 条 → {:?}",
+                        repo2.name, pp
+                    ),
+                    Err(e) => eprintln!("[serve] 比对报告失败（不影响提取）: {e}"),
+                }
+            }
+        }
         match repo2.job.lock() {
             Ok(mut job) => {
                 job.running = false;
@@ -936,6 +952,67 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("GET", "/api/proposals") => {
+            // D20 比对报告：读当前仓库的 proposals.json（无文件 = 空提案）
+            let path = repo.nodes.parent().map(|p| p.join("proposals.json"));
+            let (generated_at, list) = match path {
+                Some(p) => compare::read_proposals(&p),
+                None => (None, Vec::new()),
+            };
+            let items: Vec<String> = list.iter().map(|p| p.to_json()).collect();
+            let at = generated_at
+                .map(|d| format!(r#""{}""#, json_escape(&d)))
+                .unwrap_or_else(|| "null".into());
+            respond_json(
+                &mut stream,
+                200,
+                "OK",
+                &format!(
+                    r#"{{"ok":true,"generated_at":{},"proposals":[{}]}}"#,
+                    at,
+                    items.join(",")
+                ),
+            );
+        }
+        ("POST", "/api/proposals/dismiss") => {
+            // D20：忽略一条提案（从 proposals.json 删除）。裁决转正走的是 replace/speak/edge 原有路径。
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(_) => {
+                    respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"坏 JSON"}"#);
+                    return;
+                }
+            };
+            let Some(id) = j.get("id").and_then(|v| v.as_str()).map(String::from) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 id"}"#);
+                return;
+            };
+            let Some(path) = repo.nodes.parent().map(|p| p.join("proposals.json")) else {
+                respond_json(&mut stream, 404, "Not Found", r#"{"ok":false,"error":"无仓库目录"}"#);
+                return;
+            };
+            let (gen_at, list) = compare::read_proposals(&path);
+            let before = list.len();
+            let rest: Vec<_> = list.into_iter().filter(|p| p.id() != id).collect();
+            if rest.len() == before {
+                respond_json(&mut stream, 404, "Not Found", r#"{"ok":false,"error":"提案不存在或已处理"}"#);
+                return;
+            }
+            match compare::write_proposals(&path, &gen_at.unwrap_or_else(now_shanghai), &rest) {
+                Ok(n) => respond_json(
+                    &mut stream,
+                    200,
+                    "OK",
+                    &format!(r#"{{"ok":true,"remaining":{n}}}"#),
+                ),
+                Err(e) => respond_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
         ("GET", "/api/repos") => {
             // P2-4（D14）：仓库列表 + 当前仓库；数据 tab 的仓库区一次拉全
             let items = cfg
@@ -1574,7 +1651,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
     println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade · GET /api/proposals · POST /api/proposals/dismiss");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }

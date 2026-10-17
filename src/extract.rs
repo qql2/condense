@@ -559,6 +559,7 @@ impl NodeStore {
             title: raw.title,
             status: "候选".into(),
             srs: Srs::fresh(),
+            aliases: Vec::new(),
             srs_stmt: BTreeMap::new(),
             srs_edge: BTreeMap::new(),
             edges: Vec::new(),

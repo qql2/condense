@@ -118,6 +118,11 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .k-user { background: rgba(15, 123, 82, 0.12); color: var(--ok); }
 .k-edge { background: var(--code-bg); color: var(--text); }
 
+/* D20 比对发现：三类提案徽章 */
+.k-conflict { background: var(--warn-soft); color: var(--warn); }
+.k-merge { background: var(--accent-soft); color: var(--accent); }
+.k-relation { background: rgba(15, 123, 82, 0.12); color: var(--ok); }
+
 /* 详情页 */
 .back { color: var(--accent); margin-bottom: 10px; font-size: 14px; }
 .detail-title { margin: 0; font-size: 20px; color: var(--text-h); }

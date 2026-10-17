@@ -122,6 +122,8 @@ pub struct BuiltEntry {
 pub struct CondenseNode {
     pub title: String,
     pub status: String, // 候选 / 正式 / 你的
+    /// 别名（D20 移植 Cortex name_index）：检索宽口径用，写形差异（虚拟DOM/虚拟 DOM/vdom）靠它撞上
+    pub aliases: Vec<String>,
     pub srs: Srs,
     /// 陈述级调度（D19 细颗粒复习）：键 = 陈述脚注 id，只存评过分的（无条目 = 未排期）
     pub srs_stmt: BTreeMap<String, Srs>,
@@ -588,11 +590,23 @@ pub fn read_node(md: &str) -> Result<CondenseNode, NodeFileError> {
     // D19 细颗粒调度：扁平键 `srs_stmt.<id>: {due:…}` / `srs_edge.<id>: {…}`
     let srs_stmt = collect_srs_map(&fm, "srs_stmt.");
     let srs_edge = collect_srs_map(&fm, "srs_edge.");
+    // D20 别名：块式列表（`aliases:\n- x`），缺失/空 = 无别名；非字符串项忽略
+    let aliases = match fm.get("aliases") {
+        Some(YamlValue::Seq(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                YamlValue::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
 
     let body_lines: Vec<String> = body.split('\n').map(str::to_string).collect();
     let mut node = CondenseNode {
         title: title.clone(),
         status,
+        aliases,
         srs,
         srs_stmt,
         srs_edge,
@@ -844,6 +858,13 @@ pub fn write_node(node: &CondenseNode) -> Result<String, NodeFileError> {
         srs_pairs.push(("snooze", str_val(s)));
     }
     l.push(format!("srs: {}", flow_map(&srs_pairs)));
+    // D20 别名：空则一个键都不写（旧文件逐字节不变）；块式列表逐行
+    if !node.aliases.is_empty() {
+        l.push("aliases:".into());
+        for a in &node.aliases {
+            l.push(format!("- {}", flow_value(&str_val(a))));
+        }
+    }
     // D19 细颗粒调度：只写有记录的条目（无条目 = 未排期，不占文件）；空 map 一个键都不写，旧文件逐字节不变
     for (id, s) in &node.srs_stmt {
         if let Some(line) = srs_item_line("srs_stmt", id, s) {

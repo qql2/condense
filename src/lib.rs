@@ -14,6 +14,7 @@
  * 格式规范的唯一事实源是 docs/core-design.md §五；本库是它的可执行版本。
  */
 
+pub mod compare;
 pub mod data_mgmt;
 pub mod dialogue;
 pub mod repos;

@@ -150,6 +150,24 @@ pub const QUIZ_ASK_SYSTEM_PROMPT: &str = r#"你是复习出题人。基于给定
 4. 不要在题目里泄露答案；不要整句复述陈述原文。
 5. 输出只有题目本身，不要前缀（如「题目：」）、不要解释、不要分点标题。"#;
 
+/// D20 比对：新材料陈述 × 图谱已有陈述，产出三类提案（JSON）。**AI 只起草**——
+/// 提案进质检台，落盘全走确认门；模型只输出机器可读 JSON，不写图谱。
+pub const COMPARE_SYSTEM_PROMPT: &str = r#"你是知识库的比对员。给你「新摄入的陈述」和「库里已有的旧陈述（候选对）」，逐对判断它们的关系，只输出 JSON。
+
+三类关系（kind 取值）：
+1. conflict（矛盾）：两条陈述对同一事实给出不相容的说法（参数行为相左、规则互相排斥；不含版本演进——新版本取代旧版本也算 conflict，rationale 里注明是版本演进还是说法相左）。
+2. merge（融合）：新陈述是旧陈述的补充、细化、同义重述——内容可以并成一条更完整的。
+3. relation（新关系）：新陈述暗示两个已有节点之间应该有一条连边（旧陈述的节点 → 新陈述所属节点，或反之）。
+
+规则：
+1. 只判「给出的候选对」，不要脑补库里没有的内容；材料外不出提案。
+2. 拿不准就不是 conflict——宁可漏报，不可把版本差异、适用场景不同硬判成矛盾。
+3. rationale 说人话：具体指出两条陈述哪里冲突/互补/该连边，引用原句关键部分。
+4. suggestion 给出建议的裁决动作（一句话），例如「保留旧陈述，新陈述加版本注释」「归并成一条，以新陈述为主」。
+5. 输出格式（严格遵守）：只输出一个 JSON，不要任何解释文字：
+{"proposals":[{"kind":"conflict","new_title":"新节点标题","new_footnote_id":"新陈述脚注id","old_title":"旧节点标题","old_footnote_id":"旧陈述脚注id","rationale":"一句话理由","suggestion":"建议动作"}]}
+没有发现任何关系就输出 {"proposals":[]}。"#;
+
 pub const QUIZ_GRADE_SYSTEM_PROMPT: &str = r#"你是判卷人。学生回答了你出的复习题，对照节点的全部陈述（含依据原文）判卷。
 
 规则：
@@ -216,6 +234,16 @@ pub fn quiz_grade(
     ];
     let text = call_chat(api_key, model, &msgs, 0.2, 4096)?;
     Ok(parse_suggested(&text))
+}
+
+/// D20 比对：新陈述与候选旧陈述的打包文本送模型，返回原始 JSON（解析归 compare::parse_proposals）。
+/// 温度 0.1（判别类任务）；4096 够 JSON 数组用。
+pub fn compare(api_key: &str, model: &str, payload: &str) -> Result<String, String> {
+    let msgs = vec![
+        ("system".into(), COMPARE_SYSTEM_PROMPT.to_string()),
+        ("user".into(), payload.to_string()),
+    ];
+    call_chat(api_key, model, &msgs, 0.1, 4096)
 }
 
 pub fn chat(
@@ -323,6 +351,7 @@ mod tests {
             title: "`ref()`".into(),
             status: "候选".into(),
             srs: Srs::fresh(),
+                aliases: Vec::new(),
                 srs_stmt: std::collections::BTreeMap::new(),
                 srs_edge: std::collections::BTreeMap::new(),
             edges: vec![],

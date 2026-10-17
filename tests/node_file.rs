@@ -124,6 +124,7 @@ fn real_ref_node() -> CondenseNode {
             ease: 2.5,
             reps: 0.0,
         },
+        aliases: Vec::new(),
         srs_stmt: std::collections::BTreeMap::new(),
         srs_edge: std::collections::BTreeMap::new(),
         edges: vec![Edge {

@@ -229,6 +229,31 @@ export default function App() {
     await reload()
   }
 
+  // D20 比对报告：提案列表（graph 变化时跟着刷）+ 忽略单条
+  const [proposals, setProposals] = useState({ generated_at: null, proposals: [] })
+  const reloadProposals = async () => {
+    try {
+      const r = await fetch('/api/proposals')
+      const j = await r.json()
+      if (j.ok) setProposals({ generated_at: j.generated_at, proposals: j.proposals || [] })
+    } catch {
+      /* 提案接口失败不打断主界面 */
+    }
+  }
+  useEffect(() => {
+    reloadProposals()
+  }, [graph])
+  const dismissProposal = async (id) => {
+    const r = await fetch('/api/proposals/dismiss', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '忽略失败')
+    setProposals((p) => ({ ...p, proposals: p.proposals.filter((x) => x.id !== id) }))
+  }
+
   const node = graph?.nodes.find((n) => n.title === route.param)
 
   return (
@@ -289,7 +314,9 @@ export default function App() {
         {graph && route.view === 'node' && !node && (
           <div className="card muted">找不到节点 {route.param}</div>
         )}
-        {graph && route.view === 'review' && <Review graph={graph} />}
+        {graph && route.view === 'review' && (
+          <Review graph={graph} proposals={proposals} onDismiss={dismissProposal} />
+        )}
         {graph && route.view === 'recall' && (
           <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} onQuizAsk={quizAsk} onQuizGrade={quizGrade} />
         )}
