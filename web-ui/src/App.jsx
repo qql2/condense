@@ -162,6 +162,28 @@ export default function App() {
     return j
   }
 
+  // AI 考试（D18）：出题/判卷走后端（key 在服务端），判卷对照全部陈述与依据。
+  const quizAsk = async (title) => {
+    const r = await fetch('/api/quiz/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '出题失败')
+    return j.question
+  }
+  const quizGrade = async (title, question, answer) => {
+    const r = await fetch('/api/quiz/grade', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, question, answer }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '判卷失败')
+    return { feedback: j.feedback, suggested: j.suggested }
+  }
+
   // 埋卡（D17 补充）：后端 /api/snooze——srs.snooze = now+4h，不动调度，评分时自动清。
   const snooze = async (title) => {
     const r = await fetch('/api/snooze', {
@@ -268,7 +290,7 @@ export default function App() {
         )}
         {graph && route.view === 'review' && <Review graph={graph} />}
         {graph && route.view === 'recall' && (
-          <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} />
+          <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} onQuizAsk={quizAsk} onQuizGrade={quizGrade} />
         )}
         {route.view === 'data' && <DataView onReload={reload} />}
       </main>

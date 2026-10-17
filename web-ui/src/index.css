@@ -397,3 +397,5 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   .edge-item { flex-wrap: wrap; }
   .content { padding: 10px; }
 }
+
+.rate-suggested { outline: 2px solid var(--accent); outline-offset: 1px; }

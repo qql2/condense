@@ -137,6 +137,87 @@ pub fn build_context(node: &CondenseNode, target: Option<&str>) -> String {
 }
 
 /// 发一轮对话。history 是前端带过来的 [{role, content}]（不含本轮 message）。
+/// 考试模式（D18）——出题人与判卷人两份提示词。
+/// 判卷输出的机器可读部分只有最后一行【评分建议：good|hard|forgot】，parse_suggested 剥出；
+/// 其余全是给学生看的 feedback。评分是学生点的，AI 只建议（确认门纪律）。
+
+pub const QUIZ_ASK_SYSTEM_PROMPT: &str = r#"你是复习出题人。基于给定的节点上下文，出**一道**复习题。
+
+规则：
+1. 只考上下文里有的内容——陈述与依据是唯一的考点来源，不许考材料里没有的东西。
+2. 一次只出一道题，学生用几句话能答完。
+3. 题型在这几类里选最适合节点内容的：直接问定义或机制；给一个场景问哪个概念适用；问两个概念的关系或区别；把某条陈述的关键词挖空让学生补全。
+4. 不要在题目里泄露答案；不要整句复述陈述原文。
+5. 输出只有题目本身，不要前缀（如「题目：」）、不要解释、不要分点标题。"#;
+
+pub const QUIZ_GRADE_SYSTEM_PROMPT: &str = r#"你是判卷人。学生回答了你出的复习题，对照节点的全部陈述（含依据原文）判卷。
+
+规则：
+1. 逐条比对：学生的回答覆盖了哪些陈述、漏了哪些、哪些说错了。
+2. feedback 结构：先说对的部分（具体到点）；再说漏的、错的（引用依据原文说明）；最后一句话总结。
+3. 语气平视像同学讨论，不奉承、不全盘否定——有部分对就先肯定对的部分。
+4. 评分建议只在这三档选：全对或接近全对 → good；主干对但有明显遗漏或偏差 → hard；核心内容没答上或答错 → forgot。easy 不自动建议（「太简单」学生自己判断）。
+5. 输出格式（严格遵守）：
+   - 先输出 feedback 正文（三到五句话）。
+   - 最后一行必须是且只能是：【评分建议：good】或【评分建议：hard】或【评分建议：forgot】
+   - 除这一行外不要出现其他格式标记。"#;
+
+/// 从判卷输出剥出建议评分：最后一行【评分建议：good|hard|forgot】。
+/// 没有该行 / 档位不合法 → suggested=None（前端不预选，学生自评）。
+pub fn parse_suggested(text: &str) -> (String, Option<String>) {
+    let marker = "【评分建议：";
+    match text.rfind(marker) {
+        Some(i) => {
+            let rest = &text[i + marker.len()..];
+            let end = rest.find('】').unwrap_or(rest.len());
+            let word = rest[..end].trim().to_string();
+            let suggested = match word.as_str() {
+                "good" | "hard" | "forgot" => Some(word),
+                _ => None,
+            };
+            match suggested {
+                Some(s) => (text[..i].trim_end().to_string(), Some(s.to_string())),
+                None => (text.trim().to_string(), None),
+            }
+        }
+        None => (text.trim().to_string(), None),
+    }
+}
+
+/// 出一道复习题（D18）。上下文 = build_context 全量（陈述+依据+脚注 id）。
+pub fn quiz_ask(api_key: &str, model: &str, context: &str) -> Result<String, String> {
+    let msgs = vec![
+        (
+            "system".into(),
+            format!("{QUIZ_ASK_SYSTEM_PROMPT}\n\n===== 上下文 =====\n{context}"),
+        ),
+        ("user".into(), "出题。".into()),
+    ];
+    call_chat(api_key, model, &msgs, 0.7, 4096)
+}
+
+/// 判卷（D18）：对照全部陈述判学生的回答，返回（feedback, 评分建议?）。
+pub fn quiz_grade(
+    api_key: &str,
+    model: &str,
+    context: &str,
+    question: &str,
+    answer: &str,
+) -> Result<(String, Option<String>), String> {
+    let msgs = vec![
+        (
+            "system".into(),
+            format!("{QUIZ_GRADE_SYSTEM_PROMPT}\n\n===== 上下文（判卷的唯一依据） =====\n{context}"),
+        ),
+        (
+            "user".into(),
+            format!("题目：\n{question}\n\n学生的回答：\n{answer}\n\n判卷。"),
+        ),
+    ];
+    let text = call_chat(api_key, model, &msgs, 0.2, 4096)?;
+    Ok(parse_suggested(&text))
+}
+
 pub fn chat(
     api_key: &str,
     model: &str,
@@ -270,6 +351,16 @@ mod tests {
         assert!(ctx.contains("节点：`ref()`"), "缺标题");
         assert!(ctx.contains("状态：候选"), "缺状态");
         assert!(ctx.contains("[ref-s1/ai_written]"), "缺 kind（现在带脚注 id，AI 指认删陈述靠它）");
+
+        // D18：判卷输出解析
+        let (fb, sug) = parse_suggested("对的部分说得不错。漏了第二点。【评分建议：hard】");
+        assert_eq!(sug.as_deref(), Some("hard"));
+        assert!(fb.contains("漏了第二点"));
+        assert!(!fb.contains("评分建议"), "建议行从 feedback 里剥掉");
+        let (_, none) = parse_suggested("没有建议行。");
+        assert!(none.is_none());
+        let (_, bad) = parse_suggested("【评分建议：easy】");
+        assert!(bad.is_none(), "easy 不是合法建议档");
         assert!(ctx.contains("官方-响应式基础.md:79"), "缺 file:line");
         assert!(ctx.contains("包裹在一个带有"), "缺引文原文");
         assert!(!ctx.contains("←"), "无目标时不该有攻克标注");

@@ -1224,6 +1224,88 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("POST", "/api/quiz/ask") | ("POST", "/api/quiz/grade") => {
+            // D18 考试模式：出题 / 判卷。判卷对照全部陈述与依据；AI 只建议评分，学生自己点（确认门）。
+            let grade = path == "/api/quiz/grade";
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(
+                            r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#,
+                            json_escape(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let title = match field_str(&j, "title") {
+                Some(t) => t,
+                None => {
+                    respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title"}"#);
+                    return;
+                }
+            };
+            let Some(key) = &cfg.api_key else {
+                respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"ok":false,"error":"服务端未配置 PACKY_API_KEY（启动时注入），考试不可用；浏览与认可不受影响"}"#,
+                );
+                return;
+            };
+            let node = match load_node(cfg, &title) {
+                Ok(n) => n,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                    );
+                    return;
+                }
+            };
+            let ctx = dialogue::build_context(&node, None);
+            eprintln!("[serve] 考试请求: {} title={title}", if grade { "判卷" } else { "出题" });
+            let result: Result<String, String> = if grade {
+                let question = field_str(&j, "question").unwrap_or_default();
+                let answer = field_str(&j, "answer").unwrap_or_default();
+                if question.trim().is_empty() {
+                    Err("question 不能为空".into())
+                } else if answer.trim().is_empty() {
+                    Err("answer 不能为空（还没作答呢）".into())
+                } else {
+                    dialogue::quiz_grade(key, DEFAULT_MODEL, &ctx, &question, &answer).map(|(fb, sug)| {
+                        let sug_json = match sug {
+                            Some(s) => format!(r#""{}""#, json_escape(&s)),
+                            None => "null".into(),
+                        };
+                        format!(
+                            r#"{{"ok":true,"feedback":"{}","suggested":{}}}"#,
+                            json_escape(&fb),
+                            sug_json
+                        )
+                    })
+                }
+            } else {
+                dialogue::quiz_ask(key, DEFAULT_MODEL, &ctx)
+                    .map(|q| format!(r#"{{"ok":true,"question":"{}"}}"#, json_escape(&q)))
+            };
+            match result {
+                Ok(body) => respond_json(&mut stream, 200, "OK", &body),
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
         ("POST", "/api/snooze") => {
             // D17 补充：埋卡——srs.snooze = now + SNOOZE_HOURS，不动调度，评分时自动清
             let j = match parse_json(&body) {
@@ -1468,7 +1550,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
     println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }

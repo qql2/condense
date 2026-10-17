@@ -77,7 +77,7 @@ const RATINGS = [
   ['easy', '太简单', '4'],
 ]
 
-export default function Recall({ graph, onRate, onSnooze }) {
+export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade }) {
   const today = todayStr()
   const [sortMode, setSortMode] = useState(() => {
     try {
@@ -103,6 +103,7 @@ export default function Recall({ graph, onRate, onSnooze }) {
   const [justRated, setJustRated] = useState([]) // 本轮就地复习过的邻居 title
   const [skippedCount, setSkippedCount] = useState(0) // 本次会话跳过几张（完成页报数用）
   const [cardErr, setCardErr] = useState(null) // 卡片页操作失败的红字（埋卡/评分失败不再静默）
+  const [quiz, setQuiz] = useState(null) // AI 考试（D18）：null | {stage:'asking'} | {stage:'answer',question,answer} | {stage:'graded',question,feedback,suggested}
 
   const formal = useMemo(
     () => graph.nodes.filter((n) => n.status === '正式' || n.status === '你的'),
@@ -189,6 +190,37 @@ export default function Recall({ graph, onRate, onSnooze }) {
     }
   }
 
+  // AI 考试（D18）：出题/判卷都走后端（key 在服务端）；AI 只建议评分，学生自己点（确认门）。
+  const askAI = async () => {
+    if (busy) return
+    setBusy(true); setCardErr(null)
+    setQuiz({ stage: 'asking' })
+    try {
+      const question = await onQuizAsk(node.title)
+      setQuiz({ stage: 'answer', question, answer: '' })
+    } catch (e) {
+      setQuiz(null); setCardErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const gradeAI = async () => {
+    if (busy || !quiz || quiz.stage !== 'answer') return
+    const answer = (quiz.answer || '').trim()
+    if (!answer) return
+    setBusy(true); setCardErr(null)
+    try {
+      const j = await onQuizGrade(node.title, quiz.question, answer)
+      setQuiz({ stage: 'graded', question: quiz.question, feedback: j.feedback, suggested: j.suggested })
+      setRevealed(true) // 判完自动翻面：对照陈述与依据看反馈
+    } catch (e) {
+      setCardErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const rateNeighbor = async (title, rating) => {
     if (busy) return
     setBusy(true)
@@ -262,6 +294,11 @@ export default function Recall({ graph, onRate, onSnooze }) {
     )
   }
 
+  // 换卡即清考试状态（含邻居插队导致的队列变化）
+  useEffect(() => {
+    setQuiz(null)
+  }, [idx, queue[idx]])
+
   // ── 卡片页 ──
   const node = graph.nodes.find((n) => n.title === queue[idx])
   if (!node) {
@@ -303,12 +340,68 @@ export default function Recall({ graph, onRate, onSnooze }) {
         {!revealed ? (
           <div style={{ marginTop: 18 }}>
             <div className="muted small">回忆这个概念的内容，想不起来再翻面。</div>
-            <button className="recall-start" onClick={() => setRevealed(true)}>
-              显示答案（空格）
-            </button>
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <button className="recall-start" onClick={() => setRevealed(true)}>
+                显示答案（空格）
+              </button>
+              <button className="chip" disabled={busy || !!quiz} onClick={askAI}>
+                {quiz?.stage === 'asking' ? '出题中…' : 'AI 考我'}
+              </button>
+            </div>
+            {quiz && quiz.stage !== 'graded' && (
+              <div
+                style={{
+                  border: '1px solid var(--border)', borderRadius: 12,
+                  padding: 12, marginTop: 12,
+                }}
+              >
+                {quiz.stage === 'asking' && <div className="muted small">AI 出题中…</div>}
+                {quiz.stage === 'answer' && (
+                  <>
+                    <div className="statement" style={{ whiteSpace: 'pre-wrap' }}>{quiz.question}</div>
+                    <textarea
+                      className="chat-input"
+                      rows={3}
+                      style={{ width: '100%', marginTop: 8 }}
+                      value={quiz.answer || ''}
+                      onChange={(e) => setQuiz({ ...quiz, answer: e.target.value })}
+                      placeholder="用你自己的话回答，写完交卷判卷…"
+                    />
+                    <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+                      <button
+                        className="approve-btn"
+                        disabled={busy || !(quiz.answer || '').trim()}
+                        onClick={gradeAI}
+                      >
+                        交卷判卷
+                      </button>
+                      <button className="replace-btn" onClick={() => setQuiz(null)}>取消</button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <>
+            {quiz?.stage === 'graded' && (
+              <div className="card" style={{ marginBottom: 12 }}>
+                <div className="sec-title">
+                  AI 判卷 ·{' '}
+                  {quiz.suggested === 'good'
+                    ? '✓ 回答得不错'
+                    : quiz.suggested === 'hard'
+                      ? '△ 部分对，有遗漏'
+                      : quiz.suggested === 'forgot'
+                        ? '✗ 没答上'
+                        : '已判卷'}
+                </div>
+                <div style={{ whiteSpace: 'pre-wrap' }}>{quiz.feedback}</div>
+                <div className="muted small" style={{ marginTop: 6 }}>
+                  四档按钮里 AI 建议的档位已高亮——评分你自己点，建议不算数。
+                </div>
+              </div>
+            )}
             <div style={{ marginTop: 8 }}>
               {node.statements.map((st) => (
                 <div key={st.footnote_id} className="statement">
@@ -394,7 +487,8 @@ export default function Recall({ graph, onRate, onSnooze }) {
               {RATINGS.map(([key, label, hotkey]) => (
                 <button
                   key={key}
-                  className={`rate-btn rate-${key}`}
+                  className={`rate-btn rate-${key}` + (quiz?.suggested === key ? ' rate-suggested' : '')}
+                  title={quiz?.suggested === key ? 'AI 建议这一档' : undefined}
                   disabled={busy}
                   onClick={() => rate(key)}
                 >
