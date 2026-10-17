@@ -12,11 +12,28 @@ export function todayStr(offsetDays = 0) {
 }
 
 /** 复习队列：只排「正式/你的」（候选没过你的眼，不算数，core-design ③）。
- *  due 为空 = 新卡（排最前），其余按 due 升序（逾期的自然排最前面）。 */
-export function buildQueue(nodes, today) {
-  return nodes
+ *  mode='due'（默认）：新卡（due 空）排最前，其余按 due 升序（逾期的自然排最前面）。
+ *  mode='degree'（D17）：连接数（出边+入边）降序——枢纽节点先复习；同度数再按到期升序 → 新卡前 → title。 */
+export function buildQueue(nodes, today, mode = 'due') {
+  const inMap = new Map()
+  for (const n of nodes) {
+    for (const e of n.edges || []) inMap.set(e.to, (inMap.get(e.to) || 0) + 1)
+  }
+  const degree = (n) => (n.edges?.length || 0) + (inMap.get(n.title) || 0)
+  const list = nodes
     .filter((n) => (n.status === '正式' || n.status === '你的') && (!n.srs.due || n.srs.due <= today))
-    .sort((a, b) => {
+  if (mode === 'degree') {
+    return list.sort((a, b) => {
+      const d = degree(b) - degree(a)
+      if (d !== 0) return d
+      const an = !a.srs.due
+      const bn = !b.srs.due
+      if (an !== bn) return an ? -1 : 1
+      if (!an && a.srs.due !== b.srs.due) return a.srs.due < b.srs.due ? -1 : 1
+      return a.title.localeCompare(b.title)
+    })
+  }
+  return list.sort((a, b) => {
       const an = !a.srs.due
       const bn = !b.srs.due
       if (an !== bn) return an ? -1 : 1
@@ -62,6 +79,21 @@ const RATINGS = [
 
 export default function Recall({ graph, onRate }) {
   const today = todayStr()
+  const [sortMode, setSortMode] = useState(() => {
+    try {
+      return localStorage.getItem('condense-recall-sort') === 'degree' ? 'degree' : 'due'
+    } catch {
+      return 'due'
+    }
+  })
+  const setSort = (m) => {
+    setSortMode(m)
+    try {
+      localStorage.setItem('condense-recall-sort', m)
+    } catch {
+      /* 无痕模式等存不了就算了 */
+    }
+  }
   const [stage, setStage] = useState('queue') // queue | card | done
   const [queue, setQueue] = useState([])
   const [idx, setIdx] = useState(0)
@@ -74,7 +106,15 @@ export default function Recall({ graph, onRate }) {
     () => graph.nodes.filter((n) => n.status === '正式' || n.status === '你的'),
     [graph],
   )
-  const dueToday = useMemo(() => buildQueue(graph.nodes, today), [graph, today])
+  const dueToday = useMemo(() => buildQueue(graph.nodes, today, sortMode), [graph, today, sortMode])
+  // 连接数展示（度数 = 出边 + 入边）
+  const degreeOf = useMemo(() => {
+    const m = new Map()
+    for (const n of graph.nodes) {
+      for (const e of n.edges || []) m.set(e.to, (m.get(e.to) || 0) + 1)
+    }
+    return (n) => (n.edges?.length || 0) + (m.get(n.title) || 0)
+  }, [graph])
   const dueTomorrow = useMemo(() => {
     const tmr = todayStr(1)
     return formal.filter((n) => n.srs.due && n.srs.due === tmr).length
@@ -142,6 +182,16 @@ export default function Recall({ graph, onRate }) {
           <div className="muted small" style={{ marginTop: 4 }}>
             只排「正式」和「你的」节点——候选还没过你的眼，不算数。新卡 {newCount} 张。
           </div>
+          <div className="filter-row" style={{ marginTop: 8 }}>
+            {[
+              ['due', '到期优先'],
+              ['degree', '连接数优先'],
+            ].map(([m, label]) => (
+              <button key={m} className={'chip' + (sortMode === m ? ' active' : '')} onClick={() => setSort(m)}>
+                {label}
+              </button>
+            ))}
+          </div>
           {dueToday.length === 0 ? (
             <div className="ok-line">✅ 今天没有到期的。{dueTomorrow > 0 ? `明天有 ${dueTomorrow} 张。` : ''}</div>
           ) : (
@@ -157,6 +207,7 @@ export default function Recall({ graph, onRate }) {
               <div key={n.title} className="recall-neighbor" onClick={() => goto('node', n.title)}>
                 <span className="rn-title">{n.title}</span>
                 <StatusBadge status={n.status} />
+                <span className="rn-due">{degreeOf(n)} 连接</span>
                 <span className="rn-due">{n.srs.due ? (n.srs.due <= today ? (n.srs.due === today ? '今天到期' : '逾期') : '') : '新卡'}</span>
               </div>
             ))}
