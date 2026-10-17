@@ -18,6 +18,7 @@ pub mod compare;
 pub mod data_mgmt;
 pub mod dialogue;
 pub mod repos;
+pub mod edge_types;
 pub mod extract;
 pub mod json_mini;
 pub mod node_file;

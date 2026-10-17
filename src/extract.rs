@@ -727,6 +727,9 @@ pub fn run_extract(
             let (known, dropped) = select_known_concepts(&text, &titles);
             if dropped > 0 { known_dropped.push((name.clone(), dropped)); }
             let section = render_known_concepts(&known, &srcs, dropped);
+            // D21a 边类型词表：prompt 注入（提取只从词表选 type，新词走审批）
+            let vocab = crate::edge_types::load(&nodes_dir.parent().map(|p| p.join("edge_types.json")).unwrap_or_else(|| std::path::PathBuf::from("data/edge_types.json")));
+            let section = format!("{section}{}", crate::edge_types::vocab_block(&vocab));
             let r = call_model(api_key, model, &name, &numbered, &section)?;
             if r.finish_reason == "length" { truncated.push(name.clone()); }
             let record = format!(
