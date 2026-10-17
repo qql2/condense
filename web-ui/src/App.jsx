@@ -261,14 +261,15 @@ export default function App() {
             onEdge={editEdge}
             onDelStmt={delStmt}
             onGraphOp={graphOp}
-            onSnooze={snooze}
           />
         )}
         {graph && route.view === 'node' && !node && (
           <div className="card muted">找不到节点 {route.param}</div>
         )}
         {graph && route.view === 'review' && <Review graph={graph} />}
-        {graph && route.view === 'recall' && <Recall graph={graph} onRate={reviewSrs} />}
+        {graph && route.view === 'recall' && (
+          <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} />
+        )}
         {route.view === 'data' && <DataView onReload={reload} />}
       </main>
     </div>

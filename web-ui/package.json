@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "ssr-check": "vite build --config ssr-vite.config.mjs && node .ssr-out/ssr-check.cjs"
+    "ssr-check": "vite build --config ssr-vite.config.mjs && node .ssr-out/ssr-check.cjs",
+    "wiring-check": "node scripts/check-wiring.mjs",
+    "check:ui": "npm run wiring-check && npm run ssr-check"
   },
   "dependencies": {
     "react": "^19.2.8",
