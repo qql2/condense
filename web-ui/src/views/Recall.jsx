@@ -70,6 +70,19 @@ function StatusBadge({ status }) {
   return <span className={cls}>{status}</span>
 }
 
+// 跳过（D17 补充，RemNote 同款）：临时埋卡 4 小时——localStorage 记 {title: 到期时间戳}，
+// 不写数据文件、不动 SM-2 状态；时间一过自动回队列。
+const SKIP_KEY = 'condense-skip-until'
+const SKIP_MS = 4 * 3600 * 1000
+const loadSkipMap = () => {
+  try {
+    const v = JSON.parse(localStorage.getItem(SKIP_KEY) || '{}')
+    return v && typeof v === 'object' ? v : {}
+  } catch {
+    return {}
+  }
+}
+
 const RATINGS = [
   ['forgot', '忘了', '1'],
   ['hard', '有点难', '2'],
@@ -101,12 +114,20 @@ export default function Recall({ graph, onRate }) {
   const [busy, setBusy] = useState(false)
   const [openNb, setOpenNb] = useState(null) // 就地展开的邻居 title（展开看陈述+就地评分，不跳页）
   const [justRated, setJustRated] = useState([]) // 本轮就地复习过的邻居 title
+  const [skipMap, setSkipMap] = useState(loadSkipMap) // 跳过的卡 {title: 到期时间戳}
+  const [skippedCount, setSkippedCount] = useState(0) // 本次会话跳过几张（完成页报数用）
 
   const formal = useMemo(
     () => graph.nodes.filter((n) => n.status === '正式' || n.status === '你的'),
     [graph],
   )
-  const dueToday = useMemo(() => buildQueue(graph.nodes, today, sortMode), [graph, today, sortMode])
+  const dueToday = useMemo(
+    () =>
+      buildQueue(graph.nodes, today, sortMode).filter(
+        (n) => (skipMap[n.title] || 0) <= Date.now(), // 跳过中的卡不进队列，时间一过自然回来
+      ),
+    [graph, today, sortMode, skipMap],
+  )
   // 连接数展示（度数 = 出边 + 入边）
   const degreeOf = useMemo(() => {
     const m = new Map()
@@ -159,6 +180,27 @@ export default function Recall({ graph, onRate }) {
   // 就地复习邻居（问题 1）：写盘仍走 onRate（POST /api/review，同一条纪律），
   // 但不推进主卡进度——顺手复习邻居不该打乱主队列节奏。
   // 若它排在主卡之后，评完从队列摘掉：复习过就不用再排一次（摘前面的会挪动 idx，故只摘后面的）。
+  // 跳过：当前卡移出本次队列，记 4 小时免见期；idx 不动，下一张滑上来
+  const skip = () => {
+    const title = queue[idx]
+    if (!title) return
+    const until = Date.now() + SKIP_MS
+    setSkipMap((m) => {
+      const next = { ...m, [title]: until }
+      try {
+        localStorage.setItem(SKIP_KEY, JSON.stringify(next))
+      } catch {
+        /* 存不了就只影响本次会话 */
+      }
+      return next
+    })
+    setSkippedCount((c) => c + 1)
+    setRevealed(false)
+    const rest = queue.filter((_, i) => i !== idx)
+    if (rest.length === 0) setStage('done')
+    else setQueue(rest)
+  }
+
   const rateNeighbor = async (title, rating) => {
     if (busy) return
     setBusy(true)
@@ -221,7 +263,10 @@ export default function Recall({ graph, onRate }) {
   if (stage === 'done') {
     return (
       <div className="card pad">
-        <div className="ok-line">✅ 今天 {queue.length} 张完成。{dueTomorrow > 0 ? `明天还有 ${dueTomorrow} 张。` : '没有排到明天的卡。'}</div>
+        <div className="ok-line">
+          ✅ 今天 {queue.length} 张完成。{skippedCount > 0 && `跳过 ${skippedCount} 张（4 小时内陆续回来）。`}
+          {dueTomorrow > 0 ? `明天还有 ${dueTomorrow} 张。` : '没有排到明天的卡。'}
+        </div>
         <button className="recall-start" onClick={() => goto('graph')}>
           返回图谱
         </button>
@@ -369,6 +414,15 @@ export default function Recall({ graph, onRate }) {
                   <span className="rate-key">{hotkey}</span>
                 </button>
               ))}
+            </div>
+            <div style={{ textAlign: 'center', marginTop: 8 }}>
+              <button
+                className="replace-btn"
+                title="暂时不想复习这条：4 小时内不会再出现，之后自动回队列。不打分、不影响调度。"
+                onClick={skip}
+              >
+                跳过（4 小时内不再出现）
+              </button>
             </div>
           </>
         )}
