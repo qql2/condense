@@ -347,6 +347,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                 {quiz?.stage === 'asking' ? '出题中…' : 'AI 考我'}
               </button>
             </div>
+            {cardErr && <div className="err-line">操作失败：{cardErr}</div>}
             {quiz && quiz.stage !== 'graded' && (
               <div
                 style={{
