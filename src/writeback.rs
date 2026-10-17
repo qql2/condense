@@ -934,6 +934,10 @@ pub fn rename(dir: &Path, old: &str, new: &str, by: &str) -> Result<RenameOutcom
         .map_err(|e| NodeFileError(format!("读 {} 失败: {e}", old_p.display())))?;
     let mut node = read_node(&raw)?;
     node.title = new.to_string();
+    // D20 别名闭环：旧名自动进 aliases——别处对旧名的检索/引用不断，别名越改越全
+    if !node.aliases.iter().any(|a| a == old) {
+        node.aliases.push(old.to_string());
+    }
     node.built.push(BuiltEntry {
         by: by.to_string(),
         model: None,

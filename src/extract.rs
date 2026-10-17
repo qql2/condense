@@ -485,7 +485,14 @@ impl NodeStore {
     }
 
     pub fn existing_titles(&self) -> Vec<String> {
-        self.nodes.values().map(|n| n.title.clone()).collect()
+        // D20 别名闭环：title + aliases 都进已知概念清单——文档撞上别名时
+        // 提示词里出现的是规范名，从源头减少异名分叉
+        let mut out = Vec::new();
+        for n in self.nodes.values() {
+            out.push(n.title.clone());
+            out.extend(n.aliases.iter().cloned());
+        }
+        out
     }
 
     /// 同名合并核心：归一化后同 key 即同一节点（D6=A）。返回是否发生合并。
@@ -502,7 +509,20 @@ impl NodeStore {
         at: &str,
         allow_recontrib: bool,
     ) -> Result<bool, String> {
-        let key = normalize_name(&raw.title);
+        let mut key = normalize_name(&raw.title);
+        // D20 别名闭环：精确归一化不中时查已有节点的 aliases——同一物的另一种称呼
+        // 撞上别名即合并进宿主节点，并把本次的新称呼自动扩充为该节点的别名
+        let mut new_title_is_alias = false;
+        if !self.nodes.contains_key(&key) {
+            if let Some((host_key, _)) = self
+                .nodes
+                .iter()
+                .find(|(_, n)| n.aliases.iter().any(|a| normalize_name(a) == key))
+            {
+                key = host_key.clone();
+                new_title_is_alias = true;
+            }
+        }
         let base = slug(&raw.title);
         // 材料级幂等：这份材料已经给这个节点贡献过 → 跳过，不重复追加
         if !allow_recontrib {
@@ -549,6 +569,14 @@ impl NodeStore {
             by: "ai".into(), model: Some(model.into()), at: at.into(), via: "extract".into(), src: Some(via_src.into()),
         };
         if let Some(existing) = self.nodes.get_mut(&key) {
+            if new_title_is_alias
+                && !existing
+                    .aliases
+                    .iter()
+                    .any(|a| normalize_name(a) == normalize_name(&raw.title))
+            {
+                existing.aliases.push(raw.title.clone()); // 别名自动扩充（D20）
+            }
             existing.statements.extend(statements);
             existing.footnotes.extend(new_footnotes);
             existing.built.push(built);

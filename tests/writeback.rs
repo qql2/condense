@@ -1196,3 +1196,16 @@ fn 细颗粒评分_边说明独立推进_幽灵id拒绝() {
     assert!(err2.0.contains("没有陈述脚注"), "幽灵陈述 id 应拒绝: {}", err2.0);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn 改名_旧名自动进别名() {
+    let dir = make_node("改名别名测试");
+    approve_node(&dir, "改名别名测试").unwrap();
+    rename(&dir, "改名别名测试", "属性透传机制", "qql2").unwrap();
+    let back = read_node(&fs::read_to_string(
+        dir.join(format!("{}.md", condense::node_file::title_to_filename("属性透传机制"))),
+    ).unwrap()).unwrap();
+    assert_eq!(back.title, "属性透传机制");
+    assert!(back.aliases.contains(&"改名别名测试".to_string()), "旧名应进 aliases");
+    fs::remove_dir_all(&dir).unwrap();
+}

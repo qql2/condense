@@ -11,7 +11,7 @@
  */
 
 use condense::extract::*;
-use condense::node_file::{read_node, validate_citations, write_node};
+use condense::node_file::{read_node, title_to_filename, validate_citations, write_node};
 use std::fs;
 
 fn material(dir: &std::path::Path, name: &str, lines: &[&str]) {
@@ -242,4 +242,64 @@ fn 进度回调_逐篇触发且累计正确() {
     assert_eq!(ev[1].nodes, rep.nodes_written, "累计节点与最终报告一致");
     assert_eq!(ev[1].statements, rep.statements, "累计陈述与最终报告一致");
     let _ = fs::remove_dir_all(&d);
+}
+
+/* ────────────────── D20 别名闭环 ────────────────── */
+
+#[test]
+fn 别名命中即合并_新称呼自动扩充() {
+    let tmp = std::env::temp_dir().join(format!("condense-alias-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 第一份材料建节点「透传 Attributes」
+    let c1 = llm_json(
+        "透传 Attributes",
+        "透传的 attribute 会落到子组件根元素上。",
+        "透传的 attribute 会落到子组件根元素上。",
+        1,
+        r#"{"nodes":[]}"#,
+    );
+    let mut store = NodeStore::new();
+    process_content(&mut store, "m1.md", &c1, "deepseek-flash", "t", false).unwrap();
+    store.apply_edges();
+
+    // 模拟别名已存在（qql2 口述或改名留下）
+    let key = normalize_name("透传 Attributes");
+    store
+        .nodes
+        .get_mut(&key)
+        .unwrap()
+        .aliases
+        .push("透传属性".into());
+
+    // 第二份材料用了另一种称呼「透传属性」——归一化不同、别名命中
+    let c2 = llm_json(
+        "透传属性",
+        "被透传的属性会自动合并进子组件的 class 和 style。",
+        "被透传的属性会自动合并进子组件的 class 和 style。",
+        5,
+        r#"{"nodes":[]}"#,
+    );
+    let written = process_content(&mut store, "m2.md", &c2, "deepseek-flash", "t", false).unwrap();
+    store.apply_edges();
+
+    assert_eq!(store.nodes.len(), 1, "别名命中应合并，不得新建节点");
+    let host = store.nodes.get(&key).unwrap();
+    assert_eq!(host.title, "透传 Attributes");
+    assert!(
+        host.aliases.iter().any(|a| a == "透传属性"),
+        "新称呼应自动扩充为别名"
+    );
+    assert_eq!(host.statements.len(), 2, "两份材料的陈述都在宿主节点");
+    // 落盘核对
+    for node in store.nodes.values() {
+        let p = tmp.join(format!("{}.md", title_to_filename(&node.title)));
+        fs::write(&p, write_node(node).unwrap()).unwrap();
+    }
+    let back = read_node(&fs::read_to_string(
+        tmp.join(format!("{}.md", title_to_filename("透传 Attributes"))),
+    ).unwrap()).unwrap();
+    assert!(back.aliases.contains(&"透传属性".to_string()));
+    fs::remove_dir_all(&tmp).unwrap();
 }
