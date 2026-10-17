@@ -237,13 +237,13 @@ pub fn quiz_grade(
 }
 
 /// D20 比对：新陈述与候选旧陈述的打包文本送模型，返回原始 JSON（解析归 compare::parse_proposals）。
-/// 温度 0.1（判别类任务）；4096 够 JSON 数组用。
+/// 温度 0.1（判别类任务）；16384——deepseek 思考占配额，4096/8192 实测正文为空（P2-1 同款教训）。
 pub fn compare(api_key: &str, model: &str, payload: &str) -> Result<String, String> {
     let msgs = vec![
         ("system".into(), COMPARE_SYSTEM_PROMPT.to_string()),
         ("user".into(), payload.to_string()),
     ];
-    call_chat(api_key, model, &msgs, 0.1, 4096)
+    call_chat(api_key, model, &msgs, 0.1, 16384)
 }
 
 pub fn chat(

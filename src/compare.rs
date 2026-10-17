@@ -23,6 +23,9 @@ pub const MIN_OVERLAP_COUNT: usize = 2;
 pub const MIN_OVERLAP_RATIO: f64 = 0.2;
 /// 每条新陈述最多带几个旧候选进 LLM（控提示词体积）
 pub const TOP_K: usize = 3;
+/// 每次调用打包的新陈述条数——实测 30 条全量（25KB payload）15 分钟不返回，
+/// 6 条一批（~6KB）4 分钟内高质量返回；比对是后台任务，串行多批可接受
+pub const BATCH_SIZE: usize = 6;
 
 /// Cortex 同款宽口径归一：小写 + 去空白 + 去 ASCII 标点。只求「写形差异撞得上」。
 pub fn normalize_name(name: &str) -> String {
@@ -330,11 +333,37 @@ pub fn run_compare(
     if new_count == 0 {
         return Ok((0, 0));
     }
-    let payload = format!(
-        "新摄入的陈述：\n{blocks}\n逐对判断，输出 JSON。"
-    );
-    let raw = crate::dialogue::compare(api_key, model, &payload)?;
-    let fresh = parse_proposals(&raw);
+    // 分批调用：每批 BATCH_SIZE 条新陈述（含各自候选）——全量 25KB 实测超时不返回，
+    // 6 条一批（~6KB）实测 4 分钟内返回且质量高（小样本 11 提案人工核验）
+    let lines: Vec<&str> = blocks.lines().collect();
+    let mut fresh: Vec<Proposal> = Vec::new();
+    let mut batch = String::from("新摄入的陈述：\n");
+    let mut emitted = 0usize; // 已入批的新陈述数
+    for line in &lines {
+        // 新陈述的起始行（[N..] 节点「…」 陈述 …，非 ↔ 候选行）
+        let is_new_stmt = line.starts_with("[N") && line.contains("] 节点「") && !line.contains("↔");
+        if is_new_stmt && emitted > 0 && emitted % BATCH_SIZE == 0 {
+            let raw = crate::dialogue::compare(api_key, model, &format!("{batch}\n逐对判断，输出 JSON。"))?;
+            fresh.extend(parse_proposals(&raw));
+            batch = String::from("新摄入的陈述：\n");
+        }
+        batch.push_str(line);
+        batch.push('\n');
+        if is_new_stmt {
+            emitted += 1;
+        }
+    }
+    // 收尾批
+    if batch != "新摄入的陈述：\n" {
+        let raw = crate::dialogue::compare(api_key, model, &format!("{batch}\n逐对判断，输出 JSON。"))?;
+        fresh.extend(parse_proposals(&raw));
+    }
+    // relation 提案按节点对去重：边是节点级的，同一对节点间多条建议是噪音
+    let mut seen_pairs = std::collections::HashSet::new();
+    fresh.retain(|p| {
+        p.kind != ProposalKind::Relation
+            || seen_pairs.insert(format!("{}|{}", p.new_title, p.old_title))
+    });
 
     // 合并：同 id 的旧提案被新提案覆盖（同对重新判定以最新为准），其余保留
     let (_gen_at, existing) = read_proposals(proposals_path);
