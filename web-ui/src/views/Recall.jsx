@@ -102,6 +102,7 @@ export default function Recall({ graph, onRate, onSnooze }) {
   const [openNb, setOpenNb] = useState(null) // 就地展开的邻居 title（展开看陈述+就地评分，不跳页）
   const [justRated, setJustRated] = useState([]) // 本轮就地复习过的邻居 title
   const [skippedCount, setSkippedCount] = useState(0) // 本次会话跳过几张（完成页报数用）
+  const [cardErr, setCardErr] = useState(null) // 卡片页操作失败的红字（埋卡/评分失败不再静默）
 
   const formal = useMemo(
     () => graph.nodes.filter((n) => n.status === '正式' || n.status === '你的'),
@@ -153,12 +154,14 @@ export default function Recall({ graph, onRate, onSnooze }) {
 
   const rate = async (rating) => {
     if (busy || idx >= queue.length) return
-    setBusy(true)
+    setBusy(true); setCardErr(null)
     try {
       await onRate(queue[idx], rating)
       setRevealed(false)
       if (idx + 1 >= queue.length) setStage('done')
       else setIdx(idx + 1)
+    } catch (e) {
+      setCardErr(e.message)
     } finally {
       setBusy(false)
     }
@@ -171,7 +174,7 @@ export default function Recall({ graph, onRate, onSnooze }) {
   const skip = async () => {
     const title = queue[idx]
     if (!title || busy) return
-    setBusy(true)
+    setBusy(true); setCardErr(null)
     try {
       await onSnooze(title)
       setSkippedCount((c) => c + 1)
@@ -179,6 +182,8 @@ export default function Recall({ graph, onRate, onSnooze }) {
       const rest = queue.filter((_, i) => i !== idx)
       if (rest.length === 0) setStage('done')
       else setQueue(rest)
+    } catch (e) {
+      setCardErr(e.message)
     } finally {
       setBusy(false)
     }
@@ -398,6 +403,7 @@ export default function Recall({ graph, onRate, onSnooze }) {
                 </button>
               ))}
             </div>
+            {cardErr && <div className="err-line">操作失败：{cardErr}</div>}
             <div style={{ textAlign: 'center', marginTop: 8 }}>
               <button
                 className="replace-btn"

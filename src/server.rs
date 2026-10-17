@@ -883,6 +883,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     return;
                 }
             };
+            eprintln!("[serve] 评分请求: title={title} rating={rating}");
             match review(&repo.nodes, &title, r) {
                 Ok(out) => {
                     if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
@@ -1244,6 +1245,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title"}"#);
                 return;
             };
+            eprintln!("[serve] 埋卡请求: title={title}");
             match snooze(&repo.nodes, title) {
                 Ok(until) => {
                     if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
