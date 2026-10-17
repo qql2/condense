@@ -117,6 +117,10 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
       ),
     [graph, today, sortMode],
   )
+  // 换卡即清考试状态（D18）。必须在所有条件返回之前调用——Hook 不能有条件
+  useEffect(() => {
+    setQuiz(null)
+  }, [idx, queue[idx]])
   // 连接数展示（度数 = 出边 + 入边）
   const degreeOf = useMemo(() => {
     const m = new Map()
@@ -293,11 +297,6 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
       </div>
     )
   }
-
-  // 换卡即清考试状态（含邻居插队导致的队列变化）
-  useEffect(() => {
-    setQuiz(null)
-  }, [idx, queue[idx]])
 
   // ── 卡片页 ──
   const node = graph.nodes.find((n) => n.title === queue[idx])
