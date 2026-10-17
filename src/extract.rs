@@ -424,6 +424,18 @@ pub fn slug(title: &str) -> String {
 
 pub fn now_shanghai() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 + 8 * 3600;
+    shanghai_from_secs(secs)
+}
+
+/// 上海时间 + hours 小时（埋卡 snooze 用：now + 4h）
+pub fn shanghai_in_hours(hours: i64) -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+        + 8 * 3600
+        + hours * 3600;
+    shanghai_from_secs(secs)
+}
+
+fn shanghai_from_secs(secs: i64) -> String {
     let days = secs.div_euclid(86400) as i64;
     let (h, m) = ((secs.rem_euclid(86400) / 3600), ((secs.rem_euclid(86400) % 3600) / 60));
     // Howard Hinnant civil_from_days
@@ -546,7 +558,7 @@ impl NodeStore {
         self.nodes.insert(key, CondenseNode {
             title: raw.title,
             status: "候选".into(),
-            srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+            srs: Srs::fresh(),
             edges: Vec::new(),
             built: vec![built],
             statements,
@@ -832,9 +844,10 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
             .collect();
 
         let srs_due = node.srs.due.as_ref().map(|d| jstr(d)).unwrap_or_else(|| "null".into());
+        let srs_snooze = node.srs.snooze.as_ref().map(|d| jstr(d)).unwrap_or_else(|| "null".into());
         nodes.push(format!(
-            "{{\"title\":{},\"status\":{},\"srs\":{{\"due\":{},\"interval\":{},\"ease\":{},\"reps\":{}}},\"built\":[{}],\"statements\":[{}],\"footnotes\":[{}],\"edges\":[{}]}}",
-            jstr(&node.title), jstr(&node.status), srs_due,
+            "{{\"title\":{},\"status\":{},\"srs\":{{\"due\":{},\"snooze\":{},\"interval\":{},\"ease\":{},\"reps\":{}}},\"built\":[{}],\"statements\":[{}],\"footnotes\":[{}],\"edges\":[{}]}}",
+            jstr(&node.title), jstr(&node.status), srs_due, srs_snooze,
             node.srs.interval, node.srs.ease, node.srs.reps,
             bs.join(","), sts.join(","), fns.join(","), es.join(",")
         ));

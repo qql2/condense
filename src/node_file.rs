@@ -96,9 +96,17 @@ pub struct Edge {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Srs {
     pub due: Option<String>,
+    pub snooze: Option<String>, // 埋卡到期时间（D17 补充）：有值且未过期 = 跳过中；评分时清空
     pub interval: f64,
     pub ease: f64,
     pub reps: f64,
+}
+
+impl Srs {
+    /// 新提取节点的初始调度状态（due 空 = 新卡）
+    pub fn fresh() -> Self {
+        Self { due: None, snooze: None, interval: 0.0, ease: 2.5, reps: 0.0 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -568,6 +576,7 @@ pub fn read_node(md: &str) -> Result<CondenseNode, NodeFileError> {
     };
     let srs = Srs {
         due: srs_raw.get("due").and_then(as_str).map(str::to_string),
+        snooze: srs_raw.get("snooze").and_then(as_str).map(str::to_string),
         interval: num_field(&srs_raw, "interval", 0.0),
         ease: num_field(&srs_raw, "ease", 2.5),
         reps: num_field(&srs_raw, "reps", 0.0),
@@ -765,22 +774,24 @@ pub fn write_node(node: &CondenseNode) -> Result<String, NodeFileError> {
     l.push("---".into());
     l.push(format!("title: {}", flow_value(&str_val(&node.title))));
     l.push(format!("status: {}", flow_value(&str_val(&node.status))));
-    l.push(format!(
-        "srs: {}",
-        flow_map(&[
-            (
-                "due",
-                node.srs
-                    .due
-                    .as_ref()
-                    .map(|s| str_val(s))
-                    .unwrap_or(YamlValue::Null)
-            ),
-            ("interval", YamlValue::Num(node.srs.interval)),
-            ("ease", YamlValue::Num(node.srs.ease)),
-            ("reps", YamlValue::Num(node.srs.reps)),
-        ])
-    ));
+    let mut srs_pairs: Vec<(&str, YamlValue)> = vec![
+        (
+            "due",
+            node.srs
+                .due
+                .as_ref()
+                .map(|s| str_val(s))
+                .unwrap_or(YamlValue::Null),
+        ),
+        ("interval", YamlValue::Num(node.srs.interval)),
+        ("ease", YamlValue::Num(node.srs.ease)),
+        ("reps", YamlValue::Num(node.srs.reps)),
+    ];
+    // snooze 只在有值时写——旧文件没这个字段，重写保持逐字节不变（roundtrip 幂等）
+    if let Some(s) = &node.srs.snooze {
+        srs_pairs.push(("snooze", str_val(s)));
+    }
+    l.push(format!("srs: {}", flow_map(&srs_pairs)));
     l.push("edges:".into());
     for e in &node.edges {
         l.push(format!(

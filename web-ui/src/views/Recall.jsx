@@ -70,19 +70,6 @@ function StatusBadge({ status }) {
   return <span className={cls}>{status}</span>
 }
 
-// 跳过（D17 补充，RemNote 同款）：临时埋卡 4 小时——localStorage 记 {title: 到期时间戳}，
-// 不写数据文件、不动 SM-2 状态；时间一过自动回队列。
-const SKIP_KEY = 'condense-skip-until'
-const SKIP_MS = 4 * 3600 * 1000
-const loadSkipMap = () => {
-  try {
-    const v = JSON.parse(localStorage.getItem(SKIP_KEY) || '{}')
-    return v && typeof v === 'object' ? v : {}
-  } catch {
-    return {}
-  }
-}
-
 const RATINGS = [
   ['forgot', '忘了', '1'],
   ['hard', '有点难', '2'],
@@ -90,7 +77,7 @@ const RATINGS = [
   ['easy', '太简单', '4'],
 ]
 
-export default function Recall({ graph, onRate }) {
+export default function Recall({ graph, onRate, onSnooze }) {
   const today = todayStr()
   const [sortMode, setSortMode] = useState(() => {
     try {
@@ -114,7 +101,6 @@ export default function Recall({ graph, onRate }) {
   const [busy, setBusy] = useState(false)
   const [openNb, setOpenNb] = useState(null) // 就地展开的邻居 title（展开看陈述+就地评分，不跳页）
   const [justRated, setJustRated] = useState([]) // 本轮就地复习过的邻居 title
-  const [skipMap, setSkipMap] = useState(loadSkipMap) // 跳过的卡 {title: 到期时间戳}
   const [skippedCount, setSkippedCount] = useState(0) // 本次会话跳过几张（完成页报数用）
 
   const formal = useMemo(
@@ -124,7 +110,8 @@ export default function Recall({ graph, onRate }) {
   const dueToday = useMemo(
     () =>
       buildQueue(graph.nodes, today, sortMode).filter(
-        (n) => (skipMap[n.title] || 0) <= Date.now(), // 跳过中的卡不进队列，时间一过自然回来
+        // 埋卡中的卡不进队列（后端 srs.snooze 记到期时间），时间一过自然回来
+        (n) => !n.srs?.snooze || new Date(n.srs.snooze) <= new Date(),
       ),
     [graph, today, sortMode, skipMap],
   )
@@ -180,25 +167,21 @@ export default function Recall({ graph, onRate }) {
   // 就地复习邻居（问题 1）：写盘仍走 onRate（POST /api/review，同一条纪律），
   // 但不推进主卡进度——顺手复习邻居不该打乱主队列节奏。
   // 若它排在主卡之后，评完从队列摘掉：复习过就不用再排一次（摘前面的会挪动 idx，故只摘后面的）。
-  // 跳过：当前卡移出本次队列，记 4 小时免见期；idx 不动，下一张滑上来
-  const skip = () => {
+  // 跳过：后端埋卡（srs.snooze = now+4h，不动调度），当前卡移出本次队列；idx 不动，下一张滑上来
+  const skip = async () => {
     const title = queue[idx]
-    if (!title) return
-    const until = Date.now() + SKIP_MS
-    setSkipMap((m) => {
-      const next = { ...m, [title]: until }
-      try {
-        localStorage.setItem(SKIP_KEY, JSON.stringify(next))
-      } catch {
-        /* 存不了就只影响本次会话 */
-      }
-      return next
-    })
-    setSkippedCount((c) => c + 1)
-    setRevealed(false)
-    const rest = queue.filter((_, i) => i !== idx)
-    if (rest.length === 0) setStage('done')
-    else setQueue(rest)
+    if (!title || busy) return
+    setBusy(true)
+    try {
+      await onSnooze(title)
+      setSkippedCount((c) => c + 1)
+      setRevealed(false)
+      const rest = queue.filter((_, i) => i !== idx)
+      if (rest.length === 0) setStage('done')
+      else setQueue(rest)
+    } finally {
+      setBusy(false)
+    }
   }
 
   const rateNeighbor = async (title, rating) => {
@@ -418,7 +401,7 @@ export default function Recall({ graph, onRate }) {
             <div style={{ textAlign: 'center', marginTop: 8 }}>
               <button
                 className="replace-btn"
-                title="暂时不想复习这条：4 小时内不会再出现，之后自动回队列。不打分、不影响调度。"
+                title="暂时不想复习这条：后端埋卡 4 小时，期间不进队列，之后自动回来。不打分、不影响调度。"
                 onClick={skip}
               >
                 跳过（4 小时内不再出现）

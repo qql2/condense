@@ -241,7 +241,7 @@ mod tests {
         CondenseNode {
             title: "`ref()`".into(),
             status: "候选".into(),
-            srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+            srs: Srs::fresh(),
             edges: vec![],
             built: vec![],
             statements: vec![Statement {

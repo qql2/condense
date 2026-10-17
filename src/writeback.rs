@@ -17,7 +17,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::extract::{now_shanghai, slug};
+use crate::extract::{now_shanghai, shanghai_in_hours, slug};
 use crate::node_file::{
     read_node, title_to_filename, write_node, BuiltEntry, CondenseNode, Edge, Footnote,
     HistoryEntry, NodeFileError, SourceKind, Srs, Statement,
@@ -399,7 +399,7 @@ pub fn create_node(dir: &Path, title: &str, by: &str) -> Result<String, NodeFile
     let node = CondenseNode {
         title: title.to_string(),
         status: STATUS_CANDIDATE.to_string(),
-        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        srs: Srs::fresh(),
         edges: vec![],
         built: vec![BuiltEntry {
             by: by.to_string(),
@@ -625,7 +625,7 @@ pub fn split_stmt(
     let fresh = CondenseNode {
         title: new_title.to_string(),
         status: STATUS_CANDIDATE.to_string(),
-        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        srs: Srs::fresh(),
         edges: vec![],
         built: vec![BuiltEntry {
             by: by.to_string(),
@@ -640,6 +640,28 @@ pub fn split_stmt(
     let out = write_node(&fresh)?;
     fs::write(&pn, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pn.display())))?;
     Ok(new_title.to_string())
+}
+
+/// 埋卡（D17 补充，RemNote 同款跳过的后端实现）：srs.snooze = 现在 + SNOOZE_HOURS 小时。
+/// 只动 snooze 字段——due/interval/ease/reps/status/built 一概不碰（队列行为，不是调度事件）。
+/// 评分时 schedule_srs 返回 fresh，snooze 自然清空。返回埋到几点。
+pub const SNOOZE_HOURS: i64 = 4;
+
+pub fn snooze(dir: &Path, title: &str) -> Result<String, NodeFileError> {
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!(
+            "找不到节点文件（title={title}）: {}",
+            p.display()
+        )));
+    }
+    let md = fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let mut node = read_node(&md)?;
+    let until = shanghai_in_hours(SNOOZE_HOURS);
+    node.srs.snooze = Some(until.clone());
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(until)
 }
 
 /**
@@ -755,6 +777,7 @@ pub fn schedule_srs(srs: &Srs, rating: Rating, today: &str) -> Srs {
     };
     Srs {
         due: Some(date_plus_days(today, days)),
+        snooze: None, // 真评分清掉埋卡——调度事件覆盖队列行为
         interval,
         ease,
         reps: srs.reps + 1.0,

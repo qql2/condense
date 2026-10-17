@@ -33,8 +33,8 @@ use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
 use crate::writeback::{
     add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace, review,
-    speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, create_node, delete_node,
-    delete_stmt, move_stmt, split_stmt,
+    speak, snooze, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, create_node,
+    delete_node, delete_stmt, move_stmt, split_stmt,
 };
 
 pub struct ServeConfig {
@@ -1223,6 +1223,47 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("POST", "/api/snooze") => {
+            // D17 补充：埋卡——srs.snooze = now + SNOOZE_HOURS，不动调度，评分时自动清
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(
+                            r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#,
+                            json_escape(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let Some(title) = j.get("title").and_then(|v| v.as_str()) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title"}"#);
+                return;
+            };
+            match snooze(&repo.nodes, title) {
+                Ok(until) => {
+                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                        eprintln!("[serve] 埋卡后刷新快照失败: {e}");
+                    }
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(r#"{{"ok":true,"snooze_until":"{}"}}"#, json_escape(&until)),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)),
+                ),
+            }
+        }
         ("POST", "/api/statement/delete") => {
             // D15：删除陈述（陈述行 + 依据脚注一起删）。via_ai=true 走 AI 提案路径——
             // 学生自己的话后端也拦（「AI 不替你删你自己的话」），手动删除不受限。
@@ -1425,7 +1466,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
     println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }

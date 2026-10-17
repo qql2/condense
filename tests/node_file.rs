@@ -118,6 +118,7 @@ fn real_ref_node() -> CondenseNode {
         title: "ref()".to_string(),
         status: "候选".to_string(),
         srs: condense::Srs {
+            snooze: None,
             due: None,
             interval: 0.0,
             ease: 2.5,

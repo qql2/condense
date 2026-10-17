@@ -11,7 +11,7 @@ use condense::node_file::{
 };
 use condense::writeback::{
     add_edge, approve_node, create_node, date_plus_days, delete_node, delete_stmt, edit_edge,
-    move_stmt, remove_edge, rename, replace, review, schedule_srs, split_stmt, speak,
+    move_stmt, remove_edge, rename, replace, review, schedule_srs, snooze, split_stmt, speak,
     ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, STATUS_CANDIDATE, STATUS_FORMAL,
     STATUS_YOURS,
 };
@@ -244,7 +244,7 @@ fn make_inferred_node(title: &str) -> std::path::PathBuf {
     let node = CondenseNode {
         title: title.into(),
         status: "候选".into(),
-        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        srs: Srs::fresh(),
         edges: vec![],
         built: vec![],
         statements: vec![Statement { text: "AI 猜的一句，没有依据。".into(), footnote_id: format!("{title}-s1") }],
@@ -275,7 +275,7 @@ fn make_3stmt_node(title: &str) -> std::path::PathBuf {
     let node = CondenseNode {
         title: title.into(),
         status: STATUS_FORMAL.into(),
-        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        srs: Srs::fresh(),
         edges: vec![],
         built: vec![],
         statements: vec![
@@ -324,7 +324,7 @@ fn make_multicit_node(title: &str) -> std::path::PathBuf {
     let node = CondenseNode {
         title: title.into(),
         status: "正式".into(),
-        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        srs: Srs::fresh(),
         edges: vec![],
         built: vec![],
         statements: vec![Statement { text: "一句有两处依据的陈述。".into(), footnote_id: format!("{title}-s1") }],
@@ -514,7 +514,7 @@ fn 替换自己的旧话_旧版也进历史() {
 use condense::writeback::ReviewOutcome;
 
 fn new_srs() -> Srs {
-    Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 }
+    Srs::fresh()
 }
 
 #[test]
@@ -554,7 +554,7 @@ fn 调度_新卡首评四档() {
 #[test]
 fn 调度_老卡路径与ease边界() {
     // 老卡 interval=3, ease=2.5
-    let old = Srs { due: Some("2026-10-15".into()), interval: 3.0, ease: 2.5, reps: 2.0 };
+    let old = Srs { snooze: None, due: Some("2026-10-15".into()), interval: 3.0, ease: 2.5, reps: 2.0 };
     let out = schedule_srs(&old, Rating::Good, "2026-10-15");
     assert_eq!(out.interval, 8.0, "round(3×2.5)=8");
     assert_eq!(out.due.as_deref(), Some("2026-10-23"));
@@ -571,9 +571,9 @@ fn 调度_老卡路径与ease边界() {
     assert_eq!(out.reps, 3.0, "reps 只加不减");
 
     // ease 边界：下限 1.3、上限 3.0
-    let floor = Srs { due: None, interval: 3.0, ease: 1.35, reps: 9.0 };
+    let floor = Srs { snooze: None, due: None, interval: 3.0, ease: 1.35, reps: 9.0 };
     assert_eq!(schedule_srs(&floor, Rating::Forgot, "2026-10-15").ease, 1.3, "下限 1.3");
-    let ceil = Srs { due: None, interval: 3.0, ease: 2.95, reps: 9.0 };
+    let ceil = Srs { snooze: None, due: None, interval: 3.0, ease: 2.95, reps: 9.0 };
     assert_eq!(schedule_srs(&ceil, Rating::Easy, "2026-10-15").ease, 3.0, "上限 3.0");
 
     // 「记得」长跑：1 → 3 → 8 → 20 天（ease 2.5 不变时 ×2.5 取整）
@@ -655,7 +655,7 @@ fn make_pointer(dir: &std::path::Path, title: &str, target: &str) {
     let node = CondenseNode {
         title: title.into(),
         status: STATUS_CANDIDATE.into(),
-        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        srs: Srs::fresh(),
         edges: vec![condense::node_file::Edge {
             r#type: "Base".into(),
             to: target.into(),
@@ -700,7 +700,7 @@ fn make_stub(dir: &std::path::Path, title: &str) {
     let node = CondenseNode {
         title: title.into(),
         status: STATUS_CANDIDATE.into(),
-        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        srs: Srs::fresh(),
         edges: vec![],
         built: vec![],
         statements: vec![Statement {
@@ -1058,7 +1058,7 @@ fn 删节点_文件与指向它的边连带清理_有学生话拒绝() {
     let nb = CondenseNode {
         title: "邻居".into(),
         status: STATUS_CANDIDATE.into(),
-        srs: Srs { due: None, interval: 0.0, ease: 2.5, reps: 0.0 },
+        srs: Srs::fresh(),
         edges: vec![Edge {
             r#type: "Base".into(),
             to: "删节点甲".into(),
@@ -1101,5 +1101,25 @@ fn 删节点_文件与指向它的边连带清理_有学生话拒绝() {
     let n = delete_node(&dir, "临时节点", "qql2").unwrap();
     assert_eq!(n, 0, "没有指向它的边");
     assert!(!dir.join("临时节点.md").exists(), "文件已删");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 埋卡_snooze写入_评分清除_无该字段文件重写字节不变() {
+    let dir = make_3stmt_node("埋卡测试");
+    let until = snooze(&dir, "埋卡测试").unwrap();
+    assert!(until.contains("T"), "时间戳形如 2026-10-17T23:59: {until}");
+    let node = read_node(&fs::read_to_string(dir.join("埋卡测试.md")).unwrap()).unwrap();
+    assert_eq!(node.srs.snooze.as_deref(), Some(until.as_str()));
+    // 落盘文件里有 snooze 行
+    let md = fs::read_to_string(dir.join("埋卡测试.md")).unwrap();
+    assert!(md.contains("snooze:"), "srs 块带 snooze 字段");
+    // 评分（真调度）清掉埋卡
+    review(&dir, "埋卡测试", Rating::Good).unwrap();
+    let node = read_node(&fs::read_to_string(dir.join("埋卡测试.md")).unwrap()).unwrap();
+    assert!(node.srs.snooze.is_none(), "评分 = 调度事件，覆盖埋卡");
+    // 无 snooze 的文件重写逐字节不变（老文件零扰动）
+    let md2 = fs::read_to_string(dir.join("埋卡测试.md")).unwrap();
+    assert_eq!(write_node(&read_node(&md2).unwrap()).unwrap(), md2);
     fs::remove_dir_all(&dir).unwrap();
 }

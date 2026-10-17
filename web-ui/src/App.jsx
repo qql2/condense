@@ -162,6 +162,19 @@ export default function App() {
     return j
   }
 
+  // 埋卡（D17 补充）：后端 /api/snooze——srs.snooze = now+4h，不动调度，评分时自动清。
+  const snooze = async (title) => {
+    const r = await fetch('/api/snooze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error || '埋卡失败')
+    await reload()
+    return j
+  }
+
   // 结构操作四件套（D16）：AI 提案确认后走 /api/graph/apply，op 与提案块一一对应。
   const graphOp = async (proposal) => {
     const r = await fetch('/api/graph/apply', {
@@ -248,6 +261,7 @@ export default function App() {
             onEdge={editEdge}
             onDelStmt={delStmt}
             onGraphOp={graphOp}
+            onSnooze={snooze}
           />
         )}
         {graph && route.view === 'node' && !node && (
