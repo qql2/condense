@@ -78,10 +78,15 @@ pub const EXTRACTION_SYSTEM_PROMPT: &str = r#"你是知识图谱编译引擎（�
    - 新概念的 title 必须带限定定语：「React 异步组件」「Vue 的 Suspense」，绝不复用旧名——旧节点里的 Vue 陈述会和你的 React 陈述混在一个节点里，互相污染拆不干净。
    - 判断不了同不同：加定语新建。宁拆勿并——拆开的节点各自干净，顶多多一个节点；混并的节点两种框架的陈述交错，拆不回来。
    - 正例：清单有「异步组件（已收材料：官方-异步组件.md）」，你切的是 React-异步组件.md → 新建「React 异步组件」，它和「异步组件」之间想建立关系就建 Mention/Contradicts 边。
-   - 反例：把 React 的陈述直接写进「异步组件」——两种框架的定义互相污染。"#;
+   - 反例：把 React 的陈述直接写进「异步组件」——两种框架的定义互相污染。
+8. 每条陈述必须配一个**问题**（question）——复习时它是卡片正面，陈述本身是背面答案。
+   - 问题要自足：单独看也知道在问什么（带上主语，别写「它怎么样」）。
+   - 不许是是非题（答案只有对/错）或选择题，要让人真的回忆得出一段内容。
+   - **不许在问题里泄露答案的关键词**：问「v-model 用在组件上会展开成什么？」，
+     别问「v-model 是不是展开成 modelValue prop？」。"#;
 
 pub const FORMAT_ANCHOR: &str = "\n\n输出要求：只输出一个 JSON 对象，禁止 markdown 代码围栏和任何解释文字。结构：\
-{\"nodes\":[{\"title\":\"概念名\",\"statements\":[{\"content\":\"…\",\"kind\":\"ai_written 或 ai_inferred\",\
+{\"nodes\":[{\"title\":\"概念名\",\"statements\":[{\"content\":\"…\",\"question\":\"卡片正面要问的话\",\"kind\":\"ai_written 或 ai_inferred\",\
 \"citations\":[{\"file\":\"文件名\",\"line\":行号,\"quote\":\"逐字原文\"}]}]}],\
 \"edges\":[{\"from\":\"概念A\",\"to\":\"概念B\",\"type\":\"Base|Child|Use|Mention|Contradicts\",\"note\":\"一句话具体关系\"}]}";
 
@@ -323,7 +328,7 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
 }
 
 /// P0-1 探针同款 schema（packyapi 实测接受 json_schema；400 时降级 FORMAT_ANCHOR）。
-pub const EXTRACTION_SCHEMA: &str = r#"{"type":"object","properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"statements":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"kind":{"type":"string","enum":["ai_written","ai_inferred"]},"citations":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"quote":{"type":"string"}},"required":["file","line","quote"]}}},"required":["content","kind","citations"]}}},"required":["title","statements"]}},"edges":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"type":{"type":"string","enum":["Base","Child","Use","Mention","Contradicts"]},"note":{"type":"string"}},"required":["from","to","type","note"]}}},"required":["nodes","edges"]}"#;
+pub const EXTRACTION_SCHEMA: &str = r#"{"type":"object","properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"statements":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"question":{"type":"string"},"kind":{"type":"string","enum":["ai_written","ai_inferred"]},"citations":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"quote":{"type":"string"}},"required":["file","line","quote"]}}},"required":["content","question","kind","citations"]}}},"required":["title","statements"]}},"edges":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"type":{"type":"string","enum":["Base","Child","Use","Mention","Contradicts"]},"note":{"type":"string"}},"required":["from","to","type","note"]}}},"required":["nodes","edges"]}"#;
 
 pub struct CallResult {
     pub content: String,
