@@ -136,6 +136,11 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   const [openNb, setOpenNb] = useState(null) // 就地展开的邻居 title（展开看陈述+就地评分，不跳页）
   const [justRated, setJustRated] = useState([]) // 本轮就地复习过的邻居 title
   const [justRatedItems, setJustRatedItems] = useState([]) // D19：本轮就地评分过的陈述/边说明 id
+  // D22：细颗粒度复习——陈述和边**逐条折叠**，点一条展开核对一条（默认全收起，才是逐条自测）
+  const [openItems, setOpenItems] = useState([])
+
+  const toggleItem = (id) =>
+    setOpenItems((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   const [skippedCount, setSkippedCount] = useState(0) // 本次会话跳过几张（完成页报数用）
   const [cardErr, setCardErr] = useState(null) // 卡片页操作失败的红字（埋卡/评分失败不再静默）
   const [quiz, setQuiz] = useState(null) // AI 考试（D18）：null | {stage:'asking'} | {stage:'answer',question,answer} | {stage:'graded',question,feedback,suggested}
@@ -172,7 +177,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   const start = () => {
     setQueue(dueToday.map((n) => n.title))
     setIdx(0)
-    setRevealed(false)
+    setRevealed(false); setOpenItems([])
     setStage('card')
   }
 
@@ -197,7 +202,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
     setBusy(true); setCardErr(null)
     try {
       await onRate(queue[idx], rating)
-      setRevealed(false)
+      setRevealed(false); setOpenItems([])
       if (idx + 1 >= queue.length) setStage('done')
       else setIdx(idx + 1)
     } catch (e) {
@@ -218,7 +223,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
     try {
       await onSnooze(title)
       setSkippedCount((c) => c + 1)
-      setRevealed(false)
+      setRevealed(false); setOpenItems([])
       const rest = queue.filter((_, i) => i !== idx)
       if (rest.length === 0) setStage('done')
       else setQueue(rest)
@@ -458,14 +463,35 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
               </div>
             )}
             <div style={{ marginTop: 8 }}>
-              {node.statements.map((st) => {
+              <div className="items-head">
+                <span className="muted small">逐条展开核对（点一条看一条，别一次全摊开）：</span>
+                <button
+                  className="org-cancel"
+                  onClick={() =>
+                    setOpenItems(
+                      openItems.length > 0
+                        ? []
+                        : [
+                            ...node.statements.map((s) => s.footnote_id),
+                            ...node.edges.map((e) => e.note_id),
+                          ],
+                    )
+                  }
+                >
+                  {openItems.length > 0 ? '全部收起' : '全部展开'}
+                </button>
+              </div>
+              {node.statements.map((st, i) => {
                 const sr = st.srs
                 const due = sr?.due && sr.due <= today
                 const ratedNow = justRatedItems.includes(st.footnote_id)
+                const open = openItems.includes(st.footnote_id)
                 return (
                   <div key={st.footnote_id} className="statement stmt-item">
-                    <div>{st.text}</div>
-                    <div className="stmt-srs">
+                    <div className="stmt-head" onClick={() => toggleItem(st.footnote_id)}>
+                      <span className="stmt-toggle">
+                        {open ? '▾' : '▸'} 陈述 {i + 1}
+                      </span>
                       <span className="stmt-srs-state">
                         {ratedNow ? (
                           <span className="rn-rated">✓ 刚评分</span>
@@ -477,20 +503,27 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                           <span className="muted small">未排期</span>
                         )}
                       </span>
-                      <div className="recall-rating rn-rate stmt-rate">
-                        {RATINGS.map(([key, label2]) => (
-                          <button
-                            key={key}
-                            className={`rate-btn rate-${key}`}
-                            disabled={busy}
-                            title={`这条陈述：${label2}`}
-                            onClick={() => rateItem('stmt', st.footnote_id, key)}
-                          >
-                            {label2}
-                          </button>
-                        ))}
-                      </div>
                     </div>
+                    {open && (
+                      <>
+                        <div className="stmt-body">{st.text}</div>
+                        <div className="stmt-srs">
+                          <div className="recall-rating rn-rate stmt-rate">
+                            {RATINGS.map(([key, label2]) => (
+                              <button
+                                key={key}
+                                className={`rate-btn rate-${key}`}
+                                disabled={busy}
+                                title={`这条陈述：${label2}`}
+                                onClick={() => rateItem('stmt', st.footnote_id, key)}
+                              >
+                                {label2}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )
               })}
@@ -498,19 +531,18 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
 
             {node.edges.length > 0 && (
               <div style={{ marginTop: 14 }}>
-                <div className="sec-title">关系 · {node.edges.length}（边说明逐条评）</div>
+                <div className="sec-title">关系 · {node.edges.length}（逐条展开评）</div>
                 {node.edges.map((e) => {
                   const sr = e.srs
                   const due = sr?.due && sr.due <= today
                   const ratedNow = justRatedItems.includes(e.note_id)
+                  const open = openItems.includes(e.note_id)
                   return (
                     <div key={e.note_id} className="statement stmt-item">
-                      <div>
-                        <span className="rn-dir">→</span> <b>{e.to}</b>
-                        <span className="muted small">（{e.type}）</span>
-                      </div>
-                      {e.note_text && <div className="muted small">{e.note_text}</div>}
-                      <div className="stmt-srs">
+                      <div className="stmt-head" onClick={() => toggleItem(e.note_id)}>
+                        <span className="stmt-toggle">
+                          {open ? '▾' : '▸'} 关系 → {e.to}
+                        </span>
                         <span className="stmt-srs-state">
                           {ratedNow ? (
                             <span className="rn-rated">✓ 刚评分</span>
@@ -522,20 +554,30 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                             <span className="muted small">未排期</span>
                           )}
                         </span>
-                        <div className="recall-rating rn-rate stmt-rate">
-                          {RATINGS.map(([key, label2]) => (
-                            <button
-                              key={key}
-                              className={`rate-btn rate-${key}`}
-                              disabled={busy}
-                              title={`这条关系说明：${label2}`}
-                              onClick={() => rateItem('edge', e.note_id, key)}
-                            >
-                              {label2}
-                            </button>
-                          ))}
-                        </div>
                       </div>
+                      {open && (
+                        <>
+                          <div className="stmt-body">
+                            <span className="muted small">（{e.type}）</span>
+                            {e.note_text && <div>{e.note_text}</div>}
+                          </div>
+                          <div className="stmt-srs">
+                            <div className="recall-rating rn-rate stmt-rate">
+                              {RATINGS.map(([key, label2]) => (
+                                <button
+                                  key={key}
+                                  className={`rate-btn rate-${key}`}
+                                  disabled={busy}
+                                  title={`这条关系说明：${label2}`}
+                                  onClick={() => rateItem('edge', e.note_id, key)}
+                                >
+                                  {label2}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
                   )
                 })}
