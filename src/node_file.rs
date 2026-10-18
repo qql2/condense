@@ -1162,3 +1162,23 @@ pub fn validate_citations(node: &CondenseNode, raw_root: &Path) -> ValidateResul
         warnings,
     }
 }
+
+/// D22：从脚注的文本行里取出复习问题（`问「…」`）。
+///
+/// 问题就存在脚注的自由文本行里——格式本来就有「原话『…』」这类行，
+/// 所以不用给结构加字段；旧节点没有这一行 = 该条没提问，roundtrip 不受影响。
+pub fn question_of(f: &Footnote) -> Option<String> {
+    for line in f.text.split('\n') {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("问「") else {
+            continue;
+        };
+        let Some(q) = rest.strip_suffix("」") else {
+            continue;
+        };
+        if !q.trim().is_empty() {
+            return Some(q.trim().to_string());
+        }
+    }
+    None
+}

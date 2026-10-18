@@ -23,8 +23,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json_mini::parse_json;
 use crate::node_file::{
-    plan_filenames, read_node, validate_citations, write_node, BuiltEntry, CondenseNode, Citation,
-    Edge, Footnote, SourceKind, Statement, Srs,
+    plan_filenames, question_of, read_node, validate_citations, write_node, BuiltEntry,
+    CondenseNode, Citation, Edge, Footnote, SourceKind, Statement, Srs,
 };
 
 pub const BASE_URL: &str = "https://www.packyapi.ai/v1/chat/completions";
@@ -238,6 +238,8 @@ pub fn loose_object(content: &str) -> Result<String, String> {
 
 pub struct RawStatement {
     pub content: String,
+    /// 复习卡片的正面（D22）：大模型把这条陈述改写成的问题；没有就退化成「陈述 N」
+    pub question: Option<String>,
     pub kind: SourceKind,
     pub citations: Vec<Citation>,
 }
@@ -295,8 +297,14 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
                             });
                         }
                     }
+                    let question = s
+                        .get("question")
+                        .and_then(|x| x.as_str())
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty());
                     statements.push(RawStatement {
                         content: content.to_string(),
+                        question,
                         kind,
                         citations,
                     });
@@ -559,12 +567,19 @@ impl NodeStore {
         for st in raw.statements {
             next_st += 1;
             let id = format!("{base}-s{}", next_st);
+            // D22：问题写进脚注的文本行——格式里本来就有「原话『…』」这类自由文本行，
+            // 旧节点没有这一行就等于没提问，既不破坏 roundtrip 也不用给结构加字段
+            let qtext = st
+                .question
+                .as_deref()
+                .map(|q| format!("问「{}」", q))
+                .unwrap_or_default();
             new_footnotes.push(Footnote {
                 id: id.clone(),
                 kind: Some(st.kind),
                 at: Some(at.to_string()),
                 by: Some(model.to_string()),
-                text: String::new(),
+                text: qtext,
                 citations: st.citations,
                 history: Vec::new(),
             });
@@ -845,13 +860,20 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
         warnings.extend(v.warnings);
         if !v.ok { warnings.extend(v.errors.clone()); }
 
-        // 陈述（D19：带该条的细颗粒调度摘要——无记录则 srs 为 null）
+        // 陈述（D19：带该条的细颗粒调度摘要——无记录则 srs 为 null；
+        //       D22：带复习问题——卡片正面，没有就 null，前端退化成「陈述 N」）
         let sts: Vec<String> = node.statements.iter()
             .map(|s| {
                 let sr = node.srs_stmt.get(&s.footnote_id)
                     .map(|x| srs_json(x))
                     .unwrap_or_else(|| "null".into());
-                format!("{{\"text\":{},\"footnote_id\":{},\"srs\":{}}}", jstr(&s.text), jstr(&s.footnote_id), sr)
+                let q = node.footnotes.iter()
+                    .find(|f| f.id == s.footnote_id)
+                    .and_then(question_of)
+                    .map(|x| jstr(&x))
+                    .unwrap_or_else(|| "null".into());
+                format!("{{\"text\":{},\"question\":{},\"footnote_id\":{},\"srs\":{}}}",
+                    jstr(&s.text), q, jstr(&s.footnote_id), sr)
             })
             .collect();
         statements_total += node.statements.len();

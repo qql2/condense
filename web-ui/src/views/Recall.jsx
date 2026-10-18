@@ -490,7 +490,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                   <div key={st.footnote_id} className="statement stmt-item">
                     <div className="stmt-head" onClick={() => toggleItem(st.footnote_id)}>
                       <span className="stmt-toggle">
-                        {open ? '▾' : '▸'} 陈述 {i + 1}
+                        {open ? '▾' : '▸'} {st.question || `陈述 ${i + 1}`}
                       </span>
                       <span className="stmt-srs-state">
                         {ratedNow ? (
