@@ -652,6 +652,8 @@ pub struct ExtractReport {
     pub files: usize,
     pub skipped: usize,
     pub truncated: Vec<String>,
+    /// 单篇失败（材料名, 原因）——解析/内容问题跳过该篇继续，不拖累整批
+    pub failed: Vec<(String, String)>,
     pub known_dropped: Vec<(String, usize)>,
     pub nodes_written: usize,
     pub renamed: Vec<String>,      // 旧脏名文件 → 净化名（本次顺手清掉的）
@@ -725,6 +727,7 @@ pub fn run_extract(
     fs::create_dir_all(out_dir).map_err(|e| format!("建 {out_dir:?}: {e}"))?;
     let mut skipped = 0;
     let mut truncated = Vec::new();
+    let mut failed: Vec<(String, String)> = Vec::new(); // 单篇失败（不中止整批，但要记账）
     let mut known_dropped: Vec<(String, usize)> = Vec::new();
     let at = now_shanghai();
 
@@ -733,14 +736,41 @@ pub fn run_extract(
         let t_file = std::time::Instant::now();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let cache = out_dir.join(format!("{name}.json"));
-        let cached = cache.exists() && !force;
-        let content = if cached {
-            skipped += 1;
-            let raw = fs::read_to_string(&cache).map_err(|e| format!("读 {cache:?}: {e}"))?;
-            let j = parse_json(&raw).map_err(|e| format!("{cache:?}: {e}"))?;
-            j.get("content").and_then(|c| c.as_str())
-                .ok_or("缓存响应缺 content")?.to_string()
-        } else {
+        let mut cached = cache.exists() && !force;
+        let mut content = String::new();
+        let progress = |store_len: usize, cached: bool, stmt: usize| {
+            if let Some(cb) = on_progress {
+                cb(ExtractProgress {
+                    done: idx + 1,
+                    total: files.len(),
+                    file: name.clone(),
+                    cached,
+                    nodes: store_len,
+                    statements: stmt,
+                    secs: t_file.elapsed().as_secs_f64(),
+                });
+            }
+        };
+        if cached {
+            // 缓存必须**读得出且 content 非空**才算数：中断写坏的、截断的空响应
+            // 混在里面会让每次重跑都撞同一条死路（解析失败 → 整批中止 → 节点一个都写不进）
+            match fs::read_to_string(&cache)
+                .ok()
+                .and_then(|raw| parse_json(&raw).ok())
+                .and_then(|j| j.get("content").and_then(|c| c.as_str()).map(str::to_string))
+            {
+                Some(c) if !c.trim().is_empty() => {
+                    skipped += 1;
+                    content = c;
+                }
+                _ => {
+                    let _ = fs::remove_file(&cache);
+                    cached = false;
+                    eprintln!("[extract] 缓存不可用（坏/空），删掉重跑：{name}");
+                }
+            }
+        }
+        if content.is_empty() {
             let text = fs::read_to_string(path).map_err(|e| format!("读 {path:?}: {e}"))?;
             let numbered = numbered_text(&text);
             let titles = store.existing_titles();
@@ -751,28 +781,35 @@ pub fn run_extract(
             let vocab = crate::edge_types::load(&nodes_dir.parent().map(|p| p.join("edge_types.json")).unwrap_or_else(|| std::path::PathBuf::from("data/edge_types.json")));
             let section = format!("{section}{}", crate::edge_types::vocab_block(&vocab));
             let r = call_model(api_key, model, &name, &numbered, &section)?;
-            if r.finish_reason == "length" { truncated.push(name.clone()); }
+            if r.finish_reason == "length" {
+                // 输出被 token 上限截断 = 内容不完整。**绝不落缓存**——落了就是定时炸弹：
+                // 下次重跑读它 → 解析失败 → 整批中止。本篇本次不进图谱，但不拖累其它篇。
+                let _ = fs::remove_file(&cache);
+                truncated.push(name.clone());
+                eprintln!("[extract] 输出被截断，跳过且不落缓存：{name}");
+                progress(store.nodes.len(), false, stmt_total);
+                continue;
+            }
             let record = format!(
                 "{{\"file\":\"{name}\",\"finish_reason\":\"{}\",\"schema_path\":\"{}\",\"usage\":{{\"completion_tokens\":{},\"reasoning_tokens\":{} }} }}",
                 json_escape(&r.finish_reason), json_escape(&r.schema_path), r.completion_tokens, r.reasoning_tokens,
             );
             fs::write(&cache, format!("{{\"meta\":{record},\"content\":\"{}\"}}", json_escape(&r.content)))
                 .map_err(|e| format!("写 {cache:?}: {e}"))?;
-            r.content
-        };
-        let added = process_content(&mut store, &name, &content, model, &at, force)?;
-        stmt_total += added;
-        if let Some(cb) = on_progress {
-            cb(ExtractProgress {
-                done: idx + 1,
-                total: files.len(),
-                file: name.clone(),
-                cached,
-                nodes: store.nodes.len(),
-                statements: stmt_total,
-                secs: t_file.elapsed().as_secs_f64(),
-            });
+            content = r.content;
         }
+        // 单篇解析失败不拖累全批：记下来继续下一篇（否则一篇坏掉 = 整批白跑）
+        let added = match process_content(&mut store, &name, &content, model, &at, force) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("[extract] {name} 解析失败，本篇跳过：{e}");
+                failed.push((name.clone(), e));
+                progress(store.nodes.len(), cached, stmt_total);
+                continue;
+            }
+        };
+        stmt_total += added;
+        progress(store.nodes.len(), cached, stmt_total);
     }
 
     store.apply_edges();
@@ -811,7 +848,7 @@ pub fn run_extract(
     }
 
     Ok(ExtractReport {
-        files: files.len(), skipped, truncated, known_dropped,
+        files: files.len(), skipped, truncated, failed, known_dropped,
         nodes_written: written, renamed, statements, ai_inferred,
         citation_errors, notes: store.notes,
     })

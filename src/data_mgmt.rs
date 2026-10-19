@@ -174,8 +174,22 @@ pub fn remove_raw(
     Ok(dst.display().to_string())
 }
 
+/// 缓存是否**可用**：文件在 且 能解析出非空的 content。
+///
+/// 只看「文件在不在」会误报成已提取——中断写坏的、被 token 上限截断的空响应
+/// 都会留下一个文件（截断那个 content 是空串），于是界面显示「已提取」、
+/// 图谱里却一个节点都没有。
+fn cache_usable(cache_dir: &Path, name: &str) -> bool {
+    let p = cache_dir.join(format!("{name}.json"));
+    std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|raw| crate::json_mini::parse_json(&raw).ok())
+        .and_then(|j| j.get("content").and_then(|c| c.as_str()).map(str::to_string))
+        .map_or(false, |c| !c.trim().is_empty())
+}
+
 /// 概况盘点（GET /api/data/list 的数据面）。
-/// extracted 判定：缓存目录里存在同名 `<文件名>.json`（断点缓存按材料名落盘）。
+/// extracted 判定：缓存里有**可用的**响应（见 cache_usable）。
 pub fn summarize(
     nodes_dir: &Path,
     cache_dir: &Path,
@@ -192,7 +206,7 @@ pub fn summarize(
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
                 let bytes = e.metadata().map(|m| m.len()).unwrap_or(0);
-                let extracted = cache_dir.join(format!("{name}.json")).exists();
+                let extracted = cache_usable(cache_dir, &name);
                 raw.push(RawEntry { name, bytes, extracted });
             }
         }

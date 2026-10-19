@@ -127,6 +127,7 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
                         nodes_written: r.nodes_written,
                         statements: r.statements,
                         ai_inferred: r.ai_inferred,
+                        failed: r.failed.iter().map(|(n, e)| format!("{n}：{e}")).collect(),
                         citation_errors: r.citation_errors,
                         error: None,
                     });
@@ -145,6 +146,7 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
                             nodes_written: 0,
                             statements: 0,
                             ai_inferred: 0,
+            failed: vec![],
                             citation_errors: vec![],
                             error: Some(format!("{e}（第 {attempt} 次尝试）")),
                         });
@@ -166,6 +168,7 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
             nodes_written: 0,
             statements: 0,
             ai_inferred: 0,
+            failed: vec![],
             citation_errors: vec![],
             error: Some("内部错误：重试循环未产生结果".into()),
         });
@@ -176,9 +179,20 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
             "[serve] 后台提取结束（仓库 {}）: ok={} 用时 {:.1}s",
             repo2.name, outcome.ok, outcome.seconds
         );
+        // 先收尾任务状态，再跑附加流程。
+        // 原因：D20 比对报告还要调 LLM，卡住/失败会让 UI 一直显示「运行中」、
+        // 并且挡住下一次提取（start 会报「已在进行中」）——提取本身此时已经完成。
+        let ok = outcome.ok;
+        match repo2.job.lock() {
+            Ok(mut job) => {
+                job.running = false;
+                job.last = Some(outcome);
+            }
+            Err(_) => eprintln!("[serve] 任务状态锁损坏，提取结果丢失"),
+        }
         // D20 比对报告：提取成功后自动跑（新陈述 = 脚注 at ≥ 提取开始时间）。
         // 失败只记日志，不影响提取结果；无 key 不会进到这里（提取线程前置挡了）。
-        if outcome.ok {
+        if ok {
             let proposals_path = repo2.nodes.parent().map(|p| p.join("proposals.json"));
             if let Some(pp) = proposals_path {
                 match compare::run_compare(&repo2.nodes, &started_at, &key, DEFAULT_MODEL, &pp) {
@@ -202,13 +216,6 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
                     Err(e) => eprintln!("[serve] 边类型扫描失败（不影响提取）: {e}"),
                 }
             }
-        }
-        match repo2.job.lock() {
-            Ok(mut job) => {
-                job.running = false;
-                job.last = Some(outcome);
-            }
-            Err(_) => eprintln!("[serve] 任务状态锁损坏，提取结果丢失"),
         }
     });
     Ok(())

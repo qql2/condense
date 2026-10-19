@@ -160,19 +160,25 @@ fn 盘点_extracted判定与计数与归档列表() {
     let (nodes, cache, raw, arch) = (d.join("nodes"), d.join("cache"), d.join("raw"), d.join("archive"));
     put(&nodes, "甲.md", "# 甲");
     put(&nodes, "乙.md", "# 乙");
-    put(&cache, "甲.md.json", "{}");
+    put(&cache, "甲.md.json", "{\"meta\":{},\"content\":\"{\\\"nodes\\\":[]}\"}");
+    // 丙：缓存文件在，但 content 是空的——模型输出被 token 上限截断时就是这种。
+    // 只看「文件在不在」会把它报成已提取，而图谱里一个节点都没有（真实踩过的坑）。
+    put(&cache, "丙.md.json", "{\"meta\":{\"finish_reason\":\"length\"},\"content\":\"\"}");
     put(&raw, "甲.md", "原材料");
     put(&raw, "乙.md", "原材料2");
+    put(&raw, "丙.md", "原材料3");
     put(&raw, "忽略.txt", "不是md");
 
     let s = summarize(&nodes, &cache, &raw, &arch).unwrap();
     assert_eq!(s.nodes_count, 2);
-    assert_eq!(s.cache_count, 1);
-    assert_eq!(s.raw.len(), 2, ".txt 不算原材料");
+    assert_eq!(s.cache_count, 2);
+    assert_eq!(s.raw.len(), 3, ".txt 不算原材料");
     let jia = s.raw.iter().find(|r| r.name == "甲.md").unwrap();
-    assert!(jia.extracted, "缓存有同名 .json → extracted");
+    assert!(jia.extracted, "缓存有可用的 content → extracted");
     let yi = s.raw.iter().find(|r| r.name == "乙.md").unwrap();
-    assert!(!yi.extracted);
+    assert!(!yi.extracted, "没缓存 → 未提取");
+    let bing = s.raw.iter().find(|r| r.name == "丙.md").unwrap();
+    assert!(!bing.extracted, "缓存是空的 → 不算已提取（截断的空响应不算数）");
     assert!(s.archives.is_empty());
 
     archive_data(&nodes, &cache, &raw, false, &arch).unwrap();

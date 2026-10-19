@@ -33,6 +33,8 @@ pub struct JobOutcome {
     pub nodes_written: usize,
     pub statements: usize,
     pub ai_inferred: usize,
+    /// 单篇失败的材料（"材料名：原因"）——解析/内容问题跳过该篇继续，不拖累整批
+    pub failed: Vec<String>,
     pub citation_errors: Vec<String>,
     pub error: Option<String>,
 }
