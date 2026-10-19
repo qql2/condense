@@ -69,7 +69,7 @@ export default function Review({ graph, proposals, onDismiss, onApproveType }) {
           <div key={i} className="review-item">
             <div className="review-head">
               <span className="badge k-inferred">推断</span>
-              <span className="review-node" onClick={() => goto('node', it.node)}>
+              <span className="review-node" onClick={() => goto('node', `${it.node}?f=${it.footnote_id}`)}>
                 {it.node} ›
               </span>
               <span className="muted small">{it.footnote_id}</span>

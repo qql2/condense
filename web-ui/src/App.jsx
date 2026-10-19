@@ -265,7 +265,9 @@ export default function App() {
     setProposals((p) => ({ ...p, proposals: p.proposals.filter((x) => x.id !== id) }))
   }
 
-  const node = graph?.nodes.find((n) => n.title === route.param)
+  // 质检台定位跳转（T3）：param 支持 标题?f=脚注id
+  const [paramTitle, focusFid] = (route.param || '').split('?f=')
+  const node = graph?.nodes.find((n) => n.title === paramTitle)
 
   return (
     <div className="app">
@@ -312,6 +314,7 @@ export default function App() {
         {graph && route.view === 'node' && node && (
           <NodeDetail
             node={node}
+            focusFid={focusFid}
             graph={graph}
             onApprove={approve}
             onSpeak={speak}

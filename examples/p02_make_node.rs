@@ -117,6 +117,7 @@ fn main() {
             note_text: "ref 之所以能在被读改写时精确触发组件更新，是因为它建立在基于依赖追踪的响应式系统之上：getter 中追踪、setter 中触发。".to_string(),
         }],
         built: vec![BuiltEntry {
+            targets: Vec::new(),
             by: "ai".to_string(),
             model: Some(by.to_string()),
             at: at.to_string(),

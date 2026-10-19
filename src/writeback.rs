@@ -165,6 +165,7 @@ pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutco
         history: Vec::new(),
     });
     node.built.push(BuiltEntry {
+        targets: vec![fid.clone()],
         by: "user".into(),
         model: None,
         at,
@@ -301,6 +302,7 @@ pub fn replace(
     // 陈述原位替换，id 不变
     node.statements[st_idx].text = text.to_string();
     node.built.push(BuiltEntry {
+        targets: vec![footnote_id.to_string()],
         by: "user".into(),
         model: None,
         at,
@@ -370,6 +372,7 @@ pub fn delete_stmt(
     node.statements.remove(st_idx);
     node.footnotes.remove(f_idx);
     node.built.push(BuiltEntry {
+        targets: vec![footnote_id.to_string()],
         by: by.to_string(),
         model: None,
         at: now_shanghai(),
@@ -406,6 +409,7 @@ pub fn create_node(dir: &Path, title: &str, by: &str) -> Result<String, NodeFile
         srs_edge: BTreeMap::new(),
         edges: vec![],
         built: vec![BuiltEntry {
+            targets: Vec::new(),
             by: by.to_string(),
             model: None,
             at: now_shanghai(),
@@ -469,6 +473,7 @@ pub fn delete_node(dir: &Path, title: &str, by: &str) -> Result<usize, NodeFileE
         other.edges.retain(|e| e.to != title);
         other.footnotes.retain(|f| !removed_notes.contains(&f.id));
         other.built.push(BuiltEntry {
+            targets: removed_notes.clone(),
             by: by.to_string(),
             model: None,
             at: now_shanghai(),
@@ -537,6 +542,7 @@ pub fn move_stmt(
         NodeFileError(format!("脚注 [^{footnote_id}] 没有 kind（不是陈述脚注）"))
     })?;
     src.built.push(BuiltEntry {
+        targets: vec![footnote_id.to_string()],
         by: by.to_string(),
         model: None,
         at: now_shanghai(),
@@ -552,6 +558,7 @@ pub fn move_stmt(
     dst.statements.push(st);
     dst.footnotes.push(footnote);
     dst.built.push(BuiltEntry {
+        targets: vec![footnote_id.to_string()],
         by: by.to_string(),
         model: None,
         at: now_shanghai(),
@@ -617,6 +624,7 @@ pub fn split_stmt(
     let st = src.statements.remove(st_idx);
     let footnote = src.footnotes.remove(f_idx);
     src.built.push(BuiltEntry {
+        targets: vec![footnote_id.to_string()],
         by: by.to_string(),
         model: None,
         at: now_shanghai(),
@@ -635,6 +643,7 @@ pub fn split_stmt(
         srs_edge: BTreeMap::new(),
         edges: vec![],
         built: vec![BuiltEntry {
+            targets: vec![footnote_id.to_string()],
             by: by.to_string(),
             model: None,
             at: now_shanghai(),
@@ -939,6 +948,7 @@ pub fn rename(dir: &Path, old: &str, new: &str, by: &str) -> Result<RenameOutcom
         node.aliases.push(old.to_string());
     }
     node.built.push(BuiltEntry {
+        targets: Vec::new(),
         by: by.to_string(),
         model: None,
         at: now_shanghai(),
@@ -1074,6 +1084,7 @@ pub fn add_edge(
         history: vec![],
     });
     node.built.push(BuiltEntry {
+        targets: vec![note_id.to_string()],
         by: by.to_string(),
         model: None,
         at: now_shanghai(),
@@ -1102,6 +1113,7 @@ pub fn remove_edge(
     }
     node.footnotes.retain(|f| f.id != note_id);
     node.built.push(BuiltEntry {
+        targets: vec![note_id.to_string()],
         by: by.to_string(),
         model: None,
         at: now_shanghai(),
@@ -1167,6 +1179,7 @@ pub fn edit_edge(
         }
     }
     node.built.push(BuiltEntry {
+        targets: vec![note_id.to_string()],
         by: by.to_string(),
         model: None,
         at: now_shanghai(),

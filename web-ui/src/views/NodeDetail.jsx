@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { goto } from '../App.jsx'
 
 const KIND_META = {
@@ -30,10 +30,18 @@ const VIA_LABEL = {
   add_edge: '加关系',
   remove_edge: '删关系',
   edit_edge: '改关系',
+  extract: 'AI 提取',
+  delete_stmt: '删陈述',
+  move_stmt: '挪陈述',
+  split_stmt: '拆陈述',
+  create_node: '建节点',
+  delete_node: '删节点',
+  delete_node_cascade: '删节点连带清边',
 }
 
-function Footnote({ fid, node }) {
-  const [open, setOpen] = useState(false)
+function Footnote({ fid, node, forceOpen }) {
+  const [openState, setOpen] = useState(false)
+  const open = forceOpen || openState
   const fn = node.footnotes.find((f) => f.id === fid)
   if (!fn) return null
   const km = KIND_META[fn.kind] || { label: fn.kind || '边说明', cls: 'k-edge' }
@@ -53,6 +61,23 @@ function Footnote({ fid, node }) {
               <blockquote className="cit-quote">{c.quote}</blockquote>
             </div>
           ))}
+          {(() => {
+            // 构建链（T1）：与这条陈述相关的构建事件——创建/替换/挪动/删除，全程可溯源
+            const ev = (node.built || []).filter((b) => (b.targets || []).includes(fid))
+            return (
+              ev.length > 0 && (
+                <div className="fn-built">
+                  <div className="muted small">构建链：</div>
+                  {ev.map((b, i) => (
+                    <div key={i} className="muted small">
+                      · {VIA_LABEL[b.via] || b.via} · {fmtTime(b.at)}
+                      {b.src ? ` · ${b.src}` : ''}
+                    </div>
+                  ))}
+                </div>
+              )
+            )
+          })()}
           {fn.history.length > 0 && (
             <div className="fn-history">
               {fn.history.map((h, i) => (
@@ -384,6 +409,7 @@ export default function NodeDetail({
   onEdge,
   onDelStmt,
   onGraphOp,
+  focusFid,
 }) {
   const canApprove = node.status === '候选'
   // 「用我的话说」的焦点：{footnote_id, text} | null（P1-2b，决策 #6）
@@ -400,6 +426,13 @@ export default function NodeDetail({
   const [edgeErr, setEdgeErr] = useState(null)
   const [confirmDel, setConfirmDel] = useState(null) // 正在二次确认删除的陈述 footnote_id
   const [delErr, setDelErr] = useState(null)
+
+  // 质检台「定位」跳转（T3）：滚动到对应陈述并强制展开其脚注（构建历史可见）
+  useEffect(() => {
+    if (!focusFid) return
+    const el = document.getElementById(`stmt-${focusFid}`)
+    if (el) el.scrollIntoView({ block: 'center' })
+  }, [focusFid, node?.title])
 
   // 改名影响面：有多少条**别的节点**的边指向它——title 即身份（D1），这些边要一起改
   const incoming = (graph?.nodes || []).reduce(
@@ -542,9 +575,9 @@ export default function NodeDetail({
       <div className="card">
         <h3 className="sec-title">陈述</h3>
         {node.statements.map((s) => (
-          <p key={s.footnote_id} className="statement">
+          <p key={s.footnote_id} id={`stmt-${s.footnote_id}`} className="statement">
             {s.text}
-            <Footnote fid={s.footnote_id} node={node} />
+            <Footnote fid={s.footnote_id} node={node} forceOpen={focusFid === s.footnote_id} />
             <button
               className="replace-btn"
               title="跟 AI 聊这一条，用你自己的话替换它——旧版连依据一起进历史（core-design 决策 #6）"
@@ -640,6 +673,17 @@ export default function NodeDetail({
               ) : (
                 <>
                   <div className="edge-note">{e.note_text}</div>
+                  {(() => {
+                    // 边的构建链（T2）：这条边何时建立/被谁改过
+                    const ev = (node.built || []).filter((b) => (b.targets || []).includes(e.note_id))
+                    return (
+                      ev.length > 0 && (
+                        <div className="muted small" style={{ marginTop: 4 }}>
+                          来源：{ev.map((b, i) => `${VIA_LABEL[b.via] || b.via} · ${fmtTime(b.at)}`).join('；')}
+                        </div>
+                      )
+                    )
+                  })()}
                   <button
                     className="replace-btn"
                     title="改这条边的类型或关系说明（不经过 AI）"

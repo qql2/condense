@@ -116,6 +116,8 @@ pub struct BuiltEntry {
     pub at: String,
     pub via: String,
     pub src: Option<String>,
+    /// 该次构建事件产生/修改的陈述脚注 id 或边的 note_id（可溯源：脚注展开/关系区据此显示构建链）
+    pub targets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -356,12 +358,18 @@ fn fm_to_built(v: Option<&YamlValue>) -> Result<Vec<BuiltEntry>, NodeFileError> 
         let (Some(by), Some(at), Some(via)) = (by, at, via) else {
             return Err(NodeFileError(format!("built[{}] 缺 by/at/via", i)));
         };
+        let targets = m
+            .get("targets")
+            .and_then(as_str)
+            .map(|s| s.split('|').map(str::to_string).collect())
+            .unwrap_or_default();
         out.push(BuiltEntry {
             by: by.to_string(),
             model: m.get("model").and_then(as_str).map(str::to_string),
             at: at.to_string(),
             via: via.to_string(),
             src: m.get("src").and_then(as_str).map(str::to_string),
+            targets,
         });
     }
     Ok(out)
@@ -904,6 +912,10 @@ pub fn write_node(node: &CondenseNode) -> Result<String, NodeFileError> {
             if !s.is_empty() {
                 entries.push(("src", str_val(s)));
             }
+        }
+        // targets 只在非空时写——老文件的 built 没有这个字段，重写保持逐字节不变（roundtrip 幂等）
+        if !b.targets.is_empty() {
+            entries.push(("targets", str_val(&b.targets.join("|"))));
         }
         l.push(format!("- {}", flow_map(&entries)));
     }

@@ -585,7 +585,9 @@ impl NodeStore {
             });
             statements.push(Statement { text: st.content, footnote_id: id });
         }
+        let new_ids: Vec<String> = new_footnotes.iter().map(|f| f.id.clone()).collect();
         let built = BuiltEntry {
+            targets: new_ids,
             by: "ai".into(), model: Some(model.into()), at: at.into(), via: "extract".into(), src: Some(via_src.into()),
         };
         if let Some(existing) = self.nodes.get_mut(&key) {
@@ -955,8 +957,8 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
 
         // built 历史
         let bs: Vec<String> = node.built.iter()
-            .map(|b| format!("{{\"by\":{},\"model\":{},\"at\":{},\"via\":{},\"src\":{}}}",
-                jstr(&b.by), jopt(&b.model), jstr(&b.at), jstr(&b.via), jopt(&b.src)))
+            .map(|b| format!("{{\"by\":{},\"model\":{},\"at\":{},\"via\":{},\"src\":{},\"targets\":[{}]}}",
+                jstr(&b.by), jopt(&b.model), jstr(&b.at), jstr(&b.via), jopt(&b.src), b.targets.iter().map(|x| jstr(x)).collect::<Vec<_>>().join(",")))
             .collect();
 
         let srs_due = node.srs.due.as_ref().map(|d| jstr(d)).unwrap_or_else(|| "null".into());

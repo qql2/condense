@@ -135,6 +135,7 @@ fn real_ref_node() -> CondenseNode {
             note_text: "ref 之所以能在被读改写时精确触发组件更新，是因为它建立在基于依赖追踪的响应式系统之上：getter 中追踪、setter 中触发。".to_string(),
         }],
         built: vec![BuiltEntry {
+            targets: Vec::new(),
             by: "ai".to_string(),
             model: Some("deepseek-flash".to_string()),
             at: at.to_string(),
@@ -429,4 +430,69 @@ fn 细颗粒调度_非法id跳过_空map不写() {
     let md2 = write_node(&plain).unwrap();
     assert!(!md2.contains("srs_stmt."));
     assert!(!md2.contains("srs_edge."));
+}
+
+#[test]
+fn built_targets_有值写入无值省略_往返一致() {
+    use condense::node_file::{read_node, write_node, BuiltEntry, CondenseNode, Edge, Footnote, Srs,
+        SourceKind, Statement};
+    use std::collections::BTreeMap;
+
+    let mk = |targets: Vec<String>| CondenseNode {
+        title: "t".into(),
+        status: "候选".into(),
+        srs: Srs::fresh(),
+        aliases: Vec::new(),
+        srs_stmt: BTreeMap::new(),
+        srs_edge: BTreeMap::new(),
+        edges: vec![Edge {
+            r#type: "Base".into(),
+            to: "目标".into(),
+            status: "候选".into(),
+            note_id: "e-1".into(),
+            note_text: "说明".into(),
+        }],
+        built: vec![BuiltEntry {
+            by: "ai".into(),
+            model: Some("m".into()),
+            at: "2026-10-19T10:00".into(),
+            via: "extract".into(),
+            src: Some("材料.md".into()),
+            targets,
+        }],
+        statements: vec![Statement { text: "一句。".into(), footnote_id: "t-s1".into() }],
+        footnotes: vec![
+            Footnote {
+                id: "t-s1".into(),
+                kind: Some(SourceKind::AiWritten),
+                at: Some("2026-10-19T10:00".into()),
+                by: Some("m".into()),
+                text: String::new(),
+                citations: vec![],
+                history: vec![],
+            },
+            Footnote {
+                id: "e-1".into(),
+                kind: None,
+                at: None,
+                by: None,
+                text: "说明".into(),
+                citations: vec![],
+                history: vec![],
+            },
+        ],
+    };
+
+    // 有 targets：写入带 targets 行，读回一致
+    let out = write_node(&mk(vec!["t-s1".into(), "e-1".into()])).unwrap();
+    let line = out.lines().find(|l| l.contains("targets: t-s1|e-1")).expect("targets 行");
+    assert!(line.contains("targets: t-s1|e-1"));
+    let back = read_node(&out).unwrap();
+    assert_eq!(back.built[0].targets, vec!["t-s1".to_string(), "e-1".to_string()]);
+    assert_eq!(write_node(&back).unwrap(), out, "roundtrip 逐字节一致");
+
+    // 无 targets：不写 targets 行（老文件零扰动）
+    let out2 = write_node(&mk(Vec::new())).unwrap();
+    assert!(!out2.contains("targets:"), "空 targets 不落盘");
+    assert_eq!(write_node(&read_node(&out2).unwrap()).unwrap(), out2);
 }
