@@ -23,15 +23,34 @@ export function itemDueList(n) {
   return out
 }
 
-/** D19：该节点有多少条陈述/边说明今天已到期 */
-export function itemDueCount(n, today) {
-  return itemDueList(n).filter((d) => d <= today).length
+/** D23：该节点**待复习**的条目（队列准入与卡片计数都按这个口径）。
+ *  待复习 = 到期（due <= today）或 **未排期**（从没评过 = 新条目）；
+ *  埋卡中（snooze 未过期）的不算——跳过就是今天先不复习它。 */
+export function pendingItems(n, today) {
+  const now = new Date()
+  const out = []
+  const push = (id, srs) => {
+    if (srs?.snooze && new Date(srs.snooze) > now) return // 埋卡中
+    if (!srs?.due || srs.due <= today) out.push({ id, due: srs?.due || null })
+  }
+  for (const s of n.statements || []) push(s.footnote_id, s.srs)
+  for (const e of n.edges || []) push(e.note_id, e.srs)
+  return out
 }
 
-/** D19：节点级与细颗粒合并的最早到期日（排序用；null = 全部未排期 = 新卡） */
+/** D23：待复习条目数 */
+export function itemPendingCount(n, today) {
+  return pendingItems(n, today).length
+}
+
+/** D23：排序用最早到期日——**只看条目**，节点级 due 不参与（细颗粒是唯一调度）。
+ *  有未排期条目 = 新卡（排最前）；全排期了就取最早的条目 due。 */
 export function earliestDue(n) {
-  const all = [...(n.srs?.due ? [n.srs.due] : []), ...itemDueList(n)]
-  return all.length ? [...all].sort()[0] : null
+  const dues = itemDueList(n)
+  const total = (n.statements?.length || 0) + (n.edges?.length || 0)
+  if (dues.length < total) return { isNew: true, due: null } // 还有没排过期的条目
+  if (!dues.length) return { isNew: false, due: null }
+  return { isNew: false, due: [...dues].sort()[0] }
 }
 
 /**
@@ -47,15 +66,8 @@ export function buildQueue(nodes, today, mode = 'due') {
   }
   const degree = (n) => (n.edges?.length || 0) + (inMap.get(n.title) || 0)
   const list = nodes
-    .filter(
-      (n) =>
-        (n.status === '正式' || n.status === '你的') &&
-        (!n.srs.due || n.srs.due <= today || itemDueCount(n, today) > 0),
-    )
-  const key = (n) => {
-    const ed = earliestDue(n)
-    return { isNew: !ed, due: ed }
-  }
+    .filter((n) => (n.status === '正式' || n.status === '你的') && itemPendingCount(n, today) > 0)
+  const key = (n) => earliestDue(n) // D23：只看条目级 due
   if (mode === 'degree') {
     return list.sort((a, b) => {
       const d = degree(b) - degree(a)
@@ -138,6 +150,10 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   const [justRatedItems, setJustRatedItems] = useState([]) // D19：本轮就地评分过的陈述/边说明 id
   // D22：细颗粒度复习——陈述和边**逐条折叠**，点一条展开核对一条（默认全收起，才是逐条自测）
   const [openItems, setOpenItems] = useState([])
+  // D23：进卡那一刻冻结的「待复习条目 id」——评分会让条目排到未来、从待复习里消失，
+  // 所以用冻结的集合判「这张卡过完了没有」，否则进度会被自己的评分抹掉。
+  const [cardTodoIds, setCardTodoIds] = useState([])
+  const [skippedItems, setSkippedItems] = useState([]) // D23：本卡跳过的条目 id（埋卡 4h）
 
   const toggleItem = (id) =>
     setOpenItems((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -161,6 +177,16 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   useEffect(() => {
     setQuiz(null)
   }, [idx, queue[idx]])
+  // D23：进卡时冻结这张卡的「待复习条目」，并清掉上一张的评分/跳过痕迹。
+  // 冻结是因为：评一条会把它排到未来、从待复习里消失——不冻结的话进度会被自己的评分抹平。
+  useEffect(() => {
+    if (stage !== 'card') return
+    const n = graph.nodes.find((x) => x.title === queue[idx])
+    if (!n) return
+    setCardTodoIds(pendingItems(n, today).map((x) => x.id))
+    setJustRatedItems([])
+    setSkippedItems([])
+  }, [idx, queue[idx], stage])
   // 连接数展示（度数 = 出边 + 入边）
   const degreeOf = useMemo(() => {
     const m = new Map()
@@ -171,7 +197,10 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   }, [graph])
   const dueTomorrow = useMemo(() => {
     const tmr = todayStr(1)
-    return formal.filter((n) => n.srs.due && n.srs.due === tmr).length
+    // D23：条目级口径——明天有多少条陈述/边说明到期（不再是「几张卡」）
+    let c = 0
+    for (const n of formal) for (const d of itemDueList(n)) if (d === tmr) c += 1
+    return c
   }, [formal, today])
 
   const start = () => {
@@ -181,30 +210,35 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
     setStage('card')
   }
 
-  // 键盘：翻面前空格/回车=显示答案；翻面后 1-4 评分
+  // 键盘：翻面前空格/回车=显示答案（D23：整卡评分取消了，1-4 快捷键随之作废）
   useEffect(() => {
     if (stage !== 'card') return
     const onKey = (e) => {
       if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault()
         setRevealed(true)
-      } else if (revealed && !openNb && ['1', '2', '3', '4'].includes(e.key)) {
-        e.preventDefault()
-        rate(RATINGS[Number(e.key) - 1][0])
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [stage, revealed, openNb, idx, queue, busy])
 
-  const rate = async (rating) => {
-    if (busy || idx >= queue.length) return
+  // D23：不再有整卡评分——推进靠「这张卡的条目都处理完了」+ 用户点「下一张」。
+  // 不自动翻页：什么时候算过完一张卡，由人决定（确认门纪律）。
+  const nextCard = () => {
+    setRevealed(false); setOpenItems([])
+    if (idx + 1 >= queue.length) setStage('done')
+    else setIdx(idx + 1)
+  }
+
+  // D23：跳过这一条（与整卡跳过的语义一致——后端埋卡 4 小时，不动排期，到点自动回来）
+  const skipItem = async (target, id) => {
+    if (busy) return
     setBusy(true); setCardErr(null)
     try {
-      await onRate(queue[idx], rating)
-      setRevealed(false); setOpenItems([])
-      if (idx + 1 >= queue.length) setStage('done')
-      else setIdx(idx + 1)
+      await onSnooze(node.title, { target, id })
+      setSkippedItems((prev) => (prev.includes(id) ? prev : [...prev, id]))
+      setOpenItems((prev) => prev.filter((x) => x !== id)) // 收起，别占着屏幕
     } catch (e) {
       setCardErr(e.message)
     } finally {
@@ -295,13 +329,21 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
 
   // ── 队列页 ──
   if (stage === 'queue') {
-    const newCount = dueToday.filter((n) => !n.srs.due).length
+    // D23 口径：按**条目**报数（不再是几张卡到期）
+    const totalItems = dueToday.reduce((c, n) => c + itemPendingCount(n, today), 0)
+    const newItems = dueToday.reduce(
+      (c, n) => c + pendingItems(n, today).filter((x) => !x.due).length,
+      0,
+    )
     return (
       <>
         <div className="card pad">
-          <h3 className="sec-title">今日到期 · {dueToday.length} 张</h3>
+          <h3 className="sec-title">
+            今日到期 · {dueToday.length} 张 / {totalItems} 条
+          </h3>
           <div className="muted small" style={{ marginTop: 4 }}>
-            只排「正式」和「你的」节点——候选还没过你的眼，不算数。新卡 {newCount} 张。
+            只排「正式」和「你的」节点——候选还没过你的眼，不算数。复习按「条」走：每条陈述、
+            每条关系各有自己的排期（节点不再整体排期）。从没评过的新条目 {newItems} 条。
           </div>
           <div className="filter-row" style={{ marginTop: 8 }}>
             {[
@@ -314,10 +356,10 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
             ))}
           </div>
           {dueToday.length === 0 ? (
-            <div className="ok-line">✅ 今天没有到期的。{dueTomorrow > 0 ? `明天有 ${dueTomorrow} 张。` : ''}</div>
+            <div className="ok-line">✅ 今天没有到期的。{dueTomorrow > 0 ? `明天有 ${dueTomorrow} 条。` : ''}</div>
           ) : (
             <button className="recall-start" onClick={start}>
-              开始复习（{dueToday.length}）
+              开始复习（{dueToday.length} 张 / {totalItems} 条）
             </button>
           )}
         </div>
@@ -329,7 +371,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                 <span className="rn-title">{n.title}</span>
                 <StatusBadge status={n.status} />
                 <span className="rn-due">{degreeOf(n)} 连接</span>
-                <span className="rn-due">{n.srs.due ? (n.srs.due <= today ? (n.srs.due === today ? '今天到期' : '逾期') : '') : '新卡'}</span>
+                <span className="rn-due">待复习 {itemPendingCount(n, today)} 条</span>
               </div>
             ))}
           </div>
@@ -344,7 +386,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
       <div className="card pad">
         <div className="ok-line">
           ✅ 今天 {queue.length} 张完成。{skippedCount > 0 && `跳过 ${skippedCount} 张（4 小时内陆续回来）。`}
-          {dueTomorrow > 0 ? `明天还有 ${dueTomorrow} 张。` : '没有排到明天的卡。'}
+          {dueTomorrow > 0 ? `明天还有 ${dueTomorrow} 条。` : '没有排到明天的。'}
         </div>
         <button className="recall-start" onClick={() => goto('graph')}>
           返回图谱
@@ -364,6 +406,12 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
     )
   }
   const neighbors = neighborsOf(graph, node)
+
+  // D23：这张卡的推进状态——进卡时冻结的待复习条目里，已经评过或跳过多少条
+  const todoDone = cardTodoIds.filter(
+    (id) => justRatedItems.includes(id) || skippedItems.includes(id),
+  ).length
+  const cardDone = cardTodoIds.length > 0 && todoDone >= cardTodoIds.length
 
   const handleNeighbor = (title) => {
     // 当场处理：到期邻居插队到当前卡后面（core-design ④「到期的可以当场处理」）
@@ -393,12 +441,10 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
 
         {!revealed ? (
           <div style={{ marginTop: 18 }}>
-            <div className="muted small">回忆这个概念的内容，想不起来再翻面。</div>
-            {itemDueCount(node, today) > 0 && (
-              <div className="item-due" style={{ marginTop: 6, display: 'inline-block' }}>
-                内含 {itemDueCount(node, today)} 条陈述/关系到期——翻面可逐条评分
-              </div>
-            )}
+            <div className="muted small">回忆这个节点下的每条陈述 / 关系，想不起来再翻面逐条核对。</div>
+            <div className="item-due" style={{ marginTop: 6, display: 'inline-block' }}>
+              待复习 {itemPendingCount(node, today)} 条（共 {(node.statements?.length || 0) + (node.edges?.length || 0)} 条）
+            </div>
             <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
               <button className="recall-start" onClick={() => setRevealed(true)}>
                 显示答案（空格）
@@ -458,7 +504,12 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                 </div>
                 <div style={{ whiteSpace: 'pre-wrap' }}>{quiz.feedback}</div>
                 <div className="muted small" style={{ marginTop: 6 }}>
-                  四档按钮里 AI 建议的档位已高亮——评分你自己点，建议不算数。
+                  {/* D23：整卡四档取消了，AI 建议档位改用文字说（信息不丢） */}
+                  AI 建议档位：
+                  {quiz.suggested
+                    ? RATINGS.find(([k]) => k === quiz.suggested)?.[1] || quiz.suggested
+                    : '未给出'}
+                  ——仅供参考，分数你自己点，建议不算数。
                 </div>
               </div>
             )}
@@ -485,6 +536,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                 const sr = st.srs
                 const due = sr?.due && sr.due <= today
                 const ratedNow = justRatedItems.includes(st.footnote_id)
+                const skippedNow = skippedItems.includes(st.footnote_id) // D23：本条刚跳过
                 const open = openItems.includes(st.footnote_id)
                 return (
                   <div key={st.footnote_id} className="statement stmt-item">
@@ -495,6 +547,8 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                       <span className="stmt-srs-state">
                         {ratedNow ? (
                           <span className="rn-rated">✓ 刚评分</span>
+                        ) : skippedNow ? (
+                          <span className="muted small">已跳过（4 小时后回来）</span>
                         ) : due ? (
                           <span className="item-due">该条到期</span>
                         ) : sr?.due ? (
@@ -521,6 +575,16 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                               </button>
                             ))}
                           </div>
+                          <div className="stmt-skip">
+                            <button
+                              className="replace-btn"
+                              disabled={busy}
+                              title="这条今天先不复习：埋卡 4 小时，不动排期，到点自动回来"
+                              onClick={() => skipItem('stmt', st.footnote_id)}
+                            >
+                              跳过这条
+                            </button>
+                          </div>
                         </div>
                       </>
                     )}
@@ -536,6 +600,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                   const sr = e.srs
                   const due = sr?.due && sr.due <= today
                   const ratedNow = justRatedItems.includes(e.note_id)
+                  const skippedNow = skippedItems.includes(e.note_id) // D23：本条刚跳过
                   const open = openItems.includes(e.note_id)
                   return (
                     <div key={e.note_id} className="statement stmt-item">
@@ -546,6 +611,8 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                         <span className="stmt-srs-state">
                           {ratedNow ? (
                             <span className="rn-rated">✓ 刚评分</span>
+                          ) : skippedNow ? (
+                            <span className="muted small">已跳过（4 小时后回来）</span>
                           ) : due ? (
                             <span className="item-due">该条到期</span>
                           ) : sr?.due ? (
@@ -574,6 +641,16 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                                   {label2}
                                 </button>
                               ))}
+                            </div>
+                            <div className="stmt-skip">
+                              <button
+                                className="replace-btn"
+                                disabled={busy}
+                                title="这条今天先不复习：埋卡 4 小时，不动排期，到点自动回来"
+                                onClick={() => skipItem('edge', e.note_id)}
+                              >
+                                跳过这条
+                              </button>
                             </div>
                           </div>
                         </>
@@ -657,19 +734,20 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
               </div>
             )}
 
-            <div className="recall-rating">
-              {RATINGS.map(([key, label, hotkey]) => (
-                <button
-                  key={key}
-                  className={`rate-btn rate-${key}` + (quiz?.suggested === key ? ' rate-suggested' : '')}
-                  title={quiz?.suggested === key ? 'AI 建议这一档' : undefined}
-                  disabled={busy}
-                  onClick={() => rate(key)}
-                >
-                  {label}
-                  <span className="rate-key">{hotkey}</span>
-                </button>
-              ))}
+            {/* D23：整卡评分取消——推进由条目驱动，过完了才给「下一张」 */}
+            <div className="card-done">
+              {cardDone ? (
+                <>
+                  <div className="ok-line">✓ 这张卡的 {cardTodoIds.length} 条都过完了</div>
+                  <button className="recall-start" onClick={nextCard} disabled={busy}>
+                    {idx + 1 >= queue.length ? '完成 →' : '下一张 →'}
+                  </button>
+                </>
+              ) : (
+                <div className="muted small">
+                  进度 {todoDone} / {cardTodoIds.length} 条——逐条评完（或跳过）后出现「下一张」。
+                </div>
+              )}
             </div>
             {cardErr && <div className="err-line">操作失败：{cardErr}</div>}
             <div style={{ textAlign: 'center', marginTop: 8 }}>

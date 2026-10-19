@@ -185,11 +185,12 @@ export default function App() {
   }
 
   // 埋卡（D17 补充）：后端 /api/snooze——srs.snooze = now+4h，不动调度，评分时自动清。
-  const snooze = async (title) => {
+  // D23：带 item {target:'stmt'|'edge', id} 就是跳过**一条**；不带 = 整卡埋卡（行为不变）。
+  const snooze = async (title, item) => {
     const r = await fetch('/api/snooze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title }),
+      body: JSON.stringify(item ? { title, target: item.target, id: item.id } : { title }),
     })
     const j = await r.json()
     if (!j.ok) throw new Error(j.error || '埋卡失败')
