@@ -12,7 +12,7 @@ use condense::node_file::{
 use condense::writeback::{
     add_edge, approve_node, create_node, date_plus_days, delete_node, delete_stmt, edit_edge,
     move_stmt, remove_edge, rename, replace, review, review_item, schedule_srs, snooze,
-    split_stmt, speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, ReviewItem,
+    snooze_item, split_stmt, speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, ReviewItem,
     STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
 };
 use std::collections::BTreeMap;
@@ -1208,4 +1208,97 @@ fn 改名_旧名自动进别名() {
     assert_eq!(back.title, "属性透传机制");
     assert!(back.aliases.contains(&"改名别名测试".to_string()), "旧名应进 aliases");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/* ────────────────── D23：条目级埋卡（跳过一条）────────────────── */
+
+fn load_srs_stmt(dir: &std::path::Path, title: &str, id: &str) -> condense::node_file::Srs {
+    let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
+    let n = read_node(&fs::read_to_string(&p).unwrap()).unwrap();
+    n.srs_stmt.get(id).cloned().expect("条目级 srs 记录要存在")
+}
+
+#[test]
+fn 条目级埋卡_只写snooze_不动排期也碰节点级() {
+    let dir = make_node("条目埋卡");
+    approve_node(&dir, "条目埋卡").unwrap(); // 候选不进复习，先认可
+    let n = load(&dir, "条目埋卡");
+    let fid = n.statements[0].footnote_id.clone();
+    let node_due_before = n.srs.due.clone();
+
+    let until = snooze_item(&dir, "条目埋卡", &ReviewItem::Statement(fid.clone())).unwrap();
+    assert!(!until.is_empty(), "要返回埋到几点");
+
+    let srs = load_srs_stmt(&dir, "条目埋卡", &fid);
+    assert_eq!(srs.snooze.as_deref(), Some(until.as_str()), "要记埋卡时间");
+    assert!(srs.due.is_none(), "埋卡不动排期：due 不该被设出来");
+    assert_eq!(srs.reps, 0.0, "埋卡不算复习过一次");
+
+    let n2 = load(&dir, "条目埋卡");
+    assert!(n2.srs.snooze.is_none(), "不该碰节点级 snooze（整卡与逐条互不干扰）");
+    assert_eq!(n2.srs.due, node_due_before, "节点级 due 也不该动");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 条目级埋卡后评分_snooze被清掉() {
+    // 埋卡是临时的：真评分了就说明这一条今天过了，不该再压着
+    let dir = make_node("埋卡后评分");
+    approve_node(&dir, "埋卡后评分").unwrap();
+    let fid = load(&dir, "埋卡后评分").statements[0].footnote_id.clone();
+
+    snooze_item(&dir, "埋卡后评分", &ReviewItem::Statement(fid.clone())).unwrap();
+    assert!(load_srs_stmt(&dir, "埋卡后评分", &fid).snooze.is_some());
+
+    review_item(
+        &dir,
+        "埋卡后评分",
+        &ReviewItem::Statement(fid.clone()),
+        Rating::Good,
+    )
+    .unwrap();
+
+    let srs = load_srs_stmt(&dir, "埋卡后评分", &fid);
+    assert!(srs.snooze.is_none(), "评分后 snooze 要清空");
+    assert!(srs.due.is_some(), "评分要真的排期");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 条目级埋卡_边也能埋_拒绝幽灵id() {
+    let dir = make_node("边埋卡");
+    approve_node(&dir, "边埋卡").unwrap();
+    let eid = load(&dir, "边埋卡").edges[0].note_id.clone();
+
+    let until = snooze_item(&dir, "边埋卡", &ReviewItem::Edge(eid.clone())).unwrap();
+    let p = dir.join("边埋卡.md");
+    let n = read_node(&fs::read_to_string(&p).unwrap()).unwrap();
+    assert_eq!(
+        n.srs_edge.get(&eid).and_then(|s| s.snooze.clone()).as_deref(),
+        Some(until.as_str()),
+        "边说明也要能埋"
+    );
+
+    let e = snooze_item(&dir, "边埋卡", &ReviewItem::Statement("e-99".into())).unwrap_err();
+    assert!(e.0.contains("没有陈述脚注"), "说清是哪个 id: {}", e.0);
+    let e = snooze_item(&dir, "边埋卡", &ReviewItem::Edge("s-1".into())).unwrap_err();
+    assert!(e.0.contains("没有边说明"), "说清是哪个 id: {}", e.0);
+
+    // 被拒的一个都不该落盘
+    let n = read_node(&fs::read_to_string(&p).unwrap()).unwrap();
+    assert_eq!(n.srs_stmt.len(), 0, "幽灵 id 不许建出孤儿调度");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 条目级埋卡_roundtrip幂等() {
+    let dir = make_node("埋卡幂等");
+    approve_node(&dir, "埋卡幂等").unwrap();
+    let fid = load(&dir, "埋卡幂等").statements[0].footnote_id.clone();
+    snooze_item(&dir, "埋卡幂等", &ReviewItem::Statement(fid)).unwrap();
+    let p = dir.join("埋卡幂等.md");
+    let once = fs::read_to_string(&p).unwrap();
+    let twice = write_node(&read_node(&once).unwrap()).unwrap();
+    assert_eq!(once, twice, "write(read(x)) == x");
+    let _ = fs::remove_dir_all(&dir);
 }

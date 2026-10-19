@@ -35,7 +35,7 @@ use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
 use crate::writeback::{
     add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace, review,
-    review_item, speak, snooze, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
+    review_item, speak, snooze, snooze_item, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
     ReviewItem, create_node, delete_node, delete_stmt, move_stmt, split_stmt,
 };
 
@@ -1496,7 +1496,31 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 return;
             };
             eprintln!("[serve] 埋卡请求: title={title}");
-            match snooze(&repo.nodes, title) {
+            // D23：可选 target=stmt|edge + id——跳过**一条**（细颗粒度是唯一调度，跳过也按条）；
+            // 不带 = 整卡埋卡（D17 行为不变）
+            let target = field_str(&j, "target");
+            let item_id = field_str(&j, "id");
+            let outcome = match (target.as_deref(), item_id.as_deref()) {
+                (None, _) | (Some("card"), _) => snooze(&repo.nodes, title),
+                (Some("stmt"), Some(id)) => snooze_item(
+                    &repo.nodes,
+                    title,
+                    &ReviewItem::Statement(id.to_string()),
+                ),
+                (Some("edge"), Some(id)) => {
+                    snooze_item(&repo.nodes, title, &ReviewItem::Edge(id.to_string()))
+                }
+                (Some(t), _) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"target 只认 card|stmt|edge（收到 {t}）；stmt/edge 必须带 id"}}"#),
+                    );
+                    return;
+                }
+            };
+            match outcome {
                 Ok(until) => {
                     if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
                         eprintln!("[serve] 埋卡后刷新快照失败: {e}");

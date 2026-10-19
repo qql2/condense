@@ -1195,3 +1195,48 @@ pub fn find_edge_note_id(
         .map(|e| e.note_id.clone())
         .ok_or_else(|| NodeFileError(format!("「{title}」没有指向「{to}」的边")))
 }
+
+/* ────────────────── D23：跳过**一条**（细颗粒度是唯一调度，跳过也要按条） ────────────────── */
+
+/// 跳过一条陈述 / 边说明——与整卡 snooze 同语义：只写 snooze 字段，
+/// due/interval/ease/reps/status/built 一概不碰（队列行为，不是调度事件），4 小时后自动回来。
+///
+/// 条目可能从没评过分（srs_stmt / srs_edge 里没有它）——埋卡也要能生效，
+/// 所以用 fresh 建一条只带 snooze 的记录；评分时 schedule_srs 会把它整条换掉（snooze 自然清空）。
+pub fn snooze_item(dir: &Path, title: &str, item: &ReviewItem) -> Result<String, NodeFileError> {
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!(
+            "找不到节点文件（title={title}）: {}",
+            p.display()
+        )));
+    }
+    let md =
+        fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let mut node = read_node(&md)?;
+
+    let (id, map) = match item {
+        ReviewItem::Statement(id) => {
+            if !node.statements.iter().any(|s| &s.footnote_id == id) {
+                return Err(NodeFileError(format!(
+                    "节点「{title}」没有陈述脚注 [{id}]"
+                )));
+            }
+            (id, &mut node.srs_stmt)
+        }
+        ReviewItem::Edge(id) => {
+            if !node.edges.iter().any(|e| &e.note_id == id) {
+                return Err(NodeFileError(format!("节点「{title}」没有边说明 [{id}]")));
+            }
+            (id, &mut node.srs_edge)
+        }
+    };
+
+    let until = shanghai_in_hours(SNOOZE_HOURS);
+    let entry = map.entry(id.clone()).or_insert_with(Srs::fresh);
+    entry.snooze = Some(until.clone());
+
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(until)
+}
