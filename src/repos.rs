@@ -70,7 +70,8 @@ pub struct Repo {
 impl Repo {
     /// 基础目录存在性兜底：缺目录会让 export 与提取直接报错
     pub fn ensure_dirs(&self) {
-        for d in [&self.nodes, &self.raw] {
+        // cache 也要建：否则外部往 cache 拷文件（缓存预热）会因目录不存在静默失败
+        for d in [&self.nodes, &self.raw, &self.cache] {
             let _ = fs::create_dir_all(d);
         }
     }
