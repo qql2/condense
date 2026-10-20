@@ -146,7 +146,7 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
                             nodes_written: 0,
                             statements: 0,
                             ai_inferred: 0,
-            failed: vec![],
+                            failed: vec![],
                             citation_errors: vec![],
                             error: Some(format!("{e}（第 {attempt} 次尝试）")),
                         });
@@ -270,8 +270,14 @@ fn extract_state_json(repo: &Repo) -> String {
                 Some(e) => format!(r#""{}""#, json_escape(e)),
                 None => "null".into(),
             };
+            let fails = l
+                .failed
+                .iter()
+                .map(|e| format!(r#""{}""#, json_escape(e)))
+                .collect::<Vec<_>>()
+                .join(",");
             format!(
-                r#"{{"ok":{},"finished_at":"{}","seconds":{:.1},"files":{},"skipped":{},"nodes_written":{},"statements":{},"ai_inferred":{},"citation_errors":[{}],"error":{}}}"#,
+                r#"{{"ok":{},"finished_at":"{}","seconds":{:.1},"files":{},"skipped":{},"nodes_written":{},"statements":{},"ai_inferred":{},"citation_errors":[{}],"failed":[{}],"error":{}}}"#,
                 l.ok,
                 json_escape(&l.finished_at),
                 l.seconds,
@@ -281,6 +287,7 @@ fn extract_state_json(repo: &Repo) -> String {
                 l.statements,
                 l.ai_inferred,
                 errs,
+                fails,
                 err
             )
         }
