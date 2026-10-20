@@ -1712,7 +1712,8 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     JsonValue::Num(n) => n != 0.0,
                     _ => false,
                 });
-            match archive_data(&repo.nodes, &repo.cache, &repo.raw, include_raw, &repo.archive) {
+            match archive_data(&repo.nodes, &repo.cache, &repo.raw, include_raw, &repo.archive,
+                        &repo.nodes.parent().map(|p| p.join("proposals.json")).unwrap_or_default()) {
                 Ok(path) => {
                     if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
                         eprintln!("[serve] 清空后刷新快照失败: {e}");

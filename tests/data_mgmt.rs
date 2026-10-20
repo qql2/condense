@@ -41,13 +41,18 @@ fn 归档搬走节点与缓存并重建空目录_raw默认保留() {
     put(&nodes, "乙.md", "# 乙");
     put(&cache, "甲.md.json", "{}");
     put(&raw, "甲.md", "原材料");
+    // D20 提案也是工作数据（qql2 2026-10-20 bug：清空后质检台还挂旧提案）
+    let proposals = d.join("proposals.json");
+    put(&d, "proposals.json", r#"{"generated_at":"t","proposals":[]}"#);
 
-    let out = archive_data(&nodes, &cache, &raw, false, &arch).unwrap();
+    let out = archive_data(&nodes, &cache, &raw, false, &arch, &proposals).unwrap();
     let out = PathBuf::from(&out);
     assert!(out.join("nodes/甲.md").exists());
     assert!(out.join("nodes/乙.md").exists());
     assert!(out.join("cache/甲.md.json").exists());
     assert!(!out.join("raw").exists(), "include_raw=false 时不搬 raw");
+    assert!(out.join("proposals.json").exists(), "提案跟着归档走");
+    assert!(!proposals.exists(), "原位提案已清——质检台不再挂旧数据");
     // 原位重建为空目录（export 与后续提取要求目录存在）
     assert!(nodes.is_dir() && fs::read_dir(&nodes).unwrap().next().is_none());
     assert!(cache.is_dir() && fs::read_dir(&cache).unwrap().next().is_none());
@@ -64,7 +69,7 @@ fn 归档连原材料() {
     put(&raw, "甲.md", "原材料");
     put(&raw, "乙.md", "原材料2");
 
-    archive_data(&nodes, &cache, &raw, true, &arch).unwrap();
+    archive_data(&nodes, &cache, &raw, true, &arch, &arch.join("nope-proposals.json")).unwrap();
     let stamp_dir = fs::read_dir(&arch).unwrap().next().unwrap().unwrap().path();
     assert!(stamp_dir.join("raw/甲.md").exists());
     assert!(stamp_dir.join("raw/乙.md").exists());
@@ -79,9 +84,9 @@ fn 归档_同一分钟两次清空自动加序号不打架() {
     put(&nodes, "甲.md", "# 甲");
     put(&raw, "甲.md", "原材料");
 
-    archive_data(&nodes, &cache, &raw, false, &arch).unwrap();
+    archive_data(&nodes, &cache, &raw, false, &arch, &arch.join("nope-proposals.json")).unwrap();
     // 第一次清空后 nodes/raw 是空目录，再清空也不该与上一个归档撞名
-    let out2 = archive_data(&nodes, &cache, &raw, true, &arch).unwrap();
+    let out2 = archive_data(&nodes, &cache, &raw, true, &arch, &arch.join("nope-proposals.json")).unwrap();
     let mut names: Vec<String> = fs::read_dir(&arch)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -99,7 +104,7 @@ fn 归档中止_nodes不存在时报错且不动其他目录() {
     let d = tmp("arch3");
     let (nodes, cache, raw, arch) = (d.join("nodes"), d.join("cache"), d.join("raw"), d.join("archive"));
     put(&raw, "甲.md", "原材料");
-    let err = archive_data(&nodes, &cache, &raw, false, &arch).unwrap_err();
+    let err = archive_data(&nodes, &cache, &raw, false, &arch, &arch.join("nope-proposals.json")).unwrap_err();
     assert!(err.contains("无需清空"), "报错要说清原因: {err}");
     assert!(!arch.exists(), "不该建出归档目录");
     assert!(raw.join("甲.md").exists(), "原材料分毫未动");
@@ -181,7 +186,7 @@ fn 盘点_extracted判定与计数与归档列表() {
     assert!(!bing.extracted, "缓存是空的 → 不算已提取（截断的空响应不算数）");
     assert!(s.archives.is_empty());
 
-    archive_data(&nodes, &cache, &raw, false, &arch).unwrap();
+    archive_data(&nodes, &cache, &raw, false, &arch, &arch.join("nope-proposals.json")).unwrap();
     let s2 = summarize(&nodes, &cache, &raw, &arch).unwrap();
     assert_eq!(s2.archives.len(), 1);
     assert_eq!(s2.nodes_count, 0, "归档后节点清零");

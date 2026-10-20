@@ -78,6 +78,7 @@ pub fn archive_data(
     raw_dir: &Path,
     include_raw: bool,
     archive_root: &Path,
+    proposals_path: &Path,
 ) -> Result<String, String> {
     if !nodes_dir.exists() {
         return Err(format!(
@@ -113,6 +114,12 @@ pub fn archive_data(
     }
     if include_raw && raw_dir.exists() {
         move_dir(raw_dir, &dst_raw)?;
+    }
+    // D20 比对提案也是工作数据（qql2 2026-10-20 报的 bug：清空后质检台还
+    // 挂着旧提案——节点清零提案没清）。一并挪进归档，不硬删。
+    if proposals_path.exists() {
+        std::fs::rename(proposals_path, dst_root.join("proposals.json"))
+            .map_err(|e| format!("归档 {} 失败: {e}", proposals_path.display()))?;
     }
 
     // 原位重建空目录：快照刷新与后续提取都要求目录存在（缺目录会让 export 直接报错）
