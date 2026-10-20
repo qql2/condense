@@ -1,12 +1,13 @@
+import { useState } from 'react'
 import { goto } from '../App.jsx'
 
 /* D20 融合历史（qql2 2026-10-20）：列原句——从「融合自『节点』[^id]、…」
  * 解析指针，graph 现查来源原文；本节点融合前旧文查脚注 history 去重取尾 */
 const parseMergeRefs = (src) => {
   const out = []
-  const re = /『(.+?)』\[\^(.+?)\]/g
+  const re = /『(.+?)』\[\^(.+?)\](?:[：:](.*?)(?=、『|$))?/g
   let m
-  while ((m = re.exec(src || '')) !== null) out.push({ node: m[1], fid: m[2] })
+  while ((m = re.exec(src || '')) !== null) out.push({ node: m[1], fid: m[2], text: (m[3] || '').trim() || null })
   return out
 }
 const stmtOf = (graph, node, fid) =>
@@ -23,11 +24,31 @@ const KIND_META = {
   type: { badge: '🏷 新边类型', cls: 'k-type' },
 }
 
-export default function Review({ graph, proposals, onDismiss, onApproveType, onApprove }) {
+export default function Review({ graph, proposals, onDismiss, onApproveType, onApprove, onMerge }) {
   const inferred = graph.review.ai_inferred
   const fused = graph.review.fused || []
   const warnings = graph.review.warnings
   const plist = proposals?.proposals || []
+  const [merging, setMerging] = useState(null) // 执行中的提案 id（防双击）
+
+  const runMerge = async (p) => {
+    if (merging) return
+    setMerging(p.id)
+    try {
+      const r = await fetch('/api/proposals/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: p.id }),
+      })
+      const j = await r.json()
+      if (!j.ok) throw new Error(j.error || '执行融合失败')
+      onMerge && onMerge(j)
+    } catch (e) {
+      alert('执行融合失败：' + e.message)
+    } finally {
+      setMerging(null)
+    }
+  }
 
   return (
     <>
@@ -60,6 +81,16 @@ export default function Review({ graph, proposals, onDismiss, onApproveType, onA
                 <div className="review-stmt">{p.rationale}</div>
                 <div className="review-suggest">
                   建议：{p.suggestion}
+                  {p.kind === 'merge' ? (
+                    <button
+                      className="chip active"
+                      disabled={!!merging}
+                      onClick={() => runMerge(p)}
+                      title="AI 起草归并稿 → 融合成一句（记历史）→ 删旧条 → 节点回候选待你认可"
+                    >
+                      {merging === p.id ? '起草归并中…' : '执行融合'}
+                    </button>
+                  ) : null}
                   {p.kind === 'type' ? (
                     <button
                       className="chip"
@@ -104,7 +135,7 @@ export default function Review({ graph, proposals, onDismiss, onApproveType, onA
                   {localOld && <div className="muted small merge-src">旧① {localOld}（{it.node}）</div>}
                   {refs.map((r, j) => (
                     <div key={j} className="muted small merge-src">
-                      旧{['②', '③', '④', '⑤'][j] || j + 2} {stmtOf(graph, r.node, r.fid) || '（原句已不在图谱）'}（{r.node}）
+                      旧{['②', '③', '④', '⑤'][j] || j + 2} {stmtOf(graph, r.node, r.fid) || r.text || '（原句已不在图谱）'}（{r.node}）
                     </div>
                   ))}
                 </div>

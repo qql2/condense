@@ -41,12 +41,13 @@ const VIA_LABEL = {
   delete_node_cascade: '删节点连带清边',
 }
 
-/* D20 融合历史：从 built.src「融合自『节点』[^id]、…」解析来源指针 */
+/* D20 融合历史：从 built.src「融合自『节点』[^id]：原句、…」解析来源指针
+ * （第 3 组 = 原句快照——执行融合删掉旧条后 graph 查不到，快照兜底） */
 const parseMergeRefs = (src) => {
   const out = []
-  const re = /『(.+?)』\[\^(.+?)\]/g
+  const re = /『(.+?)』\[\^(.+?)\](?:[：:](.*?)(?=、『|$))?/g
   let m
-  while ((m = re.exec(src || '')) !== null) out.push({ node: m[1], fid: m[2] })
+  while ((m = re.exec(src || '')) !== null) out.push({ node: m[1], fid: m[2], text: (m[3] || '').trim() || null })
   return out
 }
 
@@ -89,9 +90,10 @@ function Footnote({ fid, node, graph, forceOpen }) {
                       {lastHist && <div className="muted small merge-src">旧① {lastHist}（{node.title}）</div>}
                       {parseMergeRefs(b.src).map((r, j) => {
                         const st = graph?.nodes.find((n) => n.title === r.node)?.statements.find((s) => s.footnote_id === r.fid)?.text
+                        const text = st || r.text || '（原句已不在图谱）'
                         return (
                           <div key={j} className="muted small merge-src">
-                            旧{['②', '③', '④', '⑤'][j] || j + 2} {st || '（原句已不在图谱）'}（{r.node}）
+                            旧{['②', '③', '④', '⑤'][j] || j + 2} {text}（{r.node}）
                           </div>
                         )
                       })}

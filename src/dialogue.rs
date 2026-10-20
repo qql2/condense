@@ -246,6 +246,33 @@ pub fn compare(api_key: &str, model: &str, payload: &str) -> Result<String, Stri
     call_chat(api_key, model, &msgs, 0.1, 16384)
 }
 
+/// D20 执行融合（qql2 2026-10-20 拍板）：质检台融合提案一键归并——把两条
+/// 陈述起草成一句融合稿（归并成一条，历史可追溯）。输出只取纯文本。
+pub fn merge_draft(
+    api_key: &str,
+    model: &str,
+    new_text: &str,
+    old_text: &str,
+    suggestion: &str,
+) -> Result<String, String> {
+    let msgs = vec![
+        (
+            "system".into(),
+            "你是知识库的归并员。给你两条陈述和归并建议，输出**一句**融合稿：\
+             语义完整、保留双方信息、不添油加醋、一句一段不加换行。\
+             只输出融合稿本身，不要任何解释或引号。".to_string(),
+        ),
+        (
+            "user".into(),
+            format!(
+                "旧陈述：{old_text}\n新陈述：{new_text}\n归并建议：{suggestion}\n输出融合稿。"
+            ),
+        ),
+    ];
+    let out = call_chat(api_key, model, &msgs, 0.2, 2048)?;
+    Ok(out.trim().trim_matches('"').to_string())
+}
+
 pub fn chat(
     api_key: &str,
     model: &str,

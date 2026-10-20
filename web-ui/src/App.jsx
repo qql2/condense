@@ -264,6 +264,11 @@ export default function App() {
     if (!j.ok) throw new Error(j.error || '忽略失败')
     setProposals((p) => ({ ...p, proposals: p.proposals.filter((x) => x.id !== id) }))
   }
+  // D20 执行融合完成（后端已归并+删旧+消提案+刷快照）：前端跟着刷全量数据
+  const mergeDone = async (j) => {
+    await Promise.all([reload(), reloadProposals()])
+    setToast({ kind: 'ok', text: `已融合到「${j.node}」：${j.merged_text}` })
+  }
 
   // 质检台定位跳转（T3）：param 支持 标题?f=脚注id
   const [paramTitle, focusFid] = (route.param || '').split('?f=')
@@ -329,7 +334,7 @@ export default function App() {
           <div className="card muted">找不到节点 {route.param}</div>
         )}
         {graph && route.view === 'review' && (
-          <Review graph={graph} proposals={proposals} onDismiss={dismissProposal} onApproveType={approveEdgeType} onApprove={approve} />
+          <Review graph={graph} proposals={proposals} onDismiss={dismissProposal} onApproveType={approveEdgeType} onApprove={approve} onMerge={mergeDone} />
         )}
         {graph && route.view === 'recall' && (
           <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} onQuizAsk={quizAsk} onQuizGrade={quizGrade} />

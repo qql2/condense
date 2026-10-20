@@ -417,8 +417,8 @@ fn 替换_带融合来源_built记merge事件() {
     approve_node(&dir, "融合载体").unwrap();
     let fid = first_fid(&dir, "融合载体");
     let from = vec![
-        MergeRef { node: "watch 基础".into(), footnote_id: "watch基础-s1".into() },
-        MergeRef { node: "ref 属性".into(), footnote_id: "ref属性-s1".into() },
+        MergeRef { node: "watch 基础".into(), footnote_id: "watch基础-s1".into(), text: Some("watch 第一个参数可以是 getter。".into()) },
+        MergeRef { node: "ref 属性".into(), footnote_id: "ref属性-s1".into(), text: None },
     ];
     let out = replace(
         &dir,
@@ -436,8 +436,8 @@ fn 替换_带融合来源_built记merge事件() {
     assert_eq!(ev.via, "merge", "带来源就是融合事件");
     assert_eq!(
         ev.src.as_deref(),
-        Some("融合自『watch 基础』[^watch基础-s1]、『ref 属性』[^ref属性-s1]"),
-        "多来源顿号连接，『』[^] 模式可解析（B 方案升级用）"
+        Some("融合自『watch 基础』[^watch基础-s1]：watch 第一个参数可以是 getter。、『ref 属性』[^ref属性-s1]"),
+        "多来源顿号连接；带原句快照（删了也列得出），『』[^] 模式可解析（B 方案升级用）"
     );
     assert_eq!(ev.targets, vec![fid.clone()], "目标仍是本条脚注");
     assert_eq!(ev.by, "user");

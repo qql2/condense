@@ -194,10 +194,13 @@ pub enum ReplaceOutcome {
 
 /// 融合来源（D20 融合历史·A 最小方案，qql2 2026-10-20 拍板）：
 /// replace 时声明「新内容融合自哪些陈述」，built 写 via=merge 事件可追溯。
+/// text（可选）= 来源原句快照——执行融合会删掉旧条，指针留着但原句已不在
+/// 图谱，快照进 src 才能永远列出来（qql2：两句原文都要摆出来）。
 #[derive(Debug, Clone)]
 pub struct MergeRef {
     pub node: String,
     pub footnote_id: String,
+    pub text: Option<String>,
 }
 
 /// 替换：把节点里**某一条**陈述换成用户自己的话，旧段连旧引文一起进历史
@@ -324,7 +327,10 @@ pub fn replace(
         Some(refs) if !refs.is_empty() => {
             let from = refs
                 .iter()
-                .map(|r| format!("『{}』[^{}]", r.node, r.footnote_id))
+                .map(|r| match &r.text {
+                    Some(t) => format!("『{}』[^{}]：{}", r.node, r.footnote_id, t),
+                    None => format!("『{}』[^{}]", r.node, r.footnote_id),
+                })
                 .collect::<Vec<_>>()
                 .join("、");
             ("merge".to_string(), Some(format!("融合自{from}")))
@@ -1226,7 +1232,10 @@ pub fn edit_edge(
             Some(refs) if !refs.is_empty() => {
                 let from = refs
                     .iter()
-                    .map(|r| format!("『{}』[^{}]", r.node, r.footnote_id))
+                    .map(|r| match &r.text {
+                        Some(t) => format!("『{}』[^{}]：{}", r.node, r.footnote_id, t),
+                        None => format!("『{}』[^{}]", r.node, r.footnote_id),
+                    })
                     .collect::<Vec<_>>()
                     .join("、");
                 Some(format!("融合自{from}"))

@@ -372,7 +372,7 @@ fn parse_merged_from(j: &JsonValue) -> Result<Option<Vec<crate::writeback::Merge
                 let (Some(node), Some(fid)) = (field_str(item, "node"), field_str(item, "footnote_id")) else {
                     return Err("merged_from 数组项缺 node 或 footnote_id".into());
                 };
-                refs.push(crate::writeback::MergeRef { node, footnote_id: fid });
+                refs.push(crate::writeback::MergeRef { node, footnote_id: fid, text: None });
             }
             Ok(Some(refs))
         }
@@ -1039,6 +1039,104 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     items.join(",")
                 ),
             );
+        }
+        ("POST", "/api/proposals/merge") => {
+            // D20 执行融合（qql2 2026-10-20）：质检台融合提案一键归并——
+            // LLM 起草融合稿 → replace 记 merged_from（kind=fused+节点回候选）→
+            // 删被并入的旧陈述（空节点连节点删，qql2 早上拍板）→ 提案消。
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(_) => {
+                    respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"坏 JSON"}"#);
+                    return;
+                }
+            };
+            let Some(id) = j.get("id").and_then(|v| v.as_str()).map(String::from) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 id"}"#);
+                return;
+            };
+            let Some(path) = repo.nodes.parent().map(|p| p.join("proposals.json")) else {
+                respond_json(&mut stream, 404, "Not Found", r#"{"ok":false,"error":"无仓库目录"}"#);
+                return;
+            };
+            let (gen_at, list) = compare::read_proposals(&path);
+            let Some(prop) = list.iter().find(|p| p.id() == id).cloned() else {
+                respond_json(&mut stream, 404, "Not Found", r#"{"ok":false,"error":"提案不存在或已处理"}"#);
+                return;
+            };
+            if prop.kind != compare::ProposalKind::Merge {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"只支持执行融合提案"}"#);
+                return;
+            }
+            // 两条原文（融合稿的素材 + 融合后旧侧删除的目标）
+            let stmt_text = |title: &str, fid: &str| -> Option<String> {
+                let p = repo.nodes.join(format!("{}.md", crate::node_file::title_to_filename(title)));
+                let md = fs::read_to_string(p).ok()?;
+                let n = crate::node_file::read_node(&md).ok()?;
+                n.statements.iter().find(|s| s.footnote_id == fid).map(|s| s.text.clone())
+            };
+            let (Some(new_text), old_text) = (
+                stmt_text(&prop.new_title, &prop.new_footnote_id),
+                prop.old_footnote_id
+                    .as_ref()
+                    .and_then(|fid| stmt_text(&prop.old_title, fid)),
+            ) else {
+                respond_json(&mut stream, 404, "Not Found",
+                    r#"{"ok":false,"error":"提案指向的陈述已不在图谱（可能已手动处理）"}"#);
+                return;
+            };
+            // 起草融合稿
+            let draft = match crate::dialogue::merge_draft(
+                cfg.api_key.as_deref().unwrap_or(""), DEFAULT_MODEL, &new_text, old_text.as_deref().unwrap_or(""), &prop.suggestion,
+            ) {
+                Ok(d) if !d.trim().is_empty() => d,
+                Ok(_) => {
+                    respond_json(&mut stream, 502, "Bad Gateway", r#"{"ok":false,"error":"融合稿起草为空（模型没说话）"}"#);
+                    return;
+                }
+                Err(e) => {
+                    respond_json(&mut stream, 502, "Bad Gateway", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)));
+                    return;
+                }
+            };
+            // 归并：replace 带 merged_from（融合历史可追溯 + 节点回候选）
+            let from = match prop.old_footnote_id.clone() {
+                Some(fid) => vec![crate::writeback::MergeRef {
+                    node: prop.old_title.clone(),
+                    footnote_id: fid,
+                    text: old_text.clone(),
+                }],
+                None => Vec::new(),
+            };
+            if let Err(e) = replace(&repo.nodes, &prop.new_title, &prop.new_footnote_id, &draft, &cfg.user, Some(&from)) {
+                respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"归并失败: {}"}}"#, json_escape(&e.0)));
+                return;
+            }
+            // 删被并入的旧陈述（同节点异节点都删：同节点删一条留融合稿；旧节点
+            // 只剩它且新陈述不在那边时，连节点删——qql2 早上拍板）
+            if let Some(old_fid) = prop.old_footnote_id.as_deref() {
+                if let Err(e) = delete_stmt(&repo.nodes, &prop.old_title, old_fid, &cfg.user, false) {
+                    if e.0.contains("至少保留一条") && prop.old_title != prop.new_title {
+                        if let Err(e2) = delete_node(&repo.nodes, &prop.old_title, &cfg.user) {
+                            respond_json(&mut stream, 500, "Internal Server Error",
+                                &format!(r#"{{"ok":false,"error":"旧节点清理失败: {}"}}"#, json_escape(&e2.0)));
+                            return;
+                        }
+                    } else if !e.0.contains("至少保留一条") {
+                        respond_json(&mut stream, 500, "Internal Server Error",
+                            &format!(r#"{{"ok":false,"error":"旧陈述删除失败: {}"}}"#, json_escape(&e.0)));
+                        return;
+                    }
+                }
+            }
+            // 提案消
+            let rest: Vec<_> = list.into_iter().filter(|p| p.id() != id).collect();
+            let _ = compare::write_proposals(&path, &gen_at.unwrap_or_else(now_shanghai), &rest);
+            let _ = refresh_snapshot(&repo, &cfg.dist);
+            respond_json(&mut stream, 200, "OK", &format!(
+                r#"{{"ok":true,"node":"{}","merged_text":"{}","remaining":{}}}"#,
+                json_escape(&prop.new_title), json_escape(&draft), rest.len()
+            ));
         }
         ("POST", "/api/proposals/dismiss") => {
             // D20：忽略一条提案（从 proposals.json 删除）。裁决转正走的是 replace/speak/edge 原有路径。
@@ -1795,7 +1893,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
     println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade · GET /api/proposals · POST /api/proposals/dismiss");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade · GET /api/proposals · POST /api/proposals/merge · POST /api/proposals/dismiss");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }
