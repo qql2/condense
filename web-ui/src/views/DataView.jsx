@@ -371,6 +371,8 @@ export default function DataView({ onReload }) {
             份（缓存复用 {ex.last.skipped}）· 节点 {ex.last.nodes_written} · 陈述 {ex.last.statements} ·
             待审 {ex.last.ai_inferred}
             {ex.last.citation_errors.length > 0 && ` · 引文不过 ${ex.last.citation_errors.length} 条`}
+            {ex.last.failed?.length > 0 &&
+              ` · 本篇跳过 ${ex.last.failed.length} 篇：${ex.last.failed.join('；')}`}
             {ex.last.error && ` · 失败：${ex.last.error}`}
           </div>
         )}
