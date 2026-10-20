@@ -12,8 +12,8 @@ use condense::node_file::{
 use condense::writeback::{
     add_edge, approve_node, create_node, date_plus_days, delete_node, delete_stmt, edit_edge,
     move_stmt, remove_edge, rename, replace, review, review_item, schedule_srs, snooze,
-    snooze_item, split_stmt, speak, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome, ReviewItem,
-    STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
+    snooze_item, split_stmt, speak, ApproveOutcome, EdgeOutcome, MergeRef, Rating, ReplaceOutcome,
+    ReviewItem, STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -366,7 +366,7 @@ fn 替换_原位换成你的话_旧段连旧引文进历史() {
     let old_at = before.footnotes[0].at.clone().unwrap();
     let old_cit = before.footnotes[0].citations[0].clone();
 
-    let out = replace(&dir, "替换测试", &fid, "我的说法：ref 就是把值包进盒子的语法糖。", "qql2").unwrap();
+    let out = replace(&dir, "替换测试", &fid, "我的说法：ref 就是把值包进盒子的语法糖。", "qql2", None).unwrap();
     assert!(matches!(out, ReplaceOutcome::Replaced { old_kind: SourceKind::AiWritten }));
 
     let n = read_node(&fs::read_to_string(&p).unwrap()).unwrap();
@@ -400,7 +400,7 @@ fn 替换_roundtrip幂等_重读重写逐字节一致() {
     // 与 speak/approve 同一条铁律：落盘产物必须 read→write 原样回来
     let dir = make_node("替换幂等验");
     let fid = first_fid(&dir, "替换幂等验");
-    replace(&dir, "替换幂等验", &fid, "替换后的一句话。", "qql2").unwrap();
+    replace(&dir, "替换幂等验", &fid, "替换后的一句话。", "qql2", None).unwrap();
     let p = dir.join("替换幂等验.md");
     let once = fs::read_to_string(&p).unwrap();
     let twice = write_node(&read_node(&once).unwrap()).unwrap();
@@ -409,9 +409,59 @@ fn 替换_roundtrip幂等_重读重写逐字节一致() {
 }
 
 #[test]
+fn 替换_带融合来源_built记merge事件() {
+    // D20 融合历史 A 方案（qql2 2026-10-20 拍板）：merged_from 声明来源 →
+    // built 记 via=merge + src「融合自『节点』[^id]、…」；普通替换（不带）仍是
+    // via=replace——老用例已覆盖。这条钉死融合事件的形状。
+    let dir = make_node("融合载体");
+    approve_node(&dir, "融合载体").unwrap();
+    let fid = first_fid(&dir, "融合载体");
+    let from = vec![
+        MergeRef { node: "watch 基础".into(), footnote_id: "watch基础-s1".into() },
+        MergeRef { node: "ref 属性".into(), footnote_id: "ref属性-s1".into() },
+    ];
+    let out = replace(
+        &dir,
+        "融合载体",
+        &fid,
+        "watch 侦听器响应数据变化，数据源可以是 getter 形式。",
+        "qql2",
+        Some(&from),
+    )
+    .unwrap();
+    assert!(matches!(out, ReplaceOutcome::Replaced { .. }));
+
+    let n = read_node(&fs::read_to_string(dir.join("融合载体.md")).unwrap()).unwrap();
+    let ev = n.built.last().unwrap();
+    assert_eq!(ev.via, "merge", "带来源就是融合事件");
+    assert_eq!(
+        ev.src.as_deref(),
+        Some("融合自『watch 基础』[^watch基础-s1]、『ref 属性』[^ref属性-s1]"),
+        "多来源顿号连接，『』[^] 模式可解析（B 方案升级用）"
+    );
+    assert_eq!(ev.targets, vec![fid.clone()], "目标仍是本条脚注");
+    assert_eq!(ev.by, "user");
+
+    // 其余行为与普通替换同门：终态「你的」+ 旧文进历史
+    assert_eq!(n.status, STATUS_YOURS);
+    let f = n.footnotes.iter().find(|f| f.id == n.statements[0].footnote_id).unwrap();
+    assert!(!f.history.is_empty(), "旧段连旧引文照常进历史");
+
+    // 幂等不破：同文本再来一次（带不带来源都一样）→ 无操作，不重复写事件
+    let built_len = n.built.len();
+    assert_eq!(
+        replace(&dir, "融合载体", &fid, "watch 侦听器响应数据变化，数据源可以是 getter 形式。", "qql2", Some(&from)).unwrap(),
+        ReplaceOutcome::AlreadyYours
+    );
+    let n2 = read_node(&fs::read_to_string(dir.join("融合载体.md")).unwrap()).unwrap();
+    assert_eq!(n2.built.len(), built_len, "幂等路径不新增构建事件");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn 替换_ai_inferred_历史项无引文() {
     let dir = make_inferred_node("推断替换");
-    let out = replace(&dir, "推断替换", "推断替换-s1", "我查了文档，这句是对的。", "qql2").unwrap();
+    let out = replace(&dir, "推断替换", "推断替换-s1", "我查了文档，这句是对的。", "qql2", None).unwrap();
     assert!(matches!(out, ReplaceOutcome::Replaced { old_kind: SourceKind::AiInferred }));
     let n = read_node(&fs::read_to_string(dir.join("推断替换.md")).unwrap()).unwrap();
     let f = &n.footnotes[0];
@@ -428,7 +478,7 @@ fn 替换_旧脚注多条引文_一条都不丢() {
     // 格式层一个历史项只挂一条引文——多引文时每条引文各一条历史项，内容相同，
     // 依据一条不丢（宁可内容重复，这是设计里钉死的）
     let dir = make_multicit_node("多引文替换");
-    replace(&dir, "多引文替换", "多引文替换-s1", "我合并了两处理解。", "qql2").unwrap();
+    replace(&dir, "多引文替换", "多引文替换-s1", "我合并了两处理解。", "qql2", None).unwrap();
     let n = read_node(&fs::read_to_string(dir.join("多引文替换.md")).unwrap()).unwrap();
     let f = &n.footnotes[0];
     assert_eq!(f.history.len(), 2, "两条旧引文 → 两条历史项");
@@ -445,11 +495,11 @@ fn 替换_旧脚注多条引文_一条都不丢() {
 fn 替换幂等_同文本再换是无操作_文件逐字节不变() {
     let dir = make_node("替换幂等");
     let fid = first_fid(&dir, "替换幂等");
-    replace(&dir, "替换幂等", &fid, "同一句话。", "qql2").unwrap();
+    replace(&dir, "替换幂等", &fid, "同一句话。", "qql2", None).unwrap();
     let before = fs::read_to_string(dir.join("替换幂等.md")).unwrap();
 
     assert_eq!(
-        replace(&dir, "替换幂等", &fid, "同一句话。", "qql2").unwrap(),
+        replace(&dir, "替换幂等", &fid, "同一句话。", "qql2", None).unwrap(),
         ReplaceOutcome::AlreadyYours,
         "重复提交/双击不该报错，只该无操作"
     );
@@ -463,7 +513,7 @@ fn 替换后重跑extract_你的话不丢_旧段还在() {
     // 与「口述后重跑」「认可后重跑」同一条硬规则：用户的内容不能被流水线悄悄冲掉
     let dir = make_node("替换重跑");
     let fid = first_fid(&dir, "替换重跑");
-    replace(&dir, "替换重跑", &fid, "替换后的我的话，重跑也不许丢。", "qql2").unwrap();
+    replace(&dir, "替换重跑", &fid, "替换后的我的话，重跑也不许丢。", "qql2", None).unwrap();
 
     // 模拟 extract 的写文件阶段：load_dir → 逐个 write_node
     let mut store = NodeStore::new();
@@ -485,13 +535,13 @@ fn 替换后重跑extract_你的话不丢_旧段还在() {
 fn 替换拒绝换行_空文本_脚注标记_不存在的目标() {
     let dir = make_node("替换拒绝");
     let fid = first_fid(&dir, "替换拒绝");
-    let e = replace(&dir, "替换拒绝", &fid, "第一行\n第二行", "qql2").unwrap_err();
+    let e = replace(&dir, "替换拒绝", &fid, "第一行\n第二行", "qql2", None).unwrap_err();
     assert!(e.0.contains("不能含换行"), "得到: {}", e.0);
-    let e = replace(&dir, "替换拒绝", &fid, "看这里[^替换拒绝-s1]", "qql2").unwrap_err();
+    let e = replace(&dir, "替换拒绝", &fid, "看这里[^替换拒绝-s1]", "qql2", None).unwrap_err();
     assert!(e.0.contains("[^"), "得到: {}", e.0);
-    let e = replace(&dir, "替换拒绝", &fid, "   ", "qql2").unwrap_err();
+    let e = replace(&dir, "替换拒绝", &fid, "   ", "qql2", None).unwrap_err();
     assert!(e.0.contains("不能为空"), "得到: {}", e.0);
-    let e = replace(&dir, "替换拒绝", "根本没有的脚注", "文本", "qql2").unwrap_err();
+    let e = replace(&dir, "替换拒绝", "根本没有的脚注", "文本", "qql2", None).unwrap_err();
     assert!(e.0.contains("没有脚注为") && e.0.contains("根本没有的脚注"), "说清是哪个脚注: {}", e.0);
     // 都没写进去
     let n = read_node(&fs::read_to_string(dir.join("替换拒绝.md")).unwrap()).unwrap();
@@ -505,7 +555,7 @@ fn 替换自己的旧话_旧版也进历史() {
     // 「改自己的话」走同一条路：旧 user 版本降级进历史，kind 也留痕
     let dir = make_node("改自己的话");
     speak(&dir, "改自己的话", "第一版理解。", "qql2").unwrap();
-    replace(&dir, "改自己的话", "改自己的话-s2", "第二版理解，更准了。", "qql2").unwrap();
+    replace(&dir, "改自己的话", "改自己的话-s2", "第二版理解，更准了。", "qql2", None).unwrap();
 
     let n = read_node(&fs::read_to_string(dir.join("改自己的话.md")).unwrap()).unwrap();
     assert_eq!(n.statements.len(), 2, "不动别人的陈述");

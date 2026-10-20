@@ -192,6 +192,14 @@ pub enum ReplaceOutcome {
     AlreadyYours,
 }
 
+/// 融合来源（D20 融合历史·A 最小方案，qql2 2026-10-20 拍板）：
+/// replace 时声明「新内容融合自哪些陈述」，built 写 via=merge 事件可追溯。
+#[derive(Debug, Clone)]
+pub struct MergeRef {
+    pub node: String,
+    pub footnote_id: String,
+}
+
 /// 替换：把节点里**某一条**陈述换成用户自己的话，旧段连旧引文一起进历史
 /// （决策 #6，core-design §3.3「对话修订」）。与 speak 同两条硬约束
 /// （read→改→write；不被重跑 extract 冲掉），差异在语义：speak 是 append，
@@ -209,12 +217,18 @@ pub enum ReplaceOutcome {
 ///   - 旧脚注自带的历史 → 原样保留，新项追加在后面（「替换你的旧话」同路）。
 ///
 /// text 是用户在 UI 上确认过的最终文本（organize 只产草稿，不进这里）——与 speak 同门。
+///
+/// merged_from（可选，D20 融合历史 A 方案，qql2 2026-10-20 拍板）：带上就是
+/// 「融合」语义——built 记 via=merge，src 记「融合自『节点』[^脚注]…」（多来源
+/// 顿号连接）。不带则维持 via=replace（普通替换），老调用方零感知。
+/// B 方案（被并入侧写痕 + 质检台历史区）暂不做；『』[^] 模式先按可解析留好。
 pub fn replace(
     dir: &Path,
     title: &str,
     footnote_id: &str,
     text: &str,
     by: &str,
+    merged_from: Option<&[MergeRef]>,
 ) -> Result<ReplaceOutcome, NodeFileError> {
     // 与 speak 同款校验：一段一句；换行会把陈述行切成两半，reader 下次就把
     // 下半句当孤儿行；[^ 会跟脚注标记混，读者会拆错
@@ -301,13 +315,26 @@ pub fn replace(
     };
     // 陈述原位替换，id 不变
     node.statements[st_idx].text = text.to_string();
+    // via/src 按融合语义分支：merged_from 非空 → via=merge + src 记来源
+    // （『』[^] 模式，将来 B 方案可解析成跳转）；空 → 普通替换，老样子
+    let (via, src) = match merged_from {
+        Some(refs) if !refs.is_empty() => {
+            let from = refs
+                .iter()
+                .map(|r| format!("『{}』[^{}]", r.node, r.footnote_id))
+                .collect::<Vec<_>>()
+                .join("、");
+            ("merge".to_string(), Some(format!("融合自{from}")))
+        }
+        _ => ("replace".to_string(), None),
+    };
     node.built.push(BuiltEntry {
         targets: vec![footnote_id.to_string()],
         by: "user".into(),
         model: None,
         at,
-        via: "replace".into(),
-        src: None,
+        via,
+        src,
     });
     // 与 speak 一致：替换过就是终态「你的」
     node.status = STATUS_YOURS.to_string();

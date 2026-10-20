@@ -682,7 +682,32 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title、footnote_id 或 text"}"#);
                 return;
             };
-            match replace(&repo.nodes, &title, &footnote_id, &text, &cfg.user) {
+            // D20 融合历史 A 方案（qql2 2026-10-20 拍板）：可选 merged_from
+            // 数组 [{node, footnote_id}]——声明「新内容融合自哪些陈述」，built 记
+            // via=merge。普通替换不带此字段，行为不变。
+            let merged_from: Option<Vec<crate::writeback::MergeRef>> = match j.get("merged_from") {
+                None => None,
+                Some(JsonValue::Null) => None,
+                Some(JsonValue::Arr(arr)) => {
+                    let mut refs = Vec::new();
+                    for item in arr {
+                        let (Some(node), Some(fid)) = (
+                            field_str(item, "node"),
+                            field_str(item, "footnote_id"),
+                        ) else {
+                            respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"merged_from 数组项缺 node 或 footnote_id"}"#);
+                            return;
+                        };
+                        refs.push(crate::writeback::MergeRef { node, footnote_id: fid });
+                    }
+                    Some(refs)
+                }
+                Some(_) => {
+                    respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"merged_from 必须是数组 [{node, footnote_id}]"}"#);
+                    return;
+                }
+            };
+            match replace(&repo.nodes, &title, &footnote_id, &text, &cfg.user, merged_from.as_deref()) {
                 Ok(out) => {
                     // 与 approve/speak 同一条：改完 md 就刷新快照
                     let snap = refresh_snapshot(&repo, &cfg.dist);

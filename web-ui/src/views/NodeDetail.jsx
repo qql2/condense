@@ -26,6 +26,7 @@ const EDGE_TYPES = ['Base', 'Child', 'Use', 'Mention', 'Contradicts']
 const VIA_LABEL = {
   speak: '口述录入',
   replace: '替换陈述',
+  merge: '融合陈述',
   rename: '改名',
   add_edge: '加关系',
   remove_edge: '删关系',
@@ -566,7 +567,7 @@ export default function NodeDetail({
             <div key={i} className="muted">
               {b.by === 'ai' ? `AI 提取 · ${b.model || ''}` : VIA_LABEL[b.via] || '口述录入'} ·
               {fmtTime(b.at)}
-              {b.src && ` · 来自 ${b.src}`}
+              {b.src && ` · ${b.via === 'merge' ? b.src : `来自 ${b.src}`}`}
             </div>
           ))}
         </div>
