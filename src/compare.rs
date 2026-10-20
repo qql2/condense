@@ -62,26 +62,14 @@ pub struct StmtIndex {
 }
 
 impl StmtIndex {
-    /// 只索引**已有陈述**（脚注 at < since，即本次提取开始前就在图谱里的）。
-    /// D20 比对语义 = 新材料 vs 已有图谱——新陈述自己不进索引，否则自己跟自己
-    /// 配对（重叠 100%），LLM 全判成「两边相同」的融合噪音（qql2 2026-10-20
-    /// 报的 bug：新建仓库导入一篇笔记，质检台全是自融合提案）。首摄入空库 →
-    /// 索引为空 → 新陈述全部「无可比对的旧陈述」，零提案——这是对的：整库
-    /// 都是同一批新材料，内部关系是提取的事，不是比对报告的事。
-    /// 候选节点照进（真矛盾裁决时人看得见状态——原语义保留）。
-    pub fn build(nodes: &[CondenseNode], since: &str) -> StmtIndex {
+    /// 从整张图谱构建（全部状态都进索引——候选节点也可能有真矛盾，裁决时人看得见状态）。
+    /// 自融合 bug（qql2 2026-10-20）的正确修法是**查询处排除自身**（同节点同脚注），
+    /// 而不是把同批陈述赶出索引——qql2 2026-10-21 报：两篇一起导入一次提取，
+    /// 质检台零提案——同批不同条的比对是**正路**（同时导入两篇讲同一主题就该出提案）。
+    pub fn build(nodes: &[CondenseNode]) -> StmtIndex {
         let mut idx = StmtIndex::default();
         for n in nodes {
             for st in &n.statements {
-                let at = n
-                    .footnotes
-                    .iter()
-                    .find(|f| f.id == st.footnote_id)
-                    .and_then(|f| f.at.as_deref())
-                    .unwrap_or("");
-                if !(at < since) {
-                    continue; // 新摄入（at >= since）或无 at——不进「已有」索引
-                }
                 let norm = normalize_name(&st.text);
                 let bg = bigrams(&norm);
                 let bg_count = bg.len();
@@ -198,14 +186,12 @@ pub struct Proposal {
 impl Proposal {
     /// 稳定 id（忽略/引用用）：kind + 双侧定位拼串
     pub fn id(&self) -> String {
-        format!(
-            "{}|{}|{}|{}|{}",
-            self.kind.as_str(),
-            self.new_title,
-            self.new_footnote_id,
-            self.old_title,
-            self.old_footnote_id.clone().unwrap_or_default()
-        )
+        // 方向规范化：全量索引下 A↔B 与 B↔A 都会被查到——同对两侧各出一条提案
+        // 是重复，id 里两侧按字典序排，proposals 合并去重时自然归一（qql2 2026-10-21）
+        let s1 = (self.new_title.as_str(), self.new_footnote_id.as_str());
+        let s2 = (self.old_title.as_str(), self.old_footnote_id.as_deref().unwrap_or(""));
+        let (a, b) = if s1 <= s2 { (s1, s2) } else { (s2, s1) };
+        format!("{}|{}|{}|{}|{}", self.kind.as_str(), a.0, a.1, b.0, b.1)
     }
 
     /// 手拼 JSON（项目零依赖纪律：json_mini 只有解析器）。字段全是字符串。
@@ -317,7 +303,7 @@ pub fn run_compare(
         let md = std::fs::read_to_string(p).map_err(|e| format!("读 {p:?}: {e}"))?;
         nodes.push(read_node(&md).map_err(|e| format!("{} 解析失败: {e}", p.display()))?);
     }
-    let idx = StmtIndex::build(&nodes, since);
+    let idx = StmtIndex::build(&nodes);
 
     let mut new_count = 0usize;
     let mut blocks = String::new();
@@ -333,7 +319,12 @@ pub fn run_compare(
                 continue;
             }
             new_count += 1;
-            let cands = idx.candidates(&st.text, TOP_K);
+            // 自融合 bug 的正解：候选里排除自己（同节点同脚注），其余照常比对
+            let mut cands: Vec<_> = idx
+                .candidates(&st.text, TOP_K)
+                .into_iter()
+                .filter(|(hit, _)| !(hit.title == n.title && hit.footnote_id == st.footnote_id))
+                .collect();
             if cands.is_empty() {
                 // 没有可比对的旧陈述（首摄入/孤立主题）——不进批次也不计数：
                 // 送 LLM 只会得到幻觉提案，这就是自融合 bug 的另一半温床
@@ -498,7 +489,7 @@ mod tests {
         let idx = StmtIndex::build(&[node(
             "Boolean 类型转换",
             &["要传入 false，即使它是静态值也必须使用 v-bind，因为 false 是 JavaScript 表达式而不是字符串。"],
-        )], "2021-01-01T00:00");
+        )]);
         // 名字不重叠、但 bigram 大量重叠的查询（同一主题换说法）
         let hits = idx.candidates("静态的 false 传值必须走 v-bind，字符串不会转布尔", 3);
         assert_eq!(hits.len(), 1, "应召回旧陈述: {:?}", hits);
@@ -510,7 +501,7 @@ mod tests {
         let idx = StmtIndex::build(&[node(
             "Boolean 类型转换",
             &["要传入 false，即使它是静态值也必须使用 v-bind。"],
-        )], "2021-01-01T00:00");
+        )]);
         let hits = idx.candidates("动画过渡用 transition 组件包裹插入删除的元素", 3);
         assert!(hits.is_empty(), "不相关内容不应产生候选: {:?}", hits);
     }
@@ -581,7 +572,7 @@ mod tests {
             node("缓存", &["v-bind 缓存的 props 在变更后失效", "另一条无关陈述"]),
             node("重渲染", &["props 变化触发组件重渲染"]),
         ];
-        let idx = StmtIndex::build(&nodes, "2021-01-01T00:00");
+        let idx = StmtIndex::build(&nodes);
         // 查询句与「缓存」节点第一条高重叠，与「重渲染」第一条也有共同 bigram
         let hits = idx.candidates("v-bind 缓存的 props 在变更后失效", 5);
         assert_eq!(hits[0].0.title, "缓存");
@@ -592,25 +583,45 @@ mod tests {
     }
 
     #[test]
-    fn 自融合修复_新陈述不进索引_查自己零候选() {
-        // qql2 2026-10-20 报的 bug：新建仓库导入一篇笔记，质检台全是「两边相同」
-        // 的融合提案——根因：全量索引让新陈述跟自己配对（重叠 100%）。修复后
-        // 索引只收 at < since 的旧陈述：首摄入空索引，零提案。
+    fn 自融合修复_排除自身_同批别人照常召回() {
+        // qql2 2026-10-20 报：全是「两边相同」的提案——根因是自己跟自己配对
+        // （重叠 100%）。**正确修法是排除自身**（同节点同脚注），不是把同批
+        // 赶出索引——2026-10-21 报：两篇一起导入零提案，同批不同条必须能比。
         let nodes = vec![node(
             "侦听器",
             &["watch 侦听器用于响应数据变化。", "watch 第一个参数可以是 getter。"],
         )];
-        // 首摄入：since 比全部 at 早（全部 at >= since = 都是本批新陈述）→
-        // 索引为空 → 任何查询零候选（不再自比对）
-        let idx = StmtIndex::build(&nodes, "2019-01-01T00:00");
-        assert!(idx.is_empty(), "全为新陈述时索引应为空");
-        assert!(idx.candidates("watch 侦听器用于响应数据变化。", 3).is_empty(),
-            "新陈述查自己不应有候选——这就是自融合 bug 的形状");
+        let idx = StmtIndex::build(&nodes);
+        // run_compare 的查询过滤（排除自身）在这层模拟：
+        let filtered = |text: &str| -> Vec<_> {
+            idx.candidates(text, 3)
+                .into_iter()
+                .filter(|(h, _)| !(h.title == "侦听器" && h.footnote_id == "侦听器-s1"))
+                .collect()
+        };
+        // 自己查自己：过滤后不该有 s1（自融合 bug 的形状）
+        let self_hits = filtered("watch 侦听器用于响应数据变化。");
+        assert!(!self_hits.iter().any(|(h, _)| h.footnote_id == "侦听器-s1"),
+            "自己不该出现在自己的候选里——自融合 bug 的形状");
+        // 同批另一条（s2）：高重叠（watch 侦听器开头）→ 召回 ✓ 合法比对
+        assert!(!self_hits.is_empty(),
+            "同批不同条的比对是正路（qql2 2026-10-21：两篇一起导入要能出提案）");
+    }
 
-        // 增量摄入：库里有旧陈述（at < since），新查询召回旧陈述（D20 正路）
-        let idx2 = StmtIndex::build(&nodes, "2021-01-01T00:00");
-        assert_eq!(idx2.len(), 2, "旧陈述全进索引");
-        let hits = idx2.candidates("watch 侦听器用于响应数据变化。", 3);
-        assert!(!hits.is_empty(), "新旧比对路径不受影响");
+    #[test]
+    fn 提案id_方向规范化_同对双向归一() {
+        let mk = |nt: &str, nf: &str, ot: &str, of: &str| Proposal {
+            kind: ProposalKind::Merge,
+            new_title: nt.into(),
+            new_footnote_id: nf.into(),
+            old_title: ot.into(),
+            old_footnote_id: Some(of.into()),
+            rationale: "r".into(),
+            suggestion: "s".into(),
+        };
+        // A 查到 B（new=A old=B）与 B 查到 A（new=B old=A）——同对双方向
+        let ab = mk("A", "a-s1", "B", "b-s1");
+        let ba = mk("B", "b-s1", "A", "a-s1");
+        assert_eq!(ab.id(), ba.id(), "同对双向应同 id（合并去重归一）");
     }
 }
