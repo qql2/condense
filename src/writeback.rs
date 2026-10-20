@@ -1201,6 +1201,8 @@ pub fn edit_edge(
         .iter_mut()
         .find(|e| e.note_id == note_id)
         .ok_or_else(|| NodeFileError(format!("这个节点没有脚注为 {note_id} 的边")))?;
+    // 融合时旧说明要留痕，先存一份
+    let edge_note_before = edge.note_text.clone();
     if let Some(t) = new_type {
         edge.r#type = t.to_string();
     }
@@ -1232,9 +1234,18 @@ pub fn edit_edge(
             _ => Some(note_id.to_string()),
         },
     });
-    // 边融合：回候选待审（认可走 approve——边候选一起转正）；普通改边不动 status
+    // 边融合：回候选待审（认可走 approve——边候选一起转正）+ 旧说明降级进
+    // 脚注 history（qql2：融合历史要列出原来的句子——边说明旧版同样留痕）
     if merged_from.map(|m| !m.is_empty()).unwrap_or(false) {
         edge.status = STATUS_CANDIDATE.to_string();
+        if let Some(f) = node.footnotes.iter_mut().find(|f| f.id == note_id) {
+            f.history.push(HistoryEntry {
+                kind: SourceKind::AiWritten,
+                at: now_shanghai(),
+                content: format!("旧说明：{}", edge_note_before),
+                citation: None,
+            });
+        }
     }
     let out = write_node(&node)?;
     fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;

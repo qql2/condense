@@ -41,7 +41,16 @@ const VIA_LABEL = {
   delete_node_cascade: '删节点连带清边',
 }
 
-function Footnote({ fid, node, forceOpen }) {
+/* D20 融合历史：从 built.src「融合自『节点』[^id]、…」解析来源指针 */
+const parseMergeRefs = (src) => {
+  const out = []
+  const re = /『(.+?)』\[\^(.+?)\]/g
+  let m
+  while ((m = re.exec(src || '')) !== null) out.push({ node: m[1], fid: m[2] })
+  return out
+}
+
+function Footnote({ fid, node, graph, forceOpen }) {
   const [openState, setOpen] = useState(false)
   const open = forceOpen || openState
   const fn = node.footnotes.find((f) => f.id === fid)
@@ -66,11 +75,28 @@ function Footnote({ fid, node, forceOpen }) {
           {(() => {
             // 构建链（T1）：与这条陈述相关的构建事件——创建/替换/挪动/删除，全程可溯源
             const ev = (node.built || []).filter((b) => (b.targets || []).includes(fid))
+            // 融合历史（qql2 2026-10-20）：两句话融成一句——旧①取本条脚注最近
+            // 一次降级的历史文本（多引文会重复降级同文，去重取尾），旧②+从
+            // built.src 指针现查来源节点原文（被删则指针仍在，注明原句不在）
+            const lastHist = [...new Set((fn.history || []).map((h) => h.content))].at(-1)
             return (
               ev.length > 0 && (
                 <div className="fn-built">
                   <div className="muted small">构建链：</div>
-                  {ev.map((b, i) => (
+                  {ev.map((b, i) => b.via === 'merge' ? (
+                    <div key={i}>
+                      <div className="muted small">· 融合陈述 · {fmtTime(b.at)}</div>
+                      {lastHist && <div className="muted small merge-src">旧① {lastHist}（{node.title}）</div>}
+                      {parseMergeRefs(b.src).map((r, j) => {
+                        const st = graph?.nodes.find((n) => n.title === r.node)?.statements.find((s) => s.footnote_id === r.fid)?.text
+                        return (
+                          <div key={j} className="muted small merge-src">
+                            旧{['②', '③', '④', '⑤'][j] || j + 2} {st || '（原句已不在图谱）'}（{r.node}）
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : (
                     <div key={i} className="muted small">
                       · {VIA_LABEL[b.via] || b.via} · {fmtTime(b.at)}
                       {b.src ? ` · ${b.src}` : ''}
@@ -579,7 +605,7 @@ export default function NodeDetail({
         {node.statements.map((s) => (
           <p key={s.footnote_id} id={`stmt-${s.footnote_id}`} className="statement">
             {s.text}
-            <Footnote fid={s.footnote_id} node={node} forceOpen={focusFid === s.footnote_id} />
+            <Footnote fid={s.footnote_id} node={node} graph={graph} forceOpen={focusFid === s.footnote_id} />
             <button
               className="replace-btn"
               title="跟 AI 聊这一条，用你自己的话替换它——旧版连依据一起进历史（core-design 决策 #6）"

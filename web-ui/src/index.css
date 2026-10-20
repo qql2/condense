@@ -432,3 +432,6 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .card-done { margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border); }
 .card-done .recall-start { margin-top: 8px; }
 .stmt-skip { margin-top: 6px; text-align: right; }
+
+/* D20 融合历史：原句列表缩进弱化（旧①旧②…） */
+.merge-src { padding-left: 1.2em; opacity: 0.85; }

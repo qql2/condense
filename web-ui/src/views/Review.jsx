@@ -1,5 +1,21 @@
 import { goto } from '../App.jsx'
 
+/* D20 融合历史（qql2 2026-10-20）：列原句——从「融合自『节点』[^id]、…」
+ * 解析指针，graph 现查来源原文；本节点融合前旧文查脚注 history 去重取尾 */
+const parseMergeRefs = (src) => {
+  const out = []
+  const re = /『(.+?)』\[\^(.+?)\]/g
+  let m
+  while ((m = re.exec(src || '')) !== null) out.push({ node: m[1], fid: m[2] })
+  return out
+}
+const stmtOf = (graph, node, fid) =>
+  graph?.nodes.find((n) => n.title === node)?.statements.find((s) => s.footnote_id === fid)?.text
+const oldOf = (graph, node, fid) => {
+  const f = graph?.nodes.find((n) => n.title === node)?.footnotes.find((x) => x.id === fid)
+  return f && [...new Set((f.history || []).map((h) => h.content))].at(-1)
+}
+
 const KIND_META = {
   conflict: { badge: '⚠ 矛盾', cls: 'k-conflict' },
   merge: { badge: '🔗 融合', cls: 'k-merge' },
@@ -78,7 +94,22 @@ export default function Review({ graph, proposals, onDismiss, onApproveType, onA
               <span className="muted small">{it.footnote_id || `边 ${it.edge_id}`}</span>
             </div>
             <div className="review-stmt">{it.statement || it.note}</div>
-            {it.from && <div className="muted small">{it.from}</div>}
+            {(() => {
+              // 列原句（qql2：两句话融成一句，原来的两句都要列出来）
+              const refs = parseMergeRefs(it.from)
+              if (!refs.length) return it.from ? <div className="muted small">{it.from}</div> : null
+              const localOld = oldOf(graph, it.node, it.footnote_id || it.edge_id)
+              return (
+                <div>
+                  {localOld && <div className="muted small merge-src">旧① {localOld}（{it.node}）</div>}
+                  {refs.map((r, j) => (
+                    <div key={j} className="muted small merge-src">
+                      旧{['②', '③', '④', '⑤'][j] || j + 2} {stmtOf(graph, r.node, r.fid) || '（原句已不在图谱）'}（{r.node}）
+                    </div>
+                  ))}
+                </div>
+              )
+            })()}
             <div className="review-suggest">
               <button className="chip active" onClick={() => onApprove && onApprove(it.node)}>认可转正</button>
               <span className="muted small">（点了直接生效，整个节点转正）</span>
