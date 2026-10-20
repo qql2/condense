@@ -62,11 +62,26 @@ pub struct StmtIndex {
 }
 
 impl StmtIndex {
-    /// 从整张图谱构建（全部状态都进索引——候选节点也可能有真矛盾，裁决时人看得见状态）
-    pub fn build(nodes: &[CondenseNode]) -> StmtIndex {
+    /// 只索引**已有陈述**（脚注 at < since，即本次提取开始前就在图谱里的）。
+    /// D20 比对语义 = 新材料 vs 已有图谱——新陈述自己不进索引，否则自己跟自己
+    /// 配对（重叠 100%），LLM 全判成「两边相同」的融合噪音（qql2 2026-10-20
+    /// 报的 bug：新建仓库导入一篇笔记，质检台全是自融合提案）。首摄入空库 →
+    /// 索引为空 → 新陈述全部「无可比对的旧陈述」，零提案——这是对的：整库
+    /// 都是同一批新材料，内部关系是提取的事，不是比对报告的事。
+    /// 候选节点照进（真矛盾裁决时人看得见状态——原语义保留）。
+    pub fn build(nodes: &[CondenseNode], since: &str) -> StmtIndex {
         let mut idx = StmtIndex::default();
         for n in nodes {
             for st in &n.statements {
+                let at = n
+                    .footnotes
+                    .iter()
+                    .find(|f| f.id == st.footnote_id)
+                    .and_then(|f| f.at.as_deref())
+                    .unwrap_or("");
+                if !(at < since) {
+                    continue; // 新摄入（at >= since）或无 at——不进「已有」索引
+                }
                 let norm = normalize_name(&st.text);
                 let bg = bigrams(&norm);
                 let bg_count = bg.len();
@@ -302,7 +317,7 @@ pub fn run_compare(
         let md = std::fs::read_to_string(p).map_err(|e| format!("读 {p:?}: {e}"))?;
         nodes.push(read_node(&md).map_err(|e| format!("{} 解析失败: {e}", p.display()))?);
     }
-    let idx = StmtIndex::build(&nodes);
+    let idx = StmtIndex::build(&nodes, since);
 
     let mut new_count = 0usize;
     let mut blocks = String::new();
@@ -318,14 +333,16 @@ pub fn run_compare(
                 continue;
             }
             new_count += 1;
+            let cands = idx.candidates(&st.text, TOP_K);
+            if cands.is_empty() {
+                // 没有可比对的旧陈述（首摄入/孤立主题）——不进批次也不计数：
+                // 送 LLM 只会得到幻觉提案，这就是自融合 bug 的另一半温床
+                continue;
+            }
             blocks.push_str(&format!(
                 "[N{new_count}] 节点「{}」 陈述 {}：{}\n",
                 n.title, st.footnote_id, st.text
             ));
-            let cands = idx.candidates(&st.text, TOP_K);
-            if cands.is_empty() {
-                blocks.push_str(&format!("[N{new_count}] （无可比对的旧陈述）\n"));
-            }
             for (hit, ov) in &cands {
                 blocks.push_str(&format!(
                     "[N{new_count}] ↔ 节点「{}」 陈述 {}（重叠 {ov:.2}）：{}\n",
@@ -336,6 +353,11 @@ pub fn run_compare(
     }
     if new_count == 0 {
         return Ok((0, 0));
+    }
+    // 全部新陈述都无可比对的旧陈述（首摄入/孤立主题）——不送 LLM：空对只会
+    // 得到幻觉提案（自融合 bug 的另一半），这里直接零提案返回
+    if blocks.is_empty() {
+        return Ok((new_count, 0));
     }
     // 分批调用：每批 BATCH_SIZE 条新陈述（含各自候选）——全量 25KB 实测超时不返回，
     // 6 条一批（~6KB）实测 4 分钟内返回且质量高（小样本 11 提案人工核验）
@@ -455,7 +477,19 @@ mod tests {
                     footnote_id: format!("{}-s{}", crate::extract::slug(title), i + 1),
                 })
                 .collect(),
-            footnotes: vec![],
+            footnotes: stmts
+                .iter()
+                .enumerate()
+                .map(|(i, _)| crate::node_file::Footnote {
+                    id: format!("{}-s{}", crate::extract::slug(title), i + 1),
+                    kind: Some(crate::node_file::SourceKind::AiWritten),
+                    at: Some("2020-01-01T00:00".into()),
+                    by: Some("ai".into()),
+                    text: String::new(),
+                    citations: Vec::new(),
+                    history: Vec::new(),
+                })
+                .collect(),
         }
     }
 
@@ -464,7 +498,7 @@ mod tests {
         let idx = StmtIndex::build(&[node(
             "Boolean 类型转换",
             &["要传入 false，即使它是静态值也必须使用 v-bind，因为 false 是 JavaScript 表达式而不是字符串。"],
-        )]);
+        )], "2021-01-01T00:00");
         // 名字不重叠、但 bigram 大量重叠的查询（同一主题换说法）
         let hits = idx.candidates("静态的 false 传值必须走 v-bind，字符串不会转布尔", 3);
         assert_eq!(hits.len(), 1, "应召回旧陈述: {:?}", hits);
@@ -476,7 +510,7 @@ mod tests {
         let idx = StmtIndex::build(&[node(
             "Boolean 类型转换",
             &["要传入 false，即使它是静态值也必须使用 v-bind。"],
-        )]);
+        )], "2021-01-01T00:00");
         let hits = idx.candidates("动画过渡用 transition 组件包裹插入删除的元素", 3);
         assert!(hits.is_empty(), "不相关内容不应产生候选: {:?}", hits);
     }
@@ -547,7 +581,7 @@ mod tests {
             node("缓存", &["v-bind 缓存的 props 在变更后失效", "另一条无关陈述"]),
             node("重渲染", &["props 变化触发组件重渲染"]),
         ];
-        let idx = StmtIndex::build(&nodes);
+        let idx = StmtIndex::build(&nodes, "2021-01-01T00:00");
         // 查询句与「缓存」节点第一条高重叠，与「重渲染」第一条也有共同 bigram
         let hits = idx.candidates("v-bind 缓存的 props 在变更后失效", 5);
         assert_eq!(hits[0].0.title, "缓存");
@@ -555,5 +589,28 @@ mod tests {
         assert!(hits[0].1 > 0.99, "同句 overlap 应为 1.0：{}", hits[0].1);
         // top-k 生效
         assert!(idx.candidates("完全无关的一句话内容", 3).is_empty());
+    }
+
+    #[test]
+    fn 自融合修复_新陈述不进索引_查自己零候选() {
+        // qql2 2026-10-20 报的 bug：新建仓库导入一篇笔记，质检台全是「两边相同」
+        // 的融合提案——根因：全量索引让新陈述跟自己配对（重叠 100%）。修复后
+        // 索引只收 at < since 的旧陈述：首摄入空索引，零提案。
+        let nodes = vec![node(
+            "侦听器",
+            &["watch 侦听器用于响应数据变化。", "watch 第一个参数可以是 getter。"],
+        )];
+        // 首摄入：since 比全部 at 早（全部 at >= since = 都是本批新陈述）→
+        // 索引为空 → 任何查询零候选（不再自比对）
+        let idx = StmtIndex::build(&nodes, "2019-01-01T00:00");
+        assert!(idx.is_empty(), "全为新陈述时索引应为空");
+        assert!(idx.candidates("watch 侦听器用于响应数据变化。", 3).is_empty(),
+            "新陈述查自己不应有候选——这就是自融合 bug 的形状");
+
+        // 增量摄入：库里有旧陈述（at < since），新查询召回旧陈述（D20 正路）
+        let idx2 = StmtIndex::build(&nodes, "2021-01-01T00:00");
+        assert_eq!(idx2.len(), 2, "旧陈述全进索引");
+        let hits = idx2.candidates("watch 侦听器用于响应数据变化。", 3);
+        assert!(!hits.is_empty(), "新旧比对路径不受影响");
     }
 }
