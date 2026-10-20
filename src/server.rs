@@ -82,6 +82,7 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
 
     let repo2 = Arc::clone(repo);
     let dist = cfg.dist.clone();
+    let user = cfg.user.clone();
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
         let started_at = now_shanghai(); // D20 比对口径：脚注 at ≥ 它 = 本次新摄入
@@ -195,7 +196,7 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
         if ok {
             let proposals_path = repo2.nodes.parent().map(|p| p.join("proposals.json"));
             if let Some(pp) = proposals_path {
-                match compare::run_compare(&repo2.nodes, &started_at, &key, DEFAULT_MODEL, &pp) {
+                match compare::run_compare(&repo2.nodes, &started_at, &key, DEFAULT_MODEL, &user, &pp) {
                     Ok((n, total)) => eprintln!(
                         "[serve] 比对报告（仓库 {}）: 新陈述 {n} 条，提案共 {total} 条 → {:?}",
                         repo2.name, pp
@@ -1068,66 +1069,19 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"只支持执行融合提案"}"#);
                 return;
             }
-            // 两条原文（融合稿的素材 + 融合后旧侧删除的目标）
-            let stmt_text = |title: &str, fid: &str| -> Option<String> {
-                let p = repo.nodes.join(format!("{}.md", crate::node_file::title_to_filename(title)));
-                let md = fs::read_to_string(p).ok()?;
-                let n = crate::node_file::read_node(&md).ok()?;
-                n.statements.iter().find(|s| s.footnote_id == fid).map(|s| s.text.clone())
-            };
-            let (Some(new_text), old_text) = (
-                stmt_text(&prop.new_title, &prop.new_footnote_id),
-                prop.old_footnote_id
-                    .as_ref()
-                    .and_then(|fid| stmt_text(&prop.old_title, fid)),
-            ) else {
-                respond_json(&mut stream, 404, "Not Found",
-                    r#"{"ok":false,"error":"提案指向的陈述已不在图谱（可能已手动处理）"}"#);
-                return;
-            };
-            // 起草融合稿
-            let draft = match crate::dialogue::merge_draft(
-                cfg.api_key.as_deref().unwrap_or(""), DEFAULT_MODEL, &new_text, old_text.as_deref().unwrap_or(""), &prop.suggestion,
+            // 起草 + 写盘（公共编排：与比对后自动执行同一条路）
+            let draft = match compare::draft_merge(
+                cfg.api_key.as_deref().unwrap_or(""), DEFAULT_MODEL, &repo.nodes, &prop,
             ) {
-                Ok(d) if !d.trim().is_empty() => d,
-                Ok(_) => {
-                    respond_json(&mut stream, 502, "Bad Gateway", r#"{"ok":false,"error":"融合稿起草为空（模型没说话）"}"#);
-                    return;
-                }
+                Ok(d) => d,
                 Err(e) => {
                     respond_json(&mut stream, 502, "Bad Gateway", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)));
                     return;
                 }
             };
-            // 归并：replace 带 merged_from（融合历史可追溯 + 节点回候选）
-            let from = match prop.old_footnote_id.clone() {
-                Some(fid) => vec![crate::writeback::MergeRef {
-                    node: prop.old_title.clone(),
-                    footnote_id: fid,
-                    text: old_text.clone(),
-                }],
-                None => Vec::new(),
-            };
-            if let Err(e) = replace(&repo.nodes, &prop.new_title, &prop.new_footnote_id, &draft, &cfg.user, Some(&from)) {
-                respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"归并失败: {}"}}"#, json_escape(&e.0)));
+            if let Err(e) = compare::apply_merge(&repo.nodes, &cfg.user, &prop, &draft) {
+                respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)));
                 return;
-            }
-            // 删被并入的旧陈述（同节点异节点都删：同节点删一条留融合稿；旧节点
-            // 只剩它且新陈述不在那边时，连节点删——qql2 早上拍板）
-            if let Some(old_fid) = prop.old_footnote_id.as_deref() {
-                if let Err(e) = delete_stmt(&repo.nodes, &prop.old_title, old_fid, &cfg.user, false) {
-                    if e.0.contains("至少保留一条") && prop.old_title != prop.new_title {
-                        if let Err(e2) = delete_node(&repo.nodes, &prop.old_title, &cfg.user) {
-                            respond_json(&mut stream, 500, "Internal Server Error",
-                                &format!(r#"{{"ok":false,"error":"旧节点清理失败: {}"}}"#, json_escape(&e2.0)));
-                            return;
-                        }
-                    } else if !e.0.contains("至少保留一条") {
-                        respond_json(&mut stream, 500, "Internal Server Error",
-                            &format!(r#"{{"ok":false,"error":"旧陈述删除失败: {}"}}"#, json_escape(&e.0)));
-                        return;
-                    }
-                }
             }
             // 提案消
             let rest: Vec<_> = list.into_iter().filter(|p| p.id() != id).collect();

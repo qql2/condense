@@ -955,10 +955,10 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
                         .map(|s| s.text.clone()).unwrap_or_default();
                     let ev = node.built.iter()
                         .filter(|b| b.via == "merge" && b.targets.iter().any(|t| t == &f.id))
-                        .map(|b| jstr(b.src.as_deref().unwrap_or("")))
+                        .map(|b| b.src.as_deref().unwrap_or("").to_string())
                         .collect::<Vec<_>>().join("；");
                     fused.push(format!("{{\"node\":{},\"footnote_id\":{},\"statement\":{},\"from\":{}}}",
-                        jstr(&node.title), jstr(&f.id), jstr(&st), ev));
+                        jstr(&node.title), jstr(&f.id), jstr(&st), jstr(&ev)));
                 }
             }
             for e in &node.edges {
@@ -967,10 +967,10 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
                 {
                     let ev = node.built.iter()
                         .filter(|b| b.via == "merge" && b.targets.iter().any(|t| t == &e.note_id))
-                        .map(|b| jstr(b.src.as_deref().unwrap_or("")))
+                        .map(|b| b.src.as_deref().unwrap_or("").to_string())
                         .collect::<Vec<_>>().join("；");
                     fused.push(format!("{{\"node\":{},\"edge_id\":{},\"note\":{},\"from\":{}}}",
-                        jstr(&node.title), jstr(&e.note_id), jstr(&e.note_text), ev));
+                        jstr(&node.title), jstr(&e.note_id), jstr(&e.note_text), jstr(&ev)));
                 }
             }
         }

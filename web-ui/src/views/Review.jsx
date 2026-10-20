@@ -61,8 +61,8 @@ export default function Review({ graph, proposals, onDismiss, onApproveType, onA
         <div className="card">
           <h3 className="sec-title">比对发现 · {plist.length} 条</h3>
           <div className="muted small">
-            新摄入的陈述与已有图谱的关系（AI 起草，你裁决）。裁决去对应节点页：
-            换话用「用我的话说」，建边/改结构在「关系」区确认。
+            融合提案已自动归并（见下方「融合待认可」，去节点页认可）；这里只剩
+            矛盾/新关系/类型提名待你裁决，兜底的融合失败条目仍可手动执行。
           </div>
           {plist.map((p) => {
             const meta = KIND_META[p.kind] || { badge: p.kind, cls: '' }

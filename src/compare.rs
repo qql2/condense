@@ -283,13 +283,15 @@ pub fn write_proposals(
 }
 
 /// D20 编排入口：提取完成后比对。`since` = 本次提取开始时间（脚注 at ≥ since 的陈述 = 新摄入）。
-/// 新陈述查倒排候选 → 打包送 LLM → 提案与现有文件合并去重（同 id 覆盖）落盘。
+/// 新陈述查倒排候选 → 打包送 LLM → **融合提案当场自动执行**（qql2 2026-10-21 拍板：
+/// 用户打开节点时融合应该已经发生，质检台只做聚合显示）→ 其余提案落盘待人工。
 /// 返回（本次新陈述数, 提案总数）。失败只报错给日志，不影响提取结果。
 pub fn run_compare(
     nodes_dir: &std::path::Path,
     since: &str,
     api_key: &str,
     model: &str,
+    user: &str,
     proposals_path: &std::path::Path,
 ) -> Result<(usize, usize), String> {
     let mut names: Vec<_> = std::fs::read_dir(nodes_dir)
@@ -382,12 +384,119 @@ pub fn run_compare(
             || seen_pairs.insert(format!("{}|{}", p.new_title, p.old_title))
     });
 
+    // 融合提案当场自动执行（qql2 2026-10-21 拍板）：用户打开节点时融合已发生。
+    // 执行成功的不进提案文件（结果在节点里，review.fused 聚合区等认可）；
+    // 失败的照常落盘兜底（双向重复「已不在」的静默丢弃——那条已被另一方向融合）。
+    let mut auto_merged = 0usize;
+    let mut auto_failed = 0usize;
+    fresh.retain(|p| {
+        if p.kind != ProposalKind::Merge {
+            return true;
+        }
+        match draft_merge(api_key, model, nodes_dir, p).and_then(|d| apply_merge(nodes_dir, user, p, &d)) {
+            Ok(_) => {
+                auto_merged += 1;
+                false
+            }
+            Err(e) if e.contains("已不在图谱") => {
+                auto_failed += 1;
+                eprintln!("[compare] 融合提案自动执行跳过（{}）: {e}", p.id());
+                false
+            }
+            Err(e) => {
+                auto_failed += 1;
+                eprintln!("[compare] 融合提案自动执行失败（留待人工）: {e}");
+                true
+            }
+        }
+    });
+    if auto_merged + auto_failed > 0 {
+        eprintln!(
+            "[compare] 融合自动执行: 成功 {auto_merged} 条，失败 {auto_failed} 条（失败者落盘待人工）"
+        );
+    }
+
     // 合并：同 id 的旧提案被新提案覆盖（同对重新判定以最新为准），其余保留
     let (_gen_at, existing) = read_proposals(proposals_path);
     let merged = merge_proposals(existing, fresh);
     let now = crate::extract::now_shanghai();
     let total = write_proposals(proposals_path, &now, &merged)?;
     Ok((new_count, total))
+}
+
+/// 融合编排·第一步：LLM 起草融合稿（两条原句 → 一句）。
+pub fn draft_merge(
+    api_key: &str,
+    model: &str,
+    nodes_dir: &std::path::Path,
+    prop: &Proposal,
+) -> Result<String, String> {
+    let stmt_text = |title: &str, fid: &str| -> Option<String> {
+        let p = nodes_dir.join(format!("{}.md", crate::node_file::title_to_filename(title)));
+        let md = std::fs::read_to_string(p).ok()?;
+        let n = crate::node_file::read_node(&md).ok()?;
+        n.statements
+            .iter()
+            .find(|s| s.footnote_id == fid)
+            .map(|s| s.text.clone())
+    };
+    let new_text = stmt_text(&prop.new_title, &prop.new_footnote_id).ok_or_else(|| {
+        format!(
+            "陈述「{}」{} 已不在图谱（可能已手动处理）",
+            prop.new_title, prop.new_footnote_id
+        )
+    })?;
+    let old_text = prop
+        .old_footnote_id
+        .as_ref()
+        .and_then(|fid| stmt_text(&prop.old_title, fid))
+        .unwrap_or_default();
+    crate::dialogue::merge_draft(api_key, model, &new_text, &old_text, &prop.suggestion)
+}
+
+/// 融合编排·第二步：把融合稿写进图谱（纯写盘，可单测）——
+/// replace 记 merged_from（kind=fused+节点回候选+融合历史）→ 删被并入旧陈述
+/// （同节点删一条留融合稿；旧节点只剩它连节点删，qql2 拍板）。
+pub fn apply_merge(
+    nodes_dir: &std::path::Path,
+    user: &str,
+    prop: &Proposal,
+    draft: &str,
+) -> Result<(), String> {
+    if draft.trim().is_empty() {
+        return Err("融合稿起草为空（模型没说话）".into());
+    }
+    let from = match prop.old_footnote_id.clone() {
+        Some(fid) => vec![crate::writeback::MergeRef {
+            node: prop.old_title.clone(),
+            footnote_id: fid,
+            text: None,
+        }],
+        None => Vec::new(),
+    };
+    crate::writeback::replace(nodes_dir, &prop.new_title, &prop.new_footnote_id, draft, user, Some(&from))
+        .map_err(|e| format!("归并失败: {}", e.0))?;
+    if let Some(old_fid) = prop.old_footnote_id.as_deref() {
+        if let Err(e) =
+            crate::writeback::delete_stmt(nodes_dir, &prop.old_title, old_fid, user, false)
+        {
+            if e.0.contains("没有脚注为") {
+                // 陈旧提案：同一条旧陈述被多对融合共享，另一对先执行时已删——
+                // 错误带「已不在图谱」标记，调用方（自动执行）据此静默跳过
+                return Err(format!(
+                    "旧陈述「{}」{} 已不在图谱（陈旧提案，另一融合已处理）",
+                    prop.old_title, old_fid
+                ));
+            }
+            if e.0.contains("至少保留一条") && prop.old_title != prop.new_title {
+                crate::writeback::delete_node(nodes_dir, &prop.old_title, user)
+                    .map_err(|e2| format!("旧节点清理失败: {}", e2.0))?;
+            } else if !e.0.contains("至少保留一条") {
+                return Err(format!("旧陈述删除失败: {}", e.0));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 提案合并：同 id 以 fresh 为准（同一对重新判定，最新结论覆盖旧结论），不同 id 追加。
