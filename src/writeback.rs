@@ -274,9 +274,9 @@ pub fn replace(
         ))
     })?;
 
-    // 幂等：这条已经是你的原话、文本也没变 → 无操作（防重复提交/双击），
+    // 幂等：这条已经是你的原话/融合稿、文本也没变 → 无操作（防重复提交/双击），
     // 与 approve 的 AlreadyFormal 同门——重复动作不该报错，也不该扰动文件
-    if old_kind == SourceKind::User && node.statements[st_idx].text == text {
+    if matches!(old_kind, SourceKind::User | SourceKind::Fused) && node.statements[st_idx].text == text {
         return Ok(ReplaceOutcome::AlreadyYours);
     }
 
@@ -303,13 +303,16 @@ pub fn replace(
         }
     }
 
-    // 新脚注：与 speak 同形（user · now · by + 原话），无引文
+    // 新脚注：与 speak 同形（user · now · by + 原话），无引文。
+    // 融合语义（D20 融合历史，qql2 拍板）：kind=Fused（徽章常驻）+ text 记
+    // 归并稿——认可（approve）只转正节点，kind 不动，来源看构建链
+    let is_merge = merged_from.map(|m| !m.is_empty()).unwrap_or(false);
     node.footnotes[f_idx] = Footnote {
         id: footnote_id.to_string(),
-        kind: Some(SourceKind::User),
+        kind: Some(if is_merge { SourceKind::Fused } else { SourceKind::User }),
         at: Some(at.clone()),
         by: Some(by.to_string()),
-        text: format!("原话「{text}」"),
+        text: if is_merge { format!("融合「{text}」") } else { format!("原话「{text}」") },
         citations: Vec::new(),
         history,
     };
@@ -336,8 +339,9 @@ pub fn replace(
         via,
         src,
     });
-    // 与 speak 一致：替换过就是终态「你的」
-    node.status = STATUS_YOURS.to_string();
+    // 状态：普通替换过就是终态「你的」（与 speak 一致）；融合是新材料归并——
+    // 内容回候选待审（qql2 拍板：用户再次认可才转正），认可走 approve
+    node.status = if is_merge { STATUS_CANDIDATE.to_string() } else { STATUS_YOURS.to_string() };
 
     let out = write_node(&node)?;
     fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
@@ -1154,6 +1158,9 @@ pub fn remove_edge(
 
 /// 改一条边的类型 / 关系说明（可只改其一）。
 /// **不动 status**——改内容是改内容，认可是认可，两码事。
+/// 改边（P1-5）：改类型/改说明。merged_from（可选，D20 边融合，qql2 2026-10-20
+/// 拍板）：带上 = 新材料细化了这条边说明——边回候选待审 + built 记 via=merge +
+/// src「融合自『节点』[^id]…」（与 replace 的融合语义同款）。
 pub fn edit_edge(
     dir: &Path,
     from: &str,
@@ -1161,6 +1168,7 @@ pub fn edit_edge(
     new_type: Option<&str>,
     new_note: Option<&str>,
     by: &str,
+    merged_from: Option<&[MergeRef]>,
 ) -> Result<EdgeOutcome, NodeFileError> {
     if new_type.is_none() && new_note.is_none() {
         return Err(NodeFileError("没有要改的内容".into()));
@@ -1210,9 +1218,24 @@ pub fn edit_edge(
         by: by.to_string(),
         model: None,
         at: now_shanghai(),
-        via: "edit_edge".into(),
-        src: Some(note_id.to_string()),
+        // 融合语义与 replace 同款：via=merge + src 记来源；普通改边维持原样
+        via: if merged_from.map(|m| !m.is_empty()).unwrap_or(false) { "merge".into() } else { "edit_edge".into() },
+        src: match merged_from {
+            Some(refs) if !refs.is_empty() => {
+                let from = refs
+                    .iter()
+                    .map(|r| format!("『{}』[^{}]", r.node, r.footnote_id))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                Some(format!("融合自{from}"))
+            }
+            _ => Some(note_id.to_string()),
+        },
     });
+    // 边融合：回候选待审（认可走 approve——边候选一起转正）；普通改边不动 status
+    if merged_from.map(|m| !m.is_empty()).unwrap_or(false) {
+        edge.status = STATUS_CANDIDATE.to_string();
+    }
     let out = write_node(&node)?;
     fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(EdgeOutcome::Edited)

@@ -116,6 +116,7 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .k-written { background: var(--accent-soft); color: var(--accent); }
 .k-inferred { background: var(--warn-soft); color: var(--warn); }
 .k-user { background: rgba(15, 123, 82, 0.12); color: var(--ok); }
+.k-fused { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .k-edge { background: var(--code-bg); color: var(--text); }
 
 /* D20 比对发现：三类提案徽章 */

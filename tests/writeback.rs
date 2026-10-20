@@ -442,10 +442,19 @@ fn 替换_带融合来源_built记merge事件() {
     assert_eq!(ev.targets, vec![fid.clone()], "目标仍是本条脚注");
     assert_eq!(ev.by, "user");
 
-    // 其余行为与普通替换同门：终态「你的」+ 旧文进历史
-    assert_eq!(n.status, STATUS_YOURS);
+    // 融合语义（qql2 拍板）：节点回候选待审 + kind=fused（徽章常驻）+ 旧文进历史
+    assert_eq!(n.status, STATUS_CANDIDATE, "融合后回候选，等用户再认可");
     let f = n.footnotes.iter().find(|f| f.id == n.statements[0].footnote_id).unwrap();
+    assert_eq!(f.kind, Some(SourceKind::Fused), "融合陈述标注 kind=fused");
+    assert!(f.text.starts_with("融合「"), "脚注文本记归并稿: {}", f.text);
     assert!(!f.history.is_empty(), "旧段连旧引文照常进历史");
+
+    // 认可走 approve：节点转正，kind 保留（徽章常驻——来源看构建链）
+    approve_node(&dir, "融合载体").unwrap();
+    let n = read_node(&fs::read_to_string(dir.join("融合载体.md")).unwrap()).unwrap();
+    assert_eq!(n.status, STATUS_FORMAL, "认可后转正");
+    let f = n.footnotes.iter().find(|f| f.id == n.statements[0].footnote_id).unwrap();
+    assert_eq!(f.kind, Some(SourceKind::Fused), "认可不动 kind——徽章常驻");
 
     // 幂等不破：同文本再来一次（带不带来源都一样）→ 无操作，不重复写事件
     let built_len = n.built.len();
@@ -946,6 +955,7 @@ fn 改边_只动目标边_且不动认可状态() {
         Some("Contradicts"),
         Some("其实是矛盾关系。"),
         "qql2",
+        None,
     )
     .unwrap();
 
@@ -965,11 +975,11 @@ fn 改边_只动目标边_且不动认可状态() {
 fn 改边_拒绝空说明与非法类型_不存在的边() {
     let dir = make_node("改边拒绝");
     let eid = load(&dir, "改边拒绝").edges[0].note_id.clone();
-    let e = edit_edge(&dir, "改边拒绝", &eid, None, Some(" "), "qql2").unwrap_err();
+    let e = edit_edge(&dir, "改边拒绝", &eid, None, Some(" "), "qql2", None).unwrap_err();
     assert!(e.0.contains("不能为空"), "得到: {}", e.0);
-    let e = edit_edge(&dir, "改边拒绝", &eid, Some("Nope"), None, "qql2").unwrap_err();
+    let e = edit_edge(&dir, "改边拒绝", &eid, Some("Nope"), None, "qql2", None).unwrap_err();
     assert!(e.0.contains("边类型只能是"), "得到: {}", e.0);
-    let e = edit_edge(&dir, "改边拒绝", "e-99", Some("Use"), None, "qql2").unwrap_err();
+    let e = edit_edge(&dir, "改边拒绝", "e-99", Some("Use"), None, "qql2", None).unwrap_err();
     assert!(e.0.contains("没有脚注为"), "得到: {}", e.0);
     let _ = fs::remove_dir_all(&dir);
 }

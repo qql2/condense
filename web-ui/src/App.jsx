@@ -329,7 +329,7 @@ export default function App() {
           <div className="card muted">找不到节点 {route.param}</div>
         )}
         {graph && route.view === 'review' && (
-          <Review graph={graph} proposals={proposals} onDismiss={dismissProposal} onApproveType={approveEdgeType} />
+          <Review graph={graph} proposals={proposals} onDismiss={dismissProposal} onApproveType={approveEdgeType} onApprove={approve} />
         )}
         {graph && route.view === 'recall' && (
           <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} onQuizAsk={quizAsk} onQuizGrade={quizGrade} />

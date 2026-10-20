@@ -25,6 +25,9 @@ pub enum SourceKind {
     AiWritten,
     AiInferred,
     User,
+    /// 融合陈述（D20 融合历史，qql2 2026-10-20 拍板）：归并自其它陈述的新内容。
+    /// 徽章常驻——认可（节点转正）后 kind 不动，来源看构建链（via=merge·融合自…）。
+    Fused,
 }
 
 impl SourceKind {
@@ -33,6 +36,7 @@ impl SourceKind {
             SourceKind::AiWritten => "ai_written",
             SourceKind::AiInferred => "ai_inferred",
             SourceKind::User => "user",
+            SourceKind::Fused => "fused",
         }
     }
     pub fn parse(s: &str) -> Option<SourceKind> {
@@ -40,6 +44,7 @@ impl SourceKind {
             "ai_written" => Some(SourceKind::AiWritten),
             "ai_inferred" => Some(SourceKind::AiInferred),
             "user" => Some(SourceKind::User),
+            "fused" => Some(SourceKind::Fused),
             _ => None,
         }
     }
@@ -149,12 +154,13 @@ impl std::error::Error for NodeFileError {}
 
 /* ────────────────────────── 锚点解析 ────────────────────────── */
 
-/// `^(ai_written|ai_inferred|user)\s*·\s*(.+?)\s*·\s*(.+)$`
+/// `^(ai_written|ai_inferred|user|fused)\s*·\s*(.+?)\s*·\s*(.+)$`
 fn parse_kind_line(s: &str) -> Option<(SourceKind, String, String)> {
     for k in [
         SourceKind::AiWritten,
         SourceKind::AiInferred,
         SourceKind::User,
+        SourceKind::Fused,
     ] {
         let Some(rest0) = s.strip_prefix(k.as_str()) else {
             continue;

@@ -5,6 +5,7 @@ const KIND_META = {
   ai_written: { label: 'AI 有据', cls: 'k-written' },
   ai_inferred: { label: 'AI 推断 ⚠', cls: 'k-inferred' },
   user: { label: '你的话', cls: 'k-user' },
+  fused: { label: '融合', cls: 'k-fused' },
 }
 
 /* P1-2b：替换成功后告诉用户旧版是什么（旧段进历史，kind 留痕） */

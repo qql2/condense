@@ -7,8 +7,9 @@ const KIND_META = {
   type: { badge: '🏷 新边类型', cls: 'k-type' },
 }
 
-export default function Review({ graph, proposals, onDismiss, onApproveType }) {
+export default function Review({ graph, proposals, onDismiss, onApproveType, onApprove }) {
   const inferred = graph.review.ai_inferred
+  const fused = graph.review.fused || []
   const warnings = graph.review.warnings
   const plist = proposals?.proposals || []
 
@@ -59,6 +60,33 @@ export default function Review({ graph, proposals, onDismiss, onApproveType }) {
           })}
         </div>
       )}
+
+      <div className="card">
+        <h3 className="sec-title">🔗 融合待认可 · {fused.length} 条</h3>
+        <div className="muted small">
+          新材料归并进了这些陈述/边——节点已回候选，认可后转正；徽章常驻节点页，来源看构建链。
+        </div>
+        {fused.map((it, i) => (
+          <div key={i} className="review-item">
+            <div className="review-head">
+              <span className="badge k-fused">融合</span>
+              <span className="review-node" onClick={() => it.footnote_id
+                ? goto('node', `${it.node}?f=${it.footnote_id}`)
+                : goto('node', it.node)}>
+                {it.node} ›
+              </span>
+              <span className="muted small">{it.footnote_id || `边 ${it.edge_id}`}</span>
+            </div>
+            <div className="review-stmt">{it.statement || it.note}</div>
+            {it.from && <div className="muted small">{it.from}</div>}
+            <div className="review-suggest">
+              <button className="chip active" onClick={() => onApprove && onApprove(it.node)}>认可转正</button>
+              <span className="muted small">（点了直接生效，整个节点转正）</span>
+            </div>
+          </div>
+        ))}
+        {fused.length === 0 && <div className="ok-line">✅ 无融合待认可</div>}
+      </div>
 
       <div className="card">
         <h3 className="sec-title">⚠ AI 推断（无原文依据）· {inferred.length} 条</h3>

@@ -26,6 +26,7 @@ use crate::node_file::{
     plan_filenames, question_of, read_node, validate_citations, write_node, BuiltEntry,
     CondenseNode, Citation, Edge, Footnote, SourceKind, Statement, Srs,
 };
+use crate::writeback::STATUS_CANDIDATE;
 
 pub const BASE_URL: &str = "https://www.packyapi.ai/v1/chat/completions";
 pub const DEFAULT_MODEL: &str = "deepseek-flash"; // P0-1 关账定档（findings §七）
@@ -891,6 +892,7 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
     let mut ai_inferred_total = 0;
     let mut warnings: Vec<String> = Vec::new();
     let mut inferred: Vec<String> = Vec::new();
+    let mut fused: Vec<String> = Vec::new();
 
     for p in &names {
         let md = fs::read_to_string(p).map_err(|e| format!("读 {p:?}: {e}"))?;
@@ -943,6 +945,35 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
                 ai_inferred_total += 1;
             }
         }
+        // 融合待审（D20 融合历史，qql2 2026-10-20 拍板）：候选节点里的 fused 陈述 +
+        // 候选边（说明被新材料融合过——built 有 via=merge 指到 note_id）。
+        // 认可（approve）后节点/边转正，条目自动离开本区；kind/徽章常驻节点页。
+        if node.status == STATUS_CANDIDATE {
+            for f in &node.footnotes {
+                if f.kind == Some(SourceKind::Fused) {
+                    let st = node.statements.iter().find(|s| s.footnote_id == f.id)
+                        .map(|s| s.text.clone()).unwrap_or_default();
+                    let ev = node.built.iter()
+                        .filter(|b| b.via == "merge" && b.targets.iter().any(|t| t == &f.id))
+                        .map(|b| jstr(b.src.as_deref().unwrap_or("")))
+                        .collect::<Vec<_>>().join("；");
+                    fused.push(format!("{{\"node\":{},\"footnote_id\":{},\"statement\":{},\"from\":{}}}",
+                        jstr(&node.title), jstr(&f.id), jstr(&st), ev));
+                }
+            }
+            for e in &node.edges {
+                if e.status == STATUS_CANDIDATE
+                    && node.built.iter().any(|b| b.via == "merge" && b.targets.iter().any(|t| t == &e.note_id))
+                {
+                    let ev = node.built.iter()
+                        .filter(|b| b.via == "merge" && b.targets.iter().any(|t| t == &e.note_id))
+                        .map(|b| jstr(b.src.as_deref().unwrap_or("")))
+                        .collect::<Vec<_>>().join("；");
+                    fused.push(format!("{{\"node\":{},\"edge_id\":{},\"note\":{},\"from\":{}}}",
+                        jstr(&node.title), jstr(&e.note_id), jstr(&e.note_text), ev));
+                }
+            }
+        }
 
         // 边
         let es: Vec<String> = node.edges.iter()
@@ -973,9 +1004,9 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
 
     let graph = format!(
         "{{\"generated_at\":{},\"counts\":{{\"nodes\":{},\"statements\":{},\"ai_inferred\":{}}},\
-         \"review\":{{\"ai_inferred\":[{}],\"warnings\":[{}]}},\"nodes\":[{}]}}",
+         \"review\":{{\"ai_inferred\":[{}],\"fused\":[{}],\"warnings\":[{}]}},\"nodes\":[{}]}}",
         jstr(&now_shanghai()), nodes.len(), statements_total, ai_inferred_total,
-        inferred.join(","), warnings.iter().map(|w| jstr(w)).collect::<Vec<_>>().join(","),
+        inferred.join(","), fused.join(","), warnings.iter().map(|w| jstr(w)).collect::<Vec<_>>().join(","),
         nodes.join(",")
     );
     if let Some(parent) = out_json.parent() {

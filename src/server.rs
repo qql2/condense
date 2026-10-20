@@ -360,6 +360,26 @@ fn field_str(j: &JsonValue, key: &str) -> Option<String> {
     j.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
 }
 
+/// D20 融合历史（qql2 2026-10-20 拍板）：解析可选 merged_from 数组
+/// [{node, footnote_id}]——/api/replace 与 /api/edge(edit) 共用。
+/// Err(说明) = 格式坏（400 用）；Ok(None) = 没带（普通替换/改边）。
+fn parse_merged_from(j: &JsonValue) -> Result<Option<Vec<crate::writeback::MergeRef>>, String> {
+    match j.get("merged_from") {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::Arr(arr)) => {
+            let mut refs = Vec::new();
+            for item in arr {
+                let (Some(node), Some(fid)) = (field_str(item, "node"), field_str(item, "footnote_id")) else {
+                    return Err("merged_from 数组项缺 node 或 footnote_id".into());
+                };
+                refs.push(crate::writeback::MergeRef { node, footnote_id: fid });
+            }
+            Ok(Some(refs))
+        }
+        Some(_) => Err("merged_from 必须是数组 [{node, footnote_id}]".into()),
+    }
+}
+
 /// 结构变更提案只走白名单字段——模型塞进来的其它东西一律丢掉，不往下传。
 /// 字段名与 /api/rename、/api/edge 的请求体对齐，前端拿到就能原样转发。
 fn action_to_json(j: &JsonValue) -> Option<String> {
@@ -684,26 +704,11 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             };
             // D20 融合历史 A 方案（qql2 2026-10-20 拍板）：可选 merged_from
             // 数组 [{node, footnote_id}]——声明「新内容融合自哪些陈述」，built 记
-            // via=merge。普通替换不带此字段，行为不变。
-            let merged_from: Option<Vec<crate::writeback::MergeRef>> = match j.get("merged_from") {
-                None => None,
-                Some(JsonValue::Null) => None,
-                Some(JsonValue::Arr(arr)) => {
-                    let mut refs = Vec::new();
-                    for item in arr {
-                        let (Some(node), Some(fid)) = (
-                            field_str(item, "node"),
-                            field_str(item, "footnote_id"),
-                        ) else {
-                            respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"merged_from 数组项缺 node 或 footnote_id"}"#);
-                            return;
-                        };
-                        refs.push(crate::writeback::MergeRef { node, footnote_id: fid });
-                    }
-                    Some(refs)
-                }
-                Some(_) => {
-                    respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"merged_from 必须是数组 [{node, footnote_id}]"}"#);
+            // via=merge、kind=fused、节点回候选。普通替换不带此字段，行为不变。
+            let merged_from = match parse_merged_from(&j) {
+                Ok(m) => m,
+                Err(e) => {
+                    respond_json(&mut stream, 400, "Bad Request", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)));
                     return;
                 }
             };
@@ -880,7 +885,15 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"edit 至少要有 type 或 note 之一"}"#);
                         return;
                     }
-                    edit_edge(&repo.nodes, &title, &note_id, ty.as_deref(), note.as_deref(), &cfg.user)
+                    // D20 边融合：带 merged_from = 新材料细化了边说明——边回候选 + built 记 merge
+                    let merged_from = match parse_merged_from(&j) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            respond_json(&mut stream, 400, "Bad Request", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)));
+                            return;
+                        }
+                    };
+                    edit_edge(&repo.nodes, &title, &note_id, ty.as_deref(), note.as_deref(), &cfg.user, merged_from.as_deref())
                         .map(|_| String::new())
                 }
                 other => {
