@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { goto } from '../App.jsx'
 
 const KIND_META = {
-  ai_written: { label: 'AI 有据', cls: 'k-written' },
+  ai_written: { label: 'AI 新加', cls: 'k-written' },
   ai_inferred: { label: 'AI 推断 ⚠', cls: 'k-inferred' },
   user: { label: '你的话', cls: 'k-user' },
   fused: { label: '融合', cls: 'k-fused' },
@@ -535,6 +535,24 @@ export default function NodeDetail({
     <>
       <button className="back" onClick={() => goto('graph')}>← 返回图谱</button>
 
+      {(() => {
+        // AI 修改摘要（qql2 2026-10-21）：AI 对这个节点做了什么，一眼可见。
+        // 数 built 里 AI 的事件：extract=新加陈述、merge=融合归并（含删旧）。
+        const ai = node.built || []
+        const nExtract = ai.filter((b) => b.by === 'ai' && b.via === 'extract').length
+        const nMerge = ai.filter((b) => b.via === 'merge').length
+        return (nExtract + nMerge > 0) && (
+          <div className="card detail-head">
+            <div className="muted small ai-ops">
+              AI 修改：{[
+                nExtract > 0 && `新加 ${nExtract} 条陈述`,
+                nMerge > 0 && `融合 ${nMerge} 次`,
+              ].filter(Boolean).join(' · ')}
+              （各陈述的徽章与构建链见下方详情）
+            </div>
+          </div>
+        )
+      })()}
       <div className="card detail-head">
         <div className="node-head">
           <h2 className="detail-title">{node.title}</h2>
