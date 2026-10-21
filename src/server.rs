@@ -401,27 +401,34 @@ fn action_to_json(j: &JsonValue) -> Option<String> {
     Some(out)
 }
 
-/// 从教练回复里剥出 ```condense {...}``` 结构变更提案块。
-/// 返回 (给学生看的纯文本回复, 提案 JSON)。解析不出来就当整个回复是纯文本——
-/// AI 起草不算数，但也不能因为格式没对上就把对话弄丢。
-fn split_action(reply: &str) -> (String, Option<String>) {
-    let marker = "```condense";
-    let Some(start) = reply.find(marker) else {
-        return (reply.trim().to_string(), None);
-    };
-    let body = start + marker.len();
-    let Some(rel) = reply[body..].find("```") else {
-        return (reply.trim().to_string(), None); // 没闭合 = 没提案
-    };
-    let end = body + rel;
-    let action = parse_json(reply[body..end].trim()).ok().and_then(|j| action_to_json(&j));
-    let Some(action) = action else {
-        return (reply.trim().to_string(), None);
-    };
-    let text = format!("{}{}", reply[..start].trim_end(), reply[end + 3..].trim())
-        .trim()
-        .to_string();
-    (text, Some(action))
+/// 从教练回复里剥出**所有** ```condense {...}``` 结构变更提案块。
+/// 返回 (给学生看的纯文本回复, 提案 JSON 列表)。处理矛盾这类活儿常要连着
+/// 挪陈述+改边注——模型一次给多个块，全都收下按顺序确认（qql2 2026-10-21：
+/// AI 先动、人验收，一个动作一个块地挤牙膏没人受得了）。
+/// 解析不出来的块跳过不报错——AI 起草不算数，但也不能因为格式没对上就把对话弄丢。
+fn split_actions(reply: &str) -> (String, Vec<String>) {
+    let mut actions = Vec::new();
+    let mut rest = reply;
+    let mut head = String::new();
+    while let Some(start) = rest.find("```condense") {
+        head.push_str(&rest[..start]);
+        let body = start + "```condense".len();
+        let Some(rel) = rest[body..].find("```") else {
+            head.push_str(&rest[start..]); // 没闭合 = 这块不是提案，原文还给学生
+            rest = "";
+            break;
+        };
+        let end = body + rel;
+        if let Some(j) = parse_json(rest[body..end].trim()).ok().and_then(|j| action_to_json(&j)) {
+            actions.push(j);
+        } else {
+            head.push_str(&rest[start..end + 3]); // 格式没对上：原样还给学生看
+        }
+        rest = &rest[end + 3..];
+    }
+    head.push_str(rest);
+    let text = head.trim().to_string();
+    (text.clone(), actions)
 }
 
 /// history: [{"role":"user","content":"…"}, …] → [(role, content)]。
@@ -611,11 +618,15 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     } else {
                         // 教练可能顺带给了结构变更提案（P1-5 AI 代理路径）——
                         // 剥出来单独给前端，前端显示成「AI 提议」卡片等你确认
-                        let (reply, action) = split_action(&text);
-                        let extra = match action {
-                            Some(a) => format!(r#","action":{a}"#),
-                            None => String::new(),
-                        };
+                        let (reply, actions) = split_actions(&text);
+                        let mut extra = String::new();
+                        if let Some(a) = actions.first() {
+                            extra.push_str(&format!(r#","action":{a}"#)); // 兼容旧字段
+                        }
+                        if !actions.is_empty() {
+                            let arr: Vec<&str> = actions.iter().map(|s| s.as_str()).collect();
+                            extra.push_str(&format!(r#","actions":[{}]"#, arr.join(",")));
+                        }
                         respond_json(
                             &mut stream,
                             200,
@@ -1861,4 +1872,47 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod split_actions_tests {
+    use super::split_actions;
+
+    #[test]
+    fn 单块照旧剥出() {
+        let (text, actions) = split_actions("结论在此。```condense\n{\"op\":\"remove_edge\",\"title\":\"A\",\"to\":\"B\"}\n```");
+        assert_eq!(actions.len(), 1);
+        assert!(actions[0].contains("remove_edge"));
+        assert!(!text.contains("condense"), "提案块从正文剥掉: {text}");
+        assert!(text.contains("结论在此。"));
+    }
+
+    #[test]
+    fn 多块全收且按序() {
+        // qql2 2026-10-21：挪陈述+改边注这种组合拳，两个块都要落地
+        let (text, actions) = split_actions(
+            "裁决。```condense\n{\"op\":\"move_stmt\",\"title\":\"A\",\"footnote_id\":\"s1\",\"to\":\"B\"}\n```然后```condense\n{\"op\":\"edit_edge\",\"title\":\"A\",\"to\":\"B\",\"note\":\"版本差异\"}\n```",
+        );
+        assert_eq!(actions.len(), 2, "两个块都要: {actions:?}");
+        assert!(actions[0].contains("move_stmt"));
+        assert!(actions[1].contains("edit_edge"));
+        assert!(!text.contains("```condense"));
+        assert!(text.contains("裁决。"));
+        assert!(text.contains("然后"));
+    }
+
+    #[test]
+    fn 无块与坏块不丢对话() {
+        let (t, a) = split_actions("纯聊天");
+        assert_eq!(a.len(), 0);
+        assert_eq!(t, "纯聊天");
+        // 没闭合：原文还给学生
+        let (t, a) = split_actions("想想```condense\n{\"op\":\"rename\"");
+        assert_eq!(a.len(), 0);
+        assert!(t.contains("rename"), "没闭合的块原样保留");
+        // 格式对不上：跳过该块但正文留着
+        let (t, a) = split_actions("看这```condense\n不是json\n```完");
+        assert_eq!(a.len(), 0);
+        assert!(t.contains("不是json"));
+    }
 }

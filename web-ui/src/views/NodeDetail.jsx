@@ -138,7 +138,7 @@ function Footnote({ fid, node, graph, forceOpen }) {
  * 「确认替换」：这条陈述换成你的话，旧版连依据进历史（决策 #6）。
  * 确认门还是同一个：AI 起草不算数，你点确认才写盘。
  */
-function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge }) {
+function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onGraphOp }) {
   const [msgs, setMsgs] = useState([])      // [{role:'user'|'ai', content}]
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -146,7 +146,7 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
   const [note, setNote] = useState(null)    // 成功提示（入正文/替换后的那行绿字）
   const [orgText, setOrgText] = useState(null) // 整理稿（非 null = 整理中）
   // P1-5 AI 代理路径：教练顺带给的结构变更提案。**提案不算数**，你点确认才执行
-  const [proposal, setProposal] = useState(null)
+  const [proposals, setProposals] = useState([])
 
   const saidSomething = msgs.some((m) => m.role === 'user')
   const targetField = target ? { target: target.footnote_id } : {}
@@ -172,7 +172,7 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
       const j = await r.json()
       if (!j.ok) throw new Error(j.error || '对话失败')
       setMsgs([...withMe, { role: 'ai', content: j.reply }])
-      setProposal(j.action || null) // 教练这轮有没有顺带提议改结构
+      setProposals(j.actions || (j.action ? [j.action] : [])) // 教练这轮顺带提议的结构改动（可多个）
     } catch (e) {
       setErr(e.message)
       setMsgs(msgs) // 我这句还在，AI 没回上来
@@ -243,41 +243,46 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
   }
 
   const acceptProposal = async () => {
-    if (!proposal || busy) return
+    if (!proposals.length || busy) return
     setBusy(true); setErr(null); setNote(null)
+    let done = 0
     try {
-      if (proposal.op === 'rename') {
-        await onRename(proposal.title || node.title, proposal.new_title)
-        setNote('已改名（AI 提议，你确认）')
-      } else if (proposal.op === 'add_edge') {
-        await onEdge('add', proposal.title || node.title, {
-          to: proposal.to,
-          type: proposal.type,
-          note: proposal.note,
-        })
-        setNote('已加上这条关系')
-      } else if (proposal.op === 'remove_edge') {
-        await onEdge('remove', proposal.title || node.title, { to: proposal.to })
-        setNote('已删掉这条关系')
-      } else if (proposal.op === 'edit_edge') {
-        await onEdge('edit', proposal.title || node.title, {
-          to: proposal.to,
-          type: proposal.type,
-          note: proposal.note,
-        })
-        setNote('已改这条关系')
-      } else if (proposal.op === 'delete_stmt') {
-        await onDelStmt(proposal.title || node.title, proposal.footnote_id, true)
-        setNote('已删除这条陈述（AI 提议，你确认）')
-      } else if (
-        ['create_node', 'move_stmt', 'split_stmt', 'delete_node'].includes(proposal.op)
-      ) {
-        const j = await onGraphOp(proposal)
-        setNote(j.message || '已按提案执行')
+      // 多提案按 AI 给出的顺序逐个执行（如：先挪陈述、再改边注）——
+      // 中途失败就停住并说明执行到第几项，已生效的不回滚（边改可手动撤）
+      for (const proposal of proposals) {
+        done += 1
+        if (proposal.op === 'rename') {
+          await onRename(proposal.title || node.title, proposal.new_title)
+        } else if (proposal.op === 'add_edge') {
+          await onEdge('add', proposal.title || node.title, {
+            to: proposal.to,
+            type: proposal.type,
+            note: proposal.note,
+          })
+        } else if (proposal.op === 'remove_edge') {
+          await onEdge('remove', proposal.title || node.title, { to: proposal.to })
+        } else if (proposal.op === 'edit_edge') {
+          await onEdge('edit', proposal.title || node.title, {
+            to: proposal.to,
+            type: proposal.type,
+            note: proposal.note,
+          })
+        } else if (proposal.op === 'delete_stmt') {
+          await onDelStmt(proposal.title || node.title, proposal.footnote_id, true)
+        } else if (
+          ['create_node', 'move_stmt', 'split_stmt', 'delete_node'].includes(proposal.op)
+        ) {
+          await onGraphOp(proposal)
+        }
       }
-      setProposal(null)
+      setNote(`已按 AI 提议改好 ${done} 项（每项都可再手动调整）`)
+      setProposals([])
     } catch (e) {
-      setErr(e.message)
+      setErr(
+        proposals.length > 1 && done > 1
+          ? `第 ${done} 项失败：${e.message}（前面 ${done - 1} 项已生效）`
+          : e.message
+      )
     } finally {
       setBusy(false)
     }
@@ -361,15 +366,22 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
         </div>
       )}
 
-      {orgText === null && proposal && describeProposal(proposal) && (
+      {orgText === null && proposals.length > 0 && (
         <div className="proposal-box">
-          <div className="proposal-label">AI 提议改这个结构（它说了不算，你确认才改）：</div>
-          <div className="proposal-text">{describeProposal(proposal)}</div>
+          <div className="proposal-label">
+            AI 提议改这个结构（它说了不算，你确认才改）{proposals.length > 1 ? `，共 ${proposals.length} 项，按顺序执行` : ''}：
+          </div>
+          {proposals.map((a, i) => (
+            <div key={i} className="proposal-text">
+              {proposals.length > 1 && <span className="muted small">{i + 1}. </span>}
+              {describeProposal(a) || JSON.stringify(a)}
+            </div>
+          ))}
           <div className="org-actions">
             <button className="approve-btn" onClick={acceptProposal} disabled={busy}>
-              确认这么改
+              {proposals.length > 1 ? `确认这 ${proposals.length} 项改动` : '确认这么改'}
             </button>
-            <button className="org-cancel" onClick={() => setProposal(null)} disabled={busy}>
+            <button className="org-cancel" onClick={() => setProposals([])} disabled={busy}>
               不改，聊别的
             </button>
           </div>
@@ -698,6 +710,7 @@ export default function NodeDetail({
           onReplace={onReplace}
           onRename={onRename}
           onEdge={onEdge}
+          onGraphOp={onGraphOp}
         />
       </div>
 
