@@ -209,6 +209,7 @@ export default function App() {
         footnote_id: proposal.footnote_id,
         to: proposal.to,
         new_title: proposal.new_title,
+        text: proposal.text, // add_stmt（外部讨论回流）要带陈述文本
       }),
     })
     const j = await r.json()

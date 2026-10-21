@@ -36,7 +36,7 @@ use crate::node_file::NodeFileError;
 use crate::writeback::{
     add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace, review,
     review_item, speak, snooze, snooze_item, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
-    ReviewItem, create_node, delete_node, delete_stmt, move_stmt, split_stmt,
+    ReviewItem, create_node, delete_node, delete_stmt, move_stmt, split_stmt, add_stmt_reflow,
 };
 
 pub struct ServeConfig {
@@ -386,13 +386,13 @@ fn parse_merged_from(j: &JsonValue) -> Result<Option<Vec<crate::writeback::Merge
 fn action_to_json(j: &JsonValue) -> Option<String> {
     let op = j.get("op")?.as_str()?;
     if !["rename", "add_edge", "remove_edge", "edit_edge", "delete_stmt", "create_node",
-        "move_stmt", "split_stmt", "delete_node",
+        "move_stmt", "split_stmt", "delete_node", "add_stmt",
     ].contains(&op)
     {
         return None; // 不认识的 op 当没提案，不吓学生
     }
     let mut out = format!(r#"{{"op":"{}""#, json_escape(op));
-    for k in ["title", "new_title", "to", "type", "note", "note_id", "footnote_id"] {
+    for k in ["title", "new_title", "to", "type", "note", "note_id", "footnote_id", "text"] {
         if let Some(v) = j.get(k).and_then(|v| v.as_str()) {
             out.push_str(&format!(r#","{}":"{}""#, k, json_escape(v)));
         }
@@ -1557,6 +1557,12 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         .map_err(|e| e.0),
                     None => Err("缺 title".into()),
                 },
+                "add_stmt" => match (get("title"), get("text")) {
+                    (Some(t), Some(txt)) => add_stmt_reflow(&repo.nodes, &t, &txt, &cfg.user, "外部讨论总结")
+                        .map(|fid| format!("已加为陈述 [{fid}]"))
+                        .map_err(|e| e.0),
+                    _ => Err("add_stmt 需要 title 和 text".into()),
+                },
                 "move_stmt" => match (get("title"), get("footnote_id"), get("to")) {
                     (Some(f), Some(fid), Some(to)) => move_stmt(&repo.nodes, &f, &fid, &to, &cfg.user)
                         .map(|k| format!("陈述已挪到「{to}」（{}）", k.as_str()))
@@ -1919,6 +1925,13 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 return;
             }
             let rel = p.trim_start_matches('/');
+            // graph.json 被前端构建清掉时（vite emptyOutDir + public/ 里没有它），
+            // 用当前仓库快照现场重建——不然页面拿到 404 白屏，或更糟：public/ 里
+            // 留着旧仓库的快照、每次 build 都把旧数据盖回来（qql2 2026-10-21 排查）
+            if rel == "graph.json" && !cfg.dist.join(rel).exists() {
+                let repo = cfg.repos.current();
+                refresh_snapshot(&repo, &cfg.dist).ok();
+            }
             let mut file = cfg.dist.join(rel);
             if rel.is_empty() || !file.exists() || file.is_dir() {
                 file = cfg.dist.join("index.html");

@@ -138,7 +138,7 @@ function Footnote({ fid, node, graph, forceOpen }) {
  * 「确认替换」：这条陈述换成你的话，旧版连依据进历史（决策 #6）。
  * 确认门还是同一个：AI 起草不算数，你点确认才写盘。
  */
-function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onGraphOp }) {
+function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onGraphOp, graph }) {
   const [msgs, setMsgs] = useState([])      // [{role:'user'|'ai', content}]
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -207,6 +207,12 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
             {a.note ? <>说明 →「{a.note}」</> : null}
           </>
         )
+      case 'add_stmt':
+        return (
+          <>
+            往 <b>{a.title || node.title}</b> 加一条新陈述：「{a.text}」（外部讨论回流，AI 起草你确认）
+          </>
+        )
       case 'delete_stmt':
         return (
           <>
@@ -270,7 +276,7 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
         } else if (proposal.op === 'delete_stmt') {
           await onDelStmt(proposal.title || node.title, proposal.footnote_id, true)
         } else if (
-          ['create_node', 'move_stmt', 'split_stmt', 'delete_node'].includes(proposal.op)
+          ['create_node', 'move_stmt', 'split_stmt', 'delete_node', 'add_stmt'].includes(proposal.op)
         ) {
           await onGraphOp(proposal)
         }
@@ -338,9 +344,89 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
     }
   }
 
+  // ── 外部讨论上下文导出（qql2 2026-10-21）──
+  // 把当前节点 + 一跳邻域（邻居节点、之间的边、各节点陈述）拼成可直接粘贴给
+  // 外部大模型的提示词——省 token：重的讨论挪到外部，回流走对话框
+  const buildStudyContext = () => {
+    // 入边明细在主组件算的，这里自查一遍（ChatPanel 只拿得到全图 graph）
+    const incomingEdges = (graph?.nodes || [])
+      .filter((x) => x.title !== node.title)
+      .flatMap((x) =>
+        (x.edges || [])
+          .filter((e) => e.to === node.title)
+          .map((e) => ({ from: x.title, type: e.type, note_text: e.note_text, status: e.status, note_id: e.note_id })),
+      )
+    const out = []
+    out.push(`# 我已构建的知识图谱局部（围绕「${node.title}」）`)
+    out.push('')
+    out.push('以下是我在自己的知识工具里沉淀的内容，请你基于这些已知概念与我讨论，用词与我的图谱保持一致；我后续会把讨论结论带回去入库。')
+    out.push('')
+    const block = (n, edgesOf) => {
+      out.push(`## 节点：${n.title}（状态：${n.status}）`)
+      if (n.statements.length === 0) out.push('（暂无陈述）')
+      n.statements.forEach((st, i) => out.push(`${i + 1}. ${st.text}`))
+      if (edgesOf.length > 0) {
+        out.push('该节点的关系：')
+        edgesOf.forEach((e) =>
+          out.push(`- ${e.src} --[${e.type}]--> ${e.to}${e.note_text ? `：${e.note_text}` : ''}`),
+        )
+      }
+      out.push('')
+    }
+    const edgesOf = (title) => {
+      const es = (graph?.nodes || []).filter((x) => x.title === title).flatMap((x) => x.edges || [])
+      const res = es.map((e) => ({ src: title, type: e.type, to: e.to, note_text: e.note_text }))
+      incomingEdges.filter((e) => e.from === title).forEach((e) =>
+        res.push({ src: e.from, type: e.type, to: node.title, note_text: e.note_text }),
+      )
+      return res
+    }
+    block(node, edgesOf(node.title))
+    // 一跳邻居：出边指向的 + 指进来的
+    const neighborTitles = [
+      ...new Set([
+        ...(node.edges || []).map((e) => e.to),
+        ...incomingEdges.map((e) => e.from),
+      ]),
+    ]
+    if (neighborTitles.length > 0) out.push(`## 相关节点（共 ${neighborTitles.length} 个）`)
+    neighborTitles.forEach((t) => {
+      const n = (graph?.nodes || []).find((x) => x.title === t)
+      if (n) block(n, edgesOf(t))
+    })
+    return out.join('\n')
+  }
+
+  const copyStudyContext = async () => {
+    const text = buildStudyContext()
+    try {
+      await navigator.clipboard.writeText(text)
+      setNote('已复制学习上下文（当前节点 + 邻域）。去外部 APP 粘贴即可开始讨论；结论带回来粘进对话框，我来入库。')
+    } catch {
+      // http 非 secure context 下 clipboard API 不可用——降级选中让用户 Ctrl+C
+      const ta = document.createElement('textarea')
+      ta.value = text
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+      setNote('已复制学习上下文（当前节点 + 邻域）。去外部 APP 粘贴即可开始讨论；结论带回来粘进对话框，我来入库。')
+    }
+  }
+
   return (
-    <div className="card">
-      <h3 className="sec-title">对话 · 费曼</h3>
+    <div className="card" id="chat-panel">
+      <h3 className="sec-title">
+        对话 · 费曼
+        <button
+          className="replace-btn"
+          style={{ marginLeft: 'auto', float: 'right' }}
+          title="把当前节点和它周边的知识图谱（节点/边/陈述）复制成提示词，拿去外部大模型讨论；结论粘回来我帮你入库"
+          onClick={copyStudyContext}
+        >
+          复制学习上下文
+        </button>
+      </h3>
 
       {target && (
         <div className="target-banner">
@@ -463,12 +549,10 @@ export default function NodeDetail({
   focusFid,
 }) {
   const canApprove = node.status === '候选'
-  // 批量认可流水线：认可后一键跳到图谱里的下一个候选节点
-  const nextCandidate = (graph?.nodes || []).find(
-    (n) => n.status === '候选' && n.title !== node.title,
-  )
   // 「用我的话说」的焦点：{footnote_id, text} | null（P1-2b，决策 #6）
   const [target, setTarget] = useState(null)
+  // 修改历史折叠（qql2 2026-10-21）：null=自动（≤4 条默认展开），true/false=用户点过
+  const [builtOpen, setBuiltOpen] = useState(null)
 
   // P1-5 结构编辑（降级路径：不经过 LLM，用户直接改）
   const [renaming, setRenaming] = useState(false)
@@ -481,7 +565,6 @@ export default function NodeDetail({
   const [edgeErr, setEdgeErr] = useState(null)
   const [confirmDel, setConfirmDel] = useState(null) // 正在二次确认删除的陈述 footnote_id
   const [delErr, setDelErr] = useState(null)
-  const [justApproved, setJustApproved] = useState(false) // 认可后冒出「下一个待处理」跳转按钮
 
   // 质检台「定位」跳转（T3）：滚动到对应陈述并强制展开其脚注（构建历史可见）
   useEffect(() => {
@@ -589,31 +672,31 @@ export default function NodeDetail({
             <button
               className="approve-btn"
               title="认可 = 节点 + 它连出去的边一起转正（core-design §3.3）"
-              onClick={async () => {
-                await onApprove(node.title)
-                setJustApproved(true)
-              }}
+              onClick={() => onApprove(node.title)}
             >
               认可
             </button>
           ) : (
-            <span className="muted approve-note">
-              {node.status === '你的' ? '你的 · 终态' : '已认可 · 进复习队列'}
-              {justApproved && node.status === '正式' && (
-                nextCandidate ? (
-                  <button
-                    className="approve-btn"
-                    style={{ marginLeft: 10 }}
-                    title="批量认可：直接跳到下一个待处理节点"
-                    onClick={() => goto('node', nextCandidate.title)}
-                  >
-                    下一个待处理：{nextCandidate.title} ›
-                  </button>
-                ) : (
-                  <span className="muted" style={{ marginLeft: 10 }}>没有更多待处理节点了</span>
+            <>
+              <span className="muted approve-note">
+                {node.status === '你的' ? '你的 · 终态' : '已认可 · 进复习队列'}
+              </span>
+              {(() => {
+                // qql2 2026-10-21：认可完直接跳下一个待处理节点，别退回图谱再找
+                const next = (graph?.nodes || []).find(
+                  (n) => n.status === '候选' && n.title !== node.title
                 )
-              )}
-            </span>
+                return next ? (
+                  <button
+                    className="approve-btn next-pending"
+                    title={`跳到下一个待认可节点「${next.title}」`}
+                    onClick={() => { location.hash = `#/node/${encodeURIComponent(next.title)}` }}
+                  >
+                    下一个待处理 →
+                  </button>
+                ) : null
+              })()}
+            </>
           )}
           <button
             className="rename-btn"
@@ -652,15 +735,35 @@ export default function NodeDetail({
         )}
         {renameNote && <div className="ok-line">{renameNote}</div>}
         {renameErr && <div className="err-line">{renameErr}</div>}
-        <div className="built-line">
-          {node.built.map((b, i) => (
-            <div key={i} className="muted">
-              {b.by === 'ai' ? `AI 提取 · ${b.model || ''}` : VIA_LABEL[b.via] || '口述录入'} ·
-              {fmtTime(b.at)}
-              {b.src && ` · ${b.via === 'merge' ? b.src : `来自 ${b.src}`}`}
-            </div>
-          ))}
-        </div>
+        {(() => {
+          // qql2 2026-10-21：修改次数多时构建链很长很长——默认折叠，点击展开
+          const long = (node.built || []).length > 4
+          const open = long ? (builtOpen === null ? false : builtOpen) : true
+          return (
+            <>
+              {long && (
+                <div
+                  className="muted small built-toggle"
+                  style={{ cursor: 'pointer', userSelect: 'none' }}
+                  onClick={() => setBuiltOpen(!open)}
+                >
+                  {open ? '▾' : '▸'} 修改历史 {(node.built || []).length} 条{open ? '' : '（点击展开）'}
+                </div>
+              )}
+              {open && (
+                <div className="built-line">
+                  {node.built.map((b, i) => (
+                    <div key={i} className="muted">
+                      {b.by === 'ai' ? `AI 提取 · ${b.model || ''}` : VIA_LABEL[b.via] || '口述录入'} ·
+                      {fmtTime(b.at)}
+                      {b.src && ` · ${b.via === 'merge' ? b.src : `来自 ${b.src}`}`}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )
+        })()}
       </div>
 
       <div className="card">
@@ -742,6 +845,7 @@ export default function NodeDetail({
           onRename={onRename}
           onEdge={onEdge}
           onGraphOp={onGraphOp}
+          graph={graph}
         />
       </div>
 

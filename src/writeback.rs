@@ -183,6 +183,82 @@ pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutco
     })
 }
 
+/// 外部讨论回流（qql2 2026-10-21）：用户在外部大模型讨论完，把结论粘回对话框，
+/// 系统 AI 提炼成提案、用户确认后从这里落盘。
+/// kind=ai_written（AI 起草，用户审核带回来的）；built via="reflow" 留痕，
+/// src 记「外部讨论总结」——构建链里能看出这条陈述是从外部讨论带回来的。
+/// 与 speak 同款硬约束：一段一句、不含 [^、read→改→write；**不改节点状态**
+/// （候选节点加了外部结论仍是候选，认可节奏归用户）。
+pub fn add_stmt_reflow(
+    dir: &Path,
+    title: &str,
+    text: &str,
+    by: &str,
+    src_note: &str,
+) -> Result<String, NodeFileError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(NodeFileError("陈述不能为空".into()));
+    }
+    if text.contains('\n') {
+        return Err(NodeFileError("陈述不能含换行（一段一句；想分多条就提多个提案）".into()));
+    }
+    if text.contains("[^") {
+        return Err(NodeFileError("陈述不能含 [^".into()));
+    }
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!("找不到节点文件（title={title}）: {}", p.display())));
+    }
+    let md = fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let mut node = read_node(&md)?;
+
+    let at = now_shanghai();
+    let base = slug(title);
+    let mut n = node
+        .statements
+        .iter()
+        .filter_map(|s| {
+            s.footnote_id
+                .strip_prefix(&format!("{base}-s"))
+                .and_then(|v| v.parse::<usize>().ok())
+        })
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mut fid = format!("{base}-s{n}");
+    while node.footnotes.iter().any(|f| f.id == fid) {
+        n += 1;
+        fid = format!("{base}-s{n}");
+    }
+
+    node.statements.push(Statement {
+        text: text.to_string(),
+        footnote_id: fid.clone(),
+    });
+    node.footnotes.push(Footnote {
+        id: fid.clone(),
+        kind: Some(SourceKind::AiWritten),
+        at: Some(at.clone()),
+        by: Some(by.to_string()),
+        text: format!("来自外部讨论总结：{src_note}"),
+        citations: Vec::new(),
+        history: Vec::new(),
+    });
+    node.built.push(BuiltEntry {
+        targets: vec![fid.clone()],
+        by: by.to_string(),
+        model: None,
+        at,
+        via: "reflow".into(),
+        src: Some(src_note.to_string()),
+    });
+
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(fid)
+}
+
 /// 替换写回的结果。
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReplaceOutcome {
