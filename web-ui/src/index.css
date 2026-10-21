@@ -446,3 +446,6 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   border-radius: 6px;
   padding-left: 6px;
 }
+
+/* D20 TODO2b：陈述行常驻变化徽章（收起态可见） */
+.stmt-kind { margin-left: 6px; vertical-align: 1px; }

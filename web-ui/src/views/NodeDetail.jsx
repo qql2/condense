@@ -4,7 +4,7 @@ import { goto } from '../App.jsx'
 const KIND_META = {
   ai_written: { label: 'AI 新加', cls: 'k-written' },
   ai_inferred: { label: 'AI 推断 ⚠', cls: 'k-inferred' },
-  user: { label: '你的话', cls: 'k-user' },
+  user: { label: '已认可', cls: 'k-user' },
   fused: { label: '融合', cls: 'k-fused' },
 }
 
@@ -622,9 +622,27 @@ export default function NodeDetail({
 
       <div className="card">
         <h3 className="sec-title">陈述</h3>
-        {node.statements.map((s) => (
+        {node.statements.map((s) => {
+          // 陈述级变化标记（qql2 2026-10-21：具体到每一条，收起态一眼可见）——
+          // 融合 / 新加 / AI 推断 待认可；节点转正后 AI 陈述跟着算已认可；
+          // 用户手写（user）恒为已认可
+          const fnk = (node.footnotes.find((f) => f.id === s.footnote_id) || {}).kind
+          const approved = node.status === '正式' || node.status === '你的'
+          const km = KIND_META[fnk] || null
+          const showApproved = approved && fnk !== 'user' && fnk !== null
+          const badge = fnk === 'user'
+            ? { label: '已认可', cls: 'k-user' }
+            : showApproved
+              ? { label: '已认可', cls: 'k-user' }
+              : km
+          return (
           <p key={s.footnote_id} id={`stmt-${s.footnote_id}`} className="statement">
             {s.text}
+            {badge && (
+              <span className={`badge ${badge.cls} stmt-kind`} title="这条陈述怎么来的（点 ▸ 看依据/构建链）">
+                {badge.label}
+              </span>
+            )}
             <Footnote fid={s.footnote_id} node={node} graph={graph} forceOpen={focusFid === s.footnote_id} />
             <button
               className="replace-btn"
@@ -665,7 +683,8 @@ export default function NodeDetail({
               </button>
             )}
           </p>
-        ))}
+          )
+        })}
         {delErr && <div className="err-line">{delErr}</div>}
         {node.statements.length === 0 && <div className="muted">暂无陈述</div>}
       </div>
