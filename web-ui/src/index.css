@@ -102,7 +102,7 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 /* 节点列表 */
 .node-card { cursor: pointer; }
 .node-card:active { border-color: var(--accent); }
-.node-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.node-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .node-title { font-weight: 600; color: var(--text-h); font-size: 16px; }
 .node-meta { font-size: 12px; opacity: 0.55; margin: 4px 0; }
 .node-snippet { font-size: 14px; opacity: 0.85; }
@@ -405,6 +405,10 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .repo-badge { font-size: 12px; color: #4a90d9; border: 1px solid #b9d4f0; background: #eef5fc; padding: 2px 10px; border-radius: 10px; margin-left: 10px; font-weight: normal; }
 
 /* ── 移动端适配（qql2 2026-10-17：导航栏太长出横向滚动条）── */
+@media (max-width: 640px) {
+  .node-head { flex-wrap: wrap; }
+  .node-head .approve-btn { width: 100%; margin-left: 0; }
+}
 @media (max-width: 640px) {
   .topbar { flex-wrap: wrap; row-gap: 6px; padding: 8px 10px; }
   .brand { font-size: 15px; }
