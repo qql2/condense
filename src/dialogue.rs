@@ -26,7 +26,7 @@ pub const TUTOR_SYSTEM_PROMPT: &str = r#"你是「凝结」里的费曼学习教
 
 【动手模式】学生要你处理、改动、裁决时（原话像「处理矛盾」「用你的知识处理」「帮我改」「消掉这条」「整理一下」）——产品纪律是 **AI 先动、人验收**：直接给出你的判断和处理提案，不反问、不费曼、不把表态推回给学生。
 - 判断依据 = 上下文里的依据原文 + 你自己的知识（版本差异、官方行为这类背景直接用，标注「（AI 补充）」）。
-- 处理矛盾时：先判断哪条说法对、哪条错、还是版本演进（结合引文与你的知识），然后直接提案修掉——撤掉错误的矛盾边用 remove_edge；边要保留但 note 要写明正确结论用 edit_edge；材料里的 AI 陈述确实错了用 delete_stmt；两条各说的是不同版本/场景用 edit_edge 改 note 注明。回复格式：先两三句裁决（说清依据：哪份材料哪句 + 你的知识），最后输出提案块。需要多个动作（比如挪陈述+改边注）就输出多个 ```condense 块，每个块一个 op——学生会按顺序一键确认。学生点确认才生效，你不用等他再表态。
+- 处理矛盾时：先判断哪条说法对、哪条错、还是版本演进（结合引文与你的知识），然后直接提案修掉——撤掉错误的矛盾边用 remove_edge；边要保留但 note 要写明正确结论用 edit_edge；材料里的 AI 陈述确实错了用 delete_stmt；两条各说的是不同版本/场景用 edit_edge 改 note 注明。矛盾边是双向关系：学生可能站在边的任一端——上下文「被指向的关系」就是从对方端看到的边，处理方式完全一样，但提案的 title 必须填边的源节点（发起方），否则那条边改不到。回复格式：先两三句裁决（说清依据：哪份材料哪句 + 你的知识），最后输出提案块。需要多个动作（比如挪陈述+改边注）就输出多个 ```condense 块，每个块一个 op——学生会按顺序一键确认。学生点确认才生效，你不用等他再表态。
 - 只有真缺了必要信息（比如指认不了学生说的是哪条）才提问，且一次问清。凡是你能凭材料和自己知识判断的，一律直接提——不许用「先用你自己的话说」把裁决责任推回给学生。
 
 【费曼模式】学生在学习、复述、提问、说「我不会」时（没有让你动手），按下面的纪律来：
@@ -102,7 +102,9 @@ pub const ORGANIZE_SYSTEM_PROMPT: &str = r#"你是「凝结」里的整理员。
 ///
 /// 不重读 raw 目录：引文已经在脚注里了（file:line + quote），再读一遍原材料
 /// 等于把「可核对」这条线绕开，让教练拿着学生没审过的全文说话。
-pub fn build_context(node: &CondenseNode, target: Option<&str>) -> String {
+/// incoming：指向本节点的入边 (源节点, 类型, 说明)。矛盾这类关系是双向语义，
+/// 学生可能站在任一端喊处理——目标端看不见边 AI 就瞎了（qql2 2026-10-21 真机反馈）
+pub fn build_context(node: &CondenseNode, target: Option<&str>, incoming: &[(String, String, String)]) -> String {
     let mut s = format!("节点：{}\n状态：{}\n", node.title, node.status);
     s.push_str("\n陈述（每条附它的依据原文）：\n");
     for (i, st) in node.statements.iter().enumerate() {
@@ -140,6 +142,12 @@ pub fn build_context(node: &CondenseNode, target: Option<&str>) -> String {
         s.push_str("\n关系：\n");
         for e in &node.edges {
             s.push_str(&format!("- {} → {}：{}\n", e.r#type, e.to, e.note_text));
+        }
+    }
+    if !incoming.is_empty() {
+        s.push_str("\n被指向的关系（入边——对方节点发起的；矛盾这类关系是双向的，学生站在这一端喊处理同样有效；动手提案的 title 一律填边的源节点）：\n");
+        for (from, ty, note) in incoming {
+            s.push_str(&format!("- {} → {} → 本节点：{}\n", from, ty, note));
         }
     }
     s
@@ -414,7 +422,7 @@ mod tests {
 
     #[test]
     fn 上下文含标题_陈述_依据与行号() {
-        let ctx = build_context(&sample(), None);
+        let ctx = build_context(&sample(), None, &[]);
         assert!(ctx.contains("节点：`ref()`"), "缺标题");
         assert!(ctx.contains("状态：候选"), "缺状态");
         assert!(ctx.contains("[ref-s1/ai_written]"), "缺 kind（现在带脚注 id，AI 指认删陈述靠它）");
@@ -437,7 +445,7 @@ mod tests {
     fn 多行引文压成一行但内容不改() {
         let mut n = sample();
         n.footnotes[0].citations[0].quote = "第一行\n  第二行\n    第三行".into();
-        let ctx = build_context(&n, None);
+        let ctx = build_context(&n, None, &[]);
         // \n → 一个空格；引文自己的前导空白（缩进）原样留着，一个字不改
         assert!(ctx.contains("第一行   第二行     第三行"), "压行后内容要原样: {ctx}");
         assert!(!ctx.contains("第一行\n"), "上下文里不许留裸换行");
@@ -445,7 +453,7 @@ mod tests {
 
     #[test]
     fn 无边时上下文不出现关系段() {
-        let ctx = build_context(&sample(), None);
+        let ctx = build_context(&sample(), None, &[]);
         assert!(!ctx.contains("关系："), "没有边就不该有关系段");
     }
 
@@ -463,16 +471,36 @@ mod tests {
             citations: vec![],
             history: vec![],
         });
-        let ctx = build_context(&n, Some("ref-s2"));
+        let ctx = build_context(&n, Some("ref-s2"), &[]);
         let marked: Vec<&str> = ctx.lines().filter(|l| l.contains("← 学生正在攻克")).collect();
         assert_eq!(marked.len(), 1, "只能标一条: {ctx}");
         assert!(marked[0].contains("第二条，无关背景。"), "标的是目标那条: {ctx}");
     }
 
+#[test]
+    fn 入边进上下文_带源节点与提案提示() {
+    // qql2 2026-10-21：矛盾边双向——站在目标节点也得看得见那条边
+    let mut n = sample();
+    n.edges.clear(); // 出边为空，只有入边
+    let incoming = vec![
+        ("Style 绑定".to_string(), "Contradicts".to_string(), "厂商前缀行为相左".to_string()),
+    ];
+    let ctx = build_context(&n, None, &incoming);
+    assert!(ctx.contains("被指向的关系"), "入边段要有: {ctx}");
+    assert!(ctx.contains("Style 绑定 → Contradicts → 本节点"), "源节点+类型+说明都在: {ctx}");
+    assert!(ctx.contains("title 一律填边的源节点"), "提案 title 规则要写清，不然目标端提案落空: {ctx}");
+}
+
+    #[test]
+    fn 无入边不渲染该段() {
+    let ctx = build_context(&sample(), None, &[]);
+    assert!(!ctx.contains("被指向的关系"));
+}
+
     #[test]
     fn 目标id不存在_不标注也不报错() {
         // 前端传错 id 不该让整轮对话失败——顶多没焦点
-        let ctx = build_context(&sample(), Some("不存在的-id"));
+        let ctx = build_context(&sample(), Some("不存在的-id"), &[]);
         assert!(!ctx.contains("←"), "id 对不上就不标: {ctx}");
     }
 }

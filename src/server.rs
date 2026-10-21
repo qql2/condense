@@ -449,6 +449,34 @@ fn parse_history(j: &JsonValue) -> Vec<(String, String)> {
 }
 
 /// 按 title 找节点文件并读出来（走 title_to_filename，含 / 的标题也能找到）。
+/// 收集指向 title 的入边 (源节点, 类型, 说明)。
+/// 矛盾/引用这类关系是双向语义：学生站在目标节点喊「处理矛盾」时，
+/// AI 的上下文里也得有那条边——不然只有源节点端会响应（qql2 2026-10-21）
+fn incoming_edges(cfg: &ServeConfig, title: &str) -> Vec<(String, String, String)> {
+    let repo = cfg.repos.current();
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(&repo.nodes) else {
+        return out;
+    };
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if p.extension().map_or(true, |x| x != "md") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&p) else { continue };
+        let Ok(n) = read_node(&raw) else { continue };
+        if n.title == title {
+            continue;
+        }
+        for e in &n.edges {
+            if e.to == title {
+                out.push((n.title.clone(), e.r#type.clone(), e.note_text.clone()));
+            }
+        }
+    }
+    out
+}
+
 fn load_node(cfg: &ServeConfig, title: &str) -> Result<CondenseNode, String> {
     let repo = cfg.repos.current();
     let p = repo.nodes.join(format!("{}.md", title_to_filename(title)));
@@ -589,7 +617,8 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             };
             // target：P1-2b「用我的话说」带的焦点（某条陈述的脚注 id），可选
             let target = field_str(&j, "target");
-            let ctx = dialogue::build_context(&node, target.as_deref());
+            let incoming = incoming_edges(cfg, &title);
+            let ctx = dialogue::build_context(&node, target.as_deref(), &incoming);
             let result = if organize {
                 let words = field_str(&j, "words").unwrap_or_default();
                 if words.trim().is_empty() {
@@ -1553,7 +1582,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     return;
                 }
             };
-            let ctx = dialogue::build_context(&node, None);
+            let ctx = dialogue::build_context(&node, None, &[]);
             eprintln!("[serve] 考试请求: {} title={title}", if grade { "判卷" } else { "出题" });
             let result: Result<String, String> = if grade {
                 let question = field_str(&j, "question").unwrap_or_default();
