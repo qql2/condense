@@ -477,6 +477,56 @@ fn incoming_edges(cfg: &ServeConfig, title: &str) -> Vec<(String, String, String
     out
 }
 
+/// ReAct 工具执行器：第一版只放读类（peek_node / search_nodes）——
+/// AI 能看全图，但改动永远走提案块经学生确认（AI 先动、人验收不变）
+fn agent_exec(cfg: &ServeConfig) -> impl Fn(&str, &crate::json_mini::JsonValue) -> Result<String, String> + '_ {
+    move |name, args| match name {
+        "peek_node" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("缺 title（要一字不差的节点标题）")?;
+            let node = load_node(cfg, title)?;
+            let incoming = incoming_edges(cfg, title);
+            Ok(dialogue::build_context(&node, None, &incoming))
+        }
+        "search_nodes" => {
+            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let repo = cfg.repos.current();
+            let entries = fs::read_dir(&repo.nodes).map_err(|e| format!("读节点目录失败: {e}"))?;
+            let mut lines = Vec::new();
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.extension().map_or(true, |x| x != "md") {
+                    continue;
+                }
+                let Ok(raw) = fs::read_to_string(&p) else { continue };
+                let Ok(n) = read_node(&raw) else { continue };
+                let hit = q.is_empty()
+                    || n.title.contains(q)
+                    || n.statements.iter().any(|s| s.text.contains(q));
+                if !hit {
+                    continue;
+                }
+                lines.push(format!(
+                    "- {}（{}，陈述 {} 条，出边 {} 条，入边 {} 条）",
+                    n.title,
+                    n.status,
+                    n.statements.len(),
+                    n.edges.len(),
+                    incoming_edges(cfg, &n.title).len()
+                ));
+            }
+            if lines.is_empty() {
+                Ok(format!("没有匹配「{q}」的节点"))
+            } else {
+                Ok(lines.join("\n"))
+            }
+        }
+        other => Err(format!("未知工具: {other}")),
+    }
+}
+
 fn load_node(cfg: &ServeConfig, title: &str) -> Result<CondenseNode, String> {
     let repo = cfg.repos.current();
     let p = repo.nodes.join(format!("{}.md", title_to_filename(title)));
@@ -619,12 +669,12 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             let target = field_str(&j, "target");
             let incoming = incoming_edges(cfg, &title);
             let ctx = dialogue::build_context(&node, target.as_deref(), &incoming);
-            let result = if organize {
+            let result: Result<(String, Vec<String>), String> = if organize {
                 let words = field_str(&j, "words").unwrap_or_default();
                 if words.trim().is_empty() {
                     Err("words 不能为空（还没说话呢）".to_string())
                 } else {
-                    dialogue::organize(&key, DEFAULT_MODEL, &ctx, &words)
+                    dialogue::organize(&key, DEFAULT_MODEL, &ctx, &words).map(|t| (t, Vec::new()))
                 }
             } else {
                 let message = field_str(&j, "message").unwrap_or_default();
@@ -632,11 +682,12 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     Err("message 不能为空".to_string())
                 } else {
                     let history = parse_history(&j);
-                    dialogue::chat(&key, DEFAULT_MODEL, &ctx, &history, &message)
+                    dialogue::chat(&key, DEFAULT_MODEL, &ctx, &history, &message, &agent_exec(cfg))
+                        .map(|a| (a.reply, a.tool_trace))
                 }
             };
             match result {
-                Ok(text) => {
+                Ok((text, tool_trace)) => {
                     if organize {
                         respond_json(
                             &mut stream,
@@ -655,6 +706,14 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         if !actions.is_empty() {
                             let arr: Vec<&str> = actions.iter().map(|s| s.as_str()).collect();
                             extra.push_str(&format!(r#","actions":[{}]"#, arr.join(",")));
+                        }
+                        // agent 工具轨迹透出给前端（AI 查了什么，学生看得见）
+                        if !tool_trace.is_empty() {
+                            let arr: Vec<String> = tool_trace
+                                .iter()
+                                .map(|t| format!("\"{}\"", json_escape(t)))
+                                .collect();
+                            extra.push_str(&format!(r#","tool_trace":[{}]"#, arr.join(",")));
                         }
                         respond_json(
                             &mut stream,

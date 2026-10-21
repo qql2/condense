@@ -61,7 +61,20 @@ pub const TUTOR_SYSTEM_PROMPT: &str = r#"你是「凝结」里的费曼学习教
    - 提案不算数——学生点了确认才会真的改。回复里要说清你提议了什么、会有什么连带影响（例如改名会连带更新指向它的边）。
    - 拿不准的（目标节点是否真的存在、新名字该叫什么）别硬提议，先问清楚——但这仅限真的指认不了；能用材料和你的知识判断的直接提（见动手模式）。
 
-上下文里有：节点标题与状态、全部陈述（每条带脚注 id、kind 与依据原文）、关系边。依据原文是学生自己的材料，引用时说明是哪份材料哪一行。"#;
+上下文里有：节点标题与状态、全部陈述（每条带脚注 id、kind 与依据原文）、关系边（含被指向的入边）。依据原文是学生自己的材料，引用时说明是哪份材料哪一行。
+
+你有两个查询工具（peek_node 查任意节点内部 / search_nodes 搜全图），自己决定什么时候用：动手模式里**先查再裁**（比如要提删节点，先 peek 那个节点确认里面没有学生自己的话；要处理矛盾但拿不准对面节点内容，先 peek）；需要引用图里别处时也用。查完就答——别为查而查，也别把工具结果整段复读给学生。"#;
+
+/// ReAct 工具集（第一版只放读类）：AI 自己决定查什么——
+/// 痛点来自真机：AI 想提删节点却看不到对面节点内部，只能让用户「说一声」
+/// （qql2 2026-10-21：给 agent 更多权限，让它自己去发现节点）
+pub const TOOLS_JSON: &str = r#"[
+ {"type":"function","function":{"name":"peek_node","description":"查看任意节点的内部：状态、全部陈述（每条带来历 kind 与依据原文）、出边与入边。提案前想确认对面节点里有什么（比如是不是只有 AI 写的陈述）、边在哪一端时用它","parameters":{"type":"object","properties":{"title":{"type":"string","description":"节点标题，要一字不差"}},"required":["title"]}}},
+ {"type":"function","function":{"name":"search_nodes","description":"按关键词搜全图节点（标题或陈述文本包含即可），返回标题/状态/陈述数/出入边数。想发现图里有哪些节点、该把陈述挪到哪时用它；关键词为空=列全部","parameters":{"type":"object","properties":{"query":{"type":"string","description":"关键词"}},"required":["query"]}}}
+]"#;
+
+/// 工具轮上限——防止模型陷进「查了又查」循环；够 peek 3~4 个节点再裁决
+const MAX_TOOL_ROUNDS: usize = 5;
 
 /// 整理员。温度 0.1——这是改写任务，越保守越好；「只整理、不添加」是它的全部纪律。
 ///
@@ -290,21 +303,148 @@ pub fn merge_draft(
     Ok(out.trim().trim_matches('"').to_string())
 }
 
+/// 工具执行器签名：工具名 + 参数 → 给模型看的结果文本（Err 也会原样给模型，让它自己调整）
+pub type ToolExec<'a> = dyn Fn(&str, &crate::json_mini::JsonValue) -> Result<String, String> + 'a;
+
+pub struct AgentReply {
+    pub reply: String,
+    /// 给前端透出的轨迹：「🔍 查了『Style 绑定』」
+    pub tool_trace: Vec<String>,
+}
+
+/// 对话（ReAct 版）：模型自己决定查哪些节点，服务端执行后灌回，直到给出最终回复。
+/// 写盘不在这里——AI 的改动永远走提案块、经学生确认（AI 先动、人验收不变）。
 pub fn chat(
     api_key: &str,
     model: &str,
     context: &str,
     history: &[(String, String)],
     message: &str,
-) -> Result<String, String> {
-    let mut msgs: Vec<(String, String)> = Vec::with_capacity(history.len() + 2);
-    msgs.push((
-        "system".into(),
-        format!("{TUTOR_SYSTEM_PROMPT}\n\n===== 上下文 =====\n{context}"),
+    exec: &ToolExec,
+) -> Result<AgentReply, String> {
+    let mut msgs: Vec<String> = Vec::with_capacity(history.len() + 2);
+    msgs.push(format!(
+        r#"{{"role":"system","content":"{}"}}"#,
+        json_escape(&format!("{TUTOR_SYSTEM_PROMPT}\n\n===== 上下文 =====\n{context}"))
     ));
-    msgs.extend(history.iter().cloned());
-    msgs.push(("user".into(), message.to_string()));
-    call_chat(api_key, model, &msgs, 0.3, 8192)
+    for (role, content) in history {
+        msgs.push(format!(
+            r#"{{"role":"{}","content":"{}"}}"#,
+            json_escape(role),
+            json_escape(content)
+        ));
+    }
+    msgs.push(format!(r#"{{"role":"user","content":"{}"}}"#, json_escape(message)));
+
+    let mut trace = Vec::new();
+    for _round in 0..MAX_TOOL_ROUNDS {
+        let (msg_val, _finish) = call_chat_tools(api_key, model, &msgs, 0.3, 8192)?;
+        let j = &msg_val;
+        let calls = j
+            .get("tool_calls")
+            .and_then(|c| c.as_arr())
+            .map(|a| a.to_vec())
+            .unwrap_or_default();
+        if calls.is_empty() {
+            // 最终回复：content 非空校验（别让「模型没说话」伪装成功）
+            let content = j
+                .get("content")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if content.is_empty() {
+                return Err("模型返回了空回复（可能被截断），可重试一次".into());
+            }
+            return Ok(AgentReply { reply: content, tool_trace: trace });
+        }
+        // assistant 消息回灌：json_mini 只读不写，从字段手拼（tool_calls 必须原样带回，
+        // 后续 role:"tool" 消息靠 id 与之配对）
+        let mut parts: Vec<String> = vec![r#""role":"assistant""#.into()];
+        let content = j.get("content").and_then(|v| v.as_str()).unwrap_or_default();
+        if !content.is_empty() {
+            parts.push(format!(r#""content":"{}""#, json_escape(content)));
+        }
+        let calls_json: Vec<String> = calls
+            .iter()
+            .map(|c| {
+                let id = c.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+                let fn_name = c
+                    .get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let raw_args = c
+                    .get("function")
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("{}");
+                format!(
+                    r#"{{"id":"{}","type":"function","function":{{"name":"{}","arguments":"{}"}}}}"#,
+                    json_escape(id),
+                    json_escape(fn_name),
+                    json_escape(raw_args)
+                )
+            })
+            .collect();
+        parts.push(format!(r#""tool_calls":[{}]"#, calls_json.join(",")));
+        msgs.push(format!("{{{}}}", parts.join(",")));
+        for c in &calls {
+            let fn_name = c
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let raw_args = c
+                .get("function")
+                .and_then(|f| f.get("arguments"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("{}")
+                .to_string();
+            let args = parse_json(&raw_args)
+                .map_err(|e| format!("工具参数解析失败（{fn_name}）: {e}"))?;
+            let call_id = c
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let result = match exec(&fn_name, &args) {
+                Ok(r) => r,
+                Err(e) => format!("（工具执行出错：{e}）"),
+            };
+            trace.push(describe_call(&fn_name, &args));
+            msgs.push(format!(
+                r#"{{"role":"tool","tool_call_id":"{}","content":"{}"}}"#,
+                json_escape(&call_id),
+                json_escape(&result)
+            ));
+        }
+    }
+    // 轮次用尽：不静默丢——说清卡在哪
+    Ok(AgentReply {
+        reply: "（查了几轮工具还没收敛，先到这。你可以把问题缩小一点再问，或直接说「继续」我接着查）".into(),
+        tool_trace: trace,
+    })
+}
+
+/// 轨迹描述：peek_node →「查了『X』」；search_nodes →「搜了「q」」
+fn describe_call(name: &str, args: &crate::json_mini::JsonValue) -> String {
+    match name {
+        "peek_node" => {
+            let t = args.get("title").and_then(|v| v.as_str()).unwrap_or("?");
+            format!("查了『{t}』")
+        }
+        "search_nodes" => {
+            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            if q.is_empty() {
+                "扫了一遍全图节点".into()
+            } else {
+                format!("搜了「{q}」")
+            }
+        }
+        other => format!("调用了 {other}"),
+    }
 }
 
 /// 把学生的口述整理成一段陈述草稿。**只是草稿**——写盘必须经用户确认（speak）。
@@ -322,6 +462,45 @@ pub fn organize(
         ("user".into(), format!("这是我的原话：\n{words}")),
     ];
     call_chat(api_key, model, &msgs, 0.1, 8192)
+}
+
+/// 带 tools 的调用：返回 choices[0].message 的**原样 JSON**（含 tool_calls 时原样回灌用）
+/// 与 finish_reason。tools 传空串则不带工具字段。
+fn call_chat_tools(
+    api_key: &str,
+    model: &str,
+    msgs: &[String],
+    temperature: f64,
+    max_tokens: i64,
+) -> Result<(crate::json_mini::JsonValue, String), String> {
+    let body = format!(
+        r#"{{"model":"{}","messages":[{}],"temperature":{},"max_tokens":{},"tools":{TOOLS_JSON}}}"#,
+        json_escape(model),
+        msgs.join(","),
+        temperature,
+        max_tokens
+    );
+    let resp = post_once(api_key, &body)?;
+    let text = resp.into_string().map_err(|e| format!("读响应失败: {e}"))?;
+    let j = parse_json(&text).map_err(|e| format!("响应 JSON 解析失败: {e}"))?;
+    let choice = j
+        .get("choices")
+        .and_then(|c| c.as_arr())
+        .and_then(|c| c.first())
+        .ok_or_else(|| format!("响应缺 choices[0]: {}", &text[..text.len().min(200)]))?;
+    let finish = choice
+        .get("finish_reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if finish == "length" {
+        return Err("模型输出被 max_tokens 截断，可重试".into());
+    }
+    let msg = choice
+        .get("message")
+        .cloned()
+        .ok_or_else(|| format!("响应缺 message: {}", &text[..text.len().min(200)]))?;
+    Ok((msg, finish))
 }
 
 /// 共用的 chat/completions 调用：拼 body → post_once（extract 里提取用的同一个）→ 取 content。

@@ -171,7 +171,7 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
       })
       const j = await r.json()
       if (!j.ok) throw new Error(j.error || '对话失败')
-      setMsgs([...withMe, { role: 'ai', content: j.reply }])
+      setMsgs([...withMe, { role: 'ai', content: j.reply, trace: j.tool_trace || [] }])
       setProposals(j.actions || (j.action ? [j.action] : [])) // 教练这轮顺带提议的结构改动（可多个）
     } catch (e) {
       setErr(e.message)
@@ -360,7 +360,16 @@ function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename,
       {msgs.length > 0 && (
         <div className="chat-msgs">
           {msgs.map((m, i) => (
-            <div key={i} className={`bubble bubble-${m.role === 'ai' ? 'ai' : 'me'}`}>{m.content}</div>
+            <div key={i}>
+              {m.trace?.length > 0 && (
+                <div className="muted small" style={{ margin: '2px 0 2px 4px' }}>
+                  {m.trace.map((t, k) => (
+                    <div key={k}>🔍 {t}</div>
+                  ))}
+                </div>
+              )}
+              <div className={`bubble bubble-${m.role === 'ai' ? 'ai' : 'me'}`}>{m.content}</div>
+            </div>
           ))}
           {busy && orgText === null && <div className="bubble bubble-ai muted">想…</div>}
         </div>
