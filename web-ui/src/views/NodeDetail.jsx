@@ -463,6 +463,10 @@ export default function NodeDetail({
   focusFid,
 }) {
   const canApprove = node.status === '候选'
+  // 批量认可流水线：认可后一键跳到图谱里的下一个候选节点
+  const nextCandidate = (graph?.nodes || []).find(
+    (n) => n.status === '候选' && n.title !== node.title,
+  )
   // 「用我的话说」的焦点：{footnote_id, text} | null（P1-2b，决策 #6）
   const [target, setTarget] = useState(null)
 
@@ -477,6 +481,7 @@ export default function NodeDetail({
   const [edgeErr, setEdgeErr] = useState(null)
   const [confirmDel, setConfirmDel] = useState(null) // 正在二次确认删除的陈述 footnote_id
   const [delErr, setDelErr] = useState(null)
+  const [justApproved, setJustApproved] = useState(false) // 认可后冒出「下一个待处理」跳转按钮
 
   // 质检台「定位」跳转（T3）：滚动到对应陈述并强制展开其脚注（构建历史可见）
   useEffect(() => {
@@ -584,13 +589,30 @@ export default function NodeDetail({
             <button
               className="approve-btn"
               title="认可 = 节点 + 它连出去的边一起转正（core-design §3.3）"
-              onClick={() => onApprove(node.title)}
+              onClick={async () => {
+                await onApprove(node.title)
+                setJustApproved(true)
+              }}
             >
               认可
             </button>
           ) : (
             <span className="muted approve-note">
               {node.status === '你的' ? '你的 · 终态' : '已认可 · 进复习队列'}
+              {justApproved && node.status === '正式' && (
+                nextCandidate ? (
+                  <button
+                    className="approve-btn"
+                    style={{ marginLeft: 10 }}
+                    title="批量认可：直接跳到下一个待处理节点"
+                    onClick={() => goto('node', nextCandidate.title)}
+                  >
+                    下一个待处理：{nextCandidate.title} ›
+                  </button>
+                ) : (
+                  <span className="muted" style={{ marginLeft: 10 }}>没有更多待处理节点了</span>
+                )
+              )}
             </span>
           )}
           <button
