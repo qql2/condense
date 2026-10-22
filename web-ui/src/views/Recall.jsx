@@ -207,6 +207,8 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
     setQueue(dueToday.map((n) => n.title))
     setIdx(0)
     setRevealed(false); setOpenItems([])
+    setQuiz(null); setCardErr(null) // D24 修复：退出时没清 quiz，下一张卡会残留上一张的题目且「AI 考我」被禁
+    setJustRatedItems([]); setSkippedItems([])
     setStage('card')
   }
 
