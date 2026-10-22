@@ -8,7 +8,10 @@ target/
 data/archive/
 
 # 多仓库运行数据（每个仓库是独立可再生的数据目录）
-data/repos/
+data/repos/*
+# D24 例外（qql2 2026-10-22 拍板）：正式知识库随 git 版本化，多机同步零成本；
+# 测试仓库依旧被上面的通配忽略
+!data/repos/xreal-dev/
 
 # SSR 渲染冒烟检查产物
 web-ui/.ssr-out/
