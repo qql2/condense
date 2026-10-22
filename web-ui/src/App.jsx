@@ -163,15 +163,16 @@ export default function App() {
   }
 
   // AI 考试（D18）：出题/判卷走后端（key 在服务端），判卷对照全部陈述与依据。
-  const quizAsk = async (title) => {
+  // D24：出题带缓存（后端 quiz/<title>.json 复用），force=true 强制重新生成。
+  const quizAsk = async (title, force) => {
     const r = await fetch('/api/quiz/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title, force: !!force }),
     })
     const j = await r.json()
     if (!j.ok) throw new Error(j.error || '出题失败')
-    return j.question
+    return { question: j.question, cached: !!j.cached }
   }
   const quizGrade = async (title, question, answer) => {
     const r = await fetch('/api/quiz/grade', {

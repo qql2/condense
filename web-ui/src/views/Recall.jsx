@@ -269,13 +269,14 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   }
 
   // AI 考试（D18）：出题/判卷都走后端（key 在服务端）；AI 只建议评分，学生自己点（确认门）。
-  const askAI = async () => {
+  // D24：出题走后端缓存（quiz/<title>.json），复用不重复花钱；force=true 强制换一题。
+  const askAI = async (force = false) => {
     if (busy) return
     setBusy(true); setCardErr(null)
     setQuiz({ stage: 'asking' })
     try {
-      const question = await onQuizAsk(node.title)
-      setQuiz({ stage: 'answer', question, answer: '' })
+      const j = await onQuizAsk(node.title, force)
+      setQuiz({ stage: 'answer', question: j.question, answer: '', cached: !!j.cached })
     } catch (e) {
       setQuiz(null); setCardErr(e.message)
     } finally {
@@ -449,7 +450,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
               <button className="recall-start" onClick={() => setRevealed(true)}>
                 显示答案（空格）
               </button>
-              <button className="chip" disabled={busy || !!quiz} onClick={askAI}>
+              <button className="chip" disabled={busy || !!quiz} onClick={() => askAI()}>
                 {quiz?.stage === 'asking' ? '出题中…' : 'AI 考我'}
               </button>
             </div>
@@ -464,6 +465,19 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                 {quiz.stage === 'asking' && <div className="muted small">AI 出题中…</div>}
                 {quiz.stage === 'answer' && (
                   <>
+                    <div className="quiz-meta">
+                      <span className="muted small">
+                        {quiz.cached ? '上次生成的题目（省一次调用）' : '刚出的新题'}
+                      </span>
+                      <button
+                        className="replace-btn"
+                        disabled={busy}
+                        title="重新调一次模型，换道新题（会花一次调用的钱）"
+                        onClick={() => askAI(true)}
+                      >
+                        换一题
+                      </button>
+                    </div>
                     <div className="statement" style={{ whiteSpace: 'pre-wrap' }}>{quiz.question}</div>
                     <textarea
                       className="chat-input"
@@ -538,8 +552,10 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                 const ratedNow = justRatedItems.includes(st.footnote_id)
                 const skippedNow = skippedItems.includes(st.footnote_id) // D23：本条刚跳过
                 const open = openItems.includes(st.footnote_id)
+                // D24：本轮已处理（评分/跳过）的条目整体弱化，视觉主导权让给还没复习的
+                const done = ratedNow || skippedNow
                 return (
-                  <div key={st.footnote_id} className="statement stmt-item">
+                  <div key={st.footnote_id} className={`statement stmt-item${done ? ' stmt-done' : ''}`}>
                     <div className="stmt-head" onClick={() => toggleItem(st.footnote_id)}>
                       <span className="stmt-toggle">
                         {open ? '▾' : '▸'} {st.question || `陈述 ${i + 1}`}
@@ -602,8 +618,10 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                   const ratedNow = justRatedItems.includes(e.note_id)
                   const skippedNow = skippedItems.includes(e.note_id) // D23：本条刚跳过
                   const open = openItems.includes(e.note_id)
+                  // D24：同陈述——处理过的关系条目弱化
+                  const done = ratedNow || skippedNow
                   return (
-                    <div key={e.note_id} className="statement stmt-item">
+                    <div key={e.note_id} className={`statement stmt-item${done ? ' stmt-done' : ''}`}>
                       <div className="stmt-head" onClick={() => toggleItem(e.note_id)}>
                         <span className="stmt-toggle">
                           {open ? '▾' : '▸'} 关系 → {e.to}
