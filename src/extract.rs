@@ -349,6 +349,29 @@ pub struct CallResult {
 
 /// 调 deepseek（OpenAI 兼容协议）。D5=B：ureq，唯一一个外部 crate。
 /// P0-1 同款两级策略：json_schema(strict) 优先，400 降级 FORMAT_ANCHOR 文本锚点。
+/// D24 修复：ureq 的 .timeout() 只管到响应头——body 读取（into_string）挂死时
+/// 900s 超时永远不触发，提取线程就此僵死（2026-10-22 实测：连接 CLOSE-WAIT 挂 20+ 分钟）。
+/// 看门狗：调用丢进子线程，recv_timeout 兜底；超时即报错交还给重试层（15s 后自动续跑）。
+/// 泄漏一根挂死线程换流水线活下去：每份最多 4 次重试，进程级可接受。
+fn post_with_watchdog(api_key: &str, body: &str) -> Result<String, String> {
+    eprintln!("[extract] 看门狗接管调用：body {}B", body.len());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let key = api_key.to_string();
+    let body = body.to_string();
+    std::thread::spawn(move || {
+        let r = post_once(&key, &body)
+            .and_then(|resp| resp.into_string().map_err(|e| format!("读响应失败: {e}")));
+        let _ = tx.send(r);
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(TIMEOUT_SECS)) {
+        Ok(r) => r,
+        Err(_) => Err(format!(
+            "调用挂起看门狗超时（{}s）——响应体读取挂死，交还重试层",
+            TIMEOUT_SECS
+        )),
+    }
+}
+
 pub fn call_model(api_key: &str, model: &str, doc_name: &str, numbered: &str, known_section: &str) -> Result<CallResult, String> {
     let user = format!("原材料文件：{doc_name}\n（每行行号|原文）\n\n{}{}", numbered, known_section);
     let body = format!(
@@ -363,9 +386,9 @@ pub fn call_model(api_key: &str, model: &str, doc_name: &str, numbered: &str, kn
     );
     let mut schema_path = "json_schema".to_string();
     let mut body_try = body;
-    let resp = post_once(api_key, &body_try);
-    let resp = match resp {
-        Err(e) if e.starts_with("HTTP 400") => {
+    let mut text = post_with_watchdog(api_key, &body_try);
+    if let Err(e) = &text {
+        if e.starts_with("HTTP 400") {
             // P0-1 实测：400 = 不支持 json_schema → 降级无结构化路径
             schema_path = "fallback_plain".into();
             body_try = format!(
@@ -376,11 +399,10 @@ pub fn call_model(api_key: &str, model: &str, doc_name: &str, numbered: &str, kn
                 json_escape(&format!("{user}{FORMAT_ANCHOR}")),
                 MAX_TOKENS,
             );
-            post_once(api_key, &body_try)?
+            text = post_with_watchdog(api_key, &body_try);
         }
-        r => r?,
-    };
-    let text = resp.into_string().map_err(|e| format!("读响应失败: {e}"))?;
+    }
+    let text = text?;
     let j = parse_json(&text).map_err(|e| format!("响应 JSON 解析失败: {e}"))?;
     let content = j
         .get("choices")
@@ -783,7 +805,19 @@ pub fn run_extract(
             // D21a 边类型词表：prompt 注入（提取只从词表选 type，新词走审批）
             let vocab = crate::edge_types::load(&nodes_dir.parent().map(|p| p.join("edge_types.json")).unwrap_or_else(|| std::path::PathBuf::from("data/edge_types.json")));
             let section = format!("{section}{}", crate::edge_types::vocab_block(&vocab));
-            let r = call_model(api_key, model, &name, &numbered, &section)?;
+            eprintln!("[extract] 第 {} 份 {}：准备调模型（正文 {}B）", idx + 1, name, text.len());
+            // D24 修复：单篇调用失败不再 `?` 中止整批——本篇记入 failed 继续下一篇，
+            // 已成功的照常写盘（2026-10-22 实测：网络间歇断流让 4 次重试耗尽 = 整批 abort = 白跑）。
+            let r = match call_model(api_key, model, &name, &numbered, &section) {
+                Ok(r) => r,
+                Err(e) => {
+                    failed.push((name.clone(), e.clone()));
+                    eprintln!("[extract] {name} 调用失败，本篇跳过（下次重跑续）：{e}");
+                    progress(store.nodes.len(), false, stmt_total);
+                    continue;
+                }
+            };
+            eprintln!("[extract] 第 {} 份 {}：模型返回", idx + 1, name);
             if r.finish_reason == "length" {
                 // 输出被 token 上限截断 = 内容不完整。**绝不落缓存**——落了就是定时炸弹：
                 // 下次重跑读它 → 解析失败 → 整批中止。本篇本次不进图谱，但不拖累其它篇。
