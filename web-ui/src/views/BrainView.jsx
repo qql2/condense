@@ -484,14 +484,17 @@ export default function BrainView({ graph, centerInit }) {
             </button>
             {stmtsOpen && (
               <div className="brain-stmts-body">
-                {centerNode.statements.map((s, i) => (
-                  <div key={i} className="brain-stmt">
-                    <span className={'badge ' + (KIND_META[s.kind] || KIND_META.user).cls}>
-                      {(KIND_META[s.kind] || KIND_META.user).label}
-                    </span>
-                    <span className="brain-stmt-text">{s.content}</span>
-                  </div>
-                ))}
+                {centerNode.statements.map((s, i) => {
+                  // kind 在 footnotes 上，用 footnote_id 关联（与 NodeDetail 一致）
+                  const fnk = (centerNode.footnotes.find((f) => f.id === s.footnote_id) || {}).kind
+                  const km = KIND_META[fnk] || KIND_META.user
+                  return (
+                    <div key={i} className="brain-stmt">
+                      <span className={'badge ' + km.cls}>{km.label}</span>
+                      <span className="brain-stmt-text">{s.text}</span>
+                    </div>
+                  )
+                })}
               </div>
             )}
           </div>
