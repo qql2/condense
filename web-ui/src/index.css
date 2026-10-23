@@ -495,3 +495,29 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .brain-center-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brain-detail-btn { flex-shrink: 0; }
 .brain-from-detail { margin-left: 14px; }
+
+/* D25b 脑图补充：边标签 / 关系浮层 / 陈述列表 */
+.bedge-label {
+  font-size: 10px; fill: var(--text); paint-order: stroke;
+  stroke: var(--bg); stroke-width: 3.5px; pointer-events: none;
+}
+.bedge-label-warn { fill: var(--warn); font-weight: 600; }
+.brain-edge-pop {
+  position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 30;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+  padding: 12px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.16); cursor: pointer;
+}
+.brain-edge-route { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.brain-edge-end { font-weight: 600; color: var(--text-h); font-size: 13px; min-width: 0; }
+.brain-edge-arrow { color: var(--accent); font-size: 13px; white-space: nowrap; }
+.brain-edge-note { font-size: 13px; line-height: 150%; color: var(--text); margin-bottom: 6px; }
+.brain-stmts { margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.brain-stmts-head {
+  width: 100%; text-align: left; padding: 9px 12px; font-size: 13px;
+  color: var(--accent); font-weight: 600; background: var(--bg-soft);
+}
+.brain-stmts-body { padding: 4px 12px 10px; max-height: 300px; overflow-y: auto; }
+.brain-stmt { display: flex; gap: 8px; align-items: flex-start; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; line-height: 150%; }
+.brain-stmt:last-child { border-bottom: none; }
+.brain-stmt .badge { flex-shrink: 0; margin-top: 1px; }
+.brain-stmt-text { min-width: 0; }

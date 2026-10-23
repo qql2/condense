@@ -11,16 +11,26 @@ import { goto } from '../App.jsx'
  *
  * 边语义映射（与 NodeDetail 的 EDGE_LABEL 对齐）：
  *   Child 我→Y = Y 是子话题 → child；Child X→我 = 我是 X 的子话题 → parent
- *   Base（基于）无论方向，对方都是「基座」→ parent
+ *   Base（基于）：我→Y = Y 是基座 → parent；X→我 = X 建立在我上 → child
  *   Use / Mention → jump；Contradicts → jump 但警示红
  */
 
 const BUCKET_PRIO = { parent: 0, child: 1, jump: 2 }
 const MAX_SHOW = { parent: 6, child: 8, jump: 10 }
+const EDGE_LABEL = { Base: '基于', Child: '子话题', Use: '用到', Mention: '提及', Contradicts: '矛盾' }
+// 陈述来源徽章（与 NodeDetail 对齐）
+const KIND_META = {
+  ai_written: { label: 'AI 新加', cls: 'k-written' },
+  ai_inferred: { label: 'AI 推断 ⚠', cls: 'k-inferred' },
+  user: { label: '已认可', cls: 'k-user' },
+  fused: { label: '融合', cls: 'k-fused' },
+}
 
 function classify(type, dir) {
   if (type === 'Child') return dir === 'out' ? 'child' : 'parent'
-  if (type === 'Base') return 'parent'
+  // Base（基于）：from 基于 to —— to 是基座（左），from 是其上的构建者（右）。
+  // 「3.1.0 基于 3.0.0 迭代」：以 3.0.0 为中心时 3.1.0 是子级，不是父级。
+  if (type === 'Base') return dir === 'out' ? 'parent' : 'child'
   return 'jump'
 }
 
@@ -31,21 +41,54 @@ function edgeColor(kind) {
   return 'var(--text)'
 }
 
-// 胶囊宽度：canvas 实测文字像素宽（中英混排都准），超宽按像素截断
+// 节点标题排版：canvas 实测像素宽（中英混排都准）；装不下折行——最多 2 行
+// 显示完整名，2 行仍装不下才在第二行内截断。d2 淡影用单行截断版。
 const FONT_N = "13px system-ui, 'PingFang SC', sans-serif"
 const FONT_C = "600 15px system-ui, 'PingFang SC', sans-serif"
-const MAXW = { n: 150, c: 200 }
+const MAXW = { n: 165, c: 210 }
+// CJK 单字成 token，连续西文/数字成一个 token（单词不被拦腰切）
+const tokenize = (t) => t.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]|[^\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g) || [t]
 function makeFitter() {
   const ctx = document.createElement('canvas').getContext('2d')
   return (title, center) => {
     const font = center ? FONT_C : FONT_N
     const maxW = center ? MAXW.c : MAXW.n
+    const padX = center ? 34 : 26
     ctx.font = font
     const tw = ctx.measureText(title).width
-    if (tw + 28 <= maxW) return { text: title, w: Math.ceil(tw + 28) }
-    let t = title
-    while (t.length > 1 && ctx.measureText(t + '…').width + 28 > maxW) t = t.slice(0, -1)
-    return { text: t + '…', w: maxW }
+    if (tw + padX <= maxW) {
+      return { lines: [title], single: title, w: Math.ceil(tw + padX), h: center ? 44 : 34 }
+    }
+    // 逐 token 装行，最多 2 行
+    const lines = []
+    let cur = ''
+    const toks = tokenize(title)
+    for (let i = 0; i < toks.length; i++) {
+      const test = cur + toks[i]
+      if (cur && ctx.measureText(test).width > maxW - padX) {
+        lines.push(cur)
+        if (lines.length === 3) {
+          let tail = lines.pop()
+          const rest = toks.slice(i).join('')
+          while (tail.length > 1 && ctx.measureText(tail + rest + '…').width > maxW - padX) tail = tail.slice(0, -1)
+          lines.push(tail + '…')
+          cur = ''
+          break
+        }
+        cur = toks[i]
+      } else cur = test
+    }
+    if (cur) lines.push(cur)
+    const lw = Math.max(...lines.map((l) => ctx.measureText(l).width))
+    // 单行截断版（d2 淡影用）
+    let s = title
+    while (s.length > 1 && ctx.measureText(s + '…').width + padX > maxW) s = s.slice(0, -1)
+    return {
+      lines,
+      single: s + '…',
+      w: Math.min(maxW, Math.ceil(lw + padX)),
+      h: center ? 44 + (lines.length - 1) * 19 : 34 + (lines.length - 1) * 16,
+    }
   }
 }
 
@@ -66,6 +109,8 @@ export default function BrainView({ graph, centerInit }) {
 
   const [center, setCenter] = useState(centerInit || defaultCenter)
   const [dip, setDip] = useState(false) // 线层透明度低谷：节点飞行期间线瞬移不明显
+  const [edgeInfo, setEdgeInfo] = useState(null) // 点中的边（dir/edgeType/note）→ 描述浮层
+  const [stmtsOpen, setStmtsOpen] = useState(false) // 中心节点陈述列表展开态
   const dipTimer = useRef(null)
 
   // hash param 变化（其他视图跳入）→ 跟随；视图内点击只改 state，不写 hash（不污染历史）
@@ -101,7 +146,7 @@ export default function BrainView({ graph, centerInit }) {
     if (!el) return
     const measure = () => {
       const w = Math.max(320, Math.round(el.clientWidth))
-      setVp({ w, h: Math.max(560, Math.min(900, Math.round(w * 1.6))) })
+      setVp({ w, h: Math.max(560, Math.min(1020, Math.round(w * 1.85))) })
     }
     measure()
     const ro = new ResizeObserver(measure)
@@ -111,25 +156,28 @@ export default function BrainView({ graph, centerInit }) {
   const CX = vp.w / 2
   const CY = vp.h / 2
 
-  // 一圈邻居：合并出边/入边，按 parent > child > jump 定桶
+  // 一圈邻居：合并出边/入边，按 parent > child > jump 定桶（带方向与描述，供点边查看）
   const neighbors = useMemo(() => {
     const map = new Map()
-    const add = (t, bucket, kind) => {
+    const add = (t, bucket, kind, dir, edgeType, note) => {
       if (t === center || !idx.has(t)) return
       const cur = map.get(t)
-      if (!cur) map.set(t, { title: t, bucket, kind })
+      if (!cur) map.set(t, { title: t, bucket, kind, dir, edgeType, note })
       else if (BUCKET_PRIO[bucket] < BUCKET_PRIO[cur.bucket]) {
         cur.bucket = bucket
         cur.kind = kind
+        cur.dir = dir
+        cur.edgeType = edgeType
+        cur.note = note
       }
     }
     for (const e of adj.out.get(center) || []) {
       const b = classify(e.type, 'out')
-      add(e.to, b, e.type === 'Contradicts' ? 'contradicts' : b)
+      add(e.to, b, e.type === 'Contradicts' ? 'contradicts' : b, 'out', e.type, e.note_text)
     }
     for (const e of adj.inc.get(center) || []) {
       const b = classify(e.type, 'in')
-      add(e.from, b, e.type === 'Contradicts' ? 'contradicts' : b)
+      add(e.from, b, e.type === 'Contradicts' ? 'contradicts' : b, 'in', e.type, e.note_text)
     }
     const list = [...map.values()]
     const byB = { parent: [], child: [], jump: [] }
@@ -139,26 +187,32 @@ export default function BrainView({ graph, centerInit }) {
     return { shown, hidden: list.length - shown.length }
   }, [adj, center, idx])
 
-  // 布局：左父右子上下关联；列内分上下两组绕开中心胶囊带（390 窄屏放不下
-  // 「中心 + 两侧全宽」三列并排），视觉上即 The Brain 的弧形环绕
+  // 布局：左父右子上下关联；列内按节点实际高度累计排布（多行节点不互相
+  // 压），上下两组绕开中心胶囊带；fit 的行数决定高度
   const pos = useMemo(() => {
     const p = {}
-    const BAND = 66 // 中心带半高：节点不落在 CY±BAND 内
+    const BAND = 62 // 中心带半高：节点不落在 CY±BAND 内
     const col = (titles, x) => {
       const n = titles.length
       const upN = Math.ceil(n / 2)
-      const place = (m, y0, y1, offset) => {
-        for (let i = 0; i < m; i++)
-          p[titles[offset + i]] = { x, y: m === 1 ? (y0 + y1) / 2 : y0 + (i * (y1 - y0)) / (m - 1) }
+      const place = (its, y0, y1) => {
+        const H = its.map((t) => fit(t, false).h)
+        const sum = H.reduce((a, b) => a + b, 0)
+        const gap = its.length > 1 ? Math.max(6, (y1 - y0 - sum) / (its.length - 1)) : 0
+        let y = y0
+        its.forEach((t, i) => {
+          p[t] = { x, y: y + H[i] / 2 }
+          y += H[i] + gap
+        })
       }
-      place(upN, 108, CY - BAND, 0)
-      place(n - upN, CY + BAND, vp.h - 96, upN)
+      place(titles.slice(0, upN), 84, CY - BAND)
+      place(titles.slice(upN), CY + BAND, vp.h - 96)
     }
     const up = []
     const down = []
     neighbors.shown.filter((n) => n.bucket === 'jump').forEach((n, i) => (i % 2 === 0 ? up : down).push(n.title))
-    col(neighbors.shown.filter((n) => n.bucket === 'parent').map((n) => n.title), 78)
-    col(neighbors.shown.filter((n) => n.bucket === 'child').map((n) => n.title), vp.w - 78)
+    col(neighbors.shown.filter((n) => n.bucket === 'parent').map((n) => n.title), 84)
+    col(neighbors.shown.filter((n) => n.bucket === 'child').map((n) => n.title), vp.w - 84)
     const spread = (titles, y) => {
       const n = Math.max(titles.length, 1)
       const w = Math.min(120, (vp.w - 150) / n)
@@ -166,7 +220,7 @@ export default function BrainView({ graph, centerInit }) {
         p[t] = { x: CX + (i - (titles.length - 1) / 2) * w, y }
       })
     }
-    spread(up, 64)
+    spread(up, 78)
     spread(down, vp.h - 40)
     return p
   }, [neighbors, vp, CX, CY])
@@ -189,7 +243,7 @@ export default function BrainView({ graph, centerInit }) {
         const y = CY + (q.y - CY) * 1.3 + ((t.charCodeAt(0) % 2) * 2 - 1) * 24
         out.push({
           title: t,
-          short: fit(t, false).text,
+          short: fit(t, false).single,
           x: Math.max(66, Math.min(vp.w - 66, x)),
           y: Math.max(14, Math.min(vp.h - 14, y)),
         })
@@ -204,6 +258,8 @@ export default function BrainView({ graph, centerInit }) {
   const fly = (title) => {
     if (title === center) return
     setCenter(title)
+    setEdgeInfo(null) // 换中心后旧关系描述作废
+    setStmtsOpen(false) // 陈述列表收起，等用户主动展开
     setDip(true)
     clearTimeout(dipTimer.current)
     dipTimer.current = setTimeout(() => setDip(false), 420)
@@ -259,7 +315,7 @@ export default function BrainView({ graph, centerInit }) {
             </text>
           </g>
         ))}
-        <g className="brain-edges" style={{ opacity: dip ? 0.12 : 0.4 }}>
+        <g className="brain-edges" style={{ opacity: dip ? 0.12 : 0.5 }}>
           {neighbors.shown.map((n) => {
             const p = pos[n.title]
             return (
@@ -276,6 +332,39 @@ export default function BrainView({ graph, centerInit }) {
             )
           })}
         </g>
+        {/* 关系标签：线中点标出边类型（基于/子话题/用到/提及/矛盾） */}
+        {neighbors.shown.map((n) => {
+          const p = pos[n.title]
+          return (
+            <text
+              key={'lb-' + n.title}
+              className={'bedge-label' + (n.kind === 'contradicts' ? ' bedge-label-warn' : '')}
+              x={CX + (p.x - CX) * 0.62}
+              y={CY + (p.y - CY) * 0.62 - 8}
+              textAnchor="middle"
+              dominantBaseline="central"
+            >
+              {EDGE_LABEL[n.edgeType] || n.edgeType}
+            </text>
+          )
+        })}
+        {/* 边点击热区：点线看关系的人类可读描述 */}
+        {neighbors.shown.map((n) => {
+          const p = pos[n.title]
+          return (
+            <line
+              key={'eh-' + n.title}
+              x1={CX}
+              y1={CY}
+              x2={p.x}
+              y2={p.y}
+              stroke="transparent"
+              strokeWidth={16}
+              style={{ cursor: 'pointer' }}
+              onClick={() => setEdgeInfo(n)}
+            />
+          )
+        })}
         {/* 一圈节点 */}
         {neighbors.shown.map((n) => {
           const p = pos[n.title]
@@ -287,23 +376,47 @@ export default function BrainView({ graph, centerInit }) {
               style={{ transform: `translate(${p.x}px, ${p.y}px)` }}
               onClick={() => fly(n.title)}
             >
-              <rect x={-f.w / 2} y={-17} width={f.w} height={34} rx={17} className="bnode-rect" />
+              <rect x={-f.w / 2} y={-f.h / 2} width={f.w} height={f.h} rx={f.h / 2 > 18 ? 13 : 17} className="bnode-rect" />
               <text className="bnode-text" textAnchor="middle" dominantBaseline="central">
-                {f.text}
+                {f.lines.map((l, i) => (
+                  <tspan key={i} x={0} y={(i - (f.lines.length - 1) / 2) * 16} dominantBaseline="central">
+                    {l}
+                  </tspan>
+                ))}
               </text>
             </g>
           )
         })}
         {/* 中心 */}
-        {centerNode && (
-          <g className="bnode bnode-c" style={{ transform: `translate(${CX}px, ${CY}px)` }}>
-            <rect x={-fit(center, true).w / 2} y={-22} width={fit(center, true).w} height={44} rx={22} className="bnode-rect" />
-            <text className="bnode-text" textAnchor="middle" dominantBaseline="central">
-              {fit(center, true).text}
-            </text>
-          </g>
-        )}
+        {centerNode && (() => {
+          const f = fit(center, true)
+          return (
+            <g className="bnode bnode-c" style={{ transform: `translate(${CX}px, ${CY}px)` }}>
+              <rect x={-f.w / 2} y={-f.h / 2} width={f.w} height={f.h} rx={f.h / 2 > 22 ? 15 : 22} className="bnode-rect" />
+              <text className="bnode-text" textAnchor="middle" dominantBaseline="central">
+                {f.lines.map((l, i) => (
+                  <tspan key={i} x={0} y={(i - (f.lines.length - 1) / 2) * 19} dominantBaseline="central">
+                    {l}
+                  </tspan>
+                ))}
+              </text>
+            </g>
+          )
+        })()}
       </svg>
+
+      {/* 关系描述浮层：点连线弹出 */}
+      {edgeInfo && (
+        <div className="brain-edge-pop" onClick={() => setEdgeInfo(null)}>
+          <div className="brain-edge-route">
+            <span className="brain-edge-end">{edgeInfo.dir === 'out' ? center : edgeInfo.title}</span>
+            <span className="brain-edge-arrow">—{EDGE_LABEL[edgeInfo.edgeType] || edgeInfo.edgeType}→</span>
+            <span className="brain-edge-end">{edgeInfo.dir === 'out' ? edgeInfo.title : center}</span>
+          </div>
+          <div className="brain-edge-note">{edgeInfo.note || '（这条关系没有填写说明）'}</div>
+          <div className="muted small">点任意处关闭</div>
+        </div>
+      )}
 
       {centerNode && (
         <div className="brain-foot">
@@ -320,6 +433,24 @@ export default function BrainView({ graph, centerInit }) {
             <button className="back brain-detail-btn" onClick={() => goto('node', center)}>
               打开详情 →
             </button>
+          </div>
+          {/* 中心节点的陈述：脑图页直接读内容，不必跳详情 */}
+          <div className="brain-stmts">
+            <button className="brain-stmts-head" onClick={() => setStmtsOpen(!stmtsOpen)}>
+              陈述 {centerNode.statements.length} 条 {stmtsOpen ? '▾' : '▸'}
+            </button>
+            {stmtsOpen && (
+              <div className="brain-stmts-body">
+                {centerNode.statements.map((s, i) => (
+                  <div key={i} className="brain-stmt">
+                    <span className={'badge ' + (KIND_META[s.kind] || KIND_META.user).cls}>
+                      {(KIND_META[s.kind] || KIND_META.user).label}
+                    </span>
+                    <span className="brain-stmt-text">{s.content}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
