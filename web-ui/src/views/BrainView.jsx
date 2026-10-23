@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { goto } from '../App.jsx'
+import { NodeHead } from '../components/NodeHead.jsx'
+import { StmtList } from '../components/StmtList.jsx'
+import { EdgeList } from '../components/EdgeList.jsx'
+import { ChatPanel } from '../components/ChatPanel.jsx'
 
 /* The Brain 式层级视图（D25）：中心一个节点，邻居按语义分三区环绕——
  *   左列 = 父级/基础，右列 = 子级，上下 = 关联（Use/Mention/Contradicts）。
@@ -92,7 +96,7 @@ function makeFitter() {
   }
 }
 
-export default function BrainView({ graph, centerInit }) {
+export default function BrainView({ graph, centerInit, onApprove, onSpeak, onReplace, onRename, onEdge, onDelStmt, onGraphOp }) {
   // 中心优先级：hash param（从详情页跳入）> 度数最高的枢纽 > 第一个节点
   const defaultCenter = useMemo(() => {
     let best = null
@@ -110,7 +114,11 @@ export default function BrainView({ graph, centerInit }) {
   const [center, setCenter] = useState(centerInit || defaultCenter)
   const [dip, setDip] = useState(false) // 线层透明度低谷：节点飞行期间线瞬移不明显
   const [edgeInfo, setEdgeInfo] = useState(null) // 点中的边（dir/edgeType/note）→ 描述浮层
-  const [stmtsOpen, setStmtsOpen] = useState(false) // 中心节点陈述列表展开态
+  // D26 详情抽屉：脑图 Tab 获得节点详情页全部功能（复用同一批组件）
+  const [drawer, setDrawer] = useState(false)
+  const [dTab, setDTab] = useState('stmts') // stmts | chat | edges
+  const [target, setTarget] = useState(null) // 「用我的话说」目标 {footnote_id, text}
+  const drawerBody = useRef(null)
   const dipTimer = useRef(null)
 
   // hash param 变化（其他视图跳入）→ 跟随；视图内点击只改 state，不写 hash（不污染历史）
@@ -301,7 +309,7 @@ export default function BrainView({ graph, centerInit }) {
     if (title === center) return
     setCenter(title)
     setEdgeInfo(null) // 换中心后旧关系描述作废
-    setStmtsOpen(false) // 陈述列表收起，等用户主动展开
+    setTarget(null) // 换中心后旧替换目标作废
     setDip(true)
     clearTimeout(dipTimer.current)
     dipTimer.current = setTimeout(() => setDip(false), 420)
@@ -474,31 +482,80 @@ export default function BrainView({ graph, centerInit }) {
               {center} · {centerNode.statements.length} 句 · {centerNode.edges.length} 条边
             </div>
             <button className="back brain-detail-btn" onClick={() => goto('node', center)}>
-              打开详情 →
+              详情页 →
             </button>
-          </div>
-          {/* 中心节点的陈述：脑图页直接读内容，不必跳详情 */}
-          <div className="brain-stmts">
-            <button className="brain-stmts-head" onClick={() => setStmtsOpen(!stmtsOpen)}>
-              陈述 {centerNode.statements.length} 条 {stmtsOpen ? '▾' : '▸'}
-            </button>
-            {stmtsOpen && (
-              <div className="brain-stmts-body">
-                {centerNode.statements.map((s, i) => {
-                  // kind 在 footnotes 上，用 footnote_id 关联（与 NodeDetail 一致）
-                  const fnk = (centerNode.footnotes.find((f) => f.id === s.footnote_id) || {}).kind
-                  const km = KIND_META[fnk] || KIND_META.user
-                  return (
-                    <div key={i} className="brain-stmt">
-                      <span className={'badge ' + km.cls}>{km.label}</span>
-                      <span className="brain-stmt-text">{s.text}</span>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
           </div>
         </div>
+      )}
+
+      {/* D26 详情抽屉：复用详情页组件（NodeHead/StmtList/ChatPanel/EdgeList），
+       * 脑图 Tab 因此具备节点详情页的全部能力：AI 对话、认可、下一个待处理、
+       * 陈述/构建历史、关系编辑。中心飞到哪，抽屉跟到哪。 */}
+      {drawer && centerNode && (
+        <div className="brain-drawer">
+          <button className="brain-drawer-close" title="收起" onClick={() => setDrawer(false)}>×</button>
+          <div className="brain-drawer-head">
+            <NodeHead
+              node={centerNode}
+              graph={graph}
+              onApprove={onApprove}
+              onRename={onRename}
+              onNext={fly}
+            />
+          </div>
+          <div className="brain-drawer-tabs">
+            {[
+              ['stmts', `陈述 ${centerNode.statements.length}`],
+              ['chat', 'AI 对话'],
+              ['edges', '关系'],
+            ].map(([k, label]) => (
+              <button
+                key={k}
+                className={'brain-drawer-tab' + (dTab === k ? ' active' : '')}
+                onClick={() => setDTab(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="brain-drawer-body" ref={drawerBody}>
+            <div key={center}>
+              {dTab === 'stmts' && (
+                <StmtList
+                  node={centerNode}
+                  graph={graph}
+                  onDelStmt={onDelStmt}
+                  focusFid={null}
+                  onReplaceStart={(s) => {
+                    setTarget({ footnote_id: s.footnote_id, text: s.text })
+                    setDTab('chat')
+                    setTimeout(() => drawerBody.current?.scrollTo({ top: 0, behavior: 'smooth' }), 0)
+                  }}
+                />
+              )}
+              {dTab === 'chat' && (
+                <ChatPanel
+                  node={centerNode}
+                  target={target}
+                  onCancelTarget={() => setTarget(null)}
+                  onSpeak={onSpeak}
+                  onReplace={onReplace}
+                  onRename={onRename}
+                  onEdge={onEdge}
+                  onGraphOp={onGraphOp}
+                  graph={graph}
+                />
+              )}
+              {dTab === 'edges' && <EdgeList node={centerNode} graph={graph} onEdge={onEdge} />}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!drawer && centerNode && (
+        <button className="brain-fab" onClick={() => { setDrawer(true); setDTab('stmts') }}>
+          节点详情
+        </button>
       )}
     </div>
   )

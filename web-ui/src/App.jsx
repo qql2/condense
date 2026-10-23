@@ -320,7 +320,19 @@ export default function App() {
         {error && <div className="card error-card">加载失败：{error}</div>}
         {!graph && !error && <div className="muted center">加载中…</div>}
         {graph && route.view === 'graph' && <GraphView graph={graph} />}
-        {graph && route.view === 'brain' && <BrainView graph={graph} centerInit={route.param || null} />}
+        {graph && route.view === 'brain' && (
+          <BrainView
+            graph={graph}
+            centerInit={route.param || null}
+            onApprove={approve}
+            onSpeak={speak}
+            onReplace={replace}
+            onRename={rename}
+            onEdge={editEdge}
+            onDelStmt={delStmt}
+            onGraphOp={graphOp}
+          />
+        )}
         {graph && route.view === 'node' && node && (
           <NodeDetail
             node={node}
