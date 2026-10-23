@@ -4,9 +4,11 @@ import NodeDetail from './views/NodeDetail.jsx'
 import Review from './views/Review.jsx'
 import Recall, { buildQueue, todayStr } from './views/Recall.jsx'
 import DataView from './views/DataView.jsx'
+import BrainView from './views/BrainView.jsx'
 
 const TABS = [
   ['graph', '图谱'],
+  ['brain', '脑图'],
   ['recall', '复习'],
   ['review', '质检台'],
   ['data', '数据'],
@@ -318,6 +320,7 @@ export default function App() {
         {error && <div className="card error-card">加载失败：{error}</div>}
         {!graph && !error && <div className="muted center">加载中…</div>}
         {graph && route.view === 'graph' && <GraphView graph={graph} />}
+        {graph && route.view === 'brain' && <BrainView graph={graph} centerInit={route.param || null} />}
         {graph && route.view === 'node' && node && (
           <NodeDetail
             node={node}

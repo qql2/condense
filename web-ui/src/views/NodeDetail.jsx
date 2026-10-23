@@ -643,6 +643,7 @@ export default function NodeDetail({
   return (
     <>
       <button className="back" onClick={() => goto('graph')}>← 返回图谱</button>
+      <button className="back brain-from-detail" onClick={() => goto('brain', node.title)}>🧠 脑图视图</button>
 
       {(() => {
         // AI 修改摘要（qql2 2026-10-21）：AI 对这个节点做了什么，一眼可见。
