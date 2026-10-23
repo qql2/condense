@@ -1036,11 +1036,27 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
         ));
     }
 
+    // D27 学习目标：goals.json 与 nodes 同级，有则原样嵌入 graph.json 顶层——
+    // 前端（复习过滤/脑图滤镜）从快照直接读，服务端零额外请求
+    let goals_json = nodes_dir
+        .parent()
+        .map(|p| p.join("goals.json"))
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|s| {
+            if parse_json(&s).is_ok() {
+                s
+            } else {
+                r#"{"goals":[],"active":null}"#.into()
+            }
+        })
+        .unwrap_or_else(|| r#"{"goals":[],"active":null}"#.into());
+
     let graph = format!(
         "{{\"generated_at\":{},\"counts\":{{\"nodes\":{},\"statements\":{},\"ai_inferred\":{}}},\
-         \"review\":{{\"ai_inferred\":[{}],\"fused\":[{}],\"warnings\":[{}]}},\"nodes\":[{}]}}",
+         \"review\":{{\"ai_inferred\":[{}],\"fused\":[{}],\"warnings\":[{}]}},\"goals\":{},\"nodes\":[{}]}}",
         jstr(&now_shanghai()), nodes.len(), statements_total, ai_inferred_total,
         inferred.join(","), fused.join(","), warnings.iter().map(|w| jstr(w)).collect::<Vec<_>>().join(","),
+        goals_json,
         nodes.join(",")
     );
     if let Some(parent) = out_json.parent() {

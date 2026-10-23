@@ -547,3 +547,19 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   padding: 11px 18px; font-size: 14px; font-weight: 600;
   box-shadow: 0 4px 14px rgba(0,0,0,.28);
 }
+
+/* —— D27 学习目标 —— */
+.goal-banner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.goal-banner-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; flex: 1; }
+.goal-adj-pop {
+  position: absolute; right: 0; top: 30px; z-index: 30; min-width: 140px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+  padding: 6px; display: flex; flex-direction: column; gap: 4px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.14);
+}
+.goal-adj-pop .chip { text-align: left; }
+/* 目标档位描边：核心(3)紫粗 / 相关(2)绿 / 了解(1)默认 */
+.bnode-rect.goal-w3 { stroke: var(--accent); stroke-width: 2.5; }
+.bnode-rect.goal-w2 { stroke: var(--ok); stroke-width: 2; }
+.goal-list-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.goal-list-row:last-child { border-bottom: none; }

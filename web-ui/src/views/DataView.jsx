@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { GoalsPanel } from '../components/GoalsPanel.jsx'
 
 // P2-3（D11）数据自助管理：导入 source → 提取建图 → 归档式清空，全在界面上自助完成。
 // 与后端同一套纪律：清空=归档不删除；同名原材料跳过不覆盖；提取是后台单任务，这里 3s 轮询。
@@ -6,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 const fmtBytes = (n) =>
   n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`
 
-export default function DataView({ onReload }) {
+export default function DataView({ graph, onReload }) {
   const [data, setData] = useState(null)
   const [err, setErr] = useState(null)
   const [importing, setImporting] = useState(false)
@@ -197,6 +198,7 @@ export default function DataView({ onReload }) {
 
   return (
     <>
+      <GoalsPanel graph={graph} onReload={onReload} />
       <div className="sec-title">仓库（数据互相独立，可随时切换对照）</div>
       <div className="card" style={{ padding: 12 }}>
         {(repos?.repos || []).map((r) => (

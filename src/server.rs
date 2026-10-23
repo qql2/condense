@@ -30,6 +30,7 @@ use crate::edge_types;
 use crate::dialogue;
 use crate::repos::{ExtractProgressState, JobOutcome, Repo, RepoRegistry};
 use crate::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
+use crate::goals::{self, GoalLog};
 use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
@@ -55,6 +56,14 @@ fn refresh_snapshot(repo: &Repo, dist: &Path) -> Result<String, String> {
         let served = dist.join("graph.json");
         if let Err(e) = fs::copy(&repo.snapshot, &served) {
             return Err(format!("同步快照到 {} 失败: {e}", served.display()));
+        }
+        // D27 教训补丁：public/graph.json（vite build 的数据源中转）也要同步——
+        // 否则每次 npm run build 都用旧 public 把刚刷的 dist 盖回去（262 万次的坑重演）
+        if let Some(webui) = dist.parent() {
+            let public = webui.join("public").join("graph.json");
+            if public.exists() {
+                let _ = fs::copy(&repo.snapshot, &public);
+            }
         }
     }
     Ok(format!("节点 {} · 陈述 {} · 待审 {}", s.nodes, s.statements, s.ai_inferred))
@@ -1404,6 +1413,230 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     "Not Found",
                     &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
                 ),
+            }
+        }
+        ("GET", "/api/goals") => {
+            // D27 学习目标：goals.json 全量（前端状态简单：每次都整替换）
+            match goals::load(&repo) {
+                Ok(s) => respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{}}}"#, s.to_json())),
+                Err(e) => respond_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/goal/draft") => {
+            // D27 AI 起草：口述目标 → LLM 挑核心集。只产草稿，落盘走 /api/goal/save
+            let Some(key) = cfg.api_key.clone() else {
+                respond_json(&mut stream, 503, "Service Unavailable", r#"{"ok":false,"error":"服务端没配 PACKY_API_KEY，AI 起草不可用"}"#);
+                return;
+            };
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(&mut stream, 400, "Bad Request", &format!(r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#, json_escape(&e.to_string())));
+                    return;
+                }
+            };
+            let Some(description) = field_str(&j, "description").filter(|s| !s.trim().is_empty()) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 description"}"#);
+                return;
+            };
+            // 节点清单 digest：标题 · 连接数（出+入）——连接数给模型「这个节点多枢纽」的直觉
+            match goals::node_digest(&repo).and_then(|digest| dialogue::goal_draft(&key, dialogue::default_model(), &digest, &description)) {
+                Ok((title, cores)) => {
+                    let arr: Vec<String> = cores.iter().map(|c| format!(r#""{}""#, json_escape(c))).collect();
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(r#"{{"ok":true,"title":"{}","cores":[{}]}}"#, json_escape(&title), arr.join(",")),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    502,
+                    "Bad Gateway",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/goal/save") => {
+            // D27 保存目标（AI 起草你认可 / 手动创建都走这里）。nodes: {节点标题: 权重}
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(&mut stream, 400, "Bad Request", &format!(r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#, json_escape(&e.to_string())));
+                    return;
+                }
+            };
+            let Some(title) = field_str(&j, "title").filter(|s| !s.trim().is_empty()) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title"}"#);
+                return;
+            };
+            let via = field_str(&j, "via").unwrap_or_else(|| "manual".into());
+            let Some(JsonValue::Obj(nodes_map)) = j.get("nodes") else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 nodes（节点标题→权重表）"}"#);
+                return;
+            };
+            let mut nodes: Vec<(String, i64)> = nodes_map
+                .iter()
+                .filter_map(|(t, w)| w.as_i64().map(|w| (t.clone(), w)))
+                .filter(|(_, w)| (1..=3).contains(w))
+                .collect();
+            if nodes.is_empty() {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"nodes 为空——目标里至少要有一个节点"}"#);
+                return;
+            }
+            nodes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let mut gf = goals::load(&repo).unwrap_or_default();
+            let mut log = Vec::new();
+            log.push(goals::stamp_log(if via == "draft" { "AI 起草，你认可后保存" } else { "手动创建" }));
+            if let Some(note) = field_str(&j, "note") {
+                if !note.is_empty() {
+                    log.push(GoalLog { at: now_shanghai(), by: "你".into(), what: format!("目标备注：{note}") });
+                }
+            }
+            let g = goals::Goal {
+                id: goals::new_goal_id(),
+                title,
+                created: now_shanghai(),
+                note: field_str(&j, "note"),
+                nodes,
+                log,
+            };
+            gf.goals.push(g);
+            let new_id = gf.goals.last().unwrap().id.clone();
+            gf.active = Some(new_id); // 新建即激活
+            let content = gf.to_json();
+            match goals::save(&repo, &gf) {
+                Ok(_) => {
+                    // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
+                    let _ = refresh_snapshot(&repo, &cfg.dist);
+                    respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
+                }
+                Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
+            }
+        }
+        ("POST", "/api/goal/adjust") => {
+            // D27 复习中随时调档：weight 1/2/3=设档，0=移出目标
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(&mut stream, 400, "Bad Request", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.to_string())));
+                    return;
+                }
+            };
+            let (Some(goal_id), Some(node_title)) = (field_str(&j, "goal_id"), field_str(&j, "title")) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 goal_id 或 title"}"#);
+                return;
+            };
+            let weight = j.get("weight").and_then(|v| v.as_i64()).unwrap_or(0);
+            let mut gf = match goals::load(&repo) {
+                Ok(g) => g,
+                Err(e) => {
+                    respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)));
+                    return;
+                }
+            };
+            let what = match gf.find_mut(&goal_id) {
+                None => {
+                    respond_json(&mut stream, 404, "Not Found", &format!(r#"{{"ok":false,"error":"目标 {} 不存在"}}"#, json_escape(&goal_id)));
+                    return;
+                }
+                Some(g) => {
+                    let what = match weight {
+                        0 => { g.nodes.retain(|(t, _)| t != &node_title); format!("移出「{node_title}」") }
+                        w if (1..=3).contains(&w) => {
+                            let label = match w { 3 => "核心", 2 => "相关", _ => "了解" };
+                            match g.nodes.iter_mut().find(|(t, _)| t == &node_title) {
+                                Some(entry) => entry.1 = w,
+                                None => g.nodes.push((node_title.clone(), w)),
+                            }
+                            g.nodes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                            format!("「{node_title}」设为{label}")
+                        }
+                        _ => {
+                            respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"weight 只能是 0/1/2/3"}"#);
+                            return;
+                        }
+                    };
+                    what
+                }
+            };
+            if let Some(g) = gf.find_mut(&goal_id) {
+                g.log.push(goals::stamp_log(&what));
+            }
+            let content = gf.to_json();
+            match goals::save(&repo, &gf) {
+                Ok(_) => {
+                    // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
+                    let _ = refresh_snapshot(&repo, &cfg.dist);
+                    respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"what":"{}","goals":{content}}}"#, json_escape(&what)))
+                }
+                Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
+            }
+        }
+        ("POST", "/api/goal/activate") => {
+            // D27 激活/关闭目标模式：goal_id null = 回全库模式
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(&mut stream, 400, "Bad Request", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.to_string())));
+                    return;
+                }
+            };
+            let active = match j.get("goal_id") {
+                Some(v) => match v {
+                    JsonValue::Null => None,
+                    x => x.as_str().map(String::from),
+                },
+                None => None,
+            };
+            let mut gf = goals::load(&repo).unwrap_or_default();
+            gf.active = active;
+            let content = gf.to_json();
+            match goals::save(&repo, &gf) {
+                Ok(_) => {
+                    // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
+                    let _ = refresh_snapshot(&repo, &cfg.dist);
+                    respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
+                }
+                Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
+            }
+        }
+        ("POST", "/api/goal/delete") => {
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(&mut stream, 400, "Bad Request", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.to_string())));
+                    return;
+                }
+            };
+            let Some(goal_id) = field_str(&j, "goal_id") else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 goal_id"}"#);
+                return;
+            };
+            let mut gf = goals::load(&repo).unwrap_or_default();
+            let n_before = gf.goals.len();
+            gf.goals.retain(|g| g.id != goal_id);
+            if gf.goals.len() == n_before {
+                respond_json(&mut stream, 404, "Not Found", &format!(r#"{{"ok":false,"error":"目标 {} 不存在"}}"#, json_escape(&goal_id)));
+                return;
+            }
+            if gf.active.as_deref() == Some(goal_id.as_str()) {
+                gf.active = None;
+            }
+            let content = gf.to_json();
+            match goals::save(&repo, &gf) {
+                Ok(_) => {
+                    // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
+                    let _ = refresh_snapshot(&repo, &cfg.dist);
+                    respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
+                }
+                Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
             }
         }
         ("GET", "/api/data/list") => {

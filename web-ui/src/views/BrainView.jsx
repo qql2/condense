@@ -96,7 +96,7 @@ function makeFitter() {
   }
 }
 
-export default function BrainView({ graph, centerInit, onApprove, onSpeak, onReplace, onRename, onEdge, onDelStmt, onGraphOp }) {
+export default function BrainView({ graph, centerInit, onApprove, onSpeak, onReplace, onRename, onEdge, onDelStmt, onGraphOp, onReload }) {
   // 中心优先级：hash param（从详情页跳入）> 度数最高的枢纽 > 第一个节点
   const defaultCenter = useMemo(() => {
     let best = null
@@ -119,6 +119,10 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   const [dTab, setDTab] = useState('stmts') // stmts | chat | edges
   const [target, setTarget] = useState(null) // 「用我的话说」目标 {footnote_id, text}
   const drawerBody = useRef(null)
+  // D27 目标滤镜：活跃目标下，目标外节点淡出、目标内按档位描边——脑图即「这个目标的知识版图」
+  const goal =
+    graph?.goals?.active ? (graph.goals.goals || []).find((g) => g.id === graph.goals.active) : null
+  const goalW = useMemo(() => new Map(Object.entries(goal?.nodes || {})), [goal])
   const dipTimer = useRef(null)
 
   // hash param 变化（其他视图跳入）→ 跟随；视图内点击只改 state，不写 hash（不污染历史）
@@ -190,10 +194,14 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     const list = [...map.values()]
     const byB = { parent: [], child: [], jump: [] }
     for (const it of list) byB[it.bucket].push(it)
+    // D27 目标模式：桶内目标内节点排前——一圈显示上限不能把要背的节点截掉
+    if (goalW.size)
+      for (const b of ['parent', 'child', 'jump'])
+        byB[b].sort((a, z) => (goalW.has(z.title) ? 1 : 0) - (goalW.has(a.title) ? 1 : 0))
     const shown = []
     for (const b of ['parent', 'child', 'jump']) shown.push(...byB[b].slice(0, MAX_SHOW[b]))
     return { shown, hidden: list.length - shown.length }
-  }, [adj, center, idx])
+  }, [adj, center, idx, goalW])
 
   // 布局：左父右子上下关联；列内按节点实际高度累计排布（多行节点不互相
   // 压），上下两组绕开中心胶囊带；fit 的行数决定高度
@@ -424,10 +432,17 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             <g
               key={n.title}
               className="bnode"
-              style={{ transform: `translate(${p.x}px, ${p.y}px)` }}
+              style={{ transform: `translate(${p.x}px, ${p.y}px)`, opacity: goalW.size && !goalW.has(n.title) ? 0.14 : undefined, transition: 'opacity .4s' }}
               onClick={() => fly(n.title)}
             >
-              <rect x={-f.w / 2} y={-f.h / 2} width={f.w} height={f.h} rx={f.h / 2 > 18 ? 13 : 17} className="bnode-rect" />
+              <rect
+                x={-f.w / 2}
+                y={-f.h / 2}
+                width={f.w}
+                height={f.h}
+                rx={f.h / 2 > 18 ? 13 : 17}
+                className={'bnode-rect' + (goalW.has(n.title) ? ' goal-w' + goalW.get(n.title) : '')}
+              />
               <text className="bnode-text" textAnchor="middle" dominantBaseline="central">
                 {f.lines.map((l, i) => (
                   <tspan key={i} x={0} y={(i - (f.lines.length - 1) / 2) * 16} dominantBaseline="central">
@@ -471,6 +486,27 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
 
       {centerNode && (
         <div className="brain-foot">
+          {goal && (
+            <div className="goal-banner" style={{ marginBottom: 8 }}>
+              <span className="badge s-ok">目标模式</span>
+              <b style={{ fontSize: 13 }}>{goal.title}</b>
+              <span className="muted small">{goalW.size} 节点</span>
+              <button
+                className="back"
+                style={{ marginLeft: 'auto' }}
+                onClick={async () => {
+                  await fetch('/api/goal/activate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ goal_id: null }),
+                  })
+                  onReload?.()
+                }}
+              >
+                关闭
+              </button>
+            </div>
+          )}
           <div className="brain-legend">
             <span><i className="dot dot-parent" />父级/基础</span>
             <span><i className="dot dot-child" />子级</span>

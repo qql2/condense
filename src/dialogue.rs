@@ -570,6 +570,51 @@ pub fn default_model() -> &'static str {
     DEFAULT_MODEL
 }
 
+/* ── D27 学习目标：AI 起草核心集（AI 先动、人验收——只产草稿，落盘走 /api/goal/save）── */
+
+pub const GOAL_DRAFT_SYSTEM_PROMPT: &str = r#"你是「凝结」的目标规划员。学生给出一个学习目标，你从知识库的节点清单里挑出**实现该目标必须掌握**的核心节点。
+只输出 JSON，不输出任何解释：
+{"title":"<给目标起的短名，不超过12个字>","cores":["节点标题","..."]}
+规则：
+- cores 里的标题必须从节点清单里**逐字**引用，不许改写、缩写
+- 8~15 个，宁缺毋滥：核心 = 不掌握就做不成这件事
+- 与目标无关的领域一律不挑"#;
+
+/// AI 起草：目标描述 + 节点清单（title·度数 一行一个）→ (目标短名, 核心节点标题集)
+pub fn goal_draft(api_key: &str, model: &str, node_digest: &str, description: &str) -> Result<(String, Vec<String>), String> {
+    let user = format!(
+        "===== 知识库节点清单（标题 · 连接数） =====\n{node_digest}\n\n===== 学习目标 =====\n{description}"
+    );
+    let content = call_chat(
+        api_key,
+        model,
+        &[
+            ("system".into(), GOAL_DRAFT_SYSTEM_PROMPT.to_string()),
+            ("user".into(), user),
+        ],
+        0.2,
+        16384,
+    )?;
+    // 模型偶尔裹 ```json 围栏——剥掉再解析（与判卷/比对同款容错）
+    let bare = content
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let j = parse_json(bare).map_err(|e| format!("AI 起草输出不是合法 JSON: {e}（原文片段：{}）", &content[..content.len().min(120)]))?;
+    let title = j.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let cores: Vec<String> = j
+        .get("cores")
+        .and_then(|v| v.as_arr())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    if title.is_empty() || cores.is_empty() {
+        return Err("AI 起草结果缺 title 或 cores——可重试一次".into());
+    }
+    Ok((title, cores))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

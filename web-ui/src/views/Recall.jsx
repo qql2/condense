@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { goto } from '../App.jsx'
+import { LEVEL_LABEL } from '../components/GoalsPanel.jsx'
 
 // ── 复习（P1-4，D9）：Anki 同款间隔重复 ──
 // 队列前端自己算（graph.json 带 status+srs，不加 GET 接口）；评分走 POST /api/review，
@@ -89,13 +90,16 @@ export function buildQueue(nodes, today, mode = 'due') {
 }
 
 /** 邻居：出边 + 入边（学习辅助取全集——「旁边是什么往往比它本身更容易想起来」） */
-function neighborsOf(graph, node) {
+function neighborsOf(graph, node, goalW = null) {
   const out = node.edges.map((e) => ({ dir: '→', title: e.to }))
   const inc = graph.nodes
     .filter((n) => n.edges.some((e) => e.to === node.title))
     .map((n) => ({ dir: '←', title: n.title }))
   const seen = new Set()
-  return [...out, ...inc].filter((x) => !seen.has(x.title) && seen.add(x.title))
+  return [...out, ...inc]
+    .filter((x) => !seen.has(x.title) && seen.add(x.title))
+    // D27 目标模式：目标外邻居就地隐藏（它们不在本轮记忆范围里，看见了反而分心）
+    .filter((x) => !goalW || goalW.has(x.title))
 }
 
 /** 邻居到期状态（core-design ④：没复习过 / 今天到期 / N 天后） */
@@ -160,6 +164,41 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   const [skippedCount, setSkippedCount] = useState(0) // 本次会话跳过几张（完成页报数用）
   const [cardErr, setCardErr] = useState(null) // 卡片页操作失败的红字（埋卡/评分失败不再静默）
   const [quiz, setQuiz] = useState(null) // AI 考试（D18）：null | {stage:'asking'} | {stage:'answer',question,answer} | {stage:'graded',question,feedback,suggested}
+  // D27 学习目标：graph.goals（export 带出）。调整走 /api/goal/adjust，完成后 onReload 刷新
+  const [gAdjOpen, setGAdjOpen] = useState(false)
+  const goal =
+    graph?.goals?.active ? (graph.goals.goals || []).find((g) => g.id === graph.goals.active) : null
+  const goalW = useMemo(
+    () => new Map(Object.entries(goal?.nodes || {})),
+    [goal],
+  )
+  const adjustGoal = async (title, weight) => {
+    setBusy(true)
+    try {
+      const r = await fetch('/api/goal/adjust', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal_id: goal.id, title, weight }),
+      })
+      const j = await r.json()
+      if (!j.ok) throw new Error(j.error || '调整失败')
+      setGAdjOpen(false)
+      await onReload()
+    } catch (e) {
+      setCardErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const offGoal = async () => {
+    await fetch('/api/goal/activate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal_id: null }),
+    })
+    onReload()
+  }
+  const goData = () => goto('data')
 
   const formal = useMemo(
     () => graph.nodes.filter((n) => n.status === '正式' || n.status === '你的'),
@@ -167,11 +206,11 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   )
   const dueToday = useMemo(
     () =>
-      buildQueue(graph.nodes, today, sortMode).filter(
+      buildQueue(graph.nodes, today, sortMode, goalW).filter(
         // 埋卡中的卡不进队列（后端 srs.snooze 记到期时间），时间一过自然回来
         (n) => !n.srs?.snooze || new Date(n.srs.snooze) <= new Date(),
       ),
-    [graph, today, sortMode],
+    [graph, today, sortMode, goalW],
   )
   // 换卡即清考试状态（D18）。必须在所有条件返回之前调用——Hook 不能有条件
   useEffect(() => {
@@ -340,6 +379,29 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
     )
     return (
       <>
+        {/* D27 目标模式条：活跃目标 + 关闭/入口；全局模式给建目标入口 */}
+        <div className="card pad goal-banner">
+          {goal ? (
+            <>
+              <div className="goal-banner-main">
+                <span className="badge s-ok">目标模式</span>
+                <b>{goal.title}</b>
+                <span className="muted small">
+                  {goalW.size} / {graph.nodes.length} 节点 · 核心 {[...goalW.values()].filter((w) => w === 3).length}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="back" onClick={goData}>管理 →</button>
+                <button className="back" onClick={offGoal}>关闭目标模式</button>
+              </div>
+            </>
+          ) : (
+            <div className="goal-banner-main">
+              <span className="muted small">全局模式（未激活学习目标）——想按目的背？建一个目标，只背它圈出的知识。</span>
+              <button className="back" onClick={goData}>去建目标 →</button>
+            </div>
+          )}
+        </div>
         <div className="card pad">
           <h3 className="sec-title">
             今日到期 · {dueToday.length} 张 / {totalItems} 条
@@ -408,7 +470,7 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
       </div>
     )
   }
-  const neighbors = neighborsOf(graph, node)
+  const neighbors = neighborsOf(graph, node, goalW)
 
   // D23：这张卡的推进状态——进卡时冻结的待复习条目里，已经评过或跳过多少条
   const todoDone = cardTodoIds.filter(
@@ -435,11 +497,43 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
         </span>
       </div>
       <div className="card pad">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <h3 className="detail-title" style={{ margin: 0 }} onClick={() => goto('node', node.title)}>
             {node.title}
           </h3>
           <StatusBadge status={node.status} />
+          {/* D27 复习中随时调档：该节点在此目标下的权重 / 加入 / 移出 */}
+          {goal && (
+            <span style={{ position: 'relative', marginLeft: 'auto' }}>
+              <button className="chip" onClick={() => setGAdjOpen(!gAdjOpen)}>
+                {goalW.has(node.title) ? LEVEL_LABEL[goalW.get(node.title)] : '+ 目标'}
+              </button>
+              {gAdjOpen && (
+                <span className="goal-adj-pop">
+                  {goalW.has(node.title) && (
+                    <span className="muted small" style={{ display: 'block', padding: '2px 4px' }}>
+                      在「{goal.title}」里当前是{LEVEL_LABEL[goalW.get(node.title)]}
+                    </span>
+                  )}
+                  {[3, 2, 1].map((w) => (
+                    <button
+                      key={w}
+                      className={'chip' + (goalW.get(node.title) === w ? ' active' : '')}
+                      onClick={() => adjustGoal(node.title, w)}
+                      disabled={busy}
+                    >
+                      {LEVEL_LABEL[w]}
+                    </button>
+                  ))}
+                  {goalW.has(node.title) && (
+                    <button className="chip" onClick={() => adjustGoal(node.title, 0)} disabled={busy}>
+                      移出目标
+                    </button>
+                  )}
+                </span>
+              )}
+            </span>
+          )}
         </div>
 
         {!revealed ? (

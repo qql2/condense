@@ -331,6 +331,7 @@ export default function App() {
             onEdge={editEdge}
             onDelStmt={delStmt}
             onGraphOp={graphOp}
+            onReload={reload}
           />
         )}
         {graph && route.view === 'node' && node && (
@@ -345,6 +346,7 @@ export default function App() {
             onEdge={editEdge}
             onDelStmt={delStmt}
             onGraphOp={graphOp}
+            onReload={reload}
           />
         )}
         {graph && route.view === 'node' && !node && (
@@ -356,7 +358,7 @@ export default function App() {
         {graph && route.view === 'recall' && (
           <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} onQuizAsk={quizAsk} onQuizGrade={quizGrade} />
         )}
-        {route.view === 'data' && <DataView onReload={reload} />}
+        {route.view === 'data' && <DataView graph={graph} onReload={reload} />}
       </main>
     </div>
   )

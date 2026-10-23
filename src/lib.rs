@@ -20,6 +20,7 @@ pub mod dialogue;
 pub mod repos;
 pub mod edge_types;
 pub mod extract;
+pub mod goals;
 pub mod json_mini;
 pub mod node_file;
 pub mod server;
