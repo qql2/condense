@@ -171,7 +171,13 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
         const r = await fetch('/api/goal/adjust', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: p.title, weight: p.op === 'add' ? p.weight : 0, via: 'ai_proposal' }),
+          // goal_id 用当前活跃目标——AI 提案本来就是针对它的；服务端也会兜底
+          body: JSON.stringify({
+            goal_id: graph?.goals?.active,
+            title: p.title,
+            weight: p.op === 'add' ? p.weight : 0,
+            via: 'ai_proposal',
+          }),
         })
         const j = await r.json()
         if (!j.ok) throw new Error(j.error || '调整失败')

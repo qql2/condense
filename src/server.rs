@@ -1645,8 +1645,14 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     return;
                 }
             };
-            let (Some(goal_id), Some(node_title)) = (field_str(&j, "goal_id"), field_str(&j, "title")) else {
-                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 goal_id 或 title"}"#);
+            let node_title = field_str(&j, "title").filter(|s| !s.is_empty());
+            // goal_id 缺省 = 活跃目标（AI 提案场景隐含它；显式传了以传的为准）
+            let goal_id = match field_str(&j, "goal_id").filter(|s| !s.is_empty()) {
+                Some(id) => Some(id),
+                None => goals::load(&repo).ok().and_then(|g| g.active),
+            };
+            let (Some(goal_id), Some(node_title)) = (goal_id, node_title) else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title，且当前没有激活的学习目标可兜底"}"#);
                 return;
             };
             let weight = j.get("weight").and_then(|v| v.as_i64()).unwrap_or(0);
