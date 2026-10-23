@@ -18,6 +18,7 @@ export default function NodeDetail({
   onEdge,
   onDelStmt,
   onGraphOp,
+  onReload,
   focusFid,
 }) {
   // 「用我的话说」的焦点：{footnote_id, text} | null（P1-2b，决策 #6）
@@ -58,6 +59,7 @@ export default function NodeDetail({
           onEdge={onEdge}
           onGraphOp={onGraphOp}
           graph={graph}
+          onReload={onReload}
         />
       </div>
 

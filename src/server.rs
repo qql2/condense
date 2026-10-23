@@ -486,9 +486,20 @@ fn incoming_edges(cfg: &ServeConfig, title: &str) -> Vec<(String, String, String
     out
 }
 
-/// ReAct 工具执行器：第一版只放读类（peek_node / search_nodes）——
-/// AI 能看全图，但改动永远走提案块经学生确认（AI 先动、人验收不变）
-fn agent_exec(cfg: &ServeConfig) -> impl Fn(&str, &crate::json_mini::JsonValue) -> Result<String, String> + '_ {
+/// D27b 目标提案（AI 调 goal 工具时记下，学生确认后才走 /api/goal/adjust 落盘）
+#[derive(Clone)]
+struct GoalProp {
+    op: &'static str, // add | remove
+    title: String,
+    weight: i64, // add 用；remove 忽略
+}
+
+/// ReAct 工具执行器：读类（peek_node / search_nodes）+ 目标提案类（goal_add_node /
+/// goal_remove_node——**不落盘**，记进 prop_store 等学生确认，AI 先动、人验收不变）
+fn agent_exec<'a>(
+    cfg: &'a ServeConfig,
+    prop_store: &'a std::sync::Mutex<Vec<GoalProp>>,
+) -> impl Fn(&str, &crate::json_mini::JsonValue) -> Result<String, String> + 'a {
     move |name, args| match name {
         "peek_node" => {
             let title = args
@@ -498,6 +509,67 @@ fn agent_exec(cfg: &ServeConfig) -> impl Fn(&str, &crate::json_mini::JsonValue) 
             let node = load_node(cfg, title)?;
             let incoming = incoming_edges(cfg, title);
             Ok(dialogue::build_context(&node, None, &incoming))
+        }
+        "goal_add_node" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("缺 title（要一字不差的节点标题）")?
+                .to_string();
+            // 防幻觉：标题必须真实存在于图谱，否则提案会被「目标里塞了个不存在的节点」
+            load_node(cfg, &title).map_err(|_| format!("图谱里没有「{title}」这个节点——用 search_nodes 核对准确标题"))?;
+            let weight = args.get("weight").and_then(|v| v.as_i64()).unwrap_or(2);
+            if !(1..=3).contains(&weight) {
+                return Err("weight 只能是 1/2/3".into());
+            }
+            let repo = cfg.repos.current();
+            let gf = goals::load(&repo).unwrap_or_default();
+            let Some(active) = &gf.active else {
+                return Err("当前没有激活的学习目标——让学生先去「数据」页建一个".into());
+            };
+            let level = match weight { 3 => "核心", 2 => "相关", _ => "了解" };
+            let cur = gf
+                .goals
+                .iter()
+                .find(|g| g.id == *active)
+                .and_then(|g| g.nodes.iter().find(|(t, _)| t == &title))
+                .map(|(_, w)| *w);
+            prop_store.lock().map_err(|_| "提案锁损坏")?.push(GoalProp {
+                op: "add",
+                title: title.clone(),
+                weight,
+            });
+            Ok(match cur {
+                Some(w) => format!("已列为待确认提案：把「{title}」从档位 {w} 调到 {weight}（{level}）。学生确认后生效。"),
+                None => format!("已列为待确认提案：把「{title}」加进目标（{level}）。学生确认后生效。"),
+            })
+        }
+        "goal_remove_node" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("缺 title（要一字不差的节点标题）")?
+                .to_string();
+            let repo = cfg.repos.current();
+            let gf = goals::load(&repo).unwrap_or_default();
+            let Some(active) = &gf.active else {
+                return Err("当前没有激活的学习目标——让学生先去「数据」页建一个".into());
+            };
+            let in_goal = gf
+                .goals
+                .iter()
+                .find(|g| g.id == *active)
+                .map(|g| g.nodes.iter().any(|(t, _)| t == &title))
+                .unwrap_or(false);
+            if !in_goal {
+                return Ok(format!("「{title}」本来就不在当前目标里，不用移"));
+            }
+            prop_store.lock().map_err(|_| "提案锁损坏")?.push(GoalProp {
+                op: "remove",
+                title,
+                weight: 0,
+            });
+            Ok("已列为待确认提案：从目标移出该节点。学生确认后生效。".into())
         }
         "search_nodes" => {
             let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -677,7 +749,35 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             // target：P1-2b「用我的话说」带的焦点（某条陈述的脚注 id），可选
             let target = field_str(&j, "target");
             let incoming = incoming_edges(cfg, &title);
-            let ctx = dialogue::build_context(&node, target.as_deref(), &incoming);
+            // D27b：当前激活目标注入上下文——教练要先知道目标现状才能提案调档
+            let goal_ctx = {
+                let gf = goals::load(&cfg.repos.current()).unwrap_or_default();
+                match gf.active.as_deref().and_then(|id| gf.goals.iter().find(|g| g.id == id)) {
+                    Some(g) => {
+                        let mut core = Vec::new();
+                        let mut rel = Vec::new();
+                        let mut know = Vec::new();
+                        for (t, w) in &g.nodes {
+                            match w {
+                                3 => core.push(t.clone()),
+                                2 => rel.push(t.clone()),
+                                _ => know.push(t.clone()),
+                            }
+                        }
+                        format!(
+                            "\n\n===== 学生当前激活的学习目标：{}（{}） =====\n核心：{}\n相关：{}\n了解：{}\n（学生让你调整目标时，先看现状再动手）",
+                            g.title,
+                            g.id,
+                            if core.is_empty() { "无".into() } else { core.join("、") },
+                            if rel.is_empty() { "无".into() } else { rel.join("、") },
+                            if know.is_empty() { "无".into() } else { know.join("、") },
+                        )
+                    }
+                    None => "\n\n===== 学生当前激活的学习目标 =====\n（无——学生让你调整目标时，提醒他先去「数据」页建一个）".to_string(),
+                }
+            };
+            let ctx = dialogue::build_context(&node, target.as_deref(), &incoming) + &goal_ctx;
+            let prop_store = std::sync::Mutex::new(Vec::<GoalProp>::new());
             let result: Result<(String, Vec<String>), String> = if organize {
                 let words = field_str(&j, "words").unwrap_or_default();
                 if words.trim().is_empty() {
@@ -691,7 +791,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     Err("message 不能为空".to_string())
                 } else {
                     let history = parse_history(&j);
-                    dialogue::chat(&key, DEFAULT_MODEL, &ctx, &history, &message, &agent_exec(cfg))
+                    dialogue::chat(&key, DEFAULT_MODEL, &ctx, &history, &message, &agent_exec(cfg, &prop_store))
                         .map(|a| (a.reply, a.tool_trace))
                 }
             };
@@ -723,6 +823,22 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                                 .map(|t| format!("\"{}\"", json_escape(t)))
                                 .collect();
                             extra.push_str(&format!(r#","tool_trace":[{}]"#, arr.join(",")));
+                        }
+                        // D27b 目标提案透出：AI 调了 goal 工具但未生效——前端渲染确认卡
+                        let props = prop_store.into_inner().unwrap_or_default();
+                        if !props.is_empty() {
+                            let arr: Vec<String> = props
+                                .iter()
+                                .map(|p| {
+                                    format!(
+                                        r#"{{"op":"{}","title":"{}","weight":{}}}"#,
+                                        p.op,
+                                        json_escape(&p.title),
+                                        p.weight
+                                    )
+                                })
+                                .collect();
+                            extra.push_str(&format!(r#","goal_proposals":[{}]"#, arr.join(",")));
                         }
                         respond_json(
                             &mut stream,

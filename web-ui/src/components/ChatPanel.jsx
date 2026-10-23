@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { EDGE_LABEL, OLD_KIND_LABEL } from './nodeShared.js'
 
-export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onGraphOp, graph }) {
+export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onGraphOp, graph, onReload }) {
   const [msgs, setMsgs] = useState([])      // [{role:'user'|'ai', content}]
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -10,6 +10,8 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
   const [orgText, setOrgText] = useState(null) // 整理稿（非 null = 整理中）
   // P1-5 AI 代理路径：教练顺带给的结构变更提案。**提案不算数**，你点确认才执行
   const [proposals, setProposals] = useState([])
+  // D27b 目标提案：AI 调 goal_add_node/goal_remove_node 工具产生的待确认项（不落盘）
+  const [goalProps, setGoalProps] = useState([])
 
   const saidSomething = msgs.some((m) => m.role === 'user')
   const targetField = target ? { target: target.footnote_id } : {}
@@ -36,6 +38,7 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
       if (!j.ok) throw new Error(j.error || '对话失败')
       setMsgs([...withMe, { role: 'ai', content: j.reply, trace: j.tool_trace || [] }])
       setProposals(j.actions || (j.action ? [j.action] : [])) // 教练这轮顺带提议的结构改动（可多个）
+      setGoalProps(j.goal_proposals || []) // 教练这轮想调整学习目标（待确认）
     } catch (e) {
       setErr(e.message)
       setMsgs(msgs) // 我这句还在，AI 没回上来
@@ -152,6 +155,32 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
           ? `第 ${done} 项失败：${e.message}（前面 ${done - 1} 项已生效）`
           : e.message
       )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // D27b 确认目标提案：逐条走 /api/goal/adjust（via=ai_proposal，log 留痕「AI 提议、你确认」）
+  const acceptGoalProps = async () => {
+    if (!goalProps.length || busy) return
+    setBusy(true); setErr(null); setNote(null)
+    let done = 0
+    try {
+      for (const p of goalProps) {
+        done += 1
+        const r = await fetch('/api/goal/adjust', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: p.title, weight: p.op === 'add' ? p.weight : 0, via: 'ai_proposal' }),
+        })
+        const j = await r.json()
+        if (!j.ok) throw new Error(j.error || '调整失败')
+      }
+      setNote(`已按 AI 提议调整目标（${done} 项）`)
+      setGoalProps([])
+      onReload?.()
+    } catch (e) {
+      setErr(goalProps.length > 1 && done > 1 ? `第 ${done} 项失败：${e.message}` : e.message)
     } finally {
       setBusy(false)
     }
@@ -341,6 +370,29 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
             </button>
             <button className="org-cancel" onClick={() => setProposals([])} disabled={busy}>
               不改，聊别的
+            </button>
+          </div>
+        </div>
+      )}
+
+      {orgText === null && goalProps.length > 0 && (
+        <div className="proposal-box">
+          <div className="proposal-label">
+            AI 想调整你的学习目标（确认后才生效）：
+          </div>
+          {goalProps.map((a, i) => (
+            <div key={i} className="proposal-text">
+              {a.op === 'add'
+                ? `把「${a.title}」设为${{ 3: '核心', 2: '相关', 1: '了解' }[a.weight] || '相关'}`
+                : `把「${a.title}」移出目标`}
+            </div>
+          ))}
+          <div className="org-actions">
+            <button className="approve-btn" onClick={acceptGoalProps} disabled={busy}>
+              确认调整
+            </button>
+            <button className="org-cancel" onClick={() => setGoalProps([])} disabled={busy}>
+              不要
             </button>
           </div>
         </div>

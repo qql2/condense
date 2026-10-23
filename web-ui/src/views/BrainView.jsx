@@ -580,6 +580,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
                   onEdge={onEdge}
                   onGraphOp={onGraphOp}
                   graph={graph}
+                  onReload={onReload}
                 />
               )}
               {dTab === 'edges' && <EdgeList node={centerNode} graph={graph} onEdge={onEdge} />}

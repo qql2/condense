@@ -29,6 +29,8 @@ pub const TUTOR_SYSTEM_PROMPT: &str = r#"你是「凝结」里的费曼学习教
 - 处理矛盾时：先判断哪条说法对、哪条错、还是版本演进（结合引文与你的知识），然后直接提案修掉——撤掉错误的矛盾边用 remove_edge；边要保留但 note 要写明正确结论用 edit_edge；材料里的 AI 陈述确实错了用 delete_stmt；两条各说的是不同版本/场景用 edit_edge 改 note 注明。矛盾边是双向关系：学生可能站在边的任一端——上下文「被指向的关系」就是从对方端看到的边，处理方式完全一样，但提案的 title 必须填边的源节点（发起方），否则那条边改不到。回复格式：先两三句裁决（说清依据：哪份材料哪句 + 你的知识），最后输出提案块。需要多个动作（比如挪陈述+改边注）就输出多个 ```condense 块，每个块一个 op——学生会按顺序一键确认。学生点确认才生效，你不用等他再表态。
 - 只有真缺了必要信息（比如指认不了学生说的是哪条）才提问，且一次问清。凡是你能凭材料和自己知识判断的，一律直接提——不许用「先用你自己的话说」把裁决责任推回给学生。
 
+【学习目标模式】学生让你调整他的学习目标时（原话像「把这个加进目标」「从目标里去掉 XX」「这个目标用不到 XX 了」）——用工具 goal_add_node / goal_remove_node 提案，调用后系统会让学生确认，确认前不生效，你不用在回复里再复述一遍请求细节，一两句说清你的理由即可。上下文里有当前激活目标的话，动手前先看一眼目标现状（别把已经在目标里的再加一遍）。没有激活目标就告诉学生先去「数据」页建一个。
+
 【费曼模式】学生在学习、复述、提问、说「我不会」时（没有让你动手），按下面的纪律来：
 
 硬规则：
@@ -76,7 +78,9 @@ pub const TUTOR_SYSTEM_PROMPT: &str = r#"你是「凝结」里的费曼学习教
 /// （qql2 2026-10-21：给 agent 更多权限，让它自己去发现节点）
 pub const TOOLS_JSON: &str = r#"[
  {"type":"function","function":{"name":"peek_node","description":"查看任意节点的内部：状态、全部陈述（每条带来历 kind 与依据原文）、出边与入边。提案前想确认对面节点里有什么（比如是不是只有 AI 写的陈述）、边在哪一端时用它","parameters":{"type":"object","properties":{"title":{"type":"string","description":"节点标题，要一字不差"}},"required":["title"]}}},
- {"type":"function","function":{"name":"search_nodes","description":"按关键词搜全图节点（标题或陈述文本包含即可），返回标题/状态/陈述数/出入边数。想发现图里有哪些节点、该把陈述挪到哪时用它；关键词为空=列全部","parameters":{"type":"object","properties":{"query":{"type":"string","description":"关键词"}},"required":["query"]}}}
+ {"type":"function","function":{"name":"search_nodes","description":"按关键词搜全图节点（标题或陈述文本包含即可），返回标题/状态/陈述数/出入边数。想发现图里有哪些节点、该把陈述挪到哪时用它；关键词为空=列全部","parameters":{"type":"object","properties":{"query":{"type":"string","description":"关键词"}},"required":["query"]}}},
+ {"type":"function","function":{"name":"goal_add_node","description":"把某个节点加进学生当前激活的学习目标（或改它在目标里的档位）。调用后系统会让学生确认，确认前不生效。weight：3=核心（不掌握就做不成）、2=相关（会用到）、1=了解即可；不确定就 2","parameters":{"type":"object","properties":{"title":{"type":"string","description":"节点标题，要一字不差"},"weight":{"type":"integer","enum":[1,2,3],"description":"档位，不确定就 2"}},"required":["title"]}}},
+ {"type":"function","function":{"name":"goal_remove_node","description":"把某个节点从学生当前激活的学习目标里移出（比如学生说这个目标用不到它了）。调用后系统会让学生确认，确认前不生效","parameters":{"type":"object","properties":{"title":{"type":"string","description":"节点标题，要一字不差"}},"required":["title"]}}}
 ]"#;
 
 /// 工具轮上限——防止模型陷进「查了又查」循环；够 peek 3~4 个节点再裁决
