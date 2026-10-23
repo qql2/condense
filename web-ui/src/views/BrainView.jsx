@@ -225,11 +225,52 @@ export default function BrainView({ graph, centerInit }) {
     return p
   }, [neighbors, vp, CX, CY])
 
-  // 二度邻居：每个显示的一圈节点向外带至多 3 个，淡出在外围
+  // 边标签定位：默认在线 58% 处，与任何节点胶囊**或已放置的标签**相交就沿线
+  // 向中心滑动找空位；实在没有空位就不显示（点边的浮层兜底），绝不压在文字上
+  const labelPos = useMemo(() => {
+    const boxes = neighbors.shown.map((m) => {
+      const q = pos[m.title]
+      const f = fit(m.title, false)
+      return { x0: q.x - f.w / 2, x1: q.x + f.w / 2, y0: q.y - f.h / 2, y1: q.y + f.h / 2 }
+    })
+    const cf = fit(center, true)
+    boxes.push({ x0: CX - cf.w / 2, x1: CX + cf.w / 2, y0: CY - cf.h / 2, y1: CY + cf.h / 2 })
+    const LW = 34 // 标签约 2-3 字 + 描边余量
+    const LH = 16
+    const hit = (bx) => boxes.some((b) => !(bx.x1 < b.x0 || bx.x0 > b.x1 || bx.y1 < b.y0 || bx.y0 > b.y1))
+    const out = {}
+    for (const n of neighbors.shown) {
+      const p = pos[n.title]
+      let placed = null
+      for (let t = 0.58; t >= 0.18; t -= 0.05) {
+        const lx = CX + (p.x - CX) * t
+        const ly = CY + (p.y - CY) * t - 9
+        if (!hit({ x0: lx - LW / 2, x1: lx + LW / 2, y0: ly - LH / 2, y1: ly + LH / 2 })) {
+          placed = { x: lx, y: ly }
+          boxes.push({ x0: lx - LW / 2, x1: lx + LW / 2, y0: ly - LH / 2, y1: ly + LH / 2 })
+          break
+        }
+      }
+      out[n.title] = placed
+    }
+    return out
+  }, [neighbors, pos, center, vp, CX, CY, fit])
+
+  // 二度邻居：每个显示的一圈节点向外带至多 3 个，淡出在外围；
+  // 与一圈节点相撞的淡影换向再试，仍撞就丢弃（淡影是背景，不值得为它挤）
   const d2 = useMemo(() => {
     const d1set = new Set(neighbors.shown.map((n) => n.title))
+    const d1Boxes = neighbors.shown.map((m) => {
+      const q = pos[m.title]
+      const f = fit(m.title, false)
+      return { x0: q.x - f.w / 2 - 4, x1: q.x + f.w / 2 + 4, y0: q.y - f.h / 2 - 4, y1: q.y + f.h / 2 + 4 }
+    })
+    const taken = []
     const seen = new Set([center])
     const out = []
+    const clash = (x, y) =>
+      d1Boxes.some((b) => !(x + 64 < b.x0 || x - 64 > b.x1 || y + 14 < b.y0 || y - 14 > b.y1)) ||
+      taken.some((b) => !(x + 64 < b.x0 || x - 64 > b.x1 || y + 14 < b.y0 || y - 14 > b.y1))
     for (const p1 of neighbors.shown) {
       const titles = new Set()
       for (const e of adj.out.get(p1.title) || []) titles.add(e.to)
@@ -239,14 +280,15 @@ export default function BrainView({ graph, centerInit }) {
         if (seen.has(t) || d1set.has(t) || !idx.has(t)) continue
         seen.add(t)
         const q = pos[p1.title]
-        const x = CX + (q.x - CX) * 1.34
-        const y = CY + (q.y - CY) * 1.3 + ((t.charCodeAt(0) % 2) * 2 - 1) * 24
-        out.push({
-          title: t,
-          short: fit(t, false).single,
-          x: Math.max(66, Math.min(vp.w - 66, x)),
-          y: Math.max(14, Math.min(vp.h - 14, y)),
-        })
+        const x = Math.max(66, Math.min(vp.w - 66, CX + (q.x - CX) * 1.34))
+        for (const dy of [((t.charCodeAt(0) % 2) * 2 - 1) * 24, 0, -((t.charCodeAt(0) % 2) * 2 - 1) * 24 - 30, ((t.charCodeAt(0) % 2) * 2 - 1) * 24 + 30]) {
+          const y = Math.max(30, Math.min(vp.h - 30, CY + (q.y - CY) * 1.3 + dy))
+          if (!clash(x, y)) {
+            out.push({ title: t, short: fit(t, false).single, x, y })
+            taken.push({ x0: x - 64, x1: x + 64, y0: y - 14, y1: y + 14 })
+            break
+          }
+        }
         if (++c >= 3) break
       }
     }
@@ -332,15 +374,16 @@ export default function BrainView({ graph, centerInit }) {
             )
           })}
         </g>
-        {/* 关系标签：线中点标出边类型（基于/子话题/用到/提及/矛盾） */}
+        {/* 关系标签：线中点标出边类型（基于/子话题/用到/提及/矛盾），避让节点 */}
         {neighbors.shown.map((n) => {
-          const p = pos[n.title]
+          const lp = labelPos[n.title]
+          if (!lp) return null
           return (
             <text
               key={'lb-' + n.title}
               className={'bedge-label' + (n.kind === 'contradicts' ? ' bedge-label-warn' : '')}
-              x={CX + (p.x - CX) * 0.62}
-              y={CY + (p.y - CY) * 0.62 - 8}
+              x={lp.x}
+              y={lp.y}
               textAnchor="middle"
               dominantBaseline="central"
             >
