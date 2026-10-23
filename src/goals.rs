@@ -50,21 +50,33 @@ pub fn goals_path(repo: &Repo) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("goals.json"))
 }
 
-/// 读 goals.json；没有文件 = 空目标集（首次使用零门槛）
+/// 读 goals.json；没有文件 = 空目标集（首次使用零门槛）。
+/// 文件存在但解析失败（历史坏数据）→ 也按空目标集降级并提示——
+/// 用户不该被一份坏文件锁死（D27 note 缺引号事故：save 先写盘后响应，坏文件会留下）
 pub fn load(repo: &Repo) -> Result<GoalsFile, String> {
     let p = goals_path(repo);
     match fs::read_to_string(&p) {
-        Ok(s) => GoalsFile::parse(&s).map_err(|e| format!("{} 解析失败: {e}", p.display())),
+        Ok(s) => match GoalsFile::parse(&s) {
+            Ok(g) => Ok(g),
+            Err(e) => {
+                eprintln!("[goals] {} 解析失败，按空目标集降级: {e}", p.display());
+                Ok(GoalsFile::default())
+            }
+        },
         Err(_) => Ok(GoalsFile::default()),
     }
 }
 
 pub fn save(repo: &Repo, g: &GoalsFile) -> Result<PathBuf, String> {
+    let content = g.to_json();
+    // 写盘自校验：手拼 JSON 一旦漂移（漏引号/坏转义），当场报错而不是写坏文件
+    // 让 GET/前端 JSON.parse 全线炸（D27 note 缺引号事故的教训）
+    parse_json(&content).map_err(|e| format!("goals 序列化结果非法，拒绝写盘: {e}"))?;
     let p = goals_path(repo);
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("建 {parent:?}: {e}"))?;
     }
-    fs::write(&p, g.to_json()).map_err(|e| format!("写 {p:?}: {e}"))?;
+    fs::write(&p, &content).map_err(|e| format!("写 {p:?}: {e}"))?;
     Ok(p)
 }
 
@@ -143,7 +155,7 @@ impl GoalsFile {
                     })
                     .collect();
                 let note = match &g.note {
-                    Some(n) => json_escape(n),
+                    Some(n) => format!(r#""{}""#, json_escape(n)),
                     None => "null".into(),
                 };
                 format!(
