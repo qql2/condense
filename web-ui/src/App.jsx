@@ -14,6 +14,12 @@ const TABS = [
   ['data', '数据'],
 ]
 
+// 构建时由 version-plugin.mjs 注入；NODE_ENV/define 缺失时回退，避免 dev 外环境炸
+const BUILD =
+  typeof __BUILD_INFO__ !== 'undefined'
+    ? __BUILD_INFO__
+    : { version: 'v0.0.0-dev', commit: '', builtAt: '' }
+
 // hash 路由：#/graph、#/node/<title>、#/review
 function parseHash() {
   const raw = location.hash.replace(/^#\/?/, '')
@@ -30,6 +36,7 @@ export default function App() {
   const [graph, setGraph] = useState(null)
   const [error, setError] = useState(null)
   const [toast, setToast] = useState(null) // {kind:'ok'|'err', text}
+  const [verOpen, setVerOpen] = useState(false)
 
   useEffect(() => {
     const onHash = () => setRoute(parseHash())
@@ -288,6 +295,17 @@ export default function App() {
               {repoName}
             </span>
           )}
+          {/* 版本徽标：qql2 要能核对手机端是否同步到最新 */}
+          <span
+            className="ver-badge"
+            title="构建版本（点看详情）"
+            onClick={(e) => {
+              e.stopPropagation()
+              setVerOpen(true)
+            }}
+          >
+            {BUILD.version}
+          </span>
         </div>
         <nav className="tabs">
           {TABS.map(([key, label]) => (
@@ -315,6 +333,23 @@ export default function App() {
             <button className="toast-x" onClick={() => setToast(null)}>
               ×
             </button>
+          </div>
+        )}
+        {verOpen && (
+          <div className="ver-mask" onClick={() => setVerOpen(false)}>
+            <div className="ver-card" onClick={(e) => e.stopPropagation()}>
+              <div className="ver-title">Condense 凝结</div>
+              <div className="ver-num">{BUILD.version}</div>
+              {BUILD.builtAt && <div className="ver-meta">构建于 {BUILD.builtAt}</div>}
+              {BUILD.commit && <div className="ver-meta">commit {BUILD.commit}</div>}
+              <div className="ver-help">
+                手机端看到这里的版本号和助手说的一致，就是已同步最新。
+                若不一致：强刷一次（或清缓存）还不行，说明助手侧还没推新版本，等下一版即可。
+              </div>
+              <button className="back ver-close" onClick={() => setVerOpen(false)}>
+                关闭
+              </button>
+            </div>
           </div>
         )}
         {error && <div className="card error-card">加载失败：{error}</div>}
