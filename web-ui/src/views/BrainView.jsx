@@ -13,9 +13,10 @@ import { ChatPanel } from '../components/ChatPanel.jsx'
  * 节点文字不缩放，390 手机上字号即所见。每次只渲染局部（中心 + 一圈 +
  * 淡出一圈），537 节点也毫无压力。
  *
- * 边语义映射（与 NodeDetail 的 EDGE_LABEL 对齐）：
- *   Child 我→Y = Y 是子话题 → child；Child X→我 = 我是 X 的子话题 → parent
- *   Base（基于）：我→Y = Y 是基座 → parent；X→我 = X 建立在我上 → child
+ * 边语义映射（与 NodeDetail 的 EDGE_LABEL 对齐；方向语义按 edge_types.rs 词表实证）:
+ *   Child 按词表「A 是 B 的子项」→ 数据方向 A(子)→B(父)。以我为中心:
+ *     我→Y (Child) = 我是 Y 的子项 → Y 在父区(left)；X→我 (Child) = X 是我的子项 → X 在子区(right)
+ *   Base（基于）：我→Y = 我建立在 Y 上 → Y 是基座 → 父区(left)；X→我 = X 建立在我上 → 子区(right)
  *   Use / Mention → jump；Contradicts → jump 但警示红
  */
 
@@ -31,7 +32,10 @@ const KIND_META = {
 }
 
 function classify(type, dir) {
-  if (type === 'Child') return dir === 'out' ? 'child' : 'parent'
+  // Child（词表：A 是 B 的子项/特例）数据方向 = 子→父（实证：v-html 指令 -Child-> 指令）。
+  // 我→Y = 我是 Y 的子项，Y 是父 → parent；X→我 = X 是我的子项 → child。
+  // （D25b 修过 Base，Child 当时漏修——本行即修复，勿再倒回）
+  if (type === 'Child') return dir === 'out' ? 'parent' : 'child'
   // Base（基于）：from 基于 to —— to 是基座（左），from 是其上的构建者（右）。
   // 「3.1.0 基于 3.0.0 迭代」：以 3.0.0 为中心时 3.1.0 是子级，不是父级。
   if (type === 'Base') return dir === 'out' ? 'parent' : 'child'
