@@ -210,39 +210,75 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
 
   // 布局：左父右子上下关联；列内按节点实际高度累计排布（多行节点不互相
   // 压），上下两组绕开中心胶囊带；fit 的行数决定高度
+  // T3 重叠修复：分阶段空间分配——先量 jump 上下各占几行多高，父/子列的
+  // 半带起止再避开它；jump 行按实际胶囊宽度排（总宽超行折行），不再均分。
   const pos = useMemo(() => {
     const p = {}
     const BAND = 62 // 中心带半高：节点不落在 CY±BAND 内
-    const col = (titles, x) => {
+    const PAD = 10 // jump 行内节点间距
+    const availW = vp.w - 2 * 66
+    // 把 titles 按实际宽度折成若干行，返回 [{titles, h}]，不落坐标
+    const measureRows = (titles) => {
+      const rows = []
+      let cur = []
+      let curW = 0
+      for (const t of titles) {
+        const w = fit(t, false).w + PAD
+        if (cur.length && curW + w > availW) {
+          rows.push(cur)
+          cur = []
+          curW = 0
+        }
+        cur.push(t)
+        curW += w
+      }
+      if (cur.length) rows.push(cur)
+      return rows.map((row) => ({ row, h: Math.max(...row.map((t) => fit(t, false).h)) }))
+    }
+    const placeRow = (rows, yTop, fromEnd) => {
+      let y = yTop
+      for (const { row, h } of rows) {
+        const totalW = row.reduce((a, t) => a + fit(t, false).w + PAD, 0) - PAD
+        let x = fromEnd ? vp.w - 66 - totalW : 66
+        const cy = y + h / 2
+        row.forEach((t) => {
+          const w = fit(t, false).w
+          p[t] = { x: x + w / 2, y: cy }
+          x += w + PAD
+        })
+        y += h + 8
+      }
+    }
+    const col = (titles, x, y0, y1) => {
       const n = titles.length
       const upN = Math.ceil(n / 2)
-      const place = (its, y0, y1) => {
+      const place = (its, a, b) => {
         const H = its.map((t) => fit(t, false).h)
-        const sum = H.reduce((a, b) => a + b, 0)
-        const gap = its.length > 1 ? Math.max(6, (y1 - y0 - sum) / (its.length - 1)) : 0
-        let y = y0
+        const sum = H.reduce((s2, h) => s2 + h, 0)
+        const gap = its.length > 1 ? Math.max(6, (b - a - sum) / (its.length - 1)) : 0
+        let y = a
         its.forEach((t, i) => {
           p[t] = { x, y: y + H[i] / 2 }
           y += H[i] + gap
         })
       }
-      place(titles.slice(0, upN), 84, CY - BAND)
-      place(titles.slice(upN), CY + BAND, vp.h - 96)
+      place(titles.slice(0, upN), y0, CY - BAND)
+      place(titles.slice(upN), CY + BAND, y1)
     }
     const up = []
     const down = []
     neighbors.shown.filter((n) => n.bucket === 'jump').forEach((n, i) => (i % 2 === 0 ? up : down).push(n.title))
-    col(neighbors.shown.filter((n) => n.bucket === 'parent').map((n) => n.title), 84)
-    col(neighbors.shown.filter((n) => n.bucket === 'child').map((n) => n.title), vp.w - 84)
-    const spread = (titles, y) => {
-      const n = Math.max(titles.length, 1)
-      const w = Math.min(120, (vp.w - 150) / n)
-      titles.forEach((t, i) => {
-        p[t] = { x: CX + (i - (titles.length - 1) / 2) * w, y }
-      })
-    }
-    spread(up, 78)
-    spread(down, vp.h - 40)
+    const upRows = measureRows(up)
+    const downRows = measureRows(down)
+    const upH = upRows.reduce((a, r) => a + r.h + 8, -8)
+    const downH = downRows.reduce((a, r) => a + r.h + 8, -8)
+    // 上下 jump 行先占住顶部/底部，父/子列的半带在剩余空间里排
+    placeRow(upRows, 36, false)
+    placeRow(downRows, vp.h - 36 - downH, true)
+    const colTop = Math.max(84, 36 + upH + 14)
+    const colBottom = Math.min(vp.h - 96, vp.h - 36 - downH - 14)
+    col(neighbors.shown.filter((n) => n.bucket === 'parent').map((n) => n.title), 84, colTop, colBottom)
+    col(neighbors.shown.filter((n) => n.bucket === 'child').map((n) => n.title), vp.w - 84, colTop, colBottom)
     return p
   }, [neighbors, vp, CX, CY])
 
