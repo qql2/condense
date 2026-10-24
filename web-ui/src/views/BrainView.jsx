@@ -4,6 +4,7 @@ import { NodeHead } from '../components/NodeHead.jsx'
 import { StmtList } from '../components/StmtList.jsx'
 import { EdgeList } from '../components/EdgeList.jsx'
 import { ChatPanel } from '../components/ChatPanel.jsx'
+import { EDGE_LABEL_REV } from '../components/nodeShared.js'
 
 /* The Brain 式层级视图（D25）：中心一个节点，邻居按语义分三区环绕——
  *   左列 = 父级/基础，右列 = 子级，上下 = 关联（Use/Mention/Contradicts）。
@@ -407,7 +408,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
               textAnchor="middle"
               dominantBaseline="central"
             >
-              {EDGE_LABEL[n.edgeType] || n.edgeType}
+              {n.dir === 'in' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL[n.edgeType] || n.edgeType)}
             </text>
           )
         })}

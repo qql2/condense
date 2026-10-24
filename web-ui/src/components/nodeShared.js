@@ -19,6 +19,13 @@ export const fmtTime = (t) => (t || '').replace('T', ' ')
 export const EDGE_LABEL = {
   Base: '基于', Child: '子话题', Use: '用到', Mention: '提及', Contradicts: '矛盾',
 }
+// 目标视角读法（qql2 2026-10-24：反向关系要自动反向叫）。EDGE_LABEL 是「源的身份」
+// （A -Child-> B：A 是 B 的子话题；浮层 源—label→目标 本就正确）。线标签站在中心看，
+// 描述的是**中心自己的身份**：中心是源（dir=out）用原词（我是子话题/基于…）；
+// 中心是目标（dir=in）用反向词（我是父话题/基座…）。词表外退回原词。
+export const EDGE_LABEL_REV = {
+  Base: '基座', Child: '父话题', Use: '被用到', Mention: '被提及', Contradicts: '矛盾',
+}
 // P1-5 结构编辑：边类型下拉（与后端 writeback::EDGE_TYPES 对齐）
 export const EDGE_TYPES = ['Base', 'Child', 'Use', 'Mention', 'Contradicts']
 
