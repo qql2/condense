@@ -116,12 +116,18 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     return best
   }, [graph])
 
-  const [center, setCenter] = useState(centerInit || defaultCenter)
+  const [center, setCenter] = useState((centerInit || '').replace(/~focus$/, '') || defaultCenter)
   const [dip, setDip] = useState(false) // 线层透明度低谷：节点飞行期间线瞬移不明显
   const [edgeInfo, setEdgeInfo] = useState(null) // 点中的边（dir/edgeType/note）→ 描述浮层
   // D26 详情抽屉：脑图 Tab 获得节点详情页全部功能（复用同一批组件）
-  const [drawer, setDrawer] = useState(false)
+  // hash 带 ~focus 后缀（#/brain/x~focus）= 抽屉直接以聚焦档打开（自动化验证/分享锚点）
+  const hashFocus = (centerInit || '').endsWith('~focus')
+  const [drawer, setDrawer] = useState(hashFocus)
   const [dTab, setDTab] = useState('stmts') // stmts | chat | edges
+  // 抽屉两档（qql2 2026-10-24：陈述/对话窗口太小）：浏览档=80vh+完整 NodeHead（认可
+  // 流水线时图还在视野里）；聚焦档=96vh+head 折单行 summary，阅读面积最大化。
+  // 持续看（脑图/认可）→ 浏览；聚焦看（陈述/对话/关系）→ 聚焦。tab 点击自动聚焦。
+  const [focus, setFocus] = useState(hashFocus)
   const [target, setTarget] = useState(null) // 「用我的话说」目标 {footnote_id, text}
   const drawerBody = useRef(null)
   // D27 目标滤镜：活跃目标下，目标外节点淡出、目标内按档位描边——脑图即「这个目标的知识版图」
@@ -132,7 +138,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
 
   // hash param 变化（其他视图跳入）→ 跟随；视图内点击只改 state，不写 hash（不污染历史）
   useEffect(() => {
-    if (centerInit && centerInit !== center) setCenter(centerInit)
+    if (centerInit && centerInit.replace(/~focus$/, '') !== center) setCenter(centerInit.replace(/~focus$/, ''))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [centerInit])
 
@@ -584,17 +590,43 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
        * 脑图 Tab 因此具备节点详情页的全部能力：AI 对话、认可、下一个待处理、
        * 陈述/构建历史、关系编辑。中心飞到哪，抽屉跟到哪。 */}
       {drawer && centerNode && (
-        <div className="brain-drawer">
+        <div className={'brain-drawer' + (focus ? ' brain-drawer-focus' : '')}>
           <button className="brain-drawer-close" title="收起" onClick={() => setDrawer(false)}>×</button>
-          <div className="brain-drawer-head">
-            <NodeHead
-              node={centerNode}
-              graph={graph}
-              onApprove={onApprove}
-              onRename={onRename}
-              onNext={fly}
-            />
-          </div>
+          {focus ? (
+            /* 聚焦档：head 折单行——标题+状态+认可/下一个待处理，点它回浏览档（图回来） */
+            <div className="brain-drawer-mini" onClick={() => setFocus(false)} title="点开完整节点头（回到浏览档）">
+              <span className="brain-drawer-mini-title">{center}</span>
+              <span className={`badge s-${centerNode.status === '正式' ? 'ok' : centerNode.status === '你的' ? 'mine' : 'cand'}`}>{centerNode.status}</span>
+              {centerNode.status === '候选' && (
+                <button
+                  className="approve-btn"
+                  title="认可 = 节点 + 它连出去的边一起转正（core-design §3.3）"
+                  onClick={(e) => { e.stopPropagation(); onApprove(centerNode.title) }}
+                >认可</button>
+              )}
+              {centerNode.status !== '候选' && (() => {
+                const next = (graph?.nodes || []).find((n) => n.status === '候选' && n.title !== centerNode.title)
+                return next ? (
+                  <button
+                    className="approve-btn next-pending"
+                    title={`跳到下一个待认可节点「${next.title}」`}
+                    onClick={(e) => { e.stopPropagation(); fly(next.title) }}
+                  >下一个 →</button>
+                ) : null
+              })()}
+              <span className="brain-drawer-mini-more muted">⋯ 完整头</span>
+            </div>
+          ) : (
+            <div className="brain-drawer-head">
+              <NodeHead
+                node={centerNode}
+                graph={graph}
+                onApprove={onApprove}
+                onRename={onRename}
+                onNext={fly}
+              />
+            </div>
+          )}
           <div className="brain-drawer-tabs">
             {[
               ['stmts', `陈述 ${centerNode.statements.length}`],
@@ -604,7 +636,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
               <button
                 key={k}
                 className={'brain-drawer-tab' + (dTab === k ? ' active' : '')}
-                onClick={() => setDTab(k)}
+                onClick={() => { setDTab(k); setFocus(true) }}
               >
                 {label}
               </button>
