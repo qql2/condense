@@ -563,3 +563,52 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .bnode-rect.goal-w2 { stroke: var(--ok); stroke-width: 2; }
 .goal-list-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .goal-list-row:last-child { border-bottom: none; }
+
+/* ── D27e 对话历史/搜索弹层 ── */
+.link-btn {
+  background: none;
+  border: none;
+  color: var(--accent, #4a7dff);
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.hist-panel {
+  border: 1px solid var(--line, #e2e6ee);
+  border-radius: 10px;
+  margin: 8px 0;
+  max-height: 320px;
+  overflow-y: auto;
+  background: var(--card, #fff);
+}
+.hist-head {
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+  position: sticky;
+  top: 0;
+  background: var(--card, #fff);
+  border-bottom: 1px solid var(--line, #e2e6ee);
+}
+.hist-search {
+  flex: 1;
+  border: 1px solid var(--line, #e2e6ee);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+}
+.hist-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line, #e2e6ee);
+}
+.hist-preview {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 60vw;
+}

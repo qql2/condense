@@ -337,6 +337,7 @@ export default function App() {
         {graph && route.view === 'node' && node && (
           <NodeDetail
             node={node}
+            initialSession={route.session || null}
             focusFid={focusFid}
             graph={graph}
             onApprove={approve}

@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { goto } from '../App.jsx'
 import { EDGE_LABEL, OLD_KIND_LABEL } from './nodeShared.js'
 
-export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onGraphOp, graph, onReload }) {
+export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onGraphOp, graph, onReload, initialSession }) {
   const [msgs, setMsgs] = useState([])      // [{role:'user'|'ai', content}]
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -12,6 +13,50 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
   const [proposals, setProposals] = useState([])
   // D27b 目标提案：AI 调 goal_add_node/goal_remove_node 工具产生的待确认项（不落盘）
   const [goalProps, setGoalProps] = useState([])
+  // D27e 会话存档：当前会话 id（续聊带上，服务端幂等覆盖写）
+  const [sessionId, setSessionId] = useState(initialSession || null)
+  // 历史/搜索弹层：null=关，{}=开
+  const [hist, setHist] = useState(null)
+  const [histQuery, setHistQuery] = useState('')
+  const histTimer = useRef(null)
+
+  const loadSession = (id, msgs) => {
+    setSessionId(id)
+    setMsgs((msgs || []).map((m) => ({ role: m.role === 'assistant' ? 'ai' : 'user', content: m.content })))
+    setHist(null)
+  }
+
+  // 进面板自动续接本节点最近一次会话（URL 带了 initialSession 就以它为准）
+  useEffect(() => {
+    let dead = false
+    const boot = async () => {
+      if (initialSession) {
+        const r = await fetch(`/api/chat/session?id=${encodeURIComponent(initialSession)}`)
+        const j = await r.json()
+        if (!dead && j.ok) loadSession(j.session.id, j.session.msgs)
+        return
+      }
+      const r = await fetch(`/api/chats?node=${encodeURIComponent(node.title)}`)
+      const j = await r.json()
+      if (!dead && j.ok && j.chats[0]) {
+        const sj = await fetch(`/api/chat/session?id=${encodeURIComponent(j.chats[0].id)}`).then((x) => x.json())
+        if (!dead && sj.ok) loadSession(sj.session.id, sj.session.msgs)
+      }
+    }
+    boot().catch(() => {})
+    return () => { dead = true }
+  }, [node.title, initialSession])
+
+  // 历史搜索：输入防抖后查全库
+  const searchHist = (q) => {
+    setHistQuery(q)
+    clearTimeout(histTimer.current)
+    histTimer.current = setTimeout(async () => {
+      const r = await fetch(`/api/chats?q=${encodeURIComponent(q)}`)
+      const j = await r.json()
+      if (j.ok) setHist({ chats: j.chats })
+    }, 250)
+  }
 
   const saidSomething = msgs.some((m) => m.role === 'user')
   const targetField = target ? { target: target.footnote_id } : {}
@@ -29,6 +74,7 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: node.title,
+          session_id: sessionId,
           history: withMe.slice(0, -1).map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content })),
           message: text,
           ...targetField,
@@ -36,6 +82,7 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
       })
       const j = await r.json()
       if (!j.ok) throw new Error(j.error || '对话失败')
+      if (j.session_id) setSessionId(j.session_id)
       setMsgs([...withMe, { role: 'ai', content: j.reply, trace: j.tool_trace || [] }])
       setProposals(j.actions || (j.action ? [j.action] : [])) // 教练这轮顺带提议的结构改动（可多个）
       setGoalProps(j.goal_proposals || []) // 教练这轮想调整学习目标（待确认）
@@ -338,8 +385,56 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
 
       <div className="muted chat-hint">
         看不懂就跟它聊：先用你自己的话说，AI 会追问。整理稿要你确认才写进节点——AI 起草不算数。
-        对话只在当前页面有效，刷新即失。
+        对话自动存档，可随时{' '}
+        <button className="link-btn" onClick={() => searchHist('')}>
+          查历史
+        </button>
+        。
       </div>
+
+      {hist && (
+        <div className="hist-panel">
+          <div className="hist-head">
+            <input
+              className="hist-search"
+              value={histQuery}
+              onChange={(e) => searchHist(e.target.value)}
+              placeholder="搜对话内容或节点名…"
+              autoFocus
+            />
+            <button className="org-cancel" onClick={() => setHist(null)}>
+              关
+            </button>
+          </div>
+          {hist.chats?.length === 0 && <div className="muted small" style={{ padding: 8 }}>没有匹配的对话</div>}
+          {(hist.chats || []).map((c) => (
+            <div key={c.id} className="hist-item">
+              <div className="hist-main" style={{ flex: 1 }}>
+                <div className="hist-preview">{c.hit ? `…${c.hit}…` : c.preview || '（空对话）'}</div>
+                <div className="muted small">
+                  {c.node} · {c.count} 条 · {c.updated.replace('T', ' ')}
+                </div>
+              </div>
+              {c.node === node.title ? (
+                <button
+                  className="approve-btn"
+                  disabled={busy}
+                  onClick={async () => {
+                    const sj = await fetch(`/api/chat/session?id=${encodeURIComponent(c.id)}`).then((r) => r.json())
+                    if (sj.ok) loadSession(sj.session.id, sj.session.msgs)
+                  }}
+                >
+                  恢复
+                </button>
+              ) : (
+                <button className="approve-btn" onClick={() => goto('node', `${c.node}/${c.id}`)}>
+                  去该节点
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {msgs.length > 0 && (
         <div className="chat-msgs">

@@ -494,7 +494,125 @@ struct GoalProp {
     weight: i64, // add 用；remove 忽略
 }
 
-/// ReAct 工具执行器：读类（peek_node / search_nodes）+ 目标提案类（goal_add_node /
+/// D27e 对话会话存档：费曼教练每轮对话落盘（sessions/<id>.json），
+/// 支持查找/搜索/恢复——学习过程本身是记忆系统的一部分，不该随刷新蒸发
+fn sessions_dir(repo: &Repo) -> PathBuf {
+    repo.nodes
+        .parent()
+        .map(|p| p.join("sessions"))
+        .unwrap_or_else(|| PathBuf::from("sessions"))
+}
+
+/// 会话 id 白名单校验：只允许字母数字（防路径穿越）
+fn safe_sid(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// 保存一个对话会话（全量覆盖写——前端每次把完整历史带上，天然幂等）
+fn save_chat_session(repo: &Repo, id: &str, node: &str, msgs: &[String]) -> Result<(), String> {
+    if !safe_sid(id) {
+        return Err(format!("非法会话 id: {id}"));
+    }
+    let dir = sessions_dir(repo);
+    fs::create_dir_all(&dir).map_err(|e| format!("建会话目录: {e}"))?;
+    let created = if fs::exists(dir.join(format!("{id}.json"))).unwrap_or(false) {
+        // 已存在：保留 created
+        fs::read_to_string(dir.join(format!("{id}.json")))
+            .ok()
+            .and_then(|s| crate::json_mini::parse_json(&s).ok())
+            .and_then(|j| j.get("created").and_then(|v| v.as_str()).map(String::from))
+            .unwrap_or_else(now_shanghai)
+    } else {
+        now_shanghai()
+    };
+    let updated = now_shanghai();
+    let mut out = String::from(r#"{"id":"#);
+    out.push_str(&format!(r#""{}","node":"{}","created":"{}","updated":"{}","msgs":["#,
+        json_escape(id), json_escape(node), created, updated));
+    // msgs 由调用方序列化好传入——这里直接拼（元素已是合法 JSON 字符串）
+    for (i, m) in msgs.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(m);
+    }
+    out.push_str(r#"]}"#);
+    // 写盘自校验（同 goals 的教训：手拼 JSON 必须先 parse 再落盘）
+    crate::json_mini::parse_json(&out).map_err(|e| format!("会话序列化非法，拒绝写盘: {e}"))?;
+    fs::write(dir.join(format!("{id}.json")), out).map_err(|e| format!("写会话: {e}"))
+}
+
+/// 会话列表/搜索：遍历 sessions/*.json，q 命中节点名或任一消息内容；node 参数按节点过滤
+fn list_chat_sessions(repo: &Repo, q: &str, node_filter: &str, limit: usize) -> Result<Vec<String>, String> {
+    let dir = sessions_dir(repo);
+    let mut items: Vec<(String, crate::json_mini::JsonValue)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.extension().map_or(true, |e| e != "json") || p.file_name().map_or(true, |n| n == "index.json") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&p) else { continue };
+            let Ok(j) = crate::json_mini::parse_json(&raw) else { continue };
+            let node = j.get("node").and_then(|v| v.as_str()).unwrap_or("");
+            if !node_filter.is_empty() && node != node_filter {
+                continue;
+            }
+            if !q.is_empty() {
+                let hit_node = node.contains(q);
+                let hit_msg = j
+                    .get("msgs")
+                    .and_then(|v| v.as_arr())
+                    .map(|arr| arr.iter().any(|m| m.get("content").and_then(|c| c.as_str()).map_or(false, |c| c.contains(q))))
+                    .unwrap_or(false);
+                if !hit_node && !hit_msg {
+                    continue;
+                }
+            }
+            let updated = j.get("updated").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            items.push((updated, j));
+        }
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(items
+        .into_iter()
+        .take(limit)
+        .map(|(_, j)| {
+            let empty: Vec<crate::json_mini::JsonValue> = Vec::new();
+            let msgs = j.get("msgs").and_then(|v| v.as_arr()).unwrap_or(&empty);
+            let first_user = msgs
+                .iter()
+                .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+                .and_then(|m| m.get("content").and_then(|c| c.as_str()))
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect::<String>();
+            let mut hit = String::new();
+            if !q.is_empty() {
+                for m in msgs.iter() {
+                    if let Some(c) = m.get("content").and_then(|c| c.as_str()) {
+                        if let Some(pos) = c.find(q) {
+                            let start = c.char_indices().nth(pos.saturating_sub(10)).map(|(i, _)| i).unwrap_or(0);
+                            hit = c[start..].chars().take(50).collect();
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut o = String::new();
+            o.push_str(&format!(
+                r#"{{"id":"{}","node":"{}","updated":"{}","count":{},"preview":"{}","hit":"{}"}}"#,
+                json_escape(j.get("id").and_then(|v| v.as_str()).unwrap_or("")),
+                json_escape(j.get("node").and_then(|v| v.as_str()).unwrap_or("")),
+                json_escape(j.get("updated").and_then(|v| v.as_str()).unwrap_or("")),
+                msgs.len(),
+                json_escape(&first_user),
+                json_escape(&hit),
+            ));
+            o
+        })
+        .collect())
+}
+
 /// goal_remove_node——**不落盘**，记进 prop_store 等学生确认，AI 先动、人验收不变）
 fn agent_exec<'a>(
     cfg: &'a ServeConfig,
@@ -660,6 +778,35 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
     }
 
     let path = target.split('?').next().unwrap_or("/");
+    // D27e 会话列表/搜索的查询参数（?q=&node=&id=）——中文节点名经 percent-encoding，须解码
+    let qs = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let query_param = |key: &str| -> String {
+        let raw = qs
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v)
+            .unwrap_or("");
+        // 手写 percent-decode：%XX → 字节，'+' → 空格，再按 UTF-8 还原（浏览器只 encode UTF-8）
+        let mut bytes = Vec::with_capacity(raw.len());
+        let mut chars = raw.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '%' => {
+                    let hex: String = chars.by_ref().take(2).collect();
+                    if let Ok(b) = u8::from_str_radix(&hex, 16) {
+                        bytes.push(b);
+                    }
+                }
+                '+' => bytes.push(b' '),
+                c => {
+                    let mut buf = [0u8; 4];
+                    bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                }
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
 
     // 当前仓库（D14）：每个请求解析一次，请求内视图一致
     let repo = cfg.repos.current();
@@ -795,6 +942,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         .map(|a| (a.reply, a.tool_trace))
                 }
             };
+            let chat_message = if organize { String::new() } else { field_str(&j, "message").unwrap_or_default() };
             match result {
                 Ok((text, tool_trace)) => {
                     if organize {
@@ -823,6 +971,22 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                                 .map(|t| format!("\"{}\"", json_escape(t)))
                                 .collect();
                             extra.push_str(&format!(r#","tool_trace":[{}]"#, arr.join(",")));
+                        }
+                        // D27e 会话存档：本轮全量落盘（前端历史 + 本轮问答），幂等覆盖写；
+                        // session_id 新会话生成、旧会话沿用——刷新/换页回来能接着聊
+                        let sess_id = field_str(&j, "session_id")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| format!("c{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+                        let mut hist = parse_history(&j);
+                        hist.push(("user".into(), chat_message.clone()));
+                        hist.push(("assistant".into(), reply.clone()));
+                        let msgs_json: Vec<String> = hist
+                            .iter()
+                            .map(|(r, c)| format!(r#"{{"role":"{}","content":"{}"}}"#, json_escape(r), json_escape(c)))
+                            .collect();
+                        match save_chat_session(&cfg.repos.current(), &sess_id, &title, &msgs_json) {
+                            Ok(_) => extra.push_str(&format!(r#","session_id":"{}""#, json_escape(&sess_id))),
+                            Err(e) => eprintln!("[serve] 会话存档失败（不影响对话）: {e}"),
                         }
                         // D27b 目标提案透出：AI 调了 goal 工具但未生效——前端渲染确认卡
                         let props = prop_store.into_inner().unwrap_or_default();
@@ -1529,6 +1693,34 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     "Not Found",
                     &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
                 ),
+            }
+        }
+        ("GET", "/api/chats") => {
+            // D27e 会话列表/搜索：q=关键词（命中节点名或消息内容），node=按节点过滤
+            let q = query_param("q");
+            let node_filter = query_param("node");
+            match list_chat_sessions(&repo, &q, &node_filter, 50) {
+                Ok(items) => {
+                    let body = format!(r#"{{"ok":true,"chats":[{}]}}"#, items.join(","));
+                    respond_json(&mut stream, 200, "OK", &body);
+                }
+                Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
+            }
+        }
+        ("GET", "/api/chat/session") => {
+            // D27e 会话恢复：按 id 取全文
+            let id = query_param("id");
+            if !safe_sid(&id) {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"非法会话 id"}"#);
+                return;
+            }
+            let p = sessions_dir(&repo).join(format!("{id}.json"));
+            match fs::read_to_string(&p).map_err(|e| format!("读会话失败: {e}")) {
+                Ok(raw) => match crate::json_mini::parse_json(&raw) {
+                    Ok(_) => respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"session":{}}}"#, raw)),
+                    Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"会话文件损坏: {}"}}"#, json_escape(&e.0))),
+                },
+                Err(e) => respond_json(&mut stream, 404, "Not Found", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
             }
         }
         ("GET", "/api/goals") => {
@@ -2370,7 +2562,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
     println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade · GET /api/proposals · POST /api/proposals/merge · POST /api/proposals/dismiss");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade · GET /api/proposals · POST /api/proposals/merge · POST /api/proposals/dismiss · GET /api/chats · GET /api/chat/session");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }
