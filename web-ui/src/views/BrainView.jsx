@@ -212,12 +212,15 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     const list = [...map.values()]
     const byB = { parent: [], child: [], jump: [] }
     for (const it of list) byB[it.bucket].push(it)
-    // D27 目标模式：桶内目标内节点排前——一圈显示上限不能把要背的节点截掉
-    if (goalW.size)
-      for (const b of ['parent', 'child', 'jump'])
-        byB[b].sort((a, z) => (goalW.has(z.title) ? 1 : 0) - (goalW.has(a.title) ? 1 : 0))
+    // D27 目标模式：桶内目标内节点排前——一圈显示上限不能把要背的节点截掉。
+    // 窄视口修复（qql2 2026-10-24 晚）：目标外节点淡到 0.14 但仍占布局空间，
+    // 视觉「消失」了位置却还占着——布局里没人、屏幕上一团。改：目标模式
+    // 只把目标内节点排进 shown（它们之外的自然进 hidden 计数），淡出只是余量。
     const shown = []
-    for (const b of ['parent', 'child', 'jump']) shown.push(...byB[b].slice(0, MAX_SHOW[b]))
+    for (const b of ['parent', 'child', 'jump']) {
+      const arr = goalW.size ? byB[b].filter((n) => goalW.has(n.title)) : byB[b]
+      shown.push(...arr.slice(0, MAX_SHOW[b]))
+    }
     return { shown, hidden: list.length - shown.length }
   }, [adj, center, idx, goalW])
 
@@ -373,12 +376,14 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         if (seen.has(t) || d1set.has(t) || !idx.has(t)) continue
         seen.add(t)
         const q = pos[p1.title]
-        const x = Math.max(66, Math.min(vp.w - 66, CX + (q.x - CX) * 1.34))
+        // 半宽随视口收缩：窄屏 d2 淡影 64px 半宽会越界（ARM 390 下 x1=463>390），改 56~64 自适应
+        const hw = Math.min(64, Math.max(46, (vp.w - 150) / 4))
+        const x = Math.max(hw + 2, Math.min(vp.w - hw - 2, CX + (q.x - CX) * 1.34))
         for (const dy of [((t.charCodeAt(0) % 2) * 2 - 1) * 24, 0, -((t.charCodeAt(0) % 2) * 2 - 1) * 24 - 30, ((t.charCodeAt(0) % 2) * 2 - 1) * 24 + 30]) {
           const y = Math.max(30, Math.min(vp.h - 30, CY + (q.y - CY) * 1.3 + dy))
           if (!clash(x, y)) {
-            out.push({ title: t, short: fit(t, false).single, x, y })
-            taken.push({ x0: x - 64, x1: x + 64, y0: y - 14, y1: y + 14 })
+            out.push({ title: t, short: fit(t, false).single, x, y, hw })
+            taken.push({ x0: x - hw, x1: x + hw, y0: y - 14, y1: y + 14 })
             break
           }
         }
@@ -444,7 +449,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         {d2.map((n) => (
           <g key={'d2-' + n.title} className="bnode bnode-faded" style={{ transform: `translate(${n.x}px, ${n.y}px)` }}>
             <line className="bedge" x1={CX} y1={CY} x2={n.x} y2={n.y} />
-            <rect x={-64} y={-14} width={128} height={28} rx={14} className="bnode-rect bnode-rect-d2" />
+            <rect x={-n.hw} y={-14} width={n.hw * 2} height={28} rx={14} className="bnode-rect bnode-rect-d2" />
             <text className="bnode-text bnode-text-d2" textAnchor="middle" dominantBaseline="central">
               {n.short}
             </text>
