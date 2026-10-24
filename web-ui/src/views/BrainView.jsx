@@ -444,7 +444,10 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
               textAnchor="middle"
               dominantBaseline="central"
             >
-              {n.dir === 'in' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL[n.edgeType] || n.edgeType)}
+              {/* 线标签与桶位置同视角：描述「对面节点」的身份（左父区→父话题，右子区→子话题）。
+                  dir=out 中心是源（对面=目标：Child 目标是父）→ 反向词；dir=in 中心是目标
+                  （对面=源：源是子）→ 原词。2026-10-24 自查更正：初版 dir 条件写反了。 */}
+              {n.dir === 'out' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL[n.edgeType] || n.edgeType)}
             </text>
           )
         })}
