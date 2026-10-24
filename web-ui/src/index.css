@@ -491,6 +491,18 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .dot-parent { background: var(--accent); }
 .dot-child { background: var(--ok); }
 .dot-jump { background: var(--border); }
+/* T1 节点状态图例小样：胶囊描边样式缩小版 */
+.dot-status { background: var(--bg-soft); }
+.ring-cand { border: 1.5px dashed var(--border); }
+.ring-formal { border: 2px solid var(--ok); }
+.ring-yours { border: 2px double var(--ok); }
+/* T1 节点状态视觉分层（与 EdgeList 徽章 s-ok/s-cand/s-mine 同语义）：
+   候选=虚线描边（未表态）；正式=绿描边；你的=绿双描边（外圈单独一个 rect） */
+.bnode-rect.bnode-cand { stroke-dasharray: 4 3; }
+.bnode-rect.bnode-formal { stroke: var(--ok); stroke-width: 2; }
+.bnode-rect.bnode-yours { stroke: var(--ok); stroke-width: 2.5; }
+.bnode-yours-ring { fill: none; stroke: var(--ok); stroke-width: 1.2; opacity: .8; pointer-events: none; }
+.bnode-c .bnode-rect.bnode-cand { stroke-dasharray: 5 4; }
 .brain-foot-main { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .brain-center-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brain-detail-btn { flex-shrink: 0; }

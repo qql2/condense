@@ -433,6 +433,8 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         {neighbors.shown.map((n) => {
           const p = pos[n.title]
           const f = fit(n.title, false)
+          const st = idx.get(n.title)?.status // 候选/正式/你的 → 视觉分层（T1）
+          const stCls = st === '正式' ? ' bnode-formal' : st === '你的' ? ' bnode-yours' : ' bnode-cand'
           return (
             <g
               key={n.title}
@@ -446,8 +448,11 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
                 width={f.w}
                 height={f.h}
                 rx={f.h / 2 > 18 ? 13 : 17}
-                className={'bnode-rect' + (goalW.has(n.title) ? ' goal-w' + goalW.get(n.title) : '')}
+                className={'bnode-rect' + stCls + (goalW.has(n.title) ? ' goal-w' + goalW.get(n.title) : '')}
               />
+              {st === '你的' && (
+                <rect x={-f.w / 2 - 3.5} y={-f.h / 2 - 3.5} width={f.w + 7} height={f.h + 7} rx={(f.h + 7) / 2 > 18 ? 15 : 20} className="bnode-rect bnode-yours-ring" />
+              )}
               <text className="bnode-text" textAnchor="middle" dominantBaseline="central">
                 {f.lines.map((l, i) => (
                   <tspan key={i} x={0} y={(i - (f.lines.length - 1) / 2) * 16} dominantBaseline="central">
@@ -461,9 +466,13 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         {/* 中心 */}
         {centerNode && (() => {
           const f = fit(center, true)
+          const stCls = centerNode.status === '正式' ? ' bnode-formal' : centerNode.status === '你的' ? ' bnode-yours' : ' bnode-cand'
           return (
             <g className="bnode bnode-c" style={{ transform: `translate(${CX}px, ${CY}px)` }}>
-              <rect x={-f.w / 2} y={-f.h / 2} width={f.w} height={f.h} rx={f.h / 2 > 22 ? 15 : 22} className="bnode-rect" />
+              <rect x={-f.w / 2} y={-f.h / 2} width={f.w} height={f.h} rx={f.h / 2 > 22 ? 15 : 22} className={'bnode-rect' + stCls} />
+              {centerNode.status === '你的' && (
+                <rect x={-f.w / 2 - 4} y={-f.h / 2 - 4} width={f.w + 8} height={f.h + 8} rx={(f.h + 8) / 2 > 22 ? 17 : 25} className="bnode-rect bnode-yours-ring" />
+              )}
               <text className="bnode-text" textAnchor="middle" dominantBaseline="central">
                 {f.lines.map((l, i) => (
                   <tspan key={i} x={0} y={(i - (f.lines.length - 1) / 2) * 19} dominantBaseline="central">
@@ -516,6 +525,9 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             <span><i className="dot dot-parent" />父级/基础</span>
             <span><i className="dot dot-child" />子级</span>
             <span><i className="dot dot-jump" />关联（虚线）</span>
+            <span><i className="dot dot-status ring-cand" />候选</span>
+            <span><i className="dot dot-status ring-formal" />正式</span>
+            <span><i className="dot dot-status ring-yours" />你的</span>
             {neighbors.hidden > 0 && <span className="muted">未展开 {neighbors.hidden} 个</span>}
           </div>
           <div className="brain-foot-main">
