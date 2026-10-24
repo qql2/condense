@@ -54,14 +54,17 @@ function edgeColor(kind) {
 // 显示完整名，2 行仍装不下才在第二行内截断。d2 淡影用单行截断版。
 const FONT_N = "13px system-ui, 'PingFang SC', sans-serif"
 const FONT_C = "600 15px system-ui, 'PingFang SC', sans-serif"
-const MAXW = { n: 165, c: 210 }
+const MAXW = { c: 210 }
+// 普通胶囊宽度上限随视口自适应（qql2 2026-10-24：390 手机下 165px 胶囊 jump 行只能放一个，
+// 高度被 jump 行吃光导致列重叠）：窄屏收窄胶囊换 2 列/行，宽度换高度。
+const capNFor = (vw) => Math.min(165, Math.max(118, Math.floor((vw - 132) / 2 - 12)))
 // CJK 单字成 token，连续西文/数字成一个 token（单词不被拦腰切）
 const tokenize = (t) => t.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]|[^\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g) || [t]
-function makeFitter() {
+function makeFitter(capN) {
   const ctx = document.createElement('canvas').getContext('2d')
   return (title, center) => {
     const font = center ? FONT_C : FONT_N
-    const maxW = center ? MAXW.c : MAXW.n
+    const maxW = center ? MAXW.c : capN
     const padX = center ? 34 : 26
     ctx.font = font
     const tw = ctx.measureText(title).width
@@ -128,6 +131,8 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   // 流水线时图还在视野里）；聚焦档=96vh+head 折单行 summary，阅读面积最大化。
   // 持续看（脑图/认可）→ 浏览；聚焦看（陈述/对话/关系）→ 聚焦。tab 点击自动聚焦。
   const [focus, setFocus] = useState(hashFocus)
+  // 列容量裁剪的诚实计数：渲染时在 pos useMemo 里把裁掉的数量并入图例
+  const [colCut, setColCut] = useState(0)
   const [target, setTarget] = useState(null) // 「用我的话说」目标 {footnote_id, text}
   const drawerBody = useRef(null)
   // D27 目标滤镜：活跃目标下，目标外节点淡出、目标内按档位描边——脑图即「这个目标的知识版图」
@@ -143,7 +148,6 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   }, [centerInit])
 
   const idx = useMemo(() => new Map(graph.nodes.map((n) => [n.title, n])), [graph])
-  const fit = useMemo(makeFitter, [])
 
   // 全图邻接表：出边在节点自身上，入边要扫全图——一次建好
   const adj = useMemo(() => {
@@ -178,6 +182,9 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   }, [])
   const CX = vp.w / 2
   const CY = vp.h / 2
+  // 胶囊宽上限随视口自适应（必须在 vp 之后——TDZ 教训：插到 vp 声明前会整页白屏）
+  const capN = capNFor(vp.w)
+  const fit = useMemo(() => makeFitter(capN), [capN])
 
   // 一圈邻居：合并出边/入边，按 parent > child > jump 定桶（带方向与描述，供点边查看）
   const neighbors = useMemo(() => {
@@ -255,9 +262,27 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         y += h + 8
       }
     }
+    // 容量检查：半带高度不够排 titles 时裁到能放下的个数（可回滚纪律：宁裁不压）
+    const fitCount = (titles, a, b) => {
+      const H = titles.map((t) => fit(t, false).h)
+      const avail = Math.max(0, b - a)
+      let s = 0
+      let n = 0
+      for (const h of H) {
+        const need = s + h + (n ? 6 : 0)
+        if (need > avail) break
+        s = need
+        n++
+      }
+      return Math.max(0, n)
+    }
     const col = (titles, x, y0, y1) => {
-      const n = titles.length
-      const upN = Math.ceil(n / 2)
+      // 半带各自装不下时裁尾（被裁的进 hidden 计数，图例诚实显示）
+      const upN = Math.ceil(titles.length / 2)
+      let upL = titles.slice(0, upN)
+      let downL = titles.slice(upN)
+      upL = upL.slice(0, fitCount(upL, y0, CY - BAND))
+      downL = downL.slice(0, fitCount(downL, CY + BAND, y1))
       const place = (its, a, b) => {
         const H = its.map((t) => fit(t, false).h)
         const sum = H.reduce((s2, h) => s2 + h, 0)
@@ -268,8 +293,9 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           y += H[i] + gap
         })
       }
-      place(titles.slice(0, upN), y0, CY - BAND)
-      place(titles.slice(upN), CY + BAND, y1)
+      place(upL, y0, CY - BAND)
+      place(downL, CY + BAND, y1)
+      return titles.length - upL.length - downL.length // 本列裁掉几个
     }
     const up = []
     const down = []
@@ -283,15 +309,19 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     placeRow(downRows, vp.h - 36 - downH, true)
     const colTop = Math.max(84, 36 + upH + 14)
     const colBottom = Math.min(vp.h - 96, vp.h - 36 - downH - 14)
-    col(neighbors.shown.filter((n) => n.bucket === 'parent').map((n) => n.title), 84, colTop, colBottom)
-    col(neighbors.shown.filter((n) => n.bucket === 'child').map((n) => n.title), vp.w - 84, colTop, colBottom)
+    const cutP = col(neighbors.shown.filter((n) => n.bucket === 'parent').map((n) => n.title), 84, colTop, colBottom)
+    const cutC = col(neighbors.shown.filter((n) => n.bucket === 'child').map((n) => n.title), vp.w - 84, colTop, colBottom)
+    if (cutP + cutC > 0) setColCut(cutP + cutC)
     return p
-  }, [neighbors, vp, CX, CY])
+  }, [neighbors, vp, CX, CY, fit])
+
+  // 容量裁剪后真正有坐标的显示集——所有 pos 消费端必须用它（裁掉的没有坐标）
+  const shownOk = useMemo(() => neighbors.shown.filter((n) => pos[n.title]), [neighbors, pos])
 
   // 边标签定位：默认在线 58% 处，与任何节点胶囊**或已放置的标签**相交就沿线
   // 向中心滑动找空位；实在没有空位就不显示（点边的浮层兜底），绝不压在文字上
   const labelPos = useMemo(() => {
-    const boxes = neighbors.shown.map((m) => {
+    const boxes = shownOk.map((m) => {
       const q = pos[m.title]
       const f = fit(m.title, false)
       return { x0: q.x - f.w / 2, x1: q.x + f.w / 2, y0: q.y - f.h / 2, y1: q.y + f.h / 2 }
@@ -302,7 +332,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     const LH = 16
     const hit = (bx) => boxes.some((b) => !(bx.x1 < b.x0 || bx.x0 > b.x1 || bx.y1 < b.y0 || bx.y0 > b.y1))
     const out = {}
-    for (const n of neighbors.shown) {
+    for (const n of shownOk) {
       const p = pos[n.title]
       let placed = null
       for (let t = 0.58; t >= 0.18; t -= 0.05) {
@@ -317,13 +347,13 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       out[n.title] = placed
     }
     return out
-  }, [neighbors, pos, center, vp, CX, CY, fit])
+  }, [shownOk, pos, center, vp, CX, CY, fit])
 
   // 二度邻居：每个显示的一圈节点向外带至多 3 个，淡出在外围；
   // 与一圈节点相撞的淡影换向再试，仍撞就丢弃（淡影是背景，不值得为它挤）
   const d2 = useMemo(() => {
-    const d1set = new Set(neighbors.shown.map((n) => n.title))
-    const d1Boxes = neighbors.shown.map((m) => {
+    const d1set = new Set(shownOk.map((n) => n.title))
+    const d1Boxes = shownOk.map((m) => {
       const q = pos[m.title]
       const f = fit(m.title, false)
       return { x0: q.x - f.w / 2 - 4, x1: q.x + f.w / 2 + 4, y0: q.y - f.h / 2 - 4, y1: q.y + f.h / 2 + 4 }
@@ -334,7 +364,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     const clash = (x, y) =>
       d1Boxes.some((b) => !(x + 64 < b.x0 || x - 64 > b.x1 || y + 14 < b.y0 || y - 14 > b.y1)) ||
       taken.some((b) => !(x + 64 < b.x0 || x - 64 > b.x1 || y + 14 < b.y0 || y - 14 > b.y1))
-    for (const p1 of neighbors.shown) {
+    for (const p1 of shownOk) {
       const titles = new Set()
       for (const e of adj.out.get(p1.title) || []) titles.add(e.to)
       for (const e of adj.inc.get(p1.title) || []) titles.add(e.from)
@@ -356,7 +386,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       }
     }
     return out
-  }, [neighbors, adj, pos, idx, center, vp, CX, CY])
+  }, [shownOk, adj, pos, idx, center, vp, CX, CY])
 
   const centerNode = idx.get(center)
 
@@ -421,7 +451,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           </g>
         ))}
         <g className="brain-edges" style={{ opacity: dip ? 0.12 : 0.5 }}>
-          {neighbors.shown.map((n) => {
+          {shownOk.map((n) => {
             const p = pos[n.title]
             return (
               <line
@@ -437,8 +467,8 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             )
           })}
         </g>
-        {/* 关系标签：线中点标出边类型（基于/子话题/用到/提及/矛盾），避让节点 */}
-        {neighbors.shown.map((n) => {
+        {/* 关系标签：线中点标出边类型（反向按视角选词），避让节点 */}
+        {shownOk.map((n) => {
           const lp = labelPos[n.title]
           if (!lp) return null
           return (
@@ -458,7 +488,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           )
         })}
         {/* 边点击热区：点线看关系的人类可读描述 */}
-        {neighbors.shown.map((n) => {
+        {shownOk.map((n) => {
           const p = pos[n.title]
           return (
             <line
@@ -475,7 +505,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           )
         })}
         {/* 一圈节点 */}
-        {neighbors.shown.map((n) => {
+        {shownOk.map((n) => {
           const p = pos[n.title]
           const f = fit(n.title, false)
           const st = idx.get(n.title)?.status // 候选/正式/你的 → 视觉分层（T1）
@@ -573,7 +603,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             <span><i className="dot dot-status ring-cand" />候选</span>
             <span><i className="dot dot-status ring-formal" />正式</span>
             <span><i className="dot dot-status ring-yours" />你的</span>
-            {neighbors.hidden > 0 && <span className="muted">未展开 {neighbors.hidden} 个</span>}
+            {(neighbors.hidden > 0 || colCut > 0) && <span className="muted">未展开 {neighbors.hidden + colCut} 个</span>}
           </div>
           <div className="brain-foot-main">
             <div className="brain-center-meta muted small">
