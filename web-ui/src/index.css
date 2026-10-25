@@ -495,6 +495,11 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .bedge { stroke: var(--border); stroke-width: 1; }
 .brain-edges line { stroke-linecap: round; }
 .brain-foot { padding: 2px 12px 14px; }
+/* 窄屏：图例会折成两行，最后一行正好落在「节点详情」FAB 底下被压住——
+   给 foot 底部留出 FAB 的高度，图例不被遮 */
+@media (max-width: 480px) {
+  .brain-foot { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+}
 .brain-legend { display: flex; gap: 14px; font-size: 12px; color: var(--text); flex-wrap: wrap; margin-bottom: 8px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: 1px; }
 .dot-parent { background: var(--accent); }
