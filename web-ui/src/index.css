@@ -622,8 +622,15 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .brain-drawer-tab { flex: 1; text-align: center; padding: 7px 0; border-radius: 8px; font-size: 13px; color: var(--text); }
 .brain-drawer-tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .brain-drawer-body { overflow-y: auto; padding: 10px 12px calc(16px + env(safe-area-inset-bottom)); }
-/* 聚焦档（qql2 2026-10-24）：阅读面积最大化——几乎全屏，head 已折单行 */
-.brain-drawer-focus { max-height: 96vh; height: 96vh; border-radius: 14px 14px 0 0; }
+/* 聚焦档（qql2 2026-10-24）：阅读面积最大化——几乎全屏，head 已折单行。
+   2026-10-25 修：原来写死 96vh，顶部 4vh 正好钻到 sticky 顶栏背后——实测 390×844
+   下 head 占 35~92px、顶栏压到 85px，只剩 7px 露头，「认可」「下一个」都点不到。
+   改成按顶栏实际高度让开（--topbar-h 由 App 量出来），fallback 85px 兜底。 */
+.brain-drawer-focus {
+  max-height: calc(100dvh - var(--topbar-h, 85px));
+  height: calc(100dvh - var(--topbar-h, 85px));
+  border-radius: 14px 14px 0 0;
+}
 .brain-drawer-focus .brain-drawer-body { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
 /* head 折的单行 summary：标题+状态+认可/下一个+「完整头」入口 */
 .brain-drawer-mini {
@@ -742,4 +749,19 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   .diag-mask { padding: 6px; }
   .diag-card { max-height: 94vh; padding: 10px; border-radius: 12px; }
   .diag-pre { font-size: 11px; max-height: 62vh; }
+}
+
+/* ── 「目标内已清 · 全库还有 N 个」（v0.9.22）────────────────────────────
+   「下一个待处理」跨出目标边界时用。虚线 + 中性色，不用绿色：
+   绿色等于「和刚做的认可一样」，而这里是要把你带出目标——
+   悄悄跳进淡化区正是这次 bug 本身，所以外形上就得不一样。 */
+.approve-btn.next-outside {
+  border-style: dashed;
+  border-color: var(--border);
+  color: var(--text);
+}
+.approve-btn.next-outside:hover {
+  background: var(--bg-soft);
+  color: var(--text-h);
+  border-color: var(--text);
 }

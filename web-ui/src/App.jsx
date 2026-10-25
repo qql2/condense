@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import GraphView from './views/GraphView.jsx'
 import NodeDetail from './views/NodeDetail.jsx'
 import Review from './views/Review.jsx'
@@ -44,6 +44,26 @@ export default function App() {
     const onHash = () => setRoute(parseHash())
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  /* 顶栏实际高度 → CSS 变量 --topbar-h（2026-10-25）
+   * 为什么需要：顶栏是 position:sticky z-index:100，脑图详情抽屉是 position:fixed
+   * z-index:50 —— 抽屉拉满 96vh 时，顶部那 4vh 正好落在顶栏背后。实测 390×844 下
+   * 抽屉 head 占 35~92px、顶栏压到 85px，head 只剩 7px 露头，里面「认可」「下一个」
+   * 全点不到（elementFromPoint 命中的是顶栏的 tab）。
+   * 高度不能写死：手机上顶栏是两行（品牌行 + 视图切换），桌面是一行，换行还随字号变。
+   * 所以量出来交给 CSS，抽屉用 calc 让开——比调 z-index 盖住顶栏更诚实：
+   * 遮住顶栏等于把导航一起藏了，用户想切视图还得先关抽屉。 */
+  const topbarRef = useRef(null)
+  useEffect(() => {
+    const el = topbarRef.current
+    if (!el) return
+    const write = () =>
+      document.documentElement.style.setProperty('--topbar-h', el.offsetHeight + 'px')
+    write()
+    const ro = new ResizeObserver(write)
+    ro.observe(el)
+    return () => ro.disconnect()
   }, [])
 
   // 当前仓库名（D14）：顶栏常显，切换在「数据」页做
@@ -296,7 +316,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <header className="topbar">
+      <header className="topbar" ref={topbarRef}>
         <div className="brand" onClick={() => goto('graph')}>
           Condense <span className="brand-sub">凝结</span>
           {repoName && (
