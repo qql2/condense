@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { goto } from '../App.jsx'
 import { NodeHead } from '../components/NodeHead.jsx'
 import { NextPendingBtn } from '../components/NextPendingBtn.jsx'
@@ -6,6 +6,7 @@ import { StmtList } from '../components/StmtList.jsx'
 import { EdgeList } from '../components/EdgeList.jsx'
 import { ChatPanel } from '../components/ChatPanel.jsx'
 import { EDGE_LABEL_REV } from '../components/nodeShared.js'
+import { sheetHeights, nearestSnap, stepSnap } from '../lib/sheet.js'
 
 /* The Brain 式层级视图（D25）：中心一个节点，邻居按语义分三区环绕——
  *   左列 = 父级/基础，右列 = 子级，上下 = 关联（Use/Mention/Contradicts）。
@@ -127,15 +128,168 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   // hash 带 ~focus 后缀（#/brain/x~focus）= 抽屉直接以聚焦档打开（自动化验证/分享锚点）
   const hashFocus = (centerInit || '').endsWith('~focus')
   const [drawer, setDrawer] = useState(hashFocus)
+  const [closing, setClosing] = useState(false) // 退场动画期间仍要渲染 180ms
   const [dTab, setDTab] = useState('stmts') // stmts | chat | edges
-  // 抽屉两档（qql2 2026-10-24：陈述/对话窗口太小）：浏览档=80vh+完整 NodeHead（认可
-  // 流水线时图还在视野里）；聚焦档=96vh+head 折单行 summary，阅读面积最大化。
-  // 持续看（脑图/认可）→ 浏览；聚焦看（陈述/对话/关系）→ 聚焦。tab 点击自动聚焦。
-  const [focus, setFocus] = useState(hashFocus)
+  // 抽屉三档（v0.9.23 滑动）：peek 30% → browse 80% → focus 满屏减顶栏。
+  // 原来是「浏览 / 聚焦」两档点击切换；安卓上主要交互是滑动，所以改成连续高度：
+  // 抓握条拖动跟手，内容滚到边界后继续滑再推进一档，见 task_plan。
+  const [snap, setSnap] = useState(hashFocus ? 'focus' : 'browse')
+  const snapRef = useRef(snap)
+  snapRef.current = snap
+  const [dragH, setDragH] = useState(null) // 拖动中的像素高度；null = 用档位高度
+  const dragHRef = useRef(null)
+  const dragRef = useRef(null)
+  const closingRef = useRef(false)
+  const suppressClick = useRef(false) // 刚拖完的这次 click 不该被当成「点头展开」
+  const [dragging, setDragging] = useState(false)
+  const [vh, setVh] = useState(0)
+  const [topbarH, setTopbarH] = useState(85)
   // 未展开清单面板：图例「未展开 N 个」点开，列出没画出来的邻居，点一个飞过去
   const [moreOpen, setMoreOpen] = useState(false)
   const [target, setTarget] = useState(null) // 「用我的话说」目标 {footnote_id, text}
   const drawerBody = useRef(null)
+  const drawerHead = useRef(null)
+
+  // —— 三档抽屉：高度、拖动、内容过滚 ——
+  // 高度在 JS 里算成 px 而不是各写一个 vh 的 CSS class：拖动要连续值，
+  // 吸附要跟同一个数比较，两套来源必然对不上（v0.9.22 那种 max-height/height 混用
+  // 已经被 inline height 顶掉过一次）。
+  useEffect(() => {
+    const onResize = () => setVh(document.documentElement.clientHeight || window.innerHeight || 800)
+    onResize()
+    window.addEventListener('resize', onResize)
+    window.visualViewport?.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      window.visualViewport?.removeEventListener('resize', onResize)
+    }
+  }, [])
+  // 顶栏高度由 App 量了写进 --topbar-h（两行/一行随宽度变），focus 档按它让开
+  useEffect(() => {
+    if (!drawer) return
+    const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h'))
+    if (v > 0 && Math.abs(v - topbarH) > 0.5) setTopbarH(v)
+  }, [drawer, vh, topbarH])
+  const H = useMemo(() => sheetHeights(vh || 800, topbarH), [vh, topbarH])
+
+  const closeDrawer = useCallback(() => {
+    if (closingRef.current) return
+    closingRef.current = true
+    setClosing(true)
+    setTimeout(() => {
+      // 退场这 180ms 里点中心节点又打开了 → 不要把它关掉
+      if (!closingRef.current) return
+      closingRef.current = false
+      setDrawer(false)
+      setClosing(false)
+      setDragH(null)
+      dragHRef.current = null
+    }, 180)
+  }, [])
+
+  const openDrawer = (level) => {
+    closingRef.current = false // 撤销还在排队的收起
+    setClosing(false)
+    setDragH(null)
+    dragHRef.current = null
+    setSnap(level)
+    setDrawer(true)
+  }
+
+  // 抓握条 / mini 单行头拖动。只在这两处接管：head 是完整 NodeHead（内部有按钮
+  // 并且自己会滚），body 是内容滚动区——在那里接管手势等于把阅读弄坏。
+  const beginDrag = (e) => {
+    if (e.button != null && e.button > 0) return
+    if (!e.target.closest('.brain-drawer-grip, .brain-drawer-mini')) return
+    if (e.target.closest('button, a, input, textarea, select')) return
+    dragRef.current = { y0: e.clientY, h0: H[snap], moved: false }
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* Safari 旧版 */ }
+  }
+  const moveDrag = (e) => {
+    const d = dragRef.current
+    if (!d) return
+    const dy = d.y0 - e.clientY
+    // 超过 6px 才算拖动：单纯点一下抓握条/单行头不该让高度和样式闪一下
+    if (!d.moved) {
+      if (Math.abs(dy) < 6) return
+      d.moved = true
+      dragHRef.current = d.h0
+      setDragH(d.h0)
+      setDragging(true)
+    }
+    const h = Math.min(H.focus, Math.max(120, d.h0 + dy))
+    dragHRef.current = h
+    setDragH(h)
+  }
+  const endDrag = () => {
+    const d = dragRef.current
+    if (!d) return
+    dragRef.current = null
+    setDragging(false)
+    const h = dragHRef.current ?? d.h0
+    dragHRef.current = null
+    if (d.moved) {
+      // 拖完手指抬起时浏览器还会补一个 click 给 mini 头 —— 不挡住就会「拖完反而跳到 browse」
+      suppressClick.current = true
+      setTimeout(() => { suppressClick.current = false }, 350)
+    }
+    const next = nearestSnap(h, H)
+    if (!next) { setDragH(null); closeDrawer(); return }
+    setSnap(next)
+    setDragH(null)
+  }
+
+  // 内容过滚推进：滚动到底还继续上滑 → 升档（读完了，给更多空间）；
+  // 在顶部还继续下拉 → 降档（想往前翻，但前面没有了）。
+  // 必须在 touchstart 时就记下起点：等浏览器接管滚动后再 preventDefault 已经晚了。
+  // body 和 head 都挂：browse 档 head 占掉 42vh，手指常落在标题/来源那一块上，
+  // 只认 body 的话「往下拉收起」在那里就是死的。
+  useEffect(() => {
+    const els = [drawerBody.current, drawerHead.current].filter(Boolean)
+    if (!drawer || !els.length) return
+    const cleanups = []
+    for (const el of els) {
+      let t = null
+      const onStart = (e) => {
+        t = e.touches.length === 1 ? { y: e.touches[0].clientY, fired: false } : null
+      }
+      const onMove = (e) => {
+        if (!t || t.fired) return
+        const dy = t.y - e.touches[0].clientY // 上滑为正
+        if (Math.abs(dy) < 28) return
+        const atTop = el.scrollTop <= 0
+        const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+        if (dy > 0 && atBottom) {
+          t.fired = true
+          e.preventDefault()
+          const next = stepSnap(snapRef.current, 1)
+          if (next) setSnap(next)
+          else closeDrawer() // 最高档到底再上滑 = 收起（用户要的「滑上去就折叠」）
+        } else if (dy < 0 && atTop) {
+          t.fired = true
+          e.preventDefault()
+          const next = stepSnap(snapRef.current, -1)
+          if (next) setSnap(next)
+          else closeDrawer()
+        }
+      }
+      const onEnd = () => { t = null }
+      el.addEventListener('touchstart', onStart, { passive: true })
+      el.addEventListener('touchmove', onMove, { passive: false })
+      el.addEventListener('touchend', onEnd)
+      el.addEventListener('touchcancel', onEnd)
+      cleanups.push(() => {
+        el.removeEventListener('touchstart', onStart)
+        el.removeEventListener('touchmove', onMove)
+        el.removeEventListener('touchend', onEnd)
+        el.removeEventListener('touchcancel', onEnd)
+      })
+    }
+    return () => cleanups.forEach((f) => f())
+  }, [drawer, snap, closeDrawer])
+
+  // 换中心 / 切 tab 后抽屉滚动位置归零——否则飞到新节点还停在上一个节点的阅读位置
+  useEffect(() => { drawerBody.current?.scrollTo({ top: 0 }) }, [center, dTab])
   // D27 目标滤镜：活跃目标下，目标外节点淡出、目标内按档位描边——脑图即「这个目标的知识版图」
   const goal =
     graph?.goals?.active ? (graph.goals.goals || []).find((g) => g.id === graph.goals.active) : null
@@ -659,12 +813,18 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             </g>
           )
         })}
-        {/* 中心 */}
+        {/* 中心：点它看这个节点的详情（v0.9.23）。触屏给 peek——一条缝，接着靠滑动
+            拉起来；鼠标没有「滑动」这回事，直接 browse，免得桌面用户还得再点一次。 */}
         {centerNode && (() => {
           const f = fit(center, true)
           const stCls = centerNode.status === '正式' ? ' bnode-formal' : centerNode.status === '你的' ? ' bnode-yours' : ' bnode-cand'
           return (
-            <g className="bnode bnode-c" style={{ transform: `translate(${CX}px, ${CY}px)` }}>
+            <g
+              className="bnode bnode-c"
+              style={{ transform: `translate(${CX}px, ${CY}px)`, cursor: 'pointer' }}
+              onClick={() => openDrawer(window.matchMedia?.('(pointer: coarse)').matches ? 'peek' : 'browse')}
+              title="点开节点详情"
+            >
               <rect x={-f.w / 2} y={-f.h / 2} width={f.w} height={f.h} rx={f.h / 2 > 22 ? 15 : 22} className={'bnode-rect' + stCls} />
               {centerNode.status === '你的' && (
                 <rect x={-f.w / 2 - 4} y={-f.h / 2 - 4} width={f.w + 8} height={f.h + 8} rx={(f.h + 8) / 2 > 22 ? 17 : 25} className="bnode-rect bnode-yours-ring" />
@@ -805,11 +965,29 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
        * 脑图 Tab 因此具备节点详情页的全部能力：AI 对话、认可、下一个待处理、
        * 陈述/构建历史、关系编辑。中心飞到哪，抽屉跟到哪。 */}
       {drawer && centerNode && (
-        <div className={'brain-drawer' + (focus ? ' brain-drawer-focus' : '')}>
-          <button className="brain-drawer-close" title="收起" onClick={() => setDrawer(false)}>×</button>
-          {focus ? (
-            /* 聚焦档：head 折单行——标题+状态+认可/下一个待处理，点它回浏览档（图回来） */
-            <div className="brain-drawer-mini" onClick={() => setFocus(false)} title="点开完整节点头（回到浏览档）">
+        <div
+          className={'brain-drawer drawer-' + snap
+            + (dragging ? ' dragging' : '')
+            + (closing ? ' closing' : '')}
+          style={{ height: dragH != null ? Math.round(dragH) : H[snap] }}
+          onPointerDown={beginDrag}
+          onPointerMove={moveDrag}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+        >
+          {/* 抓握条：滑动交互唯一的「这里有东西可以拖」的暗示，同时是主要拖拽热区 */}
+          <div className="brain-drawer-grip" aria-hidden="true"><i /></div>
+          <button className="brain-drawer-close" title="收起" onClick={closeDrawer}>×</button>
+          {snap !== 'browse' ? (
+            /* peek / focus：head 折单行——标题+状态+认可/下一个待处理，点它回浏览档 */
+            <div
+              className="brain-drawer-mini"
+              onClick={() => {
+                if (suppressClick.current) return
+                setSnap('browse')
+              }}
+              title="点开完整节点头（浏览档）"
+            >
               <span className="brain-drawer-mini-title">{center}</span>
               <span className={`badge s-${centerNode.status === '正式' ? 'ok' : centerNode.status === '你的' ? 'mine' : 'cand'}`}>{centerNode.status}</span>
               {centerNode.status === '候选' && (
@@ -830,10 +1008,11 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
                   stopPropagation
                 />
               )}
-              <span className="brain-drawer-mini-more muted">⋯ 完整头</span>
+              {/* peek 档这句是唯一的手势提示——放在单行头右端，不用另起一行说明文案 */}
+              <span className="brain-drawer-mini-more muted">{snap === 'peek' ? '↑ 上滑展开' : '⋯ 完整头'}</span>
             </div>
           ) : (
-            <div className="brain-drawer-head">
+            <div className="brain-drawer-head" ref={drawerHead}>
               <NodeHead
                 node={centerNode}
                 graph={graph}
@@ -852,7 +1031,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
               <button
                 key={k}
                 className={'brain-drawer-tab' + (dTab === k ? ' active' : '')}
-                onClick={() => { setDTab(k); setFocus(true) }}
+                onClick={() => { setDTab(k); setSnap('focus') }}
               >
                 {label}
               </button>
@@ -894,7 +1073,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       )}
 
       {!drawer && centerNode && (
-        <button className="brain-fab" onClick={() => { setDrawer(true); setDTab('stmts') }}>
+        <button className="brain-fab" onClick={() => { setDTab('stmts'); openDrawer('browse') }}>
           节点详情
         </button>
       )}

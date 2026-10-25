@@ -607,36 +607,59 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .brain-stmt .badge { flex-shrink: 0; margin-top: 1px; }
 .brain-stmt-text { min-width: 0; }
 
-/* —— D26 脑图详情抽屉（复用详情页组件）—— */
+/* —— D26 脑图详情抽屉（复用详情页组件）——
+   2026-10-25 v0.9.23：两档点击切换 → 三档可拖（peek/browse/focus）。
+   高度由 JS 算成 px 写在 inline style（拖动要连续值），这里只管观感与过渡；
+   所以**不能**再写 max-height/height——会把 inline 值夹住，拖动直接卡死。 */
 .brain-drawer {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
   background: var(--bg); border-top: 1px solid var(--border);
   border-radius: 14px 14px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.18);
-  max-height: 80vh; display: flex; flex-direction: column;
+  max-height: 100dvh; display: flex; flex-direction: column;
+  transition: height .24s cubic-bezier(.22,.9,.34,1);
   animation: drawer-up .28s cubic-bezier(.22,.9,.34,1);
 }
 @keyframes drawer-up { from { transform: translateY(60%); opacity: .4; } to { transform: none; opacity: 1; } }
-.brain-drawer-head { padding: 12px 12px 4px; border-bottom: 1px solid var(--border); overflow-y: auto; flex-shrink: 0; max-height: 42vh; }
+/* 拖动中：手指在哪就在哪，别加惯性动画（会跟不上手） */
+.brain-drawer.dragging { transition: none; }
+/* 收起：往下滑走 180ms，而不是「啪」一下消失 */
+.brain-drawer.closing { transition: transform .18s ease-in, height .18s ease-in; transform: translateY(110%); }
+/* 抓握条：既提示「这里能拖」，也是拖动主热区（touch-action:none 防页面跟着滚） */
+.brain-drawer-grip {
+  flex-shrink: 0; display: flex; justify-content: center; align-items: center;
+  padding: 7px 0 1px; cursor: grab; touch-action: none;
+}
+.brain-drawer-grip i {
+  display: block; width: 40px; height: 4px; border-radius: 2px;
+  background: var(--border); transition: background .2s;
+}
+.brain-drawer.dragging .brain-drawer-grip i { background: var(--accent); }
+.brain-drawer-head { padding: 8px 12px 4px; border-bottom: 1px solid var(--border); overflow-y: auto; flex-shrink: 0; max-height: 42vh; }
 .brain-drawer-head .detail-title { font-size: 17px; }
 .brain-drawer-tabs { display: flex; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .brain-drawer-tab { flex: 1; text-align: center; padding: 7px 0; border-radius: 8px; font-size: 13px; color: var(--text); }
 .brain-drawer-tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.brain-drawer-body { overflow-y: auto; padding: 10px 12px calc(16px + env(safe-area-inset-bottom)); }
-/* 聚焦档（qql2 2026-10-24）：阅读面积最大化——几乎全屏，head 已折单行。
+.brain-drawer-body {
+  overflow-y: auto; padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+  /* 过滚交给我们自己的手势处理（升档/折叠），别让 Chrome 顺手做整页下拉刷新 */
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+/* focus 档（qql2 2026-10-24）：阅读面积最大化，head 折单行。
    2026-10-25 修：原来写死 96vh，顶部 4vh 正好钻到 sticky 顶栏背后——实测 390×844
    下 head 占 35~92px、顶栏压到 85px，只剩 7px 露头，「认可」「下一个」都点不到。
-   改成按顶栏实际高度让开（--topbar-h 由 App 量出来），fallback 85px 兜底。 */
-.brain-drawer-focus {
-  max-height: calc(100dvh - var(--topbar-h, 85px));
-  height: calc(100dvh - var(--topbar-h, 85px));
-  border-radius: 14px 14px 0 0;
-}
-.brain-drawer-focus .brain-drawer-body { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
-/* head 折的单行 summary：标题+状态+认可/下一个+「完整头」入口 */
+   现在高度由 JS 按 --topbar-h 算好写 inline，这里**只留观感**——再写 height
+   会把 inline 值夹住，拖动就废了。 */
+.drawer-focus { border-radius: 14px 14px 0 0; }
+.drawer-focus .brain-drawer-body { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+/* peek 档：只露一两句，读起来像「预览」而不是「坏掉的窗口」 */
+.drawer-peek .brain-drawer-body { padding-top: 6px; }
+/* head 折的单行 summary：标题+状态+认可/下一个+「完整头」入口。
+   touch-action:none —— 它是拖动热区之一，交给浏览器就会变成滚页面 */
 .brain-drawer-mini {
   display: flex; align-items: center; gap: 8px; padding: 10px 40px 8px 14px;
   border-bottom: 1px solid var(--border); cursor: pointer; flex-shrink: 0;
-  min-width: 0; flex-wrap: wrap;
+  min-width: 0; flex-wrap: wrap; touch-action: none;
 }
 .brain-drawer-mini-title { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brain-drawer-mini .approve-btn { flex-shrink: 0; }
