@@ -131,8 +131,8 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   // 流水线时图还在视野里）；聚焦档=96vh+head 折单行 summary，阅读面积最大化。
   // 持续看（脑图/认可）→ 浏览；聚焦看（陈述/对话/关系）→ 聚焦。tab 点击自动聚焦。
   const [focus, setFocus] = useState(hashFocus)
-  // 列容量裁剪的诚实计数：渲染时在 pos useMemo 里把裁掉的数量并入图例
-  const [colCut, setColCut] = useState(0)
+  // 容量裁剪的诚实计数（列 + 关联行都算）：pos useMemo 里把裁掉的数量并入图例
+  const [cutExtra, setCutExtra] = useState(0)
   const [target, setTarget] = useState(null) // 「用我的话说」目标 {footnote_id, text}
   const drawerBody = useRef(null)
   // D27 目标滤镜：活跃目标下，目标外节点淡出、目标内按档位描边——脑图即「这个目标的知识版图」
@@ -228,10 +228,24 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   // 压），上下两组绕开中心胶囊带；fit 的行数决定高度
   // T3 重叠修复：分阶段空间分配——先量 jump 上下各占几行多高，父/子列的
   // 半带起止再避开它；jump 行按实际胶囊宽度排（总宽超行折行），不再均分。
+  //
+  // T4 竖直预算（2026-10-25，移动端重叠的主因）：T3 只给**列**设了容量上限
+  // （宁裁不压），**jump 行没有**。窄屏（370 视口）一行只放得下一个 118 宽
+  // 胶囊，9 个关联节点就排成 9 行 × 74px = 666px，从 y=36 一路顶到 y=649，
+  // 把中心带 CY±BAND 整段吃光——父/子列被 fitCount 裁成 0，而中心胶囊与
+  // 最后几行 jump 硬压在一起（实测 390 宽：左列压中心 42px、右列 13px）。
+  // 现在三段预算齐了：顶部让搜索框、底部让「节点详情」FAB、中间让中心带，
+  // jump 行与父/子列共用剩下的竖直空间，谁排不下谁进 hidden 计数。
+  // 分配原则：jump 行至少留半带的一半（关联是本视图的表达重点），列少时
+  // jump 可多吃——但两边都必须落在自己预算内，不再"先到先得"。
   const pos = useMemo(() => {
     const p = {}
+    const EDGE_T = 48 // 顶部净空：搜索框是 absolute 覆盖层，节点不能钻它底下
+    const EDGE_B = 92 // 底部净空：「节点详情」FAB + 图例
     const BAND = 62 // 中心带半高：节点不落在 CY±BAND 内
     const PAD = 10 // jump 行内节点间距
+    const ROW_GAP = 8 // jump 行间距
+    const COL_GAP = 14 // jump 行与列区之间的沟
     const availW = vp.w - 2 * 66
     // 把 titles 按实际宽度折成若干行，返回 [{titles, h}]，不落坐标
     const measureRows = (titles) => {
@@ -262,8 +276,22 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           p[t] = { x: x + w / 2, y: cy }
           x += w + PAD
         })
-        y += h + 8
+        y += h + ROW_GAP
       }
+    }
+    // 行组总高（含行间沟）——折行后的真实占位
+    const rowsH = (rows) => (rows.length ? rows.reduce((a, r) => a + r.h + ROW_GAP, -ROW_GAP) : 0)
+    // 按行裁剪到预算高度内：整行保留/整行丢弃（半行会把字压扁）
+    const cutRows = (rows, budget) => {
+      const out = []
+      let s = 0
+      for (const r of rows) {
+        const need = s + r.h + (out.length ? ROW_GAP : 0)
+        if (need > budget) break
+        s = need
+        out.push(r)
+      }
+      return out
     }
     // 容量检查：半带高度不够排 titles 时裁到能放下的个数（可回滚纪律：宁裁不压）
     const fitCount = (titles, a, b) => {
@@ -279,6 +307,13 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       }
       return Math.max(0, n)
     }
+    // 列在半带里的竖直需求（用于给 jump 行算预算）：与 fitCount 同一套 6px 沟
+    const colNeed = (titles, which) => {
+      const upN = Math.ceil(titles.length / 2)
+      const its = which === 'up' ? titles.slice(0, upN) : titles.slice(upN)
+      if (!its.length) return 0
+      return its.reduce((s, t) => s + fit(t, false).h, 0) + (its.length - 1) * 6
+    }
     const col = (titles, x, y0, y1) => {
       // 半带各自装不下时裁尾（被裁的进 hidden 计数，图例诚实显示）
       const upN = Math.ceil(titles.length / 2)
@@ -286,35 +321,64 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       let downL = titles.slice(upN)
       upL = upL.slice(0, fitCount(upL, y0, CY - BAND))
       downL = downL.slice(0, fitCount(downL, CY + BAND, y1))
-      const place = (its, a, b) => {
+      const place = (its, a, b, anchorBottom) => {
+        if (!its.length) return
         const H = its.map((t) => fit(t, false).h)
         const sum = H.reduce((s2, h) => s2 + h, 0)
         const gap = its.length > 1 ? Math.max(6, (b - a - sum) / (its.length - 1)) : 0
+        // 上半带贴着中心带上沿往上排（anchorBottom）：节点少时不至于飘到
+        // 搜索框底下，与中心的关系也更近
+        if (anchorBottom) {
+          let y = b
+          for (let i = its.length - 1; i >= 0; i--) {
+            y -= H[i]
+            p[its[i]] = { x, y: y + H[i] / 2 }
+            y -= gap
+          }
+          return
+        }
         let y = a
         its.forEach((t, i) => {
           p[t] = { x, y: y + H[i] / 2 }
           y += H[i] + gap
         })
       }
-      place(upL, y0, CY - BAND)
-      place(downL, CY + BAND, y1)
+      place(upL, y0, CY - BAND, true)
+      place(downL, CY + BAND, y1, false)
       return titles.length - upL.length - downL.length // 本列裁掉几个
     }
     const up = []
     const down = []
     neighbors.shown.filter((n) => n.bucket === 'jump').forEach((n, i) => (i % 2 === 0 ? up : down).push(n.title))
-    const upRows = measureRows(up)
-    const downRows = measureRows(down)
-    const upH = upRows.reduce((a, r) => a + r.h + 8, -8)
-    const downH = downRows.reduce((a, r) => a + r.h + 8, -8)
+    const upRowsAll = measureRows(up)
+    const downRowsAll = measureRows(down)
+    const pTitles = neighbors.shown.filter((n) => n.bucket === 'parent').map((n) => n.title)
+    const cTitles = neighbors.shown.filter((n) => n.bucket === 'child').map((n) => n.title)
+    // 半带预算：中心带之外到净空线之间的高度
+    const upBudget = Math.max(0, CY - BAND - EDGE_T)
+    const dnBudget = Math.max(0, vp.h - EDGE_B - (CY + BAND))
+    // jump 行配额：至少半带一半（关联要看得到），列需求小的时候可以多吃；
+    // 没有列时全给它。任何情况下都不越过自己的半带预算。
+    const jumpBudget = (budget, need) =>
+      need ? Math.max(Math.floor(budget / 2), Math.min(budget, budget - need - COL_GAP)) : budget
+    const upRows = cutRows(upRowsAll, jumpBudget(upBudget, Math.max(colNeed(pTitles, 'up'), colNeed(cTitles, 'up'))))
+    const downRows = cutRows(downRowsAll, jumpBudget(dnBudget, Math.max(colNeed(pTitles, 'down'), colNeed(cTitles, 'down'))))
+    const upH = rowsH(upRows)
+    const downH = rowsH(downRows)
     // 上下 jump 行先占住顶部/底部，父/子列的半带在剩余空间里排
-    placeRow(upRows, 36, false)
-    placeRow(downRows, vp.h - 36 - downH, true)
-    const colTop = Math.max(84, 36 + upH + 14)
-    const colBottom = Math.min(vp.h - 96, vp.h - 36 - downH - 14)
-    const cutP = col(neighbors.shown.filter((n) => n.bucket === 'parent').map((n) => n.title), 84, colTop, colBottom)
-    const cutC = col(neighbors.shown.filter((n) => n.bucket === 'child').map((n) => n.title), vp.w - 84, colTop, colBottom)
-    if (cutP + cutC > 0) setColCut(cutP + cutC)
+    placeRow(upRows, EDGE_T, false)
+    placeRow(downRows, vp.h - EDGE_B - downH, true)
+    const colTop = upH ? EDGE_T + upH + COL_GAP : EDGE_T
+    const colBottom = downH ? vp.h - EDGE_B - downH - COL_GAP : vp.h - EDGE_B
+    const cutP = col(pTitles, 84, colTop, colBottom)
+    const cutC = col(cTitles, vp.w - 84, colTop, colBottom)
+    // jump 行按整行裁，一处裁掉的可能不止一个节点——按 title 数诚实记账
+    const cutJ = [...upRowsAll.slice(upRows.length), ...downRowsAll.slice(downRows.length)].reduce(
+      (a, r) => a + r.row.length,
+      0,
+    )
+    const cut = cutP + cutC + cutJ
+    setCutExtra((prev) => (prev === cut ? prev : cut))
     return p
   }, [neighbors, vp, CX, CY, fit])
 
@@ -608,7 +672,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             <span><i className="dot dot-status ring-cand" />候选</span>
             <span><i className="dot dot-status ring-formal" />正式</span>
             <span><i className="dot dot-status ring-yours" />你的</span>
-            {(neighbors.hidden > 0 || colCut > 0) && <span className="muted">未展开 {neighbors.hidden + colCut} 个</span>}
+            {(neighbors.hidden > 0 || cutExtra > 0) && <span className="muted">未展开 {neighbors.hidden + cutExtra} 个</span>}
           </div>
           <div className="brain-foot-main">
             <div className="brain-center-meta muted small">
