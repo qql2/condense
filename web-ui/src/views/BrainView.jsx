@@ -212,16 +212,33 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     const list = [...map.values()]
     const byB = { parent: [], child: [], jump: [] }
     for (const it of list) byB[it.bucket].push(it)
-    // D27 目标模式：桶内目标内节点排前——一圈显示上限不能把要背的节点截掉。
-    // 窄视口修复（qql2 2026-10-24 晚）：目标外节点淡到 0.14 但仍占布局空间，
-    // 视觉「消失」了位置却还占着——布局里没人、屏幕上一团。改：目标模式
-    // 只把目标内节点排进 shown（它们之外的自然进 hidden 计数），淡出只是余量。
+    // D27 目标模式（v0.9.21 重定）：**目标只定优先级，空间才定隐藏**。
+    //
+    // 旧写法是 `goalW.size ? byB[b].filter(在目标里) : byB[b]`——目标模式在进布局
+    // 之前就把目标外节点整批滤掉，根本不问当前画面装不装得下。后果是那些节点
+    // 彻底消失，用户会误判「这个节点是孤立的」。而且渲染层那句 opacity:0.14
+    // 成了死代码——目标外的从没进过 shown。
+    //
+    // 现在改成：目标内的排前面，目标外的跟着排（淡化画出来）。后面所有的裁剪
+    // ——slice(MAX_SHOW)、fitCount、cutRows——都是**从尾部淘汰**的，所以
+    // 「空间够就都留着，不够先牺牲目标外」是自然结果，不需要再写一套判断。
+    // 一行代码的位置决定论：排后面的那种，就是可以被牺牲的那种。
     const shown = []
+    let offTotal = 0 // 目标外邻居总数（含没画出来的），图例要如实说「另有 N 个」
     for (const b of ['parent', 'child', 'jump']) {
-      const arr = goalW.size ? byB[b].filter((n) => goalW.has(n.title)) : byB[b]
-      shown.push(...arr.slice(0, MAX_SHOW[b]))
+      const arr = byB[b]
+      if (!goalW.size) {
+        shown.push(...arr.slice(0, MAX_SHOW[b]))
+        continue
+      }
+      offTotal += arr.filter((n) => !goalW.has(n.title)).length
+      const inG = []
+      const outG = []
+      for (const n of arr) (goalW.has(n.title) ? inG : outG).push(n)
+      // 目标内先占配额 —— 上限先被要背的节点吃掉，剩下的才轮到目标外
+      shown.push(...inG, ...outG.slice(0, Math.max(0, MAX_SHOW[b] - inG.length)))
     }
-    return { shown, hidden: list.length - shown.length, all: list }
+    return { shown, hidden: list.length - shown.length, all: list, offTotal }
   }, [adj, center, idx, goalW])
 
   // 布局：左父右子上下关联；列内按节点实际高度累计排布（多行节点不互相
@@ -385,6 +402,14 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     const placed = new Set(shownOk.map((n) => n.title))
     return (neighbors.all || []).filter((n) => !placed.has(n.title))
   }, [neighbors, shownOk])
+  // 「没画出来」有两种原因，必须分开说（v0.9.21）：被目标压掉的和单纯装不下的。
+  // 混成一个「未展开 N 个」，用户没法判断该不该去点开看——也解释不了
+  // 「为什么我关掉目标模式就多出这么多节点」。
+  const offHidden = useMemo(
+    () => (goalW.size ? hiddenList.filter((n) => !goalW.has(n.title)).length : 0),
+    [hiddenList, goalW]
+  )
+  const spaceHidden = hiddenList.length - offHidden
 
   // 边标签定位：默认在线 58% 处，与任何节点胶囊**或已放置的标签**相交就沿线
   // 向中心滑动找空位；实在没有空位就不显示（点边的浮层兜底），绝不压在文字上
@@ -485,12 +510,30 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   return (
     <div className="brain-wrap" ref={wrapRef}>
       <div className="brain-search-wrap">
-        <input
-          className="search brain-search"
-          placeholder="搜索节点，飞到它…"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
+        {/* 入口必须首屏可见（v0.9.21）：之前放在底部图例里，手机上要往下滚
+            20~158px 才看得到——而它正是「这个节点不孤立」的唯一证据。
+            塞进搜索框右侧，一进来就在眼前。 */}
+        <div className="brain-search-row">
+          <input
+            className="search brain-search"
+            placeholder="搜索节点，飞到它…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          {hiddenList.length > 0 && (
+            <button
+              className={'brain-more-chip' + (offHidden > 0 ? ' off' : '')}
+              title={
+                offHidden > 0
+                  ? `另有 ${offHidden} 个邻居不在当前学习目标里（点开看是哪些）`
+                  : `画面放不下这 ${spaceHidden} 个邻居（点开看是哪些）`
+              }
+              onClick={() => setMoreOpen(true)}
+            >
+              {offHidden > 0 ? `目标外 ${offHidden}` : `未画 ${spaceHidden}`}
+            </button>
+          )}
+        </div>
         {hits.length > 0 && (
           <div className="brain-hits">
             {hits.map((n) => (
@@ -524,6 +567,8 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         <g className="brain-edges" style={{ opacity: dip ? 0.12 : 0.5 }}>
           {shownOk.map((n) => {
             const p = pos[n.title]
+            // 目标外的连线也压暗：节点淡了而线还亮，视觉焦点会被引到「不是主角」的那条上
+            const off = goalW.size > 0 && !goalW.has(n.title)
             return (
               <line
                 key={'e-' + n.title}
@@ -534,6 +579,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
                 stroke={edgeColor(n.kind)}
                 strokeWidth={n.kind === 'contradicts' ? 2.5 : 1.8}
                 strokeDasharray={n.bucket === 'jump' ? '5 6' : undefined}
+                opacity={off ? 0.45 : 1}
               />
             )
           })}
@@ -581,11 +627,14 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           const f = fit(n.title, false)
           const st = idx.get(n.title)?.status // 候选/正式/你的 → 视觉分层（T1）
           const stCls = st === '正式' ? ' bnode-formal' : st === '你的' ? ' bnode-yours' : ' bnode-cand'
+          // 目标外节点：淡化但**不隐身**（v0.9.21）。0.14 等于幽灵，扫一眼看不见，
+          // 那就还是「孤立感」；0.5 能读清字，但一眼看出不是主角。
+          const off = goalW.size > 0 && !goalW.has(n.title)
           return (
             <g
               key={n.title}
-              className="bnode"
-              style={{ transform: `translate(${p.x}px, ${p.y}px)`, opacity: goalW.size && !goalW.has(n.title) ? 0.14 : undefined, transition: 'opacity .4s' }}
+              className={'bnode' + (off ? ' bnode-off' : '')}
+              style={{ transform: `translate(${p.x}px, ${p.y}px)`, transition: 'opacity .4s' }}
               onClick={() => fly(n.title)}
             >
               <rect
@@ -651,11 +700,25 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       {moreOpen && hiddenList.length > 0 && (
         <div className="brain-more-panel">
           <div className="brain-more-head">
-            <span className="brain-more-title">没画出来的 {hiddenList.length} 个邻居</span>
+            <span className="brain-more-title">
+              {/* 全是目标外时直接把原因写进标题，别让用户自己去对说明条 */}
+              {offHidden > 0 && offHidden === hiddenList.length
+                ? `${offHidden} 个不在目标里的邻居`
+                : `没画出来的 ${hiddenList.length} 个邻居`}
+            </span>
             <span className="muted small">点一个飞过去</span>
             <button className="brain-more-close" title="收起" onClick={() => setMoreOpen(false)}>×</button>
           </div>
           <div className="brain-more-body">
+            {/* 先交代总数：用户最怕的是「这个节点是不是孤立」。
+                一句「一共 19 个邻居」直接否掉这个判断，比把节点硬塞进画面更彻底——
+                画面容量是物理约束（实测 390 宽最多 8 个），塞是塞不下的。 */}
+            <div className="brain-more-tip">
+              这个节点一共 <b>{neighbors.all.length}</b> 个邻居，画出来 <b>{shownOk.length}</b> 个
+              {offHidden > 0 && <>；另外 <b>{offHidden}</b> 个不在「{goal.title}」里</>}
+              {spaceHidden > 0 && <>；<b>{spaceHidden}</b> 个画面放不下</>}
+              。
+            </div>
             {[
               ['parent', '父级/基础'],
               ['child', '子级'],
@@ -672,6 +735,9 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
                   {its.map((n) => (
                     <button key={n.title} className="brain-more-row" onClick={() => fly(n.title)}>
                       <span className="brain-more-name">{n.title}</span>
+                      {goalW.size > 0 && !goalW.has(n.title) && offHidden < hiddenList.length && (
+                        <span className="brain-more-off">不在目标里</span>
+                      )}
                       <span className="brain-more-kind">
                         {n.dir === 'out' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL[n.edgeType] || n.edgeType)}
                       </span>
@@ -717,14 +783,10 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             <span><i className="dot dot-status ring-cand" />候选</span>
             <span><i className="dot dot-status ring-formal" />正式</span>
             <span><i className="dot dot-status ring-yours" />你的</span>
-            {hiddenList.length > 0 && (
-              <button
-                className="brain-legend-more"
-                title="点开看是哪些节点（可以点着飞过去）"
-                onClick={() => setMoreOpen((v) => !v)}
-              >
-                未展开 {hiddenList.length} 个 →
-              </button>
+            {/* 目标模式下必须说明「淡的为什么淡」——否则用户以为是候选/失效状态。
+                入口不在这儿（这里要滚动才看得到），在顶部搜索框右侧的角标。 */}
+            {goalW.size > 0 && (
+              <span><i className="dot dot-offgoal" />不在目标里</span>
             )}
           </div>
           <div className="brain-foot-main">
