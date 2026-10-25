@@ -56,18 +56,66 @@ export function dragHeight(h0, dy, H) {
   return Math.min(top, Math.max(120, h0 + dy))
 }
 
-// —— 行程阈值（v0.9.26：「所有滑动的判断行程都调短一点」）——
-// 上一版按「一档距离的一半」定 44/56，实测太费手：390 宽的屏上要挪将近 4mm 才认，
-// 手感是「推了没反应、再推一下跳两档」。现在统一收到一档的 1/4 左右。
-// 底线是**必须明显大于触摸抖动**（手指按住不动时的 jitter 约 3~5px），
-// 所以 MIN_MOVE 保 8，不再往下压。
-const MIN_MOVE = 8 // 小于这个位移、又不快 → 认定手抖/点了一下，原档
-const MIN_STEP = 28 // 慢拖换档：一档的 1/4 左右（反悔区还在，只是变短）
-const MIN_END = 34 // 端点档再推一把（收起）的距离
-// px/ms，快甩判据。**不能定低**：550px/s（0.55）是人手最普通的滑动速度，
-// 测试里每 20ms 挪 15px = 0.75，一个 30px 的轻推就被判成甩、直接换档，
-// 反悔区形同虚设。1200px/s 才是「明显在甩」。
-const FAST = 1.2
+// —— 行程阈值：速度越快，需要的行程越短（v0.9.27）——
+//
+// qql2 2026-10-25 的观察：安卓通知栏下滑很舒服，滑得快行程短也能触发，
+// 滑得慢行程就要长一点。上一版（v0.9.26）是二值 OR——`|vy| >= FAST` 就直接换档，
+// 否则一律走满 28px。两个毛病：
+//   1. 中间没有过渡，1000px/s 和 400px/s 同一档待遇，过了 1200 突然变零行程；
+//   2. FAST=1.2 定得过高，人手「有点快的滑动」只有 400~800px/s，全被当成慢拖。
+//      （当初问题是测试脚本用「每 20ms 挪 15px」造出 750px/s 的匀速拖拽，
+//       把匀速拖拽误当成了「轻推」。）
+//
+// 现在是一条连续的线性曲线，一个公式管竖向、端点收起、横滑三处：
+//
+//     need(v) = clamp(BASE - max(0, |v| - V0) * PROJ, FLOOR, BASE)
+//
+// 停住松手（v≈0）要 BASE 那么长；过 V0 开始打折；甩起来只剩 FLOOR。
+// 没有悬崖，也就没有「多 1px 就翻脸」的那个点。
+const FLOOR = 8 // 手抖线：按住不动时触摸 jitter 约 3~5px，不能再低
+const V0 = 0.2 // px/ms，投影起算速度（200px/s，人手最慢的有效拖动就在这附近）
+const PROJ = 70 // ms，速度换算成等效行程的时长
+const VMAX = 2.6 // px/ms，速度钳制（再快也不把阈值压成负数）
+const STEP_BASE = 38 // 停住松手时换档要走的行程（v0.9.26 是 28，那是给速度的让步）
+const END_BASE = 44 // 停住松手时端点收起要走的行程（略大于换档，收起要更明确）
+const TAB_MIN = 24 // 横滑行程下限（窄机上别让拇指轻微歪一下就翻页）
+const TAB_RATIO = 0.1 // 横滑行程按屏宽比例取，390 → 39
+
+// 给定「没有速度时需要的行程」，按松手速度折算出实际需要的行程。
+// v 是速度绝对值（px/ms），方向由调用方判。
+export function needTravel(base, v) {
+  const eff = Math.min(Math.max(Math.abs(v || 0) - V0, 0), VMAX)
+  return Math.max(FLOOR, base - eff * PROJ)
+}
+
+// —— 速度采样（v0.9.27）——
+// 原来是单帧差分 (y - yPrev) / dt：抬手前那一帧 dt 可能只有 1ms、位移 2px = 2px/ms，
+// 一次慢拖也会被判成甩。改成 100ms 窗口的**首尾平均速度**，与 Android VelocityTracker
+// 的窗口口径一致，对单帧抖动免疫。
+export const V_WIN = 100
+
+// 追加一个采样点，并把窗口外的旧点裁掉（至少留 2 个）。
+export function pushSample(samples, t, x, y, win = V_WIN) {
+  const arr = (Array.isArray(samples) ? samples : []).concat([{ t, x, y }])
+  let k = 0
+  const lastT = arr[arr.length - 1].t
+  while (k < arr.length - 2 && lastT - arr[k].t > win) k++
+  return k ? arr.slice(k) : arr
+}
+
+// 返回 { vx, vy }（px/ms，向右/向下为正）。
+// now 与最后一个采样点隔了超过一个窗口 → 手指已经停住，速度算 0。
+// 这一条就是「停住再松手不算甩」，也是安卓的行为；没有它，抬手前的犹豫会被读成速度。
+export function velocityOf(samples, now, win = V_WIN) {
+  const arr = Array.isArray(samples) ? samples : []
+  if (arr.length < 2) return { vx: 0, vy: 0 }
+  const last = arr[arr.length - 1]
+  if (now - last.t > win) return { vx: 0, vy: 0 }
+  const first = arr[0]
+  const dt = last.t - first.t
+  if (dt < 1) return { vx: 0, vy: 0 }
+  return { vx: (last.x - first.x) / dt, vy: (last.y - first.y) / dt }
+}
 
 // 松手落档。dy / vy 都是「向上为正」，与手指移动方向一致。
 //   mode='edge'：内容已经滚到边界，继续推抽屉（一档一档推进，靠位移+速度）
@@ -82,32 +130,37 @@ export function resolveDrag({ snap, dy, vy, h, H, mode = 'edge' }) {
   // 那点速度会被判成「甩向反方向」，反悔就失效了（实测拖回原位松手掉到 peek）。
   // 位置本身就是意图——拖到多高就是想要多高。
   if (mode === 'free') {
-    if (h == null || mag < MIN_MOVE) return snap
+    if (h == null || mag < FLOOR) return snap
     if (h < H.peek * CLOSE_RATIO) return null
     return nearestSnap(h, H)
   }
 
-  const fast = Math.abs(vy) >= FAST
-  if (mag < MIN_MOVE && !fast) return snap // 手抖、或只是点了一下
-  const dir = fast ? (vy > 0 ? 1 : -1) : dy > 0 ? 1 : -1
+  // 位移不到手抖线 → 什么也不算。速度在这里不救场：一次真正的「甩」,
+  // 手指起码走 20~40px；只走 5px 的是 tap（tap 的 3~5px 抖动配上抖动的速度，
+  // 会把点击读成翻页）。所以速度只影响「需要多长」，不影响「算不算动了」。
+  if (mag < FLOOR) return snap
+
+  // 方向永远由总位移定。末帧速度会被手指停下时的抖动带偏（拖出去再拖回来，
+  // 最后一帧必然反向），拿它判方向会翻脸。
+  const dir = dy > 0 ? 1 : -1
+  // 速度只在**与位移同向**时用来缩短行程。反向速度意味着手指正往回走
+  // （推上去又拉回来，或拉下来又推回去），那是最典型的反悔动作——
+  // 拿它把阈值压到 8px，就会出现「拖回来松手反而跳档」。此时按最保守的 BASE 算。
+  const speed = (vy > 0) === (dy > 0) ? Math.abs(vy || 0) : 0
   const last = SNAPS.length - 1
 
   // 收起**只有一个方向：往下拉**（qql2 2026-10-25：「手指往上滑不该收起抽屉」）。
-  // 往下过头（peek 还在往下）→ 收起，够 MIN_END 或快甩就认，不必走满一档。
-  if (i === 0 && dir < 0) return fast || mag >= MIN_END ? null : snap
+  if (i === 0 && dir < 0) {
+    return mag >= needTravel(END_BASE, speed) ? null : snap
+  }
 
   // 往上过头（focus 还在往上）→ 什么都不做，停在 focus。
   // 上滑的语义是「还想看更大」，不是「想关掉」；把它读成收起，用户会莫名其妙丢内容。
-  // 下面两处越界都只夹到 last，绝不返回 null。
+  // 下面的越界夹紧到 last，绝不返回 null。
 
-  // 快甩：朝甩的方向走一档。手指可能只挪了二三十像素，位置判据会把它当没动。
-  if (fast) {
-    const j = i + dir
-    return j < 0 ? null : SNAPS[Math.min(j, last)]
-  }
-
-  // 慢拖但没走过半档 → 回弹原档。这一行就是「反悔空间」：拖回来松手不算数。
-  if (mag < MIN_STEP) return snap
+  // 慢拖没走过该走的行程 → 回弹原档。这一行就是「反悔空间」：
+  // 该走多长由松手速度决定（快甩短、慢拖长），见文件头的 need() 曲线。
+  if (mag < needTravel(STEP_BASE, speed)) return snap
 
   const j = i + dir
   return j < 0 ? null : SNAPS[Math.min(j, last)]
@@ -115,15 +168,15 @@ export function resolveDrag({ snap, dy, vy, h, H, mode = 'edge' }) {
 
 // 横滑 → 目标 tab 下标。dx / vx 都是「手指向右为正」。
 // 手指右滑 = 看前一个 tab（内容跟着手指往右走，左边那个进来）。
+// 行程判据与竖向共用 needTravel：慢拖要走 max(24, .10w)，甩一下 8px 就够。
 export function resolveTab(index, count, dx, vx, width) {
   const w = Math.max(1, width || 1)
   const mag = Math.abs(dx)
-  const fast = Math.abs(vx) >= FAST // 与竖向同一个口径：1200px/s 才算甩
-  if (mag < MIN_MOVE && !fast) return index
-  // 横滑阈值同样收短：原来 max(44, 0.18 屏宽)（390 上是 70px），现在 max(24, 0.10 屏宽)
-  // （390 上 39px）。窄机上仍保 24 的下限，免得拇指轻微歪一下就翻页。
-  if (!fast && mag < Math.max(24, w * 0.1)) return index // 不够 → 回弹原 tab
-  const dir = fast ? (vx > 0 ? 1 : -1) : dx > 0 ? 1 : -1
+  if (mag < FLOOR) return index // 手抖，不算滑动
+  const dir = dx > 0 ? 1 : -1
+  // 同向才算甩（理由同竖向：横滑拖回来松手不该翻页）
+  const speed = (vx > 0) === (dx > 0) ? Math.abs(vx || 0) : 0
+  if (mag < needTravel(Math.max(TAB_MIN, w * TAB_RATIO), speed)) return index // 不够 → 回弹原 tab
   const j = index - dir
   return Math.max(0, Math.min(count - 1, j))
 }

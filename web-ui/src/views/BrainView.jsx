@@ -6,7 +6,7 @@ import { StmtList } from '../components/StmtList.jsx'
 import { EdgeList } from '../components/EdgeList.jsx'
 import { ChatPanel } from '../components/ChatPanel.jsx'
 import { EDGE_LABEL_REV } from '../components/nodeShared.js'
-import { sheetHeights, dragHeight, resolveDrag, resolveTab, tabTranslate, TABS } from '../lib/sheet.js'
+import { sheetHeights, dragHeight, resolveDrag, resolveTab, tabTranslate, pushSample, velocityOf, TABS } from '../lib/sheet.js'
 
 /* The Brain 式层级视图（D25）：中心一个节点，邻居按语义分三区环绕——
  *   左列 = 父级/基础，右列 = 子级，上下 = 关联（Use/Mention/Contradicts）。
@@ -305,11 +305,9 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       g = {
         x0: t.clientX,
         y0: t.clientY,
-        x: t.clientX,
-        y: t.clientY,
-        tLast: performance.now(),
-        vx: 0,
-        vy: 0,
+        // 速度采样点（v0.9.27）：松手时用 100ms 窗口首尾差分，别用单帧差分——
+        // 抬手前那一帧 dt 只有 1ms 时，2px 的抖动就被算成 2px/ms 的甩。
+        samples: [{ t: performance.now(), x: t.clientX, y: t.clientY }],
         mode: null, // null | 'y' | 'x' | 'skip'
         // 只有抓握条和单行头是无条件拖动热区；head / pane 必须滚到边界才算
         grip: !!el.closest('.brain-drawer-grip, .brain-drawer-mini'),
@@ -328,13 +326,8 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       const t = e.touches[0]
       const dx = t.clientX - g.x0
       const dy = t.clientY - g.y0 // 向下为正
-      const now = performance.now()
-      const dt = Math.max(1, now - g.tLast)
-      g.vx = (t.clientX - g.x) / dt
-      g.vy = (t.clientY - g.y) / dt
-      g.x = t.clientX
-      g.y = t.clientY
-      g.tLast = now
+      // 采样必须在 mode 锁定之前：方向还没定的那几帧同样是速度的一部分。
+      g.samples = pushSample(g.samples, performance.now(), t.clientX, t.clientY)
 
       if (!g.mode) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
@@ -373,9 +366,12 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       const s = g
       g = null
       if (!s) return
+      // 松手瞬间定速度：停住超过 100ms 再抬手会得到 0（停住不算甩）。
+      const vel = velocityOf(s.samples, performance.now())
+      const lastP = s.samples[s.samples.length - 1]
       if (s.mode === 'x') {
         const i = TABS.indexOf(dTabRef.current)
-        const next = resolveTab(i, TABS.length, s.x - s.x0, s.vx, TABW())
+        const next = resolveTab(i, TABS.length, lastP.x - s.x0, vel.vx, TABW())
         setDragX(null)
         setPeekTab(null)
         if (next !== i) {
@@ -388,18 +384,18 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         return
       }
       if (s.mode === 'y') {
-        const up = s.y0 - s.y
+        const up = s.y0 - lastP.y
         const target = resolveDrag({
           snap: snapRef.current,
           dy: up,
-          vy: -s.vy, // 手指向下为正 → 翻转成「向上为正」
+          vy: -vel.vy, // 手指向下为正 → 翻转成「向上为正」
           h: s.h == null ? H[snapRef.current] : s.h,
           H,
           mode: s.grip ? 'free' : 'edge',
         })
         setDragging(false)
         setDragH(null)
-          dragHRef.current = null
+        dragHRef.current = null
         killNextClick()
         if (!target) closeDrawer()
         else setSnap(target)
