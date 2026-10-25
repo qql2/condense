@@ -144,7 +144,6 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   const [dragH, setDragH] = useState(null) // 拖动中的像素高度；null = 用档位高度
   const dragHRef = useRef(null)
   const [dragX, setDragX] = useState(null) // 横滑中的 px 平移；null = 停在当前 tab
-  const [dragLift, setDragLift] = useState(0) // focus 档再上推时整体上移的像素
   const [peekTab, setPeekTab] = useState(null) // 横滑中即将露出的 tab
   const [paneW, setPaneW] = useState(0) // 单页宽度（track 的 100%）
   const dragRef = useRef(null) // 鼠标拖动（桌面抓握条）
@@ -195,7 +194,6 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       setDrawer(false)
       setClosing(false)
       setDragH(null)
-      setDragLift(0)
       dragHRef.current = null
     }, 180)
   }, [])
@@ -204,7 +202,6 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     closingRef.current = false // 撤销还在排队的收起
     setClosing(false)
     setDragH(null)
-    setDragLift(0)
     dragHRef.current = null
     setSnap(level)
     setDrawer(true)
@@ -369,8 +366,6 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         g.h = h
         dragHRef.current = h
         setDragH(h)
-        // focus 档之后再多推的那一段没法再长高 → 整块上移，给「要收起了」一个手感
-        setDragLift(Math.min(96, Math.max(0, up - (H.focus - g.h0))))
       }
     }
 
@@ -404,8 +399,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         })
         setDragging(false)
         setDragH(null)
-        setDragLift(0)
-        dragHRef.current = null
+          dragHRef.current = null
         killNextClick()
         if (!target) closeDrawer()
         else setSnap(target)
@@ -414,7 +408,6 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       // 'skip' / null：点了一下而已，什么也没接管
       setDragging(false)
       setDragH(null)
-      setDragLift(0)
     }
 
     // touchstart 只收起点（要判 e.target 在不在抽屉里），move/end 必须挂 window：
@@ -1120,8 +1113,6 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             + (closing ? ' closing' : '')}
           style={{
             height: dragH != null ? Math.round(dragH) : H[snap],
-            // 拖动中高度是逐像素跟手的；focus 档再多推的一段没法长高 → 整块上移
-            transform: dragLift ? `translateY(${-Math.round(dragLift)}px)` : undefined,
           }}
           onPointerDown={beginDrag}
           onPointerMove={moveDrag}

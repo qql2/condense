@@ -80,23 +80,27 @@ export function resolveDrag({ snap, dy, vy, h, H, mode = 'edge' }) {
   const fast = Math.abs(vy) >= FAST
   if (mag < MIN_MOVE && !fast) return snap // 手抖、或只是点了一下
   const dir = fast ? (vy > 0 ? 1 : -1) : dy > 0 ? 1 : -1
+  const last = SNAPS.length - 1
 
-  // 端点之外：focus 再上推 / peek 再下拉 → 收起。
-  // 这是用户要的「滑上去就折叠」，所以不要求走满一档，够 56px 或快甩就认。
-  const atEnd = (i === SNAPS.length - 1 && dir > 0) || (i === 0 && dir < 0)
-  if (atEnd) return fast || mag >= MIN_END ? null : snap
+  // 收起**只有一个方向：往下拉**（qql2 2026-10-25：「手指往上滑不该收起抽屉」）。
+  // 往下过头（peek 还在往下）→ 收起，够 56px 或快甩就认，不必走满一档。
+  if (i === 0 && dir < 0) return fast || mag >= MIN_END ? null : snap
+
+  // 往上过头（focus 还在往上）→ 什么都不做，停在 focus。
+  // 上滑的语义是「还想看更大」，不是「想关掉」；把它读成收起，用户会莫名其妙丢内容。
+  // 下面两处越界都只夹到 last，绝不返回 null。
 
   // 快甩：朝甩的方向走一档。手指可能只挪了二三十像素，位置判据会把它当没动。
   if (fast) {
     const j = i + dir
-    return j < 0 || j >= SNAPS.length ? null : SNAPS[j]
+    return j < 0 ? null : SNAPS[Math.min(j, last)]
   }
 
   // 慢拖但没走过半档 → 回弹原档。这一行就是「反悔空间」：拖回来松手不算数。
   if (mag < MIN_STEP) return snap
 
   const j = i + dir
-  return j < 0 || j >= SNAPS.length ? null : SNAPS[j]
+  return j < 0 ? null : SNAPS[Math.min(j, last)]
 }
 
 // 横滑 → 目标 tab 下标。dx / vx 都是「手指向右为正」。
