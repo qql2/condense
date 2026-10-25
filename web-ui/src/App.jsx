@@ -281,8 +281,15 @@ export default function App() {
     setToast({ kind: 'ok', text: `已融合到「${j.node}」：${j.merged_text}` })
   }
 
-  // 质检台定位跳转（T3）：param 支持 标题?f=脚注id
-  const [paramTitle, focusFid] = (route.param || '').split('?f=')
+  // 节点参数支持 query：?f=脚注 id（质检台定位）、?s=会话 id（历史对话跳转时带着恢复）。
+  // 2026-10-25 修：原先 ChatPanel 的历史跳转写成 `${标题}/${会话id}`，整串被当成节点标题，
+  // 于是报「找不到节点 Unity 的 AR Foundation/c179…」。统一走 query，跟 ?f= 同一套约定。
+  const rawParam = route.param || ''
+  const qIdx = rawParam.indexOf('?')
+  const paramTitle = qIdx < 0 ? rawParam : rawParam.slice(0, qIdx)
+  const nodeQuery = new URLSearchParams(qIdx < 0 ? '' : rawParam.slice(qIdx + 1))
+  const focusFid = nodeQuery.get('f')
+  const sessionParam = nodeQuery.get('s')
   const node = graph?.nodes.find((n) => n.title === paramTitle)
 
   return (
@@ -372,7 +379,7 @@ export default function App() {
         {graph && route.view === 'node' && node && (
           <NodeDetail
             node={node}
-            initialSession={route.session || null}
+            initialSession={sessionParam || null}
             focusFid={focusFid}
             graph={graph}
             onApprove={approve}

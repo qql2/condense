@@ -20,6 +20,7 @@ export default function NodeDetail({
   onGraphOp,
   onReload,
   focusFid,
+  initialSession,
 }) {
   // 「用我的话说」的焦点：{footnote_id, text} | null（P1-2b，决策 #6）
   const [target, setTarget] = useState(null)
@@ -60,6 +61,7 @@ export default function NodeDetail({
           onGraphOp={onGraphOp}
           graph={graph}
           onReload={onReload}
+          initialSession={initialSession}
         />
       </div>
 

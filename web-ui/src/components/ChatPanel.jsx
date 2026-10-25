@@ -427,7 +427,10 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
                   恢复
                 </button>
               ) : (
-                <button className="approve-btn" onClick={() => goto('node', `${c.node}/${c.id}`)}>
+                /* 跨节点跳转：带上会话 id，落到该节点后直接把这段对话恢复出来
+                 * （2026-10-25 修：原先写成 `${节点}/${会话id}`，整串被当成节点标题，
+                 * 点了报「找不到节点 Unity 的 AR Foundation/c179…」） */
+                <button className="approve-btn" onClick={() => goto('node', `${c.node}?s=${c.id}`)}>
                   去该节点
                 </button>
               )}
