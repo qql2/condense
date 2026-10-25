@@ -131,8 +131,8 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   // 流水线时图还在视野里）；聚焦档=96vh+head 折单行 summary，阅读面积最大化。
   // 持续看（脑图/认可）→ 浏览；聚焦看（陈述/对话/关系）→ 聚焦。tab 点击自动聚焦。
   const [focus, setFocus] = useState(hashFocus)
-  // 容量裁剪的诚实计数（列 + 关联行都算）：pos useMemo 里把裁掉的数量并入图例
-  const [cutExtra, setCutExtra] = useState(0)
+  // 未展开清单面板：图例「未展开 N 个」点开，列出没画出来的邻居，点一个飞过去
+  const [moreOpen, setMoreOpen] = useState(false)
   const [target, setTarget] = useState(null) // 「用我的话说」目标 {footnote_id, text}
   const drawerBody = useRef(null)
   // D27 目标滤镜：活跃目标下，目标外节点淡出、目标内按档位描边——脑图即「这个目标的知识版图」
@@ -221,7 +221,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       const arr = goalW.size ? byB[b].filter((n) => goalW.has(n.title)) : byB[b]
       shown.push(...arr.slice(0, MAX_SHOW[b]))
     }
-    return { shown, hidden: list.length - shown.length }
+    return { shown, hidden: list.length - shown.length, all: list }
   }, [adj, center, idx, goalW])
 
   // 布局：左父右子上下关联；列内按节点实际高度累计排布（多行节点不互相
@@ -370,20 +370,21 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     placeRow(downRows, vp.h - EDGE_B - downH, true)
     const colTop = upH ? EDGE_T + upH + COL_GAP : EDGE_T
     const colBottom = downH ? vp.h - EDGE_B - downH - COL_GAP : vp.h - EDGE_B
-    const cutP = col(pTitles, 84, colTop, colBottom)
-    const cutC = col(cTitles, vp.w - 84, colTop, colBottom)
-    // jump 行按整行裁，一处裁掉的可能不止一个节点——按 title 数诚实记账
-    const cutJ = [...upRowsAll.slice(upRows.length), ...downRowsAll.slice(downRows.length)].reduce(
-      (a, r) => a + r.row.length,
-      0,
-    )
-    const cut = cutP + cutC + cutJ
-    setCutExtra((prev) => (prev === cut ? prev : cut))
+    col(pTitles, 84, colTop, colBottom)
+    col(cTitles, vp.w - 84, colTop, colBottom)
+    // 裁剪数不再在这里记账（原先 setCutExtra 是渲染期 setState）：真正的
+    // 「没画出来的是哪些」由下面 hiddenList 从 all - shownOk 直接算，一处口径
     return p
   }, [neighbors, vp, CX, CY, fit])
 
   // 容量裁剪后真正有坐标的显示集——所有 pos 消费端必须用它（裁掉的没有坐标）
   const shownOk = useMemo(() => neighbors.shown.filter((n) => pos[n.title]), [neighbors, pos])
+  // 没画出来的邻居全量清单（图例「未展开 N 个」点开看的就是它）：
+  // 两个来源合并——MAX_SHOW 上限没进 shown 的 + 进了 shown 但布局排不下的
+  const hiddenList = useMemo(() => {
+    const placed = new Set(shownOk.map((n) => n.title))
+    return (neighbors.all || []).filter((n) => !placed.has(n.title))
+  }, [neighbors, shownOk])
 
   // 边标签定位：默认在线 58% 处，与任何节点胶囊**或已放置的标签**相交就沿线
   // 向中心滑动找空位；实在没有空位就不显示（点边的浮层兜底），绝不压在文字上
@@ -464,6 +465,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     setCenter(title)
     setEdgeInfo(null) // 换中心后旧关系描述作废
     setTarget(null) // 换中心后旧替换目标作废
+    setMoreOpen(false) // 换中心后未展开清单也作废
     setDip(true)
     clearTimeout(dipTimer.current)
     dipTimer.current = setTimeout(() => setDip(false), 420)
@@ -642,6 +644,49 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         </div>
       )}
 
+      {/* 未展开清单（2026-10-25）：窄屏装不下的邻居不再只是「未展开 N 个」这句
+       * 死文字——点图例就列出没画出来的全部节点（父/子/关联分组），点一个当场
+       * 飞过去。三种入口的分工：脑图飞（探索）· 抽屉关系 tab（读全量边与说明）·
+       * 详情页（改）。 */}
+      {moreOpen && hiddenList.length > 0 && (
+        <div className="brain-more-panel">
+          <div className="brain-more-head">
+            <span className="brain-more-title">没画出来的 {hiddenList.length} 个邻居</span>
+            <span className="muted small">点一个飞过去</span>
+            <button className="brain-more-close" title="收起" onClick={() => setMoreOpen(false)}>×</button>
+          </div>
+          <div className="brain-more-body">
+            {[
+              ['parent', '父级/基础'],
+              ['child', '子级'],
+              ['jump', '关联'],
+            ].map(([b, label]) => {
+              const its = hiddenList.filter((n) => n.bucket === b)
+              if (!its.length) return null
+              return (
+                <div key={b}>
+                  <div className="brain-more-group">
+                    <i className={'dot dot-' + b} />
+                    {label} · {its.length}
+                  </div>
+                  {its.map((n) => (
+                    <button key={n.title} className="brain-more-row" onClick={() => fly(n.title)}>
+                      <span className="brain-more-name">{n.title}</span>
+                      <span className="brain-more-kind">
+                        {n.dir === 'out' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL[n.edgeType] || n.edgeType)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )
+            })}
+            <div className="muted small" style={{ padding: '10px 10px 2px' }}>
+              想看边的说明或改关系 → 「节点详情」里的「关系」页
+            </div>
+          </div>
+        </div>
+      )}
+
       {centerNode && (
         <div className="brain-foot">
           {goal && (
@@ -672,7 +717,15 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             <span><i className="dot dot-status ring-cand" />候选</span>
             <span><i className="dot dot-status ring-formal" />正式</span>
             <span><i className="dot dot-status ring-yours" />你的</span>
-            {(neighbors.hidden > 0 || cutExtra > 0) && <span className="muted">未展开 {neighbors.hidden + cutExtra} 个</span>}
+            {hiddenList.length > 0 && (
+              <button
+                className="brain-legend-more"
+                title="点开看是哪些节点（可以点着飞过去）"
+                onClick={() => setMoreOpen((v) => !v)}
+              >
+                未展开 {hiddenList.length} 个 →
+              </button>
+            )}
           </div>
           <div className="brain-foot-main">
             <div className="brain-center-meta muted small">
