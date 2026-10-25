@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { goto } from '../App.jsx'
 import { NodeHead } from '../components/NodeHead.jsx'
+import { NextPendingBtn } from '../components/NextPendingBtn.jsx'
 import { StmtList } from '../components/StmtList.jsx'
 import { EdgeList } from '../components/EdgeList.jsx'
 import { ChatPanel } from '../components/ChatPanel.jsx'
@@ -818,16 +819,17 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
                   onClick={(e) => { e.stopPropagation(); onApprove(centerNode.title) }}
                 >认可</button>
               )}
-              {centerNode.status !== '候选' && (() => {
-                const next = (graph?.nodes || []).find((n) => n.status === '候选' && n.title !== centerNode.title)
-                return next ? (
-                  <button
-                    className="approve-btn next-pending"
-                    title={`跳到下一个待认可节点「${next.title}」`}
-                    onClick={(e) => { e.stopPropagation(); fly(next.title) }}
-                  >下一个 →</button>
-                ) : null
-              })()}
+              {centerNode.status !== '候选' && (
+                /* 2026-10-25 修：这里原来也是裸 find，不看目标——目标模式下
+                   「下一个」直接把用户踢进淡化区。判据与文案统一走 NextPendingBtn。 */
+                <NextPendingBtn
+                  graph={graph}
+                  current={centerNode.title}
+                  onNext={fly}
+                  short
+                  stopPropagation
+                />
+              )}
               <span className="brain-drawer-mini-more muted">⋯ 完整头</span>
             </div>
           ) : (

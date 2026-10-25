@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { VIA_LABEL, fmtTime } from './nodeShared.js'
+import { NextPendingBtn } from './NextPendingBtn.jsx'
 
 /* 节点头卡：AI 修改摘要 + 标题/状态/认可/下一个待处理/改名 + 构建历史折叠。
  * D26 从 NodeDetail 原样抽出（JSX 逐行保留），详情页与脑图抽屉共用。
@@ -69,21 +70,10 @@ export function NodeHead({ node, graph, onApprove, onRename, onNext }) {
               <span className="muted approve-note">
                 {node.status === '你的' ? '你的 · 终态' : '已认可 · 进复习队列'}
               </span>
-              {(() => {
-                // qql2 2026-10-21：认可完直接跳下一个待处理节点，别退回图谱再找
-                const next = (graph?.nodes || []).find(
-                  (n) => n.status === '候选' && n.title !== node.title
-                )
-                return next ? (
-                  <button
-                    className="approve-btn next-pending"
-                    title={`跳到下一个待认可节点「${next.title}」`}
-                    onClick={() => onNext(next.title)}
-                  >
-                    下一个待处理 →
-                  </button>
-                ) : null
-              })()}
+              {/* qql2 2026-10-21：认可完直接跳下一个待处理节点，别退回图谱再找。
+                  2026-10-25 修：判据里补上目标优先级（目标内清完才轮目标外），
+                  逻辑与文案都在 NextPendingBtn 里，与脑图抽屉共用一份。 */}
+              <NextPendingBtn graph={graph} current={node.title} onNext={onNext} />
             </>
           )}
           <button

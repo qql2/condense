@@ -58,3 +58,33 @@ export const parseMergeRefs = (src) => {
   return out
 }
 
+
+/* 「下一个待处理」= 下一个候选节点（2026-10-25 修：原来两处裸 find 完全不看目标）。
+ *
+ * 判据是**排序**而不是**过滤**：目标内优先，目标内清完才轮到目标外。
+ * 不过滤的理由——过滤掉目标外，用户就再也没法用这个按钮清全库了；
+ * 不排序的理由就是这次 bug——519 个候选里目标外占 241 个，数组顺序第一个候选
+ * 根本不在目标里，于是「下一个」几乎必然跳到淡化区。
+ *
+ * 目标集合从 graph.goals 自己算，所以 NodeDetail 和脑图抽屉自动一致，
+ * 不用各传一遍 prop（少一个漏传的机会，v0.9.20 的 onDelStmt 就是这么漏的）。
+ *
+ * 返回 goalLeft / allLeft 给按钮文案用：跨越边界这件事必须说出来，
+ * 悄悄跳到目标外和 bug 本身是同一个性质。
+ */
+export function nextPendingNode(graph, excludeTitle) {
+  const activeId = graph?.goals?.active
+  const goal = activeId ? (graph?.goals?.goals || []).find((g) => g.id === activeId) : null
+  const goalSet = new Set(Object.keys(goal?.nodes || {}))
+  const cand = (graph?.nodes || []).filter(
+    (n) => n.status === '候选' && n.title !== excludeTitle,
+  )
+  const inGoal = goalSet.size ? cand.filter((n) => goalSet.has(n.title)) : []
+  return {
+    next: inGoal[0] || cand[0] || null,
+    inGoal: inGoal.length > 0,
+    goalLeft: inGoal.length,
+    allLeft: cand.length,
+    goalTitle: goal?.title || '',
+  }
+}
