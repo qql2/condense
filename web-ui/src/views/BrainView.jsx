@@ -294,6 +294,15 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     const root = drawerEl.current
     if (!drawer || !root) return
     const TABW = () => drawerBody.current?.clientWidth || 0
+    // 采样时间用**事件发生时刻**，不是处理器被调用的时刻（v0.9.30）。
+    // 主线程一卡，几个 touchmove 会挤在同一毫秒内被调用，用 performance.now() 算出的
+    // 速度要么爆表要么归零——手机上「有时灵有时不灵」很像这个。
+    // 老 Safari 的 event.timeStamp 是 Unix 毫秒（>1e12），与 performance.now() 不同源，
+    // 那种情况回退到 performance.now()。
+    const stamp = (e) => {
+      const ts = e && typeof e.timeStamp === 'number' ? e.timeStamp : 0
+      return !ts || ts > 1e12 ? performance.now() : ts
+    }
     let g = null
 
     const onStart = (e) => {
@@ -307,7 +316,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
         y0: t.clientY,
         // 速度采样点（v0.9.27）：松手时用 100ms 窗口首尾差分，别用单帧差分——
         // 抬手前那一帧 dt 只有 1ms 时，2px 的抖动就被算成 2px/ms 的甩。
-        samples: [{ t: performance.now(), x: t.clientX, y: t.clientY }],
+        samples: [{ t: stamp(e), x: t.clientX, y: t.clientY }],
         mode: null, // null | 'y' | 'x' | 'skip'
         // 只有抓握条和单行头是无条件拖动热区；head / pane 必须滚到边界才算
         grip: !!el.closest('.brain-drawer-grip, .brain-drawer-mini'),
@@ -327,7 +336,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       const dx = t.clientX - g.x0
       const dy = t.clientY - g.y0 // 向下为正
       // 采样必须在 mode 锁定之前：方向还没定的那几帧同样是速度的一部分。
-      g.samples = pushSample(g.samples, performance.now(), t.clientX, t.clientY)
+      g.samples = pushSample(g.samples, stamp(e), t.clientX, t.clientY)
 
       if (!g.mode) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
@@ -362,12 +371,12 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       }
     }
 
-    const finish = () => {
+    const finish = (ev) => {
       const s = g
       g = null
       if (!s) return
       // 松手瞬间定速度：停住超过 100ms 再抬手会得到 0（停住不算甩）。
-      const vel = velocityOf(s.samples, performance.now())
+      const vel = velocityOf(s.samples, stamp(ev))
       const lastP = s.samples[s.samples.length - 1]
       if (s.mode === 'x') {
         const i = TABS.indexOf(dTabRef.current)
