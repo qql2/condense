@@ -25,12 +25,16 @@ export function sheetHeights(vh, topbarH) {
   }
 }
 
-// 松手吸附：低于 peek 的 62% 就当关掉（拖到一半以下松手，意图明显是收起来）。
+// 拖到 peek 的这个比例以下松手 = 收起。原来是 0.62（390 宽上要往下拖 109px 才关），
+// 行程太长，改成 0.7（往下 86px 就关）。
+export const CLOSE_RATIO = 0.7
+
+// 松手吸附：低于 peek 的 CLOSE_RATIO 就当关掉（拖到一半以下松手，意图明显是收起来）。
 // 否则吸附到最近的一档——同一段距离松手、结果只由位置决定，才不会有
 // 「差一点但方向不同」的不可预测感。
 export function nearestSnap(h, H) {
   if (!H || !Number.isFinite(h)) return null
-  if (h < H.peek * 0.62) return null
+  if (h < H.peek * CLOSE_RATIO) return null
   let best = 'peek'
   let bestD = Infinity
   for (const s of SNAPS) {
@@ -45,15 +49,21 @@ export function nearestSnap(h, H) {
 
 // 拖动 → 高度。手指位移直接映射成像素，夹在 [120, focus]：
 // 下限留 120，让用户能把抽屉拖得很低再由松手判据决定关不关——拖动中不提前
-// 「消失」，否则想反悔的时候抽屉已经没了。上限是 focus，再往上由调用方转成整体上移。
+// 「消失」，否则想反悔的时候抽屉已经没了。上限是 focus（v0.9.25 起再往上不收起、也不上移，
+// 就是硬停在 focus）。
 export function dragHeight(h0, dy, H) {
   const top = (H && H.focus) || 800
   return Math.min(top, Math.max(120, h0 + dy))
 }
 
-const MIN_MOVE = 12 // 小于这个位移、又不快 → 认定手抖，原档
-const MIN_STEP = 44 // 慢拖要走过一档的差不多一半才换档（反悔区）
-const MIN_END = 56 // 端点档再推一把（收起）的距离
+// —— 行程阈值（v0.9.26：「所有滑动的判断行程都调短一点」）——
+// 上一版按「一档距离的一半」定 44/56，实测太费手：390 宽的屏上要挪将近 4mm 才认，
+// 手感是「推了没反应、再推一下跳两档」。现在统一收到一档的 1/4 左右。
+// 底线是**必须明显大于触摸抖动**（手指按住不动时的 jitter 约 3~5px），
+// 所以 MIN_MOVE 保 8，不再往下压。
+const MIN_MOVE = 8 // 小于这个位移、又不快 → 认定手抖/点了一下，原档
+const MIN_STEP = 28 // 慢拖换档：一档的 1/4 左右（反悔区还在，只是变短）
+const MIN_END = 34 // 端点档再推一把（收起）的距离
 // px/ms，快甩判据。**不能定低**：550px/s（0.55）是人手最普通的滑动速度，
 // 测试里每 20ms 挪 15px = 0.75，一个 30px 的轻推就被判成甩、直接换档，
 // 反悔区形同虚设。1200px/s 才是「明显在甩」。
@@ -73,7 +83,7 @@ export function resolveDrag({ snap, dy, vy, h, H, mode = 'edge' }) {
   // 位置本身就是意图——拖到多高就是想要多高。
   if (mode === 'free') {
     if (h == null || mag < MIN_MOVE) return snap
-    if (h < H.peek * 0.62) return null
+    if (h < H.peek * CLOSE_RATIO) return null
     return nearestSnap(h, H)
   }
 
@@ -83,7 +93,7 @@ export function resolveDrag({ snap, dy, vy, h, H, mode = 'edge' }) {
   const last = SNAPS.length - 1
 
   // 收起**只有一个方向：往下拉**（qql2 2026-10-25：「手指往上滑不该收起抽屉」）。
-  // 往下过头（peek 还在往下）→ 收起，够 56px 或快甩就认，不必走满一档。
+  // 往下过头（peek 还在往下）→ 收起，够 MIN_END 或快甩就认，不必走满一档。
   if (i === 0 && dir < 0) return fast || mag >= MIN_END ? null : snap
 
   // 往上过头（focus 还在往上）→ 什么都不做，停在 focus。
@@ -109,8 +119,10 @@ export function resolveTab(index, count, dx, vx, width) {
   const w = Math.max(1, width || 1)
   const mag = Math.abs(dx)
   const fast = Math.abs(vx) >= FAST // 与竖向同一个口径：1200px/s 才算甩
-  if (mag < 10 && !fast) return index
-  if (!fast && mag < Math.max(44, w * 0.18)) return index // 不够 → 回弹原 tab
+  if (mag < MIN_MOVE && !fast) return index
+  // 横滑阈值同样收短：原来 max(44, 0.18 屏宽)（390 上是 70px），现在 max(24, 0.10 屏宽)
+  // （390 上 39px）。窄机上仍保 24 的下限，免得拇指轻微歪一下就翻页。
+  if (!fast && mag < Math.max(24, w * 0.1)) return index // 不够 → 回弹原 tab
   const dir = fast ? (vx > 0 ? 1 : -1) : dx > 0 ? 1 : -1
   const j = index - dir
   return Math.max(0, Math.min(count - 1, j))
