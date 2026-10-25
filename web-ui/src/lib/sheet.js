@@ -84,8 +84,13 @@ const TAB_RATIO = 0.1 // 横滑行程按屏宽比例取，390 → 39
 // 给定「没有速度时需要的行程」，按松手速度折算出实际需要的行程。
 // v 是速度绝对值（px/ms），方向由调用方判。
 export function needTravel(base, v) {
-  const eff = Math.min(Math.max(Math.abs(v || 0) - V0, 0), VMAX)
-  return Math.max(FLOOR, base - eff * PROJ)
+  return Math.max(FLOOR, base - inertia(v))
+}
+
+// 松手后「还会滑多远」的等效行程：速度超过 V0 的部分乘以投影时长。
+// 竖向的 needTravel 用它做减法（越快越省），free 模式的高度判定用它做加法（往下甩 = 更高的等效下探）。
+export function inertia(v) {
+  return Math.min(Math.max(Math.abs(v || 0) - V0, 0), VMAX) * PROJ
 }
 
 // —— 速度采样（v0.9.27）——
@@ -126,12 +131,22 @@ export function resolveDrag({ snap, dy, vy, h, H, mode = 'edge' }) {
   if (i < 0) return snap
   const mag = Math.abs(dy)
 
-  // free 只认位置。速度**不能**参与：用户拖出去再拖回来，最后一帧必然是往回动的，
-  // 那点速度会被判成「甩向反方向」，反悔就失效了（实测拖回原位松手掉到 peek）。
-  // 位置本身就是意图——拖到多高就是想要多高。
+  // free（抓握条 / 单行头）：换档仍然只认位置——这条路径是「直接拖面板」，
+  // 拖到对半就是想要那一档，高度就是意图，掺速度会让「拖到一半松手」变得不可预测。
+  //
+  // **但收起不一样**（qql2 2026-10-26：「用很快的速度还是没法在微小位移里收起来」）。
+  // 收起不是档位，是「离开」这个二值动作，用户快速下甩时意图明确；而且抓握条和单行头
+  // 恰恰是最顺手的收起起点。所以这里单独接速度曲线，判据与 edge 模式同一条：
+  //     有效下探 = (peek 之下已经走了多少) + 速度惯性
+  // 够 END_BASE(44) 就关。快甩 18px（惯性 42）就能关，慢拖仍要真的拖 44px。
+  // 用「下探深度」而不是总位移：从 browse 拖到 peek 时总位移 388px，
+  // 但下探只有 0，不该判成收起。
   if (mode === 'free') {
     if (h == null || mag < FLOOR) return snap
-    if (h < H.peek * CLOSE_RATIO) return null
+    const speed = (vy > 0) === (dy > 0) ? Math.abs(vy || 0) : 0
+    const below = H.peek - h
+    const proj = below + (dy < 0 ? inertia(speed) : 0)
+    if (proj >= END_BASE) return null
     return nearestSnap(h, H)
   }
 
