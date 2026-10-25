@@ -25,26 +25,18 @@ export function sheetHeights(vh, topbarH) {
   }
 }
 
-// 拖到 peek 的这个比例以下松手 = 收起。原来是 0.62（390 宽上要往下拖 109px 才关），
-// 行程太长，改成 0.7（往下 86px 就关）。
+// 拖到 peek 的这个比例以下松手 = 收起。这条是「已经拖得很低」的硬兜底：
+// 不管从哪一档开始、速度多少，高度掉到这里就认，免得用户把面板拖到屏幕底下
+// 松手还弹回来。
 export const CLOSE_RATIO = 0.7
 
-// 松手吸附：低于 peek 的 CLOSE_RATIO 就当关掉（拖到一半以下松手，意图明显是收起来）。
-// 否则吸附到最近的一档——同一段距离松手、结果只由位置决定，才不会有
-// 「差一点但方向不同」的不可预测感。
-export function nearestSnap(h, H) {
-  if (!H || !Number.isFinite(h)) return null
-  if (h < H.peek * CLOSE_RATIO) return null
-  let best = 'peek'
-  let bestD = Infinity
-  for (const s of SNAPS) {
-    const d = Math.abs(h - H[s])
-    if (d < bestD) {
-      bestD = d
-      best = s
-    }
-  }
-  return best
+// 慢拖兜底：手已经越过两档中点，但速度为零、位移没够 need。
+// 位置就是意图——拖到一半以上还弹回来，用户会觉得「白拖了」。
+// 只在同向相邻档之间判（j === i 时恒 false）。
+function halfCrossed(from, to, h, H, dir) {
+  if (h == null || !H) return false
+  const mid = (H[from] + H[to]) / 2
+  return dir > 0 ? h >= mid : h <= mid
 }
 
 // 拖动 → 高度。手指位移直接映射成像素，夹在 [120, focus]：
@@ -56,29 +48,37 @@ export function dragHeight(h0, dy, H) {
   return Math.min(top, Math.max(120, h0 + dy))
 }
 
-// —— 行程阈值：速度越快，需要的行程越短（v0.9.27）——
+// —— 行程阈值：速度越快，需要的行程越短（v0.9.29 重新标定）——
 //
-// qql2 2026-10-25 的观察：安卓通知栏下滑很舒服，滑得快行程短也能触发，
-// 滑得慢行程就要长一点。上一版（v0.9.26）是二值 OR——`|vy| >= FAST` 就直接换档，
-// 否则一律走满 28px。两个毛病：
-//   1. 中间没有过渡，1000px/s 和 400px/s 同一档待遇，过了 1200 突然变零行程；
-//   2. FAST=1.2 定得过高，人手「有点快的滑动」只有 400~800px/s，全被当成慢拖。
-//      （当初问题是测试脚本用「每 20ms 挪 15px」造出 750px/s 的匀速拖拽，
-//       把匀速拖拽误当成了「轻推」。）
-//
-// 现在是一条连续的线性曲线，一个公式管竖向、端点收起、横滑三处：
+// 曲线本身没变（v0.9.27 引入）：
 //
 //     need(v) = clamp(BASE - max(0, |v| - V0) * PROJ, FLOOR, BASE)
 //
-// 停住松手（v≈0）要 BASE 那么长；过 V0 开始打折；甩起来只剩 FLOOR。
-// 没有悬崖，也就没有「多 1px 就翻脸」的那个点。
-const FLOOR = 8 // 手抖线：按住不动时触摸 jitter 约 3~5px，不能再低
-const V0 = 0.2 // px/ms，投影起算速度（200px/s，人手最慢的有效拖动就在这附近）
-const PROJ = 70 // ms，速度换算成等效行程的时长
-const VMAX = 2.6 // px/ms，速度钳制（再快也不把阈值压成负数）
-const STEP_BASE = 38 // 停住松手时换档要走的行程（v0.9.26 是 28，那是给速度的让步）
-const END_BASE = 44 // 停住松手时端点收起要走的行程（略大于换档，收起要更明确）
-const TAB_MIN = 24 // 横滑行程下限（窄机上别让拇指轻微歪一下就翻页）
+// 变的是两件事，都是被「手感割裂」逼出来的：
+//
+// **一、竖向只剩一条判据。** v0.9.28 之前 free（抓握条/单行头）和 edge（内容滚到
+// 边界）走两套：free 按高度就近吸附，也就是必须拖过半档。peek→browse 半档 194px，
+// 而 edge 换档只要 38px、收起只要 44px。同一个抓握条上「往上 194px、往下 44px」，
+// 差 4.4 倍——用户手上就是「往下轻轻一碰就没了，往上推半天不动」。
+// 现在 free 的换档不再看位置、改看位移，与 edge 同一条判据。位置只做兜底
+// （真拖过两档中点松手，总得认，见 halfCrossed）。
+//
+// **二、V0 / PROJ 重调。** V0=0.2（200px/s）太高：人手慢拖正好在 100~200px/s，
+// 这一段完全不投影，等于曲线没生效；0.3px/ms 的中速在旧参数下 need 还有 31px。
+// 现在 V0=0.08、PROJ=90，0.3px/ms 的 need 降到 20px。
+const FLOOR = 10 // 手抖线：按住不动时触摸 jitter 约 3~5px；10 是「一定会被看见」的最小位移
+const V0 = 0.08 // px/ms，投影起算速度（80px/s）。再往上就明显低于人手最慢的拖动
+const PROJ = 90 // ms，速度换算成等效行程的时长
+const VMAX = 3.0 // px/ms，速度钳制（再快也不把阈值压成负数）
+// 换档和收起**故意用同一个 BASE**（v0.9.29）。v0.9.28 是 38 / 44，
+// 加上 free 换档要拖半档 194px，三个数字方向各异，手感才有「割裂」。
+// 而且「往下」本身是两步（browse 下拉 = 降档，peek 下拉 = 收起），
+// 只要 CLOSE 比 STEP 长，同方向同位移就会得到不同结果——所以必须相等。
+// 56px（390 屏约 8.6mm）是「有意识划一下」的量，快甩仍只要 10px。
+// 代价：比 v0.9.28 的收起（44）多走 12px，这是对「稍微一碰就收」的正面回应。
+const STEP_BASE = 56 // 停住松手时换档 / 收起要走的行程
+const CLOSE_BASE = STEP_BASE
+const TAB_MIN = 26 // 横滑行程下限（窄机上别让拇指轻微歪一下就翻页）
 const TAB_RATIO = 0.1 // 横滑行程按屏宽比例取，390 → 39
 
 // 给定「没有速度时需要的行程」，按松手速度折算出实际需要的行程。
@@ -123,62 +123,48 @@ export function velocityOf(samples, now, win = V_WIN) {
 }
 
 // 松手落档。dy / vy 都是「向上为正」，与手指移动方向一致。
-//   mode='edge'：内容已经滚到边界，继续推抽屉（一档一档推进，靠位移+速度）
-//   mode='free'：抓握条/单行头自由拖动（只按高度吸附，速度不参与）
 // 返回 'peek' | 'browse' | 'focus' | null（null = 收起）。
-export function resolveDrag({ snap, dy, vy, h, H, mode = 'edge' }) {
+//
+// **竖向只有这一条判据**（v0.9.29）。内容区推、抓握条拖、单行头拖，全部走这里。
+// v0.9.24~v0.9.28 区分 edge / free 两套（free 按高度就近吸附），结果是同一个
+// 抓握条上「往上要拖半档 194px、往下 44px 就收」，用户形容为「很割裂」。
+// 现在只有一个问题要回答：**这次位移够不够一格**。够就动一格，不够就回弹。
+//   - 往上一格 = 升一档；已经 focus 就停在 focus（上滑的语义不是关掉）
+//   - 往下一格 = 降一档；已经 peek 就收起（往下才是关）
+export function resolveDrag({ snap, dy, vy, h, H }) {
   const i = SNAPS.indexOf(snap)
   if (i < 0) return snap
   const mag = Math.abs(dy)
 
-  // free（抓握条 / 单行头）：换档仍然只认位置——这条路径是「直接拖面板」，
-  // 拖到对半就是想要那一档，高度就是意图，掺速度会让「拖到一半松手」变得不可预测。
-  //
-  // **但收起不一样**（qql2 2026-10-26：「用很快的速度还是没法在微小位移里收起来」）。
-  // 收起不是档位，是「离开」这个二值动作，用户快速下甩时意图明确；而且抓握条和单行头
-  // 恰恰是最顺手的收起起点。所以这里单独接速度曲线，判据与 edge 模式同一条：
-  //     有效下探 = (peek 之下已经走了多少) + 速度惯性
-  // 够 END_BASE(44) 就关。快甩 18px（惯性 42）就能关，慢拖仍要真的拖 44px。
-  // 用「下探深度」而不是总位移：从 browse 拖到 peek 时总位移 388px，
-  // 但下探只有 0，不该判成收起。
-  if (mode === 'free') {
-    if (h == null || mag < FLOOR) return snap
-    const speed = (vy > 0) === (dy > 0) ? Math.abs(vy || 0) : 0
-    const below = H.peek - h
-    const proj = below + (dy < 0 ? inertia(speed) : 0)
-    if (proj >= END_BASE) return null
-    return nearestSnap(h, H)
-  }
-
-  // 位移不到手抖线 → 什么也不算。速度在这里不救场：一次真正的「甩」,
+  // 位移不到手抖线 → 什么也不算。速度在这里不救场：一次真正的「甩」，
   // 手指起码走 20~40px；只走 5px 的是 tap（tap 的 3~5px 抖动配上抖动的速度，
   // 会把点击读成翻页）。所以速度只影响「需要多长」，不影响「算不算动了」。
   if (mag < FLOOR) return snap
 
-  // 方向永远由总位移定。末帧速度会被手指停下时的抖动带偏（拖出去再拖回来，
-  // 最后一帧必然反向），拿它判方向会翻脸。
   const dir = dy > 0 ? 1 : -1
   // 速度只在**与位移同向**时用来缩短行程。反向速度意味着手指正往回走
-  // （推上去又拉回来，或拉下来又推回去），那是最典型的反悔动作——
-  // 拿它把阈值压到 8px，就会出现「拖回来松手反而跳档」。此时按最保守的 BASE 算。
+  // （推上去又拉回来），那是最典型的反悔动作——拿它把阈值压到 10px，
+  // 就会出现「拖回来松手反而跳档」。此时按最保守的 BASE 算。
   const speed = (vy > 0) === (dy > 0) ? Math.abs(vy || 0) : 0
-  const last = SNAPS.length - 1
 
-  // 收起**只有一个方向：往下拉**（qql2 2026-10-25：「手指往上滑不该收起抽屉」）。
+  // 已经拖到 peek 七成以下：不管哪一档、多慢，都当收起。
+  if (h != null && H && h < H.peek * CLOSE_RATIO) return null
+
+  // peek 再往下 = 离开。收起只有这一个方向（qql2：「手指往上滑不该收起抽屉」）。
   if (i === 0 && dir < 0) {
-    return mag >= needTravel(END_BASE, speed) ? null : snap
+    return mag >= needTravel(CLOSE_BASE, speed) ? null : snap
   }
 
-  // 往上过头（focus 还在往上）→ 什么都不做，停在 focus。
-  // 上滑的语义是「还想看更大」，不是「想关掉」；把它读成收起，用户会莫名其妙丢内容。
-  // 下面的越界夹紧到 last，绝不返回 null。
+  // 升/降一档。focus 再往上时 j 夹回自己，等于什么都不做。
+  const last = SNAPS.length - 1
+  const j = Math.min(i + dir, last)
+  if (j === i) return snap
 
-  // 慢拖没走过该走的行程 → 回弹原档。这一行就是「反悔空间」：
-  // 该走多长由松手速度决定（快甩短、慢拖长），见文件头的 need() 曲线。
-  if (mag < needTravel(STEP_BASE, speed)) return snap
-
-  const j = i + dir
-  return j < 0 ? null : SNAPS[Math.min(j, last)]
+  // ① 位移够（含速度折算）→ 走一档。快甩时 need 只剩 10px，慢拖要 40px。
+  if (mag >= needTravel(STEP_BASE, speed)) return SNAPS[j]
+  // ② 慢拖但已经越过两档中点 → 也走一档（位置就是意图）。
+  if (halfCrossed(snap, SNAPS[j], h, H, dir)) return SNAPS[j]
+  return snap
 }
 
 // 横滑 → 目标 tab 下标。dx / vx 都是「手指向右为正」。

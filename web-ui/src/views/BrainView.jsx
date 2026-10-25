@@ -280,7 +280,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     dragHRef.current = null
     setDragH(null)
     if (d.moved) killNextClick()
-    const next = resolveDrag({ snap, dy: d.dy || 0, vy: 0, h, H, mode: 'free' })
+    const next = resolveDrag({ snap, dy: d.dy || 0, vy: 0, h, H })
     if (!next) { closeDrawer(); return }
     setSnap(next)
   }
@@ -391,7 +391,6 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           vy: -vel.vy, // 手指向下为正 → 翻转成「向上为正」
           h: s.h == null ? H[snapRef.current] : s.h,
           H,
-          mode: s.grip ? 'free' : 'edge',
         })
         setDragging(false)
         setDragH(null)
