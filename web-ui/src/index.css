@@ -636,24 +636,51 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .brain-drawer.dragging .brain-drawer-grip i { background: var(--accent); }
 .brain-drawer-head { padding: 8px 12px 4px; border-bottom: 1px solid var(--border); overflow-y: auto; flex-shrink: 0; max-height: 42vh; }
 .brain-drawer-head .detail-title { font-size: 17px; }
-.brain-drawer-tabs { display: flex; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.brain-drawer-tab { flex: 1; text-align: center; padding: 7px 0; border-radius: 8px; font-size: 13px; color: var(--text); }
-.brain-drawer-tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+/* Tab 栏：胶囊指示器绝对定位，left 由 --tabf（第几个 tab，可带小数）驱动——
+   横滑时内容 track 跟手走，胶囊也一起走，松手才落到新 tab。
+   宽度算式：可视宽 − padding 24 − 两个 gap 8 = 100% − 32，三等分。 */
+.brain-drawer-tabs {
+  position: relative; display: flex; gap: 4px; padding: 6px 12px;
+  border-bottom: 1px solid var(--border); flex-shrink: 0;
+}
+.brain-drawer-tabs::before {
+  content: ''; position: absolute; top: 6px; bottom: 6px;
+  left: calc(12px + var(--tabf, 0) * ((100% - 32px) / 3 + 4px));
+  width: calc((100% - 32px) / 3);
+  background: var(--accent-soft); border-radius: 8px;
+  transition: left .22s cubic-bezier(.22,.9,.34,1);
+  pointer-events: none;
+}
+.brain-drawer.swiping .brain-drawer-tabs::before { transition: none; }
+.brain-drawer-tab {
+  position: relative; z-index: 1; flex: 1; text-align: center;
+  padding: 7px 0; border-radius: 8px; font-size: 13px; color: var(--text);
+}
+.brain-drawer-tab.active { color: var(--accent); font-weight: 600; }
+/* body 只当裁剪窗口：滚动交给每个 pane 自己做（横向 track 要能整体平移） */
 .brain-drawer-body {
-  overflow-y: auto; padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+  flex: 1; min-height: 0; overflow: hidden; position: relative;
   /* 过滚交给我们自己的手势处理（升档/折叠），别让 Chrome 顺手做整页下拉刷新 */
   overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
 }
+.brain-drawer-track { display: flex; height: 100%; will-change: transform; touch-action: pan-y; }
+.brain-drawer-track.animating { transition: transform .26s cubic-bezier(.22,.9,.34,1); }
+.brain-drawer-pane {
+  flex: 0 0 100%; min-width: 0; height: 100%; overflow-y: auto;
+  padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+  overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+}
+/* 拖动中别顺手选中文字 */
+.brain-drawer.dragging, .brain-drawer.swiping { user-select: none; -webkit-user-select: none; }
 /* focus 档（qql2 2026-10-24）：阅读面积最大化，head 折单行。
    2026-10-25 修：原来写死 96vh，顶部 4vh 正好钻到 sticky 顶栏背后——实测 390×844
    下 head 占 35~92px、顶栏压到 85px，只剩 7px 露头，「认可」「下一个」都点不到。
    现在高度由 JS 按 --topbar-h 算好写 inline，这里**只留观感**——再写 height
    会把 inline 值夹住，拖动就废了。 */
 .drawer-focus { border-radius: 14px 14px 0 0; }
-.drawer-focus .brain-drawer-body { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+.drawer-focus .brain-drawer-pane { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
 /* peek 档：只露一两句，读起来像「预览」而不是「坏掉的窗口」 */
-.drawer-peek .brain-drawer-body { padding-top: 6px; }
+.drawer-peek .brain-drawer-pane { padding-top: 6px; }
 /* head 折的单行 summary：标题+状态+认可/下一个+「完整头」入口。
    touch-action:none —— 它是拖动热区之一，交给浏览器就会变成滚页面 */
 .brain-drawer-mini {
