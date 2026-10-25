@@ -58,6 +58,7 @@ export default function NodeDetail({
           onReplace={onReplace}
           onRename={onRename}
           onEdge={onEdge}
+          onDelStmt={onDelStmt}
           onGraphOp={onGraphOp}
           graph={graph}
           onReload={onReload}

@@ -543,6 +543,106 @@ fn save_chat_session(repo: &Repo, id: &str, node: &str, msgs: &[String]) -> Resu
     fs::write(dir.join(format!("{id}.json")), out).map_err(|e| format!("写会话: {e}"))
 }
 
+/// 待确认提案的旁挂文件：sessions/pending/<会话id>.jsonl（一行一条提议）
+///
+/// 为什么不塞进 sessions/<id>.json（2026-10-25）：
+/// 1. `json_mini` 只有解析、没有序列化。要从已有会话里删掉一个字段，就得手改 JSON
+///    文本——改坏了整段对话就没了。
+/// 2. 一轮对话可能同时给出「结构提案」和「目标提案」，用户确认其中一类时，
+///    另一类必须留着。塞进一个 JSON 数组里就得重写整个 JSON；一行一条的话，
+///    「按类型清掉」只是过滤几行文本，剩下的行原样保留，不用序列化。
+/// 3. `list_chat_sessions` 遍历 sessions/*.json 当会话解析；本文件在子目录且不是 .json，
+///    会被它的 extension() 判断自然跳过，不用额外加过滤。
+fn pending_dir(repo: &Repo) -> PathBuf {
+    sessions_dir(repo).join("pending")
+}
+
+fn pending_file(repo: &Repo, id: &str) -> PathBuf {
+    pending_dir(repo).join(format!("{id}.jsonl"))
+}
+
+/// 写待确认提案（整文件覆盖）。两类都为空时**什么都不做**——
+/// 用户没确认也没拒绝，只是又问了一句别的，那张卡片就该继续等着，不能顺手替他丢掉。
+fn save_chat_pending(repo: &Repo, id: &str, actions: &[String], goals: &[String]) -> Result<(), String> {
+    if !safe_sid(id) {
+        return Err(format!("非法会话 id: {id}"));
+    }
+    if actions.is_empty() && goals.is_empty() {
+        return Ok(());
+    }
+    let dir = pending_dir(repo);
+    fs::create_dir_all(&dir).map_err(|e| format!("建待确认目录: {e}"))?;
+    let mut out = String::new();
+    for a in actions {
+        out.push_str("actions ");
+        out.push_str(a);
+        out.push('\n');
+    }
+    for g in goals {
+        out.push_str("goals ");
+        out.push_str(g);
+        out.push('\n');
+    }
+    // 落盘前逐行校验：手拼 JSON 必须先 parse（同 save_chat_session 的教训）
+    for line in out.lines() {
+        let body = line.split_once(' ').map(|(_, b)| b).unwrap_or("");
+        crate::json_mini::parse_json(body).map_err(|e| format!("待确认提案序列化非法，拒绝写盘: {e}"))?;
+    }
+    fs::write(pending_file(repo, id), out).map_err(|e| format!("写待确认提案: {e}"))
+}
+
+/// 读待确认提案，拼成 `{"actions":[..],"goal_proposals":[..]}`；没有文件就返回 None。
+/// 每条原样嵌回（不重新序列化），所以哪怕以后提案里多了字段也不会被这里吃掉。
+fn load_chat_pending(repo: &Repo, id: &str) -> Option<String> {
+    if !safe_sid(id) {
+        return None;
+    }
+    let raw = fs::read_to_string(pending_file(repo, id)).ok()?;
+    let mut actions: Vec<&str> = Vec::new();
+    let mut goals: Vec<&str> = Vec::new();
+    for line in raw.lines() {
+        let Some((kind, body)) = line.split_once(' ') else { continue };
+        if crate::json_mini::parse_json(body).is_err() {
+            continue; // 坏行跳过，不要让一条脏数据把整张卡片搞没
+        }
+        match kind {
+            "actions" => actions.push(body),
+            "goals" => goals.push(body),
+            _ => {}
+        }
+    }
+    if actions.is_empty() && goals.is_empty() {
+        return None;
+    }
+    Some(format!(
+        r#"{{"actions":[{}],"goal_proposals":[{}]}}"#,
+        actions.join(","),
+        goals.join(",")
+    ))
+}
+
+/// 清待确认提案。`kind` 为 None → 全清；为 Some("actions"|"goals") → 只清那一类，
+/// 另一类保持不动（同时有两个卡片时，确认一个不该把另一个也清掉）。
+fn clear_chat_pending(repo: &Repo, id: &str, kind: Option<&str>) -> Result<(), String> {
+    if !safe_sid(id) {
+        return Err(format!("非法会话 id: {id}"));
+    }
+    let p = pending_file(repo, id);
+    if !fs::exists(&p).unwrap_or(false) {
+        return Ok(());
+    }
+    let Some(kind) = kind else {
+        return fs::remove_file(&p).map_err(|e| format!("清待确认提案: {e}"));
+    };
+    let keep_prefix = if kind == "actions" { "goals " } else { "actions " };
+    let raw = fs::read_to_string(&p).map_err(|e| format!("读待确认提案: {e}"))?;
+    let kept: Vec<&str> = raw.lines().filter(|l| l.starts_with(keep_prefix)).collect();
+    if kept.is_empty() {
+        return fs::remove_file(&p).map_err(|e| format!("清待确认提案: {e}"));
+    }
+    fs::write(&p, kept.join("\n") + "\n").map_err(|e| format!("写待确认提案: {e}"))
+}
+
 /// 会话列表/搜索：遍历 sessions/*.json，q 命中节点名或任一消息内容；node 参数按节点过滤
 fn list_chat_sessions(repo: &Repo, q: &str, node_filter: &str, limit: usize) -> Result<Vec<String>, String> {
     let dir = sessions_dir(repo);
@@ -1020,14 +1120,21 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                             .iter()
                             .map(|(r, c)| format!(r#"{{"role":"{}","content":"{}"}}"#, json_escape(r), json_escape(c)))
                             .collect();
-                        match save_chat_session(&cfg.repos.current(), &sess_id, &title, &msgs_json) {
-                            Ok(_) => extra.push_str(&format!(r#","session_id":"{}""#, json_escape(&sess_id))),
-                            Err(e) => eprintln!("[serve] 会话存档失败（不影响对话）: {e}"),
-                        }
+                        let session_saved = match save_chat_session(&cfg.repos.current(), &sess_id, &title, &msgs_json) {
+                            Ok(_) => {
+                                extra.push_str(&format!(r#","session_id":"{}""#, json_escape(&sess_id)));
+                                true
+                            }
+                            Err(e) => {
+                                eprintln!("[serve] 会话存档失败（不影响对话）: {e}");
+                                false
+                            }
+                        };
                         // D27b 目标提案透出：AI 调了 goal 工具但未生效——前端渲染确认卡
                         let props = prop_store.into_inner().unwrap_or_default();
+                        let mut goal_jsons: Vec<String> = Vec::new();
                         if !props.is_empty() {
-                            let arr: Vec<String> = props
+                            goal_jsons = props
                                 .iter()
                                 .map(|p| {
                                     format!(
@@ -1038,7 +1145,16 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                                     )
                                 })
                                 .collect();
-                            extra.push_str(&format!(r#","goal_proposals":[{}]"#, arr.join(",")));
+                            extra.push_str(&format!(r#","goal_proposals":[{}]"#, goal_jsons.join(",")));
+                        }
+                        // 待确认提案落盘（2026-10-25）：提案以前只活在这条响应和前端 state 里，
+                        // 用户趁 AI 思考切到别的页面，卡片就永久消失。这里跟着会话 id 存一份，
+                        // 切页/刷新/换设备回来都能原样弹出来等他确认。
+                        // 只在会话本身存成功时才写——拿不到 session_id 的提案前端也没法清。
+                        if session_saved {
+                            if let Err(e) = save_chat_pending(&cfg.repos.current(), &sess_id, &actions, &goal_jsons) {
+                                eprintln!("[serve] 待确认提案落盘失败（不影响本轮对话）: {e}");
+                            }
                         }
                         respond_json(
                             &mut stream,
@@ -1775,10 +1891,40 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             let p = sessions_dir(&repo).join(format!("{id}.json"));
             match fs::read_to_string(&p).map_err(|e| format!("读会话失败: {e}")) {
                 Ok(raw) => match crate::json_mini::parse_json(&raw) {
-                    Ok(_) => respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"session":{}}}"#, raw)),
+                    Ok(_) => {
+                        // 待确认提案一起带回去（2026-10-25）：前端恢复这段对话时，
+                        // 那张「确认这么改」的卡片也要跟着回来，否则用户切个页就白问一轮。
+                        // 提案按会话 id 取，所以从历史里翻出旧对话，拿到的是它自己的提案。
+                        let extra = match load_chat_pending(&repo, &id) {
+                            Some(pj) => format!(r#","pending":{pj}"#),
+                            None => String::new(),
+                        };
+                        respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"session":{}{}}}"#, raw, extra))
+                    }
                     Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"会话文件损坏: {}"}}"#, json_escape(&e.0))),
                 },
                 Err(e) => respond_json(&mut stream, 404, "Not Found", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
+            }
+        }
+        ("POST", "/api/chat/pending") => {
+            // 清待确认提案（2026-10-25）：用户点了「确认这么改」执行完、
+            // 或者点了「不改，聊别的」，都要来清一次——留着下次进面板又弹出来，像在催他。
+            // kind 只清一类：一轮里可能同时有结构提案和目标提案，确认一个不能顺手清掉另一个。
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(&mut stream, 400, "Bad Request", &format!(r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#, json_escape(&e.to_string())));
+                    return;
+                }
+            };
+            let Some(id) = field_str(&j, "id") else {
+                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺会话 id"}"#);
+                return;
+            };
+            let kind = field_str(&j, "kind").filter(|k| k == "actions" || k == "goals");
+            match clear_chat_pending(&cfg.repos.current(), &id, kind.as_deref()) {
+                Ok(_) => respond_json(&mut stream, 200, "OK", r#"{"ok":true}"#),
+                Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
             }
         }
         ("GET", "/api/goals") => {
@@ -2640,7 +2786,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
         "serve",
         &format!("启动 http://{addr} 仓库={} dist={}", cfg.repos.current().name, cfg.dist.display()),
     );
-    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade · GET /api/proposals · POST /api/proposals/merge · POST /api/proposals/dismiss · GET /api/chats · GET /api/chat/session");
+    println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade · GET /api/proposals · POST /api/proposals/merge · POST /api/proposals/dismiss · GET /api/chats · GET /api/chat/session · POST /api/chat/pending · GET /api/logs · POST /api/log/client");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");
     }

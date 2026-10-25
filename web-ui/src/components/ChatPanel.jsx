@@ -2,7 +2,16 @@ import { useState, useEffect, useRef } from 'react'
 import { goto } from '../App.jsx'
 import { EDGE_LABEL, OLD_KIND_LABEL } from './nodeShared.js'
 
-export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onGraphOp, graph, onReload, initialSession }) {
+// 在途的那一轮（2026-10-25）
+//
+// 问题：AI 要思考几秒到几十秒，这期间用户切到别的页面，NodeDetail/ChatPanel 整个卸载。
+// 请求本身不会被中断（hash 路由没卸载页面），但结果回来时 setState 落在已卸载的组件上
+// = 空操作，用户切回来只看到上一轮，好像那句话说丢了。
+// 这里把「在途的那一轮」提到模块级：组件卸载不影响它跑完，切回来时重新接上。
+// key 用节点标题——同一个节点同一时刻只聊一路，跟界面上的表现一致。
+const INFLIGHT = new Map() // title -> { promise, msgs }
+
+export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onDelStmt, onGraphOp, graph, onReload, initialSession }) {
   const [msgs, setMsgs] = useState([])      // [{role:'user'|'ai', content}]
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -20,31 +29,79 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
   const [histQuery, setHistQuery] = useState('')
   const histTimer = useRef(null)
 
-  const loadSession = (id, msgs) => {
+  const loadSession = (id, msgs, pending) => {
     setSessionId(id)
     setMsgs((msgs || []).map((m) => ({ role: m.role === 'assistant' ? 'ai' : 'user', content: m.content })))
+    // 待确认提案跟着会话一起恢复（2026-10-25）：切页/刷新回来，那张「确认这么改」
+    // 的卡片还在原地等你点头。以前它只活在响应体里，组件一卸载就永久消失。
+    setProposals(pending?.actions || [])
+    setGoalProps(pending?.goal_proposals || [])
     setHist(null)
+  }
+
+  // 把这一轮的结果落到界面上（首屏直接回来、还是切页后接回来，都走这里）
+  const applyTurn = (j, withMe) => {
+    if (j.session_id) setSessionId(j.session_id)
+    setMsgs([...withMe, { role: 'ai', content: j.reply, trace: j.tool_trace || [] }])
+    // 这一轮没有新提案就**不动**原来那张卡片：服务端也是这个语义
+    // （没确认也没拒绝，凭什么替他丢掉）。只有新提案才替换旧的。
+    const nextActions = j.actions || (j.action ? [j.action] : [])
+    if (nextActions.length) setProposals(nextActions)
+    const nextGoals = j.goal_proposals || []
+    if (nextGoals.length) setGoalProps(nextGoals)
+  }
+
+  // 提案处理后回写服务端（kind 只清一类：结构提案和目标提案可能同时挂着）
+  const clearPending = (kind) => {
+    if (!sessionId) return
+    fetch('/api/chat/pending', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: sessionId, kind }),
+    }).catch(() => {})
   }
 
   // 进面板自动续接本节点最近一次会话（URL 带了 initialSession 就以它为准）
   useEffect(() => {
     let dead = false
     const boot = async () => {
+      // ① 在途优先：切页期间 AI 还在想，先把那一轮接回来——
+      //    这时候去读历史只会读到**上一轮**（服务端还没存这一轮），反而像丢消息
+      const flying = !initialSession && INFLIGHT.get(node.title)
+      if (flying) {
+        setBusy(true)
+        setErr(null)
+        setMsgs(flying.msgs)
+        try {
+          const j = await flying.promise
+          if (!dead) applyTurn(j, flying.msgs)
+        } catch (e) {
+          if (!dead) {
+            setErr(e.message)
+            setMsgs(flying.msgs.slice(0, -1)) // 我那句话还在，AI 没回上来
+          }
+        } finally {
+          if (!dead) setBusy(false)
+        }
+        return
+      }
+
       if (initialSession) {
         const r = await fetch(`/api/chat/session?id=${encodeURIComponent(initialSession)}`)
         const j = await r.json()
-        if (!dead && j.ok) loadSession(j.session.id, j.session.msgs)
+        if (!dead && j.ok) loadSession(j.session.id, j.session.msgs, j.pending)
         return
       }
       const r = await fetch(`/api/chats?node=${encodeURIComponent(node.title)}`)
       const j = await r.json()
       if (!dead && j.ok && j.chats[0]) {
         const sj = await fetch(`/api/chat/session?id=${encodeURIComponent(j.chats[0].id)}`).then((x) => x.json())
-        if (!dead && sj.ok) loadSession(sj.session.id, sj.session.msgs)
+        if (!dead && sj.ok) loadSession(sj.session.id, sj.session.msgs, sj.pending)
       }
     }
     boot().catch(() => {})
     return () => { dead = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node.title, initialSession])
 
   // 历史搜索：输入防抖后查全库
@@ -63,33 +120,40 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
 
   const send = async () => {
     const text = draft.trim()
-    if (!text || busy) return
+    // 在途表里有就不让再发：可能界面上 busy 已经复位（比如刚切页回来那一瞬），
+    // 但请求还在跑，再发一次会把同一句话重复记进会话
+    if (!text || busy || INFLIGHT.has(node.title)) return
     setBusy(true); setErr(null); setNote(null); setDraft('')
     const withMe = [...msgs, { role: 'user', content: text }]
     setMsgs(withMe)
-    try {
-      // 历史就是到目前为止的对话（前端带着走，服务端不存会话）
-      const r = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: node.title,
-          session_id: sessionId,
-          history: withMe.slice(0, -1).map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content })),
-          message: text,
-          ...targetField,
-        }),
-      })
+
+    // 请求本身登记到模块级表：组件卸载后它继续跑，切回来还能接上（见文件头注释）
+    const promise = fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: node.title,
+        session_id: sessionId,
+        history: withMe.slice(0, -1).map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content })),
+        message: text,
+        ...targetField,
+      }),
+    }).then(async (r) => {
       const j = await r.json()
       if (!j.ok) throw new Error(j.error || '对话失败')
-      if (j.session_id) setSessionId(j.session_id)
-      setMsgs([...withMe, { role: 'ai', content: j.reply, trace: j.tool_trace || [] }])
-      setProposals(j.actions || (j.action ? [j.action] : [])) // 教练这轮顺带提议的结构改动（可多个）
-      setGoalProps(j.goal_proposals || []) // 教练这轮想调整学习目标（待确认）
+      return j
+    })
+    INFLIGHT.set(node.title, { promise, msgs: withMe })
+
+    try {
+      const j = await promise
+      applyTurn(j, withMe)
     } catch (e) {
       setErr(e.message)
       setMsgs(msgs) // 我这句还在，AI 没回上来
     } finally {
+      // 只清自己登记的那一条，避免把后来新起的一轮误删
+      if (INFLIGHT.get(node.title)?.promise === promise) INFLIGHT.delete(node.title)
       setBusy(false)
     }
   }
@@ -196,6 +260,7 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
       }
       setNote(`已按 AI 提议改好 ${done} 项（每项都可再手动调整）`)
       setProposals([])
+      clearPending('actions') // 处理完了，服务端那份也清掉，别下次进面板又弹出来
     } catch (e) {
       setErr(
         proposals.length > 1 && done > 1
@@ -231,6 +296,7 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
       }
       setNote(`已按 AI 提议调整目标（${done} 项）`)
       setGoalProps([])
+      clearPending('goals')
       onReload?.()
     } catch (e) {
       setErr(goalProps.length > 1 && done > 1 ? `第 ${done} 项失败：${e.message}` : e.message)
@@ -421,7 +487,7 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
                   disabled={busy}
                   onClick={async () => {
                     const sj = await fetch(`/api/chat/session?id=${encodeURIComponent(c.id)}`).then((r) => r.json())
-                    if (sj.ok) loadSession(sj.session.id, sj.session.msgs)
+                    if (sj.ok) loadSession(sj.session.id, sj.session.msgs, sj.pending)
                   }}
                 >
                   恢复
@@ -472,7 +538,14 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
             <button className="approve-btn" onClick={acceptProposal} disabled={busy}>
               {proposals.length > 1 ? `确认这 ${proposals.length} 项改动` : '确认这么改'}
             </button>
-            <button className="org-cancel" onClick={() => setProposals([])} disabled={busy}>
+            <button
+              className="org-cancel"
+              onClick={() => {
+                setProposals([])
+                clearPending('actions')
+              }}
+              disabled={busy}
+            >
               不改，聊别的
             </button>
           </div>
@@ -495,7 +568,14 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
             <button className="approve-btn" onClick={acceptGoalProps} disabled={busy}>
               确认调整
             </button>
-            <button className="org-cancel" onClick={() => setGoalProps([])} disabled={busy}>
+            <button
+              className="org-cancel"
+              onClick={() => {
+                setGoalProps([])
+                clearPending('goals')
+              }}
+              disabled={busy}
+            >
               不要
             </button>
           </div>
