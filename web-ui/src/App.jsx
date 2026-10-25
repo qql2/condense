@@ -5,6 +5,7 @@ import Review from './views/Review.jsx'
 import Recall, { buildQueue, todayStr } from './views/Recall.jsx'
 import DataView from './views/DataView.jsx'
 import BrainView from './views/BrainView.jsx'
+import DiagPanel from './components/DiagPanel.jsx'
 
 const TABS = [
   ['graph', '图谱'],
@@ -37,6 +38,7 @@ export default function App() {
   const [error, setError] = useState(null)
   const [toast, setToast] = useState(null) // {kind:'ok'|'err', text}
   const [verOpen, setVerOpen] = useState(false)
+  const [diagOpen, setDiagOpen] = useState(false) // 诊断面板：读服务端当天日志
 
   useEffect(() => {
     const onHash = () => setRoute(parseHash())
@@ -356,9 +358,19 @@ export default function App() {
               <button className="back ver-close" onClick={() => setVerOpen(false)}>
                 关闭
               </button>
+              <button
+                className="back ver-diag"
+                onClick={() => {
+                  setVerOpen(false)
+                  setDiagOpen(true)
+                }}
+              >
+                运行日志 / 诊断
+              </button>
             </div>
           </div>
         )}
+        <DiagPanel open={diagOpen} onClose={() => setDiagOpen(false)} />
         {error && <div className="card error-card">加载失败：{error}</div>}
         {!graph && !error && <div className="muted center">加载中…</div>}
         {graph && route.view === 'graph' && <GraphView graph={graph} />}

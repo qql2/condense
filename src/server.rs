@@ -325,6 +325,9 @@ fn json_escape(s: &str) -> String {
 }
 
 fn respond(stream: &mut TcpStream, status: u16, reason: &str, ctype: &str, body: &[u8]) {
+    // 记下这次写出的状态：ReqLog 的 Drop 靠它把状态码落进日志。
+    // 用 thread_local 而不是给 respond 加参数——respond 被上百处调用，改签名会炸一片。
+    LAST_STATUS.with(|c| c.set(status));
     let head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET,POST,OPTIONS\r\nConnection: close\r\n\r\n",
         status, reason, ctype, body.len()
@@ -736,6 +739,37 @@ fn load_node(cfg: &ServeConfig, title: &str) -> Result<CondenseNode, String> {
     read_node(&md).map_err(|e| e.0)
 }
 
+thread_local! {
+    /// 当前连接线程最近一次写出的 HTTP 状态码（见 respond / ReqLog）
+    static LAST_STATUS: std::cell::Cell<u16> = std::cell::Cell::new(0);
+}
+
+/// 请求计时守卫：Drop 时把「方法 路径 状态 耗时」写进可观测日志。
+/// 不这么做的话每个 early return 都得手写一行日志，漏一处就丢现场。
+struct ReqLog {
+    start: std::time::Instant,
+    method: String,
+    path: String,
+}
+
+impl ReqLog {
+    fn new(method: &str, path: &str) -> Self {
+        LAST_STATUS.with(|c| c.set(0));
+        Self {
+            start: std::time::Instant::now(),
+            method: method.to_string(),
+            path: path.to_string(),
+        }
+    }
+}
+
+impl Drop for ReqLog {
+    fn drop(&mut self) {
+        let status = LAST_STATUS.with(|c| c.get());
+        crate::obslog::http(&self.method, &self.path, status, self.start.elapsed().as_millis());
+    }
+}
+
 fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
 
@@ -778,6 +812,8 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
     }
 
     let path = target.split('?').next().unwrap_or("/");
+    // 可观测：从这个点起计时，函数怎么退出都会留一行日志
+    let _reqlog = ReqLog::new(&method, path);
     // D27e 会话列表/搜索的查询参数（?q=&node=&id=）——中文节点名经 percent-encoding，须解码
     let qs = target.split_once('?').map(|(_, q)| q).unwrap_or("");
     let query_param = |key: &str| -> String {
@@ -1695,6 +1731,28 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("GET", "/api/logs") => {
+            // 可观测：返回当天日志尾部（前端「诊断」面板读它）。?tail=200
+            let n: usize = query_param("tail").parse().unwrap_or(200);
+            let text = crate::obslog::tail(n.clamp(1, 2000));
+            respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"log":"{}"}}"#, json_escape(&text)));
+        }
+        ("POST", "/api/log/client") => {
+            // 前端上报：未捕获异常 / fetch 失败 —— 带上当时视图、节点、UA 才好还原现场
+            match crate::json_mini::parse_json(&body) {
+                Ok(j) => {
+                    let g = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    crate::obslog::client(&g("kind"), &g("detail"), &g("view"), &g("node"), &g("ua"));
+                    respond_json(&mut stream, 200, "OK", r#"{"ok":true}"#);
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"上报体不是 JSON: {}"}}"#, json_escape(&e.0)),
+                ),
+            }
+        }
         ("GET", "/api/chats") => {
             // D27e 会话列表/搜索：q=关键词（命中节点名或消息内容），node=按节点过滤
             let q = query_param("q");
@@ -2528,6 +2586,21 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 return;
             }
             let rel = p.trim_start_matches('/');
+            // /api/* 不能回退到 index.html（2026-10-25 加）：接口名打错时以前会返回
+            // 200 + HTML，前端 r.json() 抛 "Unexpected token '<'"，看着像网络故障，
+            // 现场很难判断到底是接口挂了还是地址写错了。这里让它明确 404 JSON。
+            if rel.starts_with("api/") {
+                respond_json(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    &format!(
+                        r#"{{"ok":false,"error":"没有这个接口：/{}"}}"#,
+                        json_escape(rel)
+                    ),
+                );
+                return;
+            }
             // graph.json 被前端构建清掉时（vite emptyOutDir + public/ 里没有它），
             // 用当前仓库快照现场重建——不然页面拿到 404 白屏，或更糟：public/ 里
             // 留着旧仓库的快照、每次 build 都把旧数据盖回来（qql2 2026-10-21 排查）
@@ -2550,7 +2623,8 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
 
 /// 阻塞运行。host 传 0.0.0.0 即对局域网开放（域名 server.qql2.top 就是这么用的）。
 pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
-    // 当前仓库缺目录兜底 + 启动即刷新快照（全新数据目录也能起服务）
+    // 可观测先装钩子：之后任何线程 panic 都会落进 logs/（以前只进 stderr，进程还不死）
+    crate::obslog::install_panic_hook();
     let start_repo = cfg.repos.current();
     start_repo.ensure_dirs();
     match refresh_snapshot(&start_repo, &cfg.dist) {
@@ -2562,6 +2636,10 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
     println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
+    crate::obslog::line(
+        "serve",
+        &format!("启动 http://{addr} 仓库={} dist={}", cfg.repos.current().name, cfg.dist.display()),
+    );
     println!("[serve] 接口: GET /api/health · POST /api/approve · POST /api/chat · POST /api/organize · POST /api/speak · POST /api/replace · POST /api/review · POST /api/rename · POST /api/edge · GET /api/data/list · POST /api/data/import · POST /api/data/clear · POST /api/extract/run · GET /api/extract/status · GET /api/repos · POST /api/repos/create · POST /api/repos/switch · POST /api/statement/delete · POST /api/graph/apply · POST /api/snooze · POST /api/quiz/ask · POST /api/quiz/grade · GET /api/proposals · POST /api/proposals/merge · POST /api/proposals/dismiss · GET /api/chats · GET /api/chat/session");
     if cfg.api_key.is_none() {
         println!("[serve] ⚠️ 未配置 PACKY_API_KEY——对话/提取接口不可用（浏览/认可/数据管理正常）");

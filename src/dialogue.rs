@@ -279,7 +279,7 @@ pub fn quiz_ask(api_key: &str, model: &str, context: &str) -> Result<String, Str
         ),
         ("user".into(), "出题。".into()),
     ];
-    call_chat(api_key, model, &msgs, 0.7, 4096)
+    call_chat(api_key, model, &msgs, 0.7, 4096, "quiz-ask")
 }
 
 /// 判卷（D18）：对照全部陈述判学生的回答，返回（feedback, 评分建议?）。
@@ -300,7 +300,7 @@ pub fn quiz_grade(
             format!("题目：\n{question}\n\n学生的回答：\n{answer}\n\n判卷。"),
         ),
     ];
-    let text = call_chat(api_key, model, &msgs, 0.2, 4096)?;
+    let text = call_chat(api_key, model, &msgs, 0.2, 4096, "quiz-grade")?;
     Ok(parse_suggested(&text))
 }
 
@@ -311,7 +311,7 @@ pub fn compare(api_key: &str, model: &str, payload: &str) -> Result<String, Stri
         ("system".into(), COMPARE_SYSTEM_PROMPT.to_string()),
         ("user".into(), payload.to_string()),
     ];
-    call_chat(api_key, model, &msgs, 0.1, 16384)
+    call_chat(api_key, model, &msgs, 0.1, 16384, "compare")
 }
 
 /// D20 执行融合（qql2 2026-10-20 拍板）：质检台融合提案一键归并——把两条
@@ -337,7 +337,7 @@ pub fn merge_draft(
             ),
         ),
     ];
-    let out = call_chat(api_key, model, &msgs, 0.2, 2048)?;
+    let out = call_chat(api_key, model, &msgs, 0.2, 2048, "merge")?;
     Ok(out.trim().trim_matches('"').to_string())
 }
 
@@ -500,11 +500,25 @@ pub fn organize(
         ("user".into(), format!("这是我的原话：\n{words}")),
     ];
     // 16384：整理稿正文很短，但思考也计入配额（同 CHAT_MAX_TOKENS 的教训），8K 偶发被吃穿
-    call_chat(api_key, model, &msgs, 0.1, 16384)
+    call_chat(api_key, model, &msgs, 0.1, 16384, "organize")
 }
 
 /// 带 tools 的调用：返回 choices[0].message 的**原样 JSON**（含 tool_calls 时原样回灌用）
 /// 与 finish_reason。tools 传空串则不带工具字段。
+/// 从响应里取 (prompt, completion, reasoning) 三个 token 数。
+/// reasoning 在 completion_tokens_details 里，且**已包含**在 completion_tokens 内——
+/// 所以「completion 才 2000，却被 max_tokens 截断」这种事，只有把 reasoning 单列才看得懂。
+fn usage_tokens(j: &crate::json_mini::JsonValue) -> (i64, i64, i64) {
+    let u = j.get("usage");
+    let n = |v: Option<&crate::json_mini::JsonValue>| v.and_then(|x| x.as_i64()).unwrap_or(0);
+    (
+        n(u.and_then(|x| x.get("prompt_tokens"))),
+        n(u.and_then(|x| x.get("completion_tokens"))),
+        n(u.and_then(|x| x.get("completion_tokens_details"))
+            .and_then(|d| d.get("reasoning_tokens"))),
+    )
+}
+
 fn call_chat_tools(
     api_key: &str,
     model: &str,
@@ -519,9 +533,17 @@ fn call_chat_tools(
         temperature,
         max_tokens
     );
-    let resp = post_once(api_key, &body)?;
+    let started = std::time::Instant::now();
+    let resp = match post_once(api_key, &body) {
+        Ok(r) => r,
+        Err(e) => {
+            crate::obslog::llm("chat", model, started.elapsed().as_millis(), (0, 0, 0), "error", Some(&e));
+            return Err(e);
+        }
+    };
     let text = resp.into_string().map_err(|e| format!("读响应失败: {e}"))?;
     let j = parse_json(&text).map_err(|e| format!("响应 JSON 解析失败: {e}"))?;
+    let tok = usage_tokens(&j);
     let choice = j
         .get("choices")
         .and_then(|c| c.as_arr())
@@ -532,6 +554,9 @@ fn call_chat_tools(
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
+    // 每次模型调用一行：环节/模型/耗时/tokens(含 reasoning)/finish。
+    // reasoning 单列——它算进 max_tokens，不单看就发现不了「输出不长却超配额」
+    crate::obslog::llm("chat", model, started.elapsed().as_millis(), tok, &finish, None);
     if finish == "length" {
         // 说明清楚：思考 token 也吃这个配额，所以「输出明明不长」也会被截
         return Err(format!(
@@ -546,12 +571,14 @@ fn call_chat_tools(
 }
 
 /// 共用的 chat/completions 调用：拼 body → post_once（extract 里提取用的同一个）→ 取 content。
+/// `phase` 只用于可观测日志（organize/quiz-ask/compare…），让「哪一步慢/哪一步失败」看得见。
 fn call_chat(
     api_key: &str,
     model: &str,
     msgs: &[(String, String)],
     temperature: f64,
     max_tokens: i64,
+    phase: &str,
 ) -> Result<String, String> {
     let messages: Vec<String> = msgs
         .iter()
@@ -570,11 +597,19 @@ fn call_chat(
         temperature,
         max_tokens
     );
-    let resp = post_once(api_key, &body)?;
+    let started = std::time::Instant::now();
+    let resp = match post_once(api_key, &body) {
+        Ok(r) => r,
+        Err(e) => {
+            crate::obslog::llm(phase, model, started.elapsed().as_millis(), (0, 0, 0), "error", Some(&e));
+            return Err(e);
+        }
+    };
     let text = resp
         .into_string()
         .map_err(|e| format!("读响应失败: {e}"))?;
     let j = parse_json(&text).map_err(|e| format!("响应 JSON 解析失败: {e}"))?;
+    let tok = usage_tokens(&j);
     let choice = j
         .get("choices")
         .and_then(|c| c.as_arr())
@@ -591,6 +626,8 @@ fn call_chat(
         .and_then(|m| m.get("content"))
         .and_then(|c| c.as_str())
         .unwrap_or_default();
+    // 先落日志再判断空/截断：失败的情况才是真正要留现场的
+    crate::obslog::llm(phase, model, started.elapsed().as_millis(), tok, finish, None);
     if content.trim().is_empty() {
         return Err(match finish {
             "length" => format!(
@@ -632,6 +669,7 @@ pub fn goal_draft(api_key: &str, model: &str, node_digest: &str, description: &s
         ],
         0.2,
         16384,
+        "goal-draft",
     )?;
     // 模型偶尔裹 ```json 围栏——剥掉再解析（与判卷/比对同款容错）
     let bare = content
