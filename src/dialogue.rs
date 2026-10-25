@@ -102,6 +102,18 @@ pub const TOOLS_JSON: &str = r#"[
 /// 工具轮上限——防止模型陷进「查了又查」循环；够 peek 3~4 个节点再裁决
 const MAX_TOOL_ROUNDS: usize = 5;
 
+/// 对话轮的输出配额（2026-10-25：8192 → 65536）。
+///
+/// deepseek-flash 是**思考模型**，`reasoning_tokens` 也计入 max_tokens——实测连
+/// 「只回一个字：好」都要 22~32 个思考 token，一轮「带 tools + 要解释清楚」的对话
+/// 8K 会被吃穿，正文落空或半截（用户报「模型输出被 max_tokens 截断，可重试」）。
+///
+/// 模型官方上限：上下文 1M / 最大输出 393_216（思考模式下同样 393_216），网关实测
+/// 393_216 也收。这里取 64K 而不是 393_216 的理由：max_tokens 只是**上限**，按实际用量
+/// 计费，64K 已经给「思考 + 长回答」留了 8 倍余量；再往上放，万一模型跑飞（长循环）
+/// 才会真的把账单打爆。想严格顶到模型上限，把这里改成 393_216 即可。
+const CHAT_MAX_TOKENS: i64 = 65_536;
+
 /// 整理员。温度 0.1——这是改写任务，越保守越好；「只整理、不添加」是它的全部纪律。
 ///
 /// 2026-10-15 真 key 验收后收紧：原来的规则 1（禁止新信息）+ 规则 2（保持关键措辞）
@@ -364,7 +376,7 @@ pub fn chat(
 
     let mut trace = Vec::new();
     for _round in 0..MAX_TOOL_ROUNDS {
-        let (msg_val, _finish) = call_chat_tools(api_key, model, &msgs, 0.3, 8192)?;
+        let (msg_val, _finish) = call_chat_tools(api_key, model, &msgs, 0.3, CHAT_MAX_TOKENS)?;
         let j = &msg_val;
         let calls = j
             .get("tool_calls")
@@ -487,7 +499,8 @@ pub fn organize(
         ),
         ("user".into(), format!("这是我的原话：\n{words}")),
     ];
-    call_chat(api_key, model, &msgs, 0.1, 8192)
+    // 16384：整理稿正文很短，但思考也计入配额（同 CHAT_MAX_TOKENS 的教训），8K 偶发被吃穿
+    call_chat(api_key, model, &msgs, 0.1, 16384)
 }
 
 /// 带 tools 的调用：返回 choices[0].message 的**原样 JSON**（含 tool_calls 时原样回灌用）
@@ -520,7 +533,10 @@ fn call_chat_tools(
         .unwrap_or_default()
         .to_string();
     if finish == "length" {
-        return Err("模型输出被 max_tokens 截断，可重试".into());
+        // 说明清楚：思考 token 也吃这个配额，所以「输出明明不长」也会被截
+        return Err(format!(
+            "模型这轮思考 + 回复超过了配额（max_tokens={max_tokens}，思考也算在内）——直接重试一次；还不行就把问题拆小"
+        ));
     }
     let msg = choice
         .get("message")
@@ -577,7 +593,9 @@ fn call_chat(
         .unwrap_or_default();
     if content.trim().is_empty() {
         return Err(match finish {
-            "length" => "模型输出被 max_tokens 截断（思考占满了配额，正式回复为空）——请调大 max_tokens 或精简输入".to_string(),
+            "length" => format!(
+                "模型思考把配额吃满了、正文为空（max_tokens={max_tokens}，思考也算在内）——重试一次，或把输入精简"
+            ),
             other => format!("模型返回了空回复（finish_reason={other}），可重试一次"),
         });
     }
