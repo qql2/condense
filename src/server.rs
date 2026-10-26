@@ -1018,13 +1018,47 @@ impl Drop for ReqLog {
     }
 }
 
-fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
+/// 请求体上限 8MB。真实请求最大的是「导入原材料」（贴几篇 md）和「口述」，
+/// 都是 KB 级；8MB 是给意外留的余量。
+const MAX_BODY: usize = 8 * 1024 * 1024;
+/// 单行（请求行 / 头部）上限 16KB，头部条数上限 64。
+const MAX_LINE: usize = 16 * 1024;
+const MAX_HEADERS: usize = 64;
+/// 读写超时：没有超时的话，客户端连上只发半个请求就能永久占住一个线程
+/// （服务是每请求一线程），几次就把服务拖死。
+const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-    let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
-        return;
+/// 读一行，最多 cap 字节。
+///
+/// 为什么不能直接用 `read_line`：它一直读到换行符为止，没有上限。客户端发一行
+/// 几个 G 的无换行数据，进程内存会被吃光——那是 OOM abort，不是 panic，
+/// `obslog` 的 panic 钩子记不下来，日志里什么线索都没有。
+fn read_line_capped(r: &mut impl BufRead, cap: usize) -> std::io::Result<String> {
+    let mut buf = Vec::new();
+    let n = (&mut *r).take(cap as u64 + 1).read_until(b'\n', &mut buf)?;
+    // 读满 cap+1 还没见到换行 = 这一行超长（n==0 是干净的对端关闭）
+    if n > cap {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("请求行/头部超过 {cap} 字节"),
+        ));
     }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
+    // 超时先装上：后面 read_exact 才不会永久卡住一个线程
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    // 以前是 .unwrap()：fd 耗尽时 panic，这个请求线程直接崩、连接没人回
+    let Ok(clone) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(clone);
+
+    let Ok(line) = read_line_capped(&mut reader, MAX_LINE) else {
+        return;
+    };
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.len() < 2 {
         return;
@@ -1034,12 +1068,20 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
 
     // 请求头
     let mut content_len = 0usize;
+    let mut headers = 0usize;
     loop {
-        let mut h = String::new();
-        match reader.read_line(&mut h) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => return,
+        // 读不到任何字节 = 对端关闭（原来的 Ok(0) 分支）
+        let Ok(h) = read_line_capped(&mut reader, MAX_LINE) else {
+            return;
+        };
+        if h.is_empty() {
+            break;
+        }
+        // 条数也要封顶：光限行长不限条数，客户端可以无限发合法短头
+        headers += 1;
+        if headers > MAX_HEADERS {
+            respond_text(&mut stream, 431, "Request Header Fields Too Large", "头太多");
+            return;
         }
         if h == "\r\n" || h == "\n" {
             break;
@@ -1047,6 +1089,12 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
         if let Some(v) = h.to_lowercase().strip_prefix("content-length:") {
             content_len = v.trim().parse().unwrap_or(0);
         }
+    }
+    // 先看大小再分配：以前直接 `vec![0u8; content_len]`，而 content_len 来自请求头——
+    // 一个 `Content-Length: 999999999999` 就能让进程在分配时 abort。
+    if content_len > MAX_BODY {
+        respond_text(&mut stream, 413, "Payload Too Large", "请求体太大");
+        return;
     }
     let mut body = vec![0u8; content_len];
     if content_len > 0 && reader.read_exact(&mut body).is_err() {
