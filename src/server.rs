@@ -1236,7 +1236,11 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     Err("message 不能为空".to_string())
                 } else {
                     let history = parse_history(&j);
-                    dialogue::chat(&key, DEFAULT_MODEL, &ctx, &history, &message, &agent_exec(cfg, &prop_store))
+                    // 思考程度（v0.9.38）：缺省 true = 老调用方零感知。
+                    // 整理（organize）不看这个字段——整理稿要写盘进图谱，
+                    // 质量优先于速度，固定深想。
+                    let think = j.get("think").and_then(|v| v.as_bool()).unwrap_or(true);
+                    dialogue::chat(&key, DEFAULT_MODEL, &ctx, &history, &message, &agent_exec(cfg, &prop_store), think)
                         .map(|a| (a.reply, a.tool_trace))
                 }
             };

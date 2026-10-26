@@ -352,6 +352,8 @@ pub struct AgentReply {
 
 /// 对话（ReAct 版）：模型自己决定查哪些节点，服务端执行后灌回，直到给出最终回复。
 /// 写盘不在这里——AI 的改动永远走提案块、经学生确认（AI 先动、人验收不变）。
+/// `think=false` = 「快答」：发 `thinking:{type:"disabled"}`，思考 token 直接归零。
+/// 实测（findings 30）关思考后工具调用照样正常发出，所以快答可以全场景用。
 pub fn chat(
     api_key: &str,
     model: &str,
@@ -359,6 +361,7 @@ pub fn chat(
     history: &[(String, String)],
     message: &str,
     exec: &ToolExec,
+    think: bool,
 ) -> Result<AgentReply, String> {
     let mut msgs: Vec<String> = Vec::with_capacity(history.len() + 2);
     msgs.push(format!(
@@ -376,7 +379,7 @@ pub fn chat(
 
     let mut trace = Vec::new();
     for _round in 0..MAX_TOOL_ROUNDS {
-        let (msg_val, _finish) = call_chat_tools(api_key, model, &msgs, 0.3, CHAT_MAX_TOKENS)?;
+        let (msg_val, _finish) = call_chat_tools(api_key, model, &msgs, 0.3, CHAT_MAX_TOKENS, think)?;
         let j = &msg_val;
         let calls = j
             .get("tool_calls")
@@ -619,13 +622,19 @@ fn call_chat_tools(
     msgs: &[String],
     temperature: f64,
     max_tokens: i64,
+    think: bool,
 ) -> Result<(crate::json_mini::JsonValue, String), String> {
+    // thinking 显式两档都传（不靠「不传=默认开」这种隐含约定：模型/网关换代时
+    // 默认值会静默变，而「快答」变回思考是学生察觉不到的）。本机实测网关只认
+    // type，enabled 时的 budget_tokens 与 reasoning_effort 全部被忽略（findings 30），
+    // 所以这里没有「中等思考」这种档位——只有开和关。
     let body = format!(
-        r#"{{"model":"{}","messages":[{}],"temperature":{},"max_tokens":{},"tools":{TOOLS_JSON}}}"#,
+        r#"{{"model":"{}","messages":[{}],"temperature":{},"max_tokens":{},"thinking":{{"type":"{}"}},"tools":{TOOLS_JSON}}}"#,
         json_escape(model),
         msgs.join(","),
         temperature,
-        max_tokens
+        max_tokens,
+        if think { "enabled" } else { "disabled" }
     );
     let started = std::time::Instant::now();
     let resp = match post_once(api_key, &body) {
