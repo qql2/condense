@@ -183,6 +183,222 @@ pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutco
     })
 }
 
+/// 口述去重（吸收）的结果。
+#[derive(Debug, PartialEq, Eq)]
+pub struct AbsorbOutcome {
+    /// 新陈述用的脚注 id
+    pub footnote_id: String,
+    /// 吸收后节点的陈述总数
+    pub statements: usize,
+    /// 被并进来的旧陈述条数
+    pub absorbed: usize,
+}
+
+/// 口述去重（v0.9.37）：用户的这段理解**覆盖**了 N 条已有陈述——
+/// 新陈述进正文占住第一条旧陈述的位置，那 N 条从正文离场，
+/// 它们各自**连同自己的构建历史**挂成新陈述历史树里的子树（depth ≥ 1）。
+///
+/// 与 speak / replace 的分工：
+///   - speak   = 纯追加，什么都不销毁（旧行为，仍然保留）；
+///   - replace = 原位覆盖**一条**，旧段进历史（「用我的话说」走它）；
+///   - absorb  = 追加一条 + 吸收**多条**，被吸收者的历史一并接过来（本条）。
+///
+/// 为什么新陈述是 `User` 而不是 `Fused`：`Fused` 的语义是「LLM 起草的融合稿，
+/// 用户还没认可」（见 replace 的 merged_from 分支，它会顺手把节点打回候选）。
+/// 这里正相反——话是用户自己说的，已经算认可，节点该转「你的」。
+/// 可追溯性由历史树承担，不需要靠 kind 表达。
+///
+/// 边界：只吸收**同节点**的陈述。跨节点归并走 compare::apply_merge（质检台那条路），
+/// 它还要连带处理「旧节点只剩这一条就连节点删」，两者的清理规则不同，不能混。
+pub fn absorb(
+    dir: &Path,
+    title: &str,
+    text: &str,
+    absorbs: &[String],
+    by: &str,
+) -> Result<AbsorbOutcome, NodeFileError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(NodeFileError("陈述不能为空".into()));
+    }
+    if text.contains('\n') {
+        return Err(NodeFileError(
+            "陈述不能含换行（一段一句；想分多条就分多次说）".into(),
+        ));
+    }
+    if text.contains("[^") {
+        return Err(NodeFileError(
+            "陈述不能含 [^ （会跟脚注标记混，读者会拆错）".into(),
+        ));
+    }
+    if absorbs.is_empty() {
+        return Err(NodeFileError("没说要吸收哪几条".into()));
+    }
+
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!("找不到节点文件（title={title}）: {}", p.display())));
+    }
+    let md = fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let mut node = read_node(&md)?;
+
+    // 去重保序：同一 id 说两遍不该被吸收两次
+    let mut ids: Vec<String> = Vec::new();
+    for id in absorbs {
+        if !ids.iter().any(|x| x == id) {
+            ids.push(id.clone());
+        }
+    }
+
+    // 幂等：一条都不在了、但正文里已经有同样的话 = 上一轮吸收过了（双击/重发）。
+    // 不该报错——重复动作无操作，与 approve 的 AlreadyFormal 同门。
+    let gone: Vec<&String> = ids
+        .iter()
+        .filter(|id| !node.statements.iter().any(|s| &s.footnote_id == *id))
+        .collect();
+    if gone.len() == ids.len() {
+        if node.statements.iter().any(|s| s.text == text) {
+            return Ok(AbsorbOutcome { footnote_id: String::new(), statements: node.statements.len(), absorbed: 0 });
+        }
+        return Err(NodeFileError(format!(
+            "这几条陈述已经不在正文里了（可能刚被别处改过），刷新后再试：{}",
+            gone.iter().map(|s| format!("[^{s}]")).collect::<Vec<_>>().join("、")
+        )));
+    }
+    if let Some(id) = gone.first() {
+        return Err(NodeFileError(format!(
+            "陈述 [^{id}] 已经不在正文里了（可能刚被别处改过），刷新后再试"
+        )));
+    }
+
+    let at = now_shanghai();
+    // 新陈述站在第一条被吸收陈述的位置上：正文阅读顺序不变，
+    // 否则「替代那三条」的话会跳到末尾，读起来像是又追加了一条（正是要治的毛病）。
+    let first_idx = node
+        .statements
+        .iter()
+        .position(|s| ids.iter().any(|id| *id == s.footnote_id))
+        .unwrap_or(node.statements.len());
+
+    // 子树：被吸收陈述自己 (depth 1) + 它自己的历史整体下移一层。
+    // 多引文的旧脚注 → 每条引文一条（沿用 replace 的约定：宁可内容重复，也不丢依据）。
+    let mut history: Vec<HistoryEntry> = Vec::new();
+    for id in &ids {
+        let st_text = node
+            .statements
+            .iter()
+            .find(|s| &s.footnote_id == id)
+            .map(|s| s.text.clone())
+            .unwrap_or_default();
+        let f = node
+            .footnotes
+            .iter()
+            .find(|f| &f.id == id)
+            .ok_or_else(|| NodeFileError(format!("陈述 [^{id}] 的脚注不存在（文件不完整）")))?;
+        let kind = f
+            .kind
+            .ok_or_else(|| NodeFileError(format!("脚注 [^{id}] 没有 kind 首行（不是陈述脚注）")))?;
+        let old_at = f.at.clone().unwrap_or_else(|| at.clone());
+        if f.citations.is_empty() {
+            history.push(HistoryEntry {
+                kind,
+                at: old_at.clone(),
+                content: st_text.clone(),
+                citation: None,
+                depth: 1,
+            });
+        } else {
+            for c in &f.citations {
+                history.push(HistoryEntry {
+                    kind,
+                    at: old_at.clone(),
+                    content: st_text.clone(),
+                    citation: Some(c.clone()),
+                    depth: 1,
+                });
+            }
+        }
+        for h in &f.history {
+            // +2 而不是 +1：根这一层是「被吸收的那条陈述」，它自己的旧版本属于
+            // **根的下一层**。若只 +1，旧版本会跟根同级，读起来像「同时吸了两条」。
+            let mut sub = h.clone();
+            sub.depth = sub.depth.saturating_add(2);
+            history.push(sub);
+        }
+    }
+    // 收尾归一：写出的树必须是**没有跳级**的（每条最多比上一条深 1 层），
+    // 否则 reader 解析时会夹一次、再写出来的字节就跟磁盘上的不一样了
+    // ——「写→读→写逐字节相等」是这个项目的硬约束，不能靠运气。
+    let mut prev = 0u8;
+    for h in history.iter_mut() {
+        h.depth = h.depth.min(prev + 1);
+        prev = h.depth;
+    }
+    let absorbed = ids.len();
+
+    // 旧陈述离场：正文、脚注、陈述级排期三处一起清。
+    // built.targets 不动——那是历史事件，改写它等于篡改审计记录。
+    node.statements.retain(|s| !ids.iter().any(|id| *id == s.footnote_id));
+    node.footnotes.retain(|f| !ids.iter().any(|id| *id == f.id));
+    for id in &ids {
+        node.srs_stmt.remove(id);
+    }
+
+    // 新陈述的脚注 id：沿用 speak 的取号规则（最大 N + 1，撞上就继续往后让）
+    let base = slug(title);
+    let mut n = node
+        .statements
+        .iter()
+        .filter_map(|s| {
+            s.footnote_id
+                .strip_prefix(&format!("{base}-s"))
+                .and_then(|v| v.parse::<usize>().ok())
+        })
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mut fid = format!("{base}-s{n}");
+    while node.footnotes.iter().any(|f| f.id == fid) {
+        n += 1;
+        fid = format!("{base}-s{n}");
+    }
+
+    node.statements.insert(
+        first_idx.min(node.statements.len()),
+        Statement { text: text.to_string(), footnote_id: fid.clone() },
+    );
+    node.footnotes.push(Footnote {
+        id: fid.clone(),
+        kind: Some(SourceKind::User),
+        at: Some(at.clone()),
+        by: Some(by.to_string()),
+        text: format!("原话「{text}」"),
+        citations: Vec::new(),
+        history,
+    });
+    node.built.push(BuiltEntry {
+        targets: vec![fid.clone()],
+        by: "user".into(),
+        model: None,
+        at,
+        // via=absorb：构建链里一眼看出「这条是归并来的，并了谁」
+        via: "absorb".into(),
+        src: Some(format!(
+            "并入{}",
+            ids.iter().map(|i| format!("[^{i}]")).collect::<Vec<_>>().join("、")
+        )),
+    });
+    node.status = STATUS_YOURS.to_string();
+
+    let out = write_node(&node)?;
+    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    Ok(AbsorbOutcome {
+        footnote_id: fid,
+        statements: node.statements.len(),
+        absorbed,
+    })
+}
+
 /// 外部讨论回流（qql2 2026-10-21）：用户在外部大模型讨论完，把结论粘回对话框，
 /// 系统 AI 提炼成提案、用户确认后从这里落盘。
 /// kind=ai_written（AI 起草，用户审核带回来的）；built via="reflow" 留痕，
@@ -370,6 +586,7 @@ pub fn replace(
             at: old_at.clone(),
             content: old_text.clone(),
             citation: None,
+            depth: 0,
         });
     } else {
         for c in &old.citations {
@@ -378,6 +595,7 @@ pub fn replace(
                 at: old_at.clone(),
                 content: old_text.clone(),
                 citation: Some(c.clone()),
+                depth: 0,
             });
         }
     }
@@ -1329,6 +1547,7 @@ pub fn edit_edge(
                 at: now_shanghai(),
                 content: format!("旧说明：{}", edge_note_before),
                 citation: None,
+                depth: 0,
             });
         }
     }

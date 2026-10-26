@@ -10,10 +10,10 @@ use condense::node_file::{
     read_node, write_node, CondenseNode, Edge, Footnote, SourceKind, Statement, Srs,
 };
 use condense::writeback::{
-    add_edge, approve_node, create_node, date_plus_days, delete_node, delete_stmt, edit_edge,
+    absorb, add_edge, approve_node, create_node, date_plus_days, delete_node, delete_stmt, edit_edge,
     move_stmt, remove_edge, rename, replace, review, review_item, schedule_srs, snooze,
-    snooze_item, split_stmt, speak, ApproveOutcome, EdgeOutcome, MergeRef, Rating, ReplaceOutcome,
-    ReviewItem, STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
+    snooze_item, split_stmt, speak, AbsorbOutcome, ApproveOutcome, EdgeOutcome, MergeRef, Rating,
+    ReplaceOutcome, ReviewItem, STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -1361,4 +1361,137 @@ fn 条目级埋卡_roundtrip幂等() {
     let twice = write_node(&read_node(&once).unwrap()).unwrap();
     assert_eq!(once, twice, "write(read(x)) == x");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/* ───────────── v0.9.37 口述去重：新陈述进正文，被覆盖陈述的历史挂成子树 ───────────── */
+
+/// 造一个节点：1 条 AI 陈述（带引文）+ 2 条用户口述，返回 (目录, 三条的脚注 id)。
+fn make_three_stmt(title: &str) -> (std::path::PathBuf, String, String, String) {
+    let dir = make_node(title);
+    let n = read_node(&fs::read_to_string(dir.join(format!("{}.md", condense::node_file::title_to_filename(title)))).unwrap()).unwrap();
+    let s1 = n.statements[0].footnote_id.clone();
+    let s2 = speak(&dir, title, "甲的理解。", "qql2").unwrap().footnote_id;
+    let s3 = speak(&dir, title, "乙的理解。", "qql2").unwrap().footnote_id;
+    (dir, s1, s2, s3)
+}
+
+fn read_title(dir: &std::path::Path, title: &str) -> CondenseNode {
+    let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
+    read_node(&fs::read_to_string(&p).unwrap()).unwrap()
+}
+
+#[test]
+fn 吸收_新陈述进正文_旧陈述离场_历史挂成子树() {
+    let title = "吸收基本";
+    let (dir, s1, s2, s3) = make_three_stmt(title);
+    let old1 = read_title(&dir, title).statements[0].text.clone();
+
+    let out = absorb(&dir, title, "甲乙两条合成一句更准的话。", &[s1.clone(), s2.clone()], "qql2").unwrap();
+    let AbsorbOutcome { footnote_id: fid, statements, absorbed } = out;
+    assert_eq!(statements, 2, "1 条留存 + 1 条新的");
+    assert_eq!(absorbed, 2);
+
+    let n = read_title(&dir, title);
+    assert_eq!(n.status, STATUS_YOURS, "自己的话 → 你的");
+    // 正文顺序：新陈述站在第一条被吸收陈述的位置上，s3 仍在其后
+    assert_eq!(n.statements[0].footnote_id, fid);
+    assert_eq!(n.statements[1].footnote_id, s3);
+    assert!(!n.statements.iter().any(|s| s.footnote_id == s1 || s.footnote_id == s2), "旧的两条真的没了");
+    assert!(!n.footnotes.iter().any(|f| f.id == s1 || f.id == s2), "旧脚注也没了");
+
+    let f = n.footnotes.iter().find(|x| x.id == fid).unwrap();
+    assert_eq!(f.kind, Some(SourceKind::User));
+    // 子树根 = 被吸收陈述本身（原文一字不差），带旧引文
+    assert_eq!(f.history[0].depth, 1);
+    assert_eq!(f.history[0].content, old1, "被吸收陈述的原文进子树");
+    assert_eq!(f.history[0].kind, SourceKind::AiWritten);
+    assert_eq!(f.history[0].citation.as_ref().unwrap().file, "m.md", "旧引文跟着走");
+    assert_eq!(f.history[1].depth, 1);
+    assert_eq!(f.history[1].content, "甲的理解。");
+
+    // 构建链留痕：via=absorb + 并入了谁
+    let b = n.built.last().unwrap();
+    assert_eq!(b.via, "absorb");
+    assert_eq!(b.targets, vec![fid.clone()]);
+    assert!(b.src.as_deref().unwrap().contains(&format!("[^{s1}]")));
+
+    // md 里真的写成了树（前端和人都靠这个读）
+    let md = fs::read_to_string(dir.join(format!("{}.md", condense::node_file::title_to_filename(title)))).unwrap();
+    assert!(md.contains("↳历史["), "被吸收的历史写成子树：\n{md}");
+    assert_eq!(write_node(&n).unwrap(), md, "往返逐字节一致");
+}
+
+#[test]
+fn 吸收_旧陈述自己的历史整体下移一层() {
+    let title = "吸收深树";
+    let (dir, s1, _s2, _s3) = make_three_stmt(title);
+    // 先让 s1 自己有一条历史（原位替换一次 → 旧版进 depth 0）
+    replace(&dir, title, &s1, "s1 的新版。", "qql2", None).unwrap();
+    let n0 = read_title(&dir, title);
+    assert_eq!(n0.footnotes.iter().find(|f| f.id == s1).unwrap().history[0].depth, 0);
+
+    absorb(&dir, title, "把 s1 概括掉。", &[s1.clone()], "qql2").unwrap();
+    let n = read_title(&dir, title);
+    let f = n.footnotes.iter().find(|f| f.kind == Some(SourceKind::User) && f.history.len() >= 2).unwrap();
+    // 根（被吸收陈述本身）depth 1；它自己的旧版本落在**根的下一层** = 2。
+    // 若只 +1，旧版本会跟根同级，读起来像「同时吸了两条」——那是错的。
+    let depths: Vec<u8> = f.history.iter().map(|h| h.depth).collect();
+    assert_eq!(depths, vec![1, 2], "根 1、根自己的旧版 2：{depths:?}");
+    assert_eq!(f.history[0].content, "s1 的新版。", "根是被吸收陈述的当前正文");
+    assert_eq!(f.history[1].content, "这是一个陈述。", "它的上一版挂在下一层");
+}
+
+#[test]
+fn 吸收幂等_重复提交不报错也不重复吸() {
+    let title = "吸收幂等";
+    let (dir, s1, s2, _s3) = make_three_stmt(title);
+    absorb(&dir, title, "合成一句。", &[s1.clone(), s2.clone()], "qql2").unwrap();
+    let before = fs::read_to_string(dir.join(format!("{}.md", condense::node_file::title_to_filename(title)))).unwrap();
+
+    // 双击/重发：旧 id 已经不在了，但正文里已经有这句话 → 无操作、不报错
+    let again = absorb(&dir, title, "合成一句。", &[s1, s2], "qql2").unwrap();
+    assert_eq!(again.absorbed, 0);
+    let after = fs::read_to_string(dir.join(format!("{}.md", condense::node_file::title_to_filename(title)))).unwrap();
+    assert_eq!(before, after, "幂等：文件一个字节都不动");
+}
+
+#[test]
+fn 吸收_幽灵id报错且不动文件() {
+    let title = "吸收幽灵";
+    let (dir, s1, _s2, _s3) = make_three_stmt(title);
+    let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
+    let before = fs::read_to_string(&p).unwrap();
+
+    let e = absorb(&dir, title, "新话。", &[s1, "不存在的id".into()], "qql2").unwrap_err();
+    assert!(e.0.contains("不存在的id"), "报错要点名是哪条：{}", e.0);
+    assert_eq!(fs::read_to_string(&p).unwrap(), before, "报错不落盘");
+
+    // 全都不在、正文里也没有这句话 → 也是报错（不是静默成功）
+    let e2 = absorb(&dir, title, "新话。", &["不存在".into()], "qql2").unwrap_err();
+    assert!(e2.0.contains("已经不在正文里"), "{}", e2.0);
+}
+
+#[test]
+fn 吸收全部陈述_正文只留新的一条_排期一起清() {
+    let title = "吸收全部";
+    let (dir, s1, s2, s3) = make_three_stmt(title);
+    // 给 s2 造一条陈述级排期，确认吸收会一起清掉（否则留下指向幽灵 id 的排期）
+    let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
+    let mut n = read_title(&dir, title);
+    n.srs_stmt.insert(s2.clone(), Srs::fresh());
+    fs::write(&p, write_node(&n).unwrap()).unwrap();
+
+    let out = absorb(&dir, title, "三句话合成一条。", &[s1, s2.clone(), s3], "qql2").unwrap();
+    assert_eq!(out.statements, 1);
+    assert_eq!(out.absorbed, 3);
+
+    let n = read_title(&dir, title);
+    assert_eq!(n.statements.len(), 1);
+    assert_eq!(n.statements[0].footnote_id, out.footnote_id);
+    assert!(n.srs_stmt.is_empty(), "被吸收陈述的排期要一起清");
+    // 三条的原文都在子树里（0 条丢失）
+    let f = n.footnotes.iter().find(|x| x.id == out.footnote_id).unwrap();
+    let texts: Vec<&str> = f.history.iter().map(|h| h.content.as_str()).collect();
+    assert!(texts.contains(&"甲的理解。") && texts.contains(&"乙的理解。"), "{texts:?}");
+    assert_eq!(f.history.iter().filter(|h| h.depth == 1).count(), 3, "三条各成一个子树根");
 }
