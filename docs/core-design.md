@@ -309,6 +309,7 @@ edges:
 | 文件 | 地位 |
 |---|---|
 | `docs/core-design.md`（本文件） | **唯一事实源**：核心价值与核心设计 |
+| `docs/data-architecture.md` | 数据组成结构：哪些是真相源、哪些是派生、与 Obsidian 形态的差距 |
 | `task_plan.md` | 做什么 / 不做什么 / 当前队列 |
 | `findings.md` | 设计过程中的实测发现与真实数据 |
 | `progress.md` | 工作记录 |
