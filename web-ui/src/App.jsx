@@ -7,6 +7,7 @@ import DataView from './views/DataView.jsx'
 import BrainView from './views/BrainView.jsx'
 import TabSwipe from './components/TabSwipe.jsx'
 import DiagPanel from './components/DiagPanel.jsx'
+import { reportClient } from './lib/obs.js'
 
 const TABS = [
   ['graph', '图谱'],
@@ -96,16 +97,35 @@ export default function App() {
 
   // 认可：候选 → 正式，节点 + 它连出去的边一起（core-design §3.3）。
   // 写盘由后端 /api/approve 做，前端只负责发请求和刷新快照——不自己改 md。
+  //
+  // 2026-10-26：认可弹「报错」却查不到现场——服务端只有一行 200，前端也只有 toast，
+  // 两边都不落盘（obs 只包了网络层和未捕获异常，`!j.ok` 这种**业务失败**没人管）。
+  // 现在失败一律回报一条 approve_fail（带 title / HTTP 状态 / 后端文案），
+  // 并且响应不是 JSON 时（代理挡了、SPA fallback 回了 index.html）也能说人话。
   const approve = async (title) => {
     setToast(null)
+    let reported = false
     try {
       const r = await fetch('/api/approve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title }),
       })
-      const j = await r.json()
-      if (!j.ok) throw new Error(j.error || '认可失败')
+      const raw = await r.text()
+      let j = null
+      try {
+        j = JSON.parse(raw)
+      } catch {
+        /* 不是 JSON：下面按「响应异常」处理，把前 120 字带上，别只说 Unexpected token */
+      }
+      if (!j || !j.ok) {
+        const why = (j && j.error) || `响应不是 JSON（HTTP ${r.status}）：${raw.slice(0, 120)}`
+        // 一条就够：带上节点名、状态码、后端原话。fetch 包装层的 http_5xx 不知道是哪次认可，
+        // 这条才是「人看得懂」的那条（一次失败报三条只会把日志刷成噪音）
+        reportClient('approve_fail', `${title} :: HTTP ${r.status} :: ${why}`)
+        reported = true
+        throw new Error(why)
+      }
       await reload()
       const text =
         j.outcome === 'approved'
@@ -115,6 +135,9 @@ export default function App() {
             : '已经是「你的」，不需要认可'
       setToast({ kind: 'ok', text })
     } catch (e) {
+      // 网络层失败（断网/被拦）已经被 obs 的 fetch 包装报过一次（fetch_fail）；
+      // 这里补的是「哪次认可」——它不知道 title。
+      if (!reported) reportClient('approve_exc', `${title} :: ${e.message}`)
       setToast({ kind: 'err', text: e.message })
     }
   }

@@ -51,6 +51,21 @@ function isLocalUrl(url) {
   }
 }
 
+// 版本号（2026-10-26）：手机上出问题时，第一个要排除的就是「跑的是不是旧包」。
+// 前端是 hash 文件名 + 强缓存，旧标签页/旧缓存可能一直在跑几天前那版，
+// 于是「我修好了你却说还报错」和「你没修」在日志里长得一模一样。
+// 每条上报都带上构建版本，一眼就能分辨。
+function buildVer() {
+  try {
+    if (typeof __BUILD_INFO__ !== 'undefined' && __BUILD_INFO__ && __BUILD_INFO__.version) {
+      return String(__BUILD_INFO__.version).slice(0, 24)
+    }
+  } catch {
+    /* define 没注入（非 vite 环境）就当 dev */
+  }
+  return 'dev'
+}
+
 // 原始 UA 有 120+ 字符，在手机屏幕上一条记录能被它撑成一屏，反而看不清报错本身。
 // 这里压成「设备 · 系统 · 浏览器」，做现场还原够用（要原始串再临时加回）。
 function uaBrief() {
@@ -98,6 +113,7 @@ export function reportClient(kind, detail) {
       view,
       node,
       ua: uaBrief(),
+      ver: buildVer(),
       seq: ++seq,
       at: new Date().toISOString(),
     })
