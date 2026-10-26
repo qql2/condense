@@ -17,11 +17,32 @@ export default function DataView({ graph, onReload }) {
   const [includeRaw, setIncludeRaw] = useState(false)
   const [busy, setBusy] = useState(false)
   const [repos, setRepos] = useState(null)
+  // 重建索引（v0.9.40）：只读操作。平时不需要点——打开页面时服务会自己比对文件指纹，
+  // 外部改过 md / git pull 过都会自动重扫。留着它是因为「从备份恢复文件」这类情况
+  // mtime 可能没变（指纹一样），需要能强制来一次。
+  const [reindexing, setReindexing] = useState(false)
+  const [reindexNote, setReindexNote] = useState(null)
   const [newRepo, setNewRepo] = useState('')
   const [copyRaw, setCopyRaw] = useState(true)
   const [confirmRemove, setConfirmRemove] = useState(null) // 正在二次确认移除的原材料名
   const fileRef = useRef(null)
   const wasRunning = useRef(false)
+
+  const reindex = async () => {
+    setReindexing(true)
+    setReindexNote(null)
+    try {
+      const r = await fetch('/api/reindex', { method: 'POST' })
+      const j = await r.json()
+      if (!j.ok) throw new Error(j.error || '重建失败')
+      setReindexNote(`已重建（${j.repo}）：${j.stats} · ${j.ms}ms`)
+      onReload?.()
+    } catch (e) {
+      setReindexNote('重建失败：' + e.message)
+    } finally {
+      setReindexing(false)
+    }
+  }
 
   const load = useCallback(
     () =>
@@ -328,6 +349,18 @@ export default function DataView({ graph, onReload }) {
             </div>
           )}
         </div>
+      </div>
+
+      <div className="sec-title">索引（nodes/*.md → graph.json）</div>
+      <div className="card" style={{ padding: 12 }}>
+        <button className="chip" onClick={reindex} disabled={busy || reindexing}>
+          {reindexing ? '重建中…' : '重建索引'}
+        </button>
+        <span className="dm-hint">
+          一般不用点：打开页面时服务会比对文件指纹，外部改过 md 或 git pull 过都会自动重扫。
+          从备份恢复文件（时间戳没变）这类情况才需要手动来一次。只读，不会改任何节点。
+        </span>
+        {reindexNote && <div className="dm-hint">{reindexNote}</div>}
       </div>
 
       <div className="sec-title">提取（原材料 → 知识图谱）</div>
