@@ -21,3 +21,11 @@ logs/
 
 # 本机 agent 的工作目录（会话记忆、临时产物），不进 git
 .workbuddy/
+
+# 快照（v0.9.40）：graph.json 是 nodes/*.md 的派生，**只由服务生成、只从仓库目录读**。
+# 以前这里还提交过 dist/ 和 public/ 两份副本，三份同步靠人工/碰运气，
+# 结果是三次数据串台（v0.9.37、v0.9.39 各一次）。副本这个概念已经取消：
+#   - 服务：GET /graph.json 直接读 data/repos/<repo>/graph.json
+#   - 开发：vite dev 把 /graph.json 代理到 8080（见 vite.config.js）
+web-ui/dist/graph.json
+web-ui/public/graph.json

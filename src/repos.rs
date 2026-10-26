@@ -65,7 +65,25 @@ pub struct Repo {
     pub snapshot: PathBuf,
     pub job: Mutex<JobState>,
     pub progress: Mutex<Option<ExtractProgressState>>,
+    /// 上次建快照时 `nodes/` 的指纹（v0.9.40）。
+    /// 外部编辑器改 md、`git pull`、手工 mv 都不会经过本程序，靠它判断「要不要重扫」。
+    pub node_fp: Mutex<Option<NodeFingerprint>>,
+    /// 重建快照的串行锁（v0.9.40）。服务是每请求一线程，两个页面同时刷新时
+    /// 会同时发现「过期」并各写一遍 graph.json——写一半被读走就是损坏的 JSON。
+    /// 只在真的要重建时抢它，正常读快照不碰。
+    pub rebuild: Mutex<()>,
 }
+
+/// `nodes/*.md` 的指纹：文件名 + mtime + 大小。
+///
+/// 为什么不只比 mtime：`git checkout` 恢复旧版本时 mtime 会比「上次建快照」更新，
+/// 但内容其实退回去了——这种情况本来就该重建（快照得跟着退）。加上 size 是为了
+/// 避开「同一秒内改了两次、mtime 粒度不够」的漏判（HFS+ 是秒级）。
+///
+/// 507 个文件全扫一遍是几毫秒（本地 stat），而全量解析重建是 0.4 秒——
+/// 用前者去决定要不要做后者，是这个设计唯一的理由。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeFingerprint(pub Vec<(String, i64, u64)>);
 
 impl Repo {
     /// 基础目录存在性兜底：缺目录会让 export 与提取直接报错
@@ -73,6 +91,52 @@ impl Repo {
         // cache 也要建：否则外部往 cache 拷文件（缓存预热）会因目录不存在静默失败
         for d in [&self.nodes, &self.raw, &self.cache] {
             let _ = fs::create_dir_all(d);
+        }
+    }
+
+    /// 扫一遍 `nodes/`，产出当前指纹。读不了目录时返回空指纹（宁可当作「变了」）。
+    pub fn scan_nodes(&self) -> NodeFingerprint {
+        let mut v: Vec<(String, i64, u64)> = fs::read_dir(&self.nodes)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().map_or(false, |x| x == "md"))
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        let meta = e.metadata().ok()?;
+                        let mtime = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_nanos() as i64)
+                            .unwrap_or(0);
+                        Some((name, mtime, meta.len()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        NodeFingerprint(v)
+    }
+
+    /// 磁盘上的节点是不是比快照更新（= 该重建）。
+    /// 没记过指纹（刚启动 / 换仓库）一律当作「过期」——第一次总是要建一次。
+    pub fn snapshot_stale(&self) -> bool {
+        if !self.snapshot.exists() {
+            return true;
+        }
+        let now = self.scan_nodes();
+        let known = self.node_fp.lock().ok().and_then(|g| g.clone());
+        match known {
+            Some(old) => old != now,
+            None => true,
+        }
+    }
+
+    /// 扫完/建完后调用：把「此刻磁盘长什么样」记下来。
+    /// 失败路径也要调——见 `refresh_snapshot_locked` 的注释（坏文件不能每请求重试）。
+    pub fn mark_nodes_scanned(&self) {
+        if let Ok(mut g) = self.node_fp.lock() {
+            *g = Some(self.scan_nodes());
         }
     }
 }
@@ -119,6 +183,8 @@ fn build_repo(root: &Path, legacy: &LegacyLayout, name: &str) -> Repo {
             snapshot: legacy.snapshot.clone(),
             job: Mutex::new(JobState::new()),
             progress: Mutex::new(None),
+            node_fp: Mutex::new(None),
+            rebuild: Mutex::new(()),
         }
     } else {
         let base = root.join(name);
@@ -131,6 +197,8 @@ fn build_repo(root: &Path, legacy: &LegacyLayout, name: &str) -> Repo {
             snapshot: base.join("graph.json"),
             job: Mutex::new(JobState::new()),
             progress: Mutex::new(None),
+            node_fp: Mutex::new(None),
+            rebuild: Mutex::new(()),
         }
     }
 }
@@ -217,6 +285,8 @@ impl RepoRegistry {
             snapshot: layout.snapshot.clone(),
             job: Mutex::new(JobState::new()),
             progress: Mutex::new(None),
+            node_fp: Mutex::new(None),
+            rebuild: Mutex::new(()),
         };
         Self {
             root: PathBuf::new(),

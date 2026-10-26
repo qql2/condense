@@ -48,26 +48,64 @@ pub struct ServeConfig {
     pub user: String,            // 口述落款是谁（CONDENSE_USER → git config → me）
 }
 
-/// 刷新当前仓库快照：导出到该仓库的 graph.json（构建的输入源），再同步一份到 dist 供服务直接读。
-/// 只写 dist 的话，下次 npm run build 会用旧的 public/ 把新数据覆盖掉。
-fn refresh_snapshot(repo: &Repo, dist: &Path) -> Result<String, String> {
-    let s = run_export(&repo.nodes, &repo.raw, &repo.snapshot)?;
+/// 重建当前仓库快照（`nodes/*.md` → 仓库自己的 `graph.json`）。
+///
+/// v0.9.40 起**只写仓库这一份**。以前还要复制到 `dist/graph.json`（服务读的那份）和
+/// `web-ui/public/graph.json`（vite 构建的数据源）——同一份数据三个副本，任何一份没同步
+/// 就是「测试数据串进真实快照」那类事故（v0.9.37 踩过一次，v0.9.39 又踩了一次，
+/// 而且刷副本的唯一入口是写操作，害得一次 approve 把候选真的认成了正式）。
+/// 现在 `/graph.json` 直接读仓库快照，"副本"这个概念整个消失。
+///
+/// 写完立刻记指纹：下次 `snapshot_stale()` 才知道这份快照对应磁盘的哪个状态。
+fn refresh_snapshot(repo: &Repo) -> Result<String, String> {
+    // 串行化：并发请求各写一遍 graph.json 会写出半截文件。
+    let _guard = repo.rebuild.lock();
+    refresh_snapshot_locked(repo)
+}
+
+/// 已经持有 `repo.rebuild` 的内部版本（写操作路径直接用，省一次加锁）。
+fn refresh_snapshot_locked(repo: &Repo) -> Result<String, String> {
     if let Some(parent) = repo.snapshot.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("建 {} 失败: {e}", parent.display()))?;
-        let served = dist.join("graph.json");
-        if let Err(e) = fs::copy(&repo.snapshot, &served) {
-            return Err(format!("同步快照到 {} 失败: {e}", served.display()));
+    }
+    let r = run_export(&repo.nodes, &repo.raw, &repo.snapshot);
+    // **成败都记指纹**：记的是「我尝试过磁盘的这个状态」，不是「这个状态是好的」。
+    // 只记成功的话，一个解析不了的 md 会让每个请求都重跑一遍全量解析（0.4s），
+    // 而且永远不收敛——日志里刷满同一条错误，用户还以为服务卡了。
+    // 修好文件后 mtime 会变，照样能触发重建。
+    repo.mark_nodes_scanned();
+    let s = r?;
+    Ok(format!("节点 {} · 陈述 {} · 待审 {}", s.nodes, s.statements, s.ai_inferred))
+}
+
+/// 读快照之前先问一句「磁盘变了吗」（v0.9.40）。
+///
+/// 外部编辑器改 md、`git pull` 拉下别人的改动、rsync 进来——都不经过本程序，
+/// 以前**只能重启服务**才看得到。现在「谁要读快照，谁负责先确认它没过期」：
+/// 扫一遍 `nodes/` 的 stat 是几毫秒，全量解析重建是 0.4 秒，用前者决定要不要做后者，
+/// 怎么算都值。
+///
+/// 重建失败**不阻塞读**：日志记一条，返回旧快照。白屏比"显示上一次的数据"糟得多——
+/// 后者用户还能判断「怎么没变」，前者只能重启。
+fn ensure_snapshot(repo: &Repo) -> bool {
+    if !repo.snapshot_stale() {
+        return false;
+    }
+    let _guard = repo.rebuild.lock();
+    // 双检：等锁期间可能已经有别的线程重建完了，别白跑第二遍（0.4 秒呢）。
+    if !repo.snapshot_stale() {
+        return false;
+    }
+    match refresh_snapshot_locked(repo) {
+        Ok(s) => {
+            eprintln!("[serve] 检测到 nodes/ 有变化，已重建快照（仓库 {}）: {s}", repo.name);
+            true
         }
-        // D27 教训补丁：public/graph.json（vite build 的数据源中转）也要同步——
-        // 否则每次 npm run build 都用旧 public 把刚刷的 dist 盖回去（262 万次的坑重演）
-        if let Some(webui) = dist.parent() {
-            let public = webui.join("public").join("graph.json");
-            if public.exists() {
-                let _ = fs::copy(&repo.snapshot, &public);
-            }
+        Err(e) => {
+            eprintln!("[serve] 重建快照失败（继续用旧快照）: {e}");
+            false
         }
     }
-    Ok(format!("节点 {} · 陈述 {} · 待审 {}", s.nodes, s.statements, s.ai_inferred))
 }
 
 /// 把提取任务挂到后台线程（D11-3/D14）。任务归仓库所有：切走仓库，任务继续写它自己的目录。
@@ -183,7 +221,7 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
             citation_errors: vec![],
             error: Some("内部错误：重试循环未产生结果".into()),
         });
-        if let Err(e) = refresh_snapshot(&repo2, &dist) {
+        if let Err(e) = refresh_snapshot(&repo2) {
             eprintln!("[serve] 提取后刷新快照失败: {e}");
         }
         eprintln!(
@@ -1074,6 +1112,33 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
         ("GET", "/api/health") => {
             respond_json(&mut stream, 200, "OK", r#"{"ok":true}"#);
         }
+        // 只读重建快照（v0.9.40）：只从 nodes/*.md 重新导出，**绝不碰任何 md**。
+        // 存在理由：重建索引本来是纯读操作，以前却只能挂在写操作上——
+        // v0.9.39 为了把三份副本刷一致调了 /api/approve，把「XREAL 1S」真的认成了正式。
+        // 前端「数据」页的按钮和外部工具都走这里。
+        ("POST", "/api/reindex") => {
+            let repo = cfg.repos.current();
+            let started = std::time::Instant::now();
+            match refresh_snapshot(&repo) {
+                Ok(stats) => respond_json(
+                    &mut stream,
+                    200,
+                    "OK",
+                    &format!(
+                        r#"{{"ok":true,"repo":"{}","stats":"{}","ms":{}}}"#,
+                        json_escape(&repo.name),
+                        json_escape(&stats),
+                        started.elapsed().as_millis()
+                    ),
+                ),
+                Err(e) => respond_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
+        }
         ("POST", "/api/approve") => {
             let title = match extract_title(&body) {
                 Some(t) => t,
@@ -1092,7 +1157,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     };
                     note(format!(r#"title="{title}" {tag}"#));
                     // 改完 md 就刷新快照，前端拿到的是新状态，不用重启服务
-                    let snap = refresh_snapshot(&repo, &cfg.dist);
+                    let snap = refresh_snapshot(&repo);
                     match (&outcome, snap) {
                         (ApproveOutcome::Approved { edges }, Ok(_)) => format!(
                             r#"{{"ok":true,"outcome":"approved","edges":{},"title":"{}"}}"#,
@@ -1390,7 +1455,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match outcome {
                 Ok((fid, statements, absorbed)) => {
                     // 与 approve 同一条：改完 md 就刷新快照，前端拿到的是新状态
-                    let snap = refresh_snapshot(&repo, &cfg.dist);
+                    let snap = refresh_snapshot(&repo);
                     match snap {
                         Ok(_) => respond_json(
                             &mut stream,
@@ -1455,7 +1520,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match replace(&repo.nodes, &title, &footnote_id, &text, &cfg.user, merged_from.as_deref()) {
                 Ok(out) => {
                     // 与 approve/speak 同一条：改完 md 就刷新快照
-                    let snap = refresh_snapshot(&repo, &cfg.dist);
+                    let snap = refresh_snapshot(&repo);
                     match snap {
                         Ok(_) => {
                             let (outcome, old_kind) = match &out {
@@ -1511,7 +1576,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 return;
             };
             match rename(&repo.nodes, &title, &new_title, &cfg.user) {
-                Ok(out) => match refresh_snapshot(&repo, &cfg.dist) {
+                Ok(out) => match refresh_snapshot(&repo) {
                     // edges_updated 回给前端：让 UI 能说清「这次改名连带改了几条边」
                     Ok(_) => respond_json(
                         &mut stream,
@@ -1647,7 +1712,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 }
             };
             match res {
-                Ok(extra) => match refresh_snapshot(&repo, &cfg.dist) {
+                Ok(extra) => match refresh_snapshot(&repo) {
                     Ok(_) => respond_json(
                         &mut stream,
                         200,
@@ -1732,7 +1797,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             };
             match result {
                 Ok((srs, status)) => {
-                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                    if let Err(e) = refresh_snapshot(&repo) {
                         eprintln!("[serve] 快照刷新失败: {}", e);
                     }
                     let due = match &srs.due {
@@ -1825,7 +1890,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             // 提案消
             let rest: Vec<_> = list.into_iter().filter(|p| p.id() != id).collect();
             let _ = compare::write_proposals(&path, &gen_at.unwrap_or_else(now_shanghai), &rest);
-            let _ = refresh_snapshot(&repo, &cfg.dist);
+            let _ = refresh_snapshot(&repo);
             respond_json(&mut stream, 200, "OK", &format!(
                 r#"{{"ok":true,"node":"{}","merged_text":"{}","remaining":{}}}"#,
                 json_escape(&prop.new_title), json_escape(&draft), rest.len()
@@ -1977,7 +2042,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             let from = if copy_raw { Some(cfg.repos.current()) } else { None };
             match cfg.repos.create(&name, from.as_deref()) {
                 Ok(repo) => {
-                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                    if let Err(e) = refresh_snapshot(&repo) {
                         eprintln!("[serve] 切换后刷新快照失败: {e}");
                     }
                     respond_json(
@@ -2016,7 +2081,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 return;
             };
             match cfg.repos.switch(name) {
-                Ok(repo) => match refresh_snapshot(&repo, &cfg.dist) {
+                Ok(repo) => match refresh_snapshot(&repo) {
                     Ok(s) => respond_json(
                         &mut stream,
                         200,
@@ -2225,7 +2290,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match goals::save(&repo, &gf) {
                 Ok(_) => {
                     // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
-                    let _ = refresh_snapshot(&repo, &cfg.dist);
+                    let _ = refresh_snapshot(&repo);
                     respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
                 }
                 Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
@@ -2290,7 +2355,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match goals::save(&repo, &gf) {
                 Ok(_) => {
                     // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
-                    let _ = refresh_snapshot(&repo, &cfg.dist);
+                    let _ = refresh_snapshot(&repo);
                     respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"what":"{}","goals":{content}}}"#, json_escape(&what)))
                 }
                 Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
@@ -2318,7 +2383,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match goals::save(&repo, &gf) {
                 Ok(_) => {
                     // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
-                    let _ = refresh_snapshot(&repo, &cfg.dist);
+                    let _ = refresh_snapshot(&repo);
                     respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
                 }
                 Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
@@ -2350,7 +2415,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match goals::save(&repo, &gf) {
                 Ok(_) => {
                     // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
-                    let _ = refresh_snapshot(&repo, &cfg.dist);
+                    let _ = refresh_snapshot(&repo);
                     respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
                 }
                 Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
@@ -2529,7 +2594,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             };
             match res {
                 Ok(msg) => {
-                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                    if let Err(e) = refresh_snapshot(&repo) {
                         eprintln!("[serve] 结构操作后刷新快照失败: {e}");
                     }
                     respond_json(
@@ -2737,7 +2802,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             };
             match outcome {
                 Ok(until) => {
-                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                    if let Err(e) = refresh_snapshot(&repo) {
                         eprintln!("[serve] 埋卡后刷新快照失败: {e}");
                     }
                     respond_json(
@@ -2788,7 +2853,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             let via_ai = j.get("via_ai").map_or(false, |v| matches!(v, JsonValue::Bool(true)));
             match delete_stmt(&repo.nodes, title, footnote_id, &cfg.user, via_ai) {
                 Ok(kind) => {
-                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                    if let Err(e) = refresh_snapshot(&repo) {
                         eprintln!("[serve] 删陈述后刷新快照失败: {e}");
                     }
                     respond_json(
@@ -2878,7 +2943,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match archive_data(&repo.nodes, &repo.cache, &repo.raw, include_raw, &repo.archive,
                         &repo.nodes.parent().map(|p| p.join("proposals.json")).unwrap_or_default()) {
                 Ok(path) => {
-                    if let Err(e) = refresh_snapshot(&repo, &cfg.dist) {
+                    if let Err(e) = refresh_snapshot(&repo) {
                         eprintln!("[serve] 清空后刷新快照失败: {e}");
                     }
                     respond_json(
@@ -2946,12 +3011,31 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 );
                 return;
             }
-            // graph.json 被前端构建清掉时（vite emptyOutDir + public/ 里没有它），
-            // 用当前仓库快照现场重建——不然页面拿到 404 白屏，或更糟：public/ 里
-            // 留着旧仓库的快照、每次 build 都把旧数据盖回来（qql2 2026-10-21 排查）
-            if rel == "graph.json" && !cfg.dist.join(rel).exists() {
+            // /graph.json 是唯一的数据入口（v0.9.40）：直接读**当前仓库**的快照，
+            // 不再往 dist 里放副本。以前那份副本是「页面拿 404 就现场重建」的补丁，
+            // 但它同时也是三次数据串台事故的根源（dist/public/repo 三份谁没同步就谁错）。
+            //
+            // 读之前先 ensure_snapshot：外部编辑器改 md、git pull、rsync 这些不经过本程序
+            // 的改动，靠指纹在这里被发现，刷新页面即可生效，不用重启。
+            if rel == "graph.json" {
                 let repo = cfg.repos.current();
-                refresh_snapshot(&repo, &cfg.dist).ok();
+                ensure_snapshot(&repo);
+                match fs::read(&repo.snapshot) {
+                    Ok(bytes) => {
+                        respond(&mut stream, 200, "OK", "application/json; charset=utf-8", &bytes);
+                    }
+                    Err(e) => respond_json(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        &format!(
+                            r#"{{"ok":false,"error":"读快照失败（{}）: {}"}}"#,
+                            json_escape(&repo.snapshot.display().to_string()),
+                            json_escape(&e.to_string())
+                        ),
+                    ),
+                }
+                return;
             }
             let mut file = cfg.dist.join(rel);
             if rel.is_empty() || !file.exists() || file.is_dir() {
@@ -2972,7 +3056,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     crate::obslog::install_panic_hook();
     let start_repo = cfg.repos.current();
     start_repo.ensure_dirs();
-    match refresh_snapshot(&start_repo, &cfg.dist) {
+    match refresh_snapshot(&start_repo) {
         Ok(s) => println!("[serve] 快照已刷新（仓库 {}）: {s}", start_repo.name),
         Err(e) => eprintln!("[serve] 启动前刷新快照失败（继续启动）: {e}"),
     }
