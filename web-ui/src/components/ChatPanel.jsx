@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { goto } from '../App.jsx'
-import { EDGE_LABEL, OLD_KIND_LABEL, KIND_META, shortFid } from './nodeShared.js'
+import { EDGE_LABEL, OLD_KIND_LABEL, KIND_META, shortFid, MSG_OK_MS } from './nodeShared.js'
 import MiniMd from './MiniMd.jsx'
 
 // 在途的那一轮（2026-10-25）
@@ -41,6 +41,14 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
   const [deep, setDeep] = useState(readDeep)
   const [err, setErr] = useState(null)
   const [note, setNote] = useState(null)    // 成功提示（入正文/替换后的那行绿字）
+
+  // 成功提示自己消失（v0.9.39）：和全局 toast 同一条纪律——成功是「知道了」，
+  // 留在对话区里会被当成 AI 说的话读下去。错误（err）不在这里，它常驻。
+  useEffect(() => {
+    if (!note) return
+    const t = setTimeout(() => setNote(null), MSG_OK_MS)
+    return () => clearTimeout(t)
+  }, [note])
   const [orgText, setOrgText] = useState(null) // 整理稿（非 null = 整理中）
   // v0.9.37 口述去重：这段理解覆盖了哪几条已有陈述（后端判定），以及勾了哪几条。
   // 默认**全勾**——AI 说覆盖了就默认清；被清内容不是销毁（进历史树），

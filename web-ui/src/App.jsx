@@ -8,6 +8,7 @@ import BrainView from './views/BrainView.jsx'
 import TabSwipe from './components/TabSwipe.jsx'
 import DiagPanel from './components/DiagPanel.jsx'
 import { reportClient } from './lib/obs.js'
+import { MSG_OK_MS } from './components/nodeShared.js'
 
 const TABS = [
   ['graph', '图谱'],
@@ -41,6 +42,15 @@ export default function App() {
   const [toast, setToast] = useState(null) // {kind:'ok'|'err', text}
   const [verOpen, setVerOpen] = useState(false)
   const [diagOpen, setDiagOpen] = useState(false) // 诊断面板：读服务端当天日志
+
+  // 成功提示自己消失（v0.9.39）：成功是「知道了」，占着屏幕就是逼用户多点一次 ×；
+  // 错误常驻——那是「要处理」的信息，得让人看清、甚至抄下来。
+  // 依赖 toast 对象而不是 toast.text：连续两次同样的成功也要重设计时（每次都是新对象）。
+  useEffect(() => {
+    if (toast?.kind !== 'ok') return
+    const t = setTimeout(() => setToast(null), MSG_OK_MS)
+    return () => clearTimeout(t)
+  }, [toast])
 
   useEffect(() => {
     const onHash = () => setRoute(parseHash())
