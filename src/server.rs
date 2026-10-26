@@ -357,14 +357,103 @@ fn mime_of(path: &Path) -> &'static str {
     }
 }
 
+/// 解 JSON 字符串里的转义：`"` `\` `/` `\b\f\n\r\t` 与 `\uXXXX`（含代理对）。
+///
+/// 为什么需要（2026-10-26）：`{"title":"\u4e2d\u6587"}` 是**合法** JSON，Python 的
+/// `json.dumps` 默认就这么发（ensure_ascii=True）。原来不解转义，title 会带着字面量
+/// `\u4e2d\u6587` 去找文件，于是任何非浏览器客户端认可中文节点都必然报
+/// 「找不到节点文件（title=…\u4e2d…）」——而且报错本身就是这堆反斜杠，看着像乱码，
+/// 完全联想不到「转义没解」。浏览器 `JSON.stringify` 发原字符，所以只有脚本踩坑。
+fn unescape_json(s: &str) -> String {
+    fn hex4(it: &mut std::str::Chars) -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..4 {
+            let d = it.next()?.to_digit(16)?;
+            v = v * 16 + d;
+        }
+        Some(v)
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('u') => {
+                let hi = match hex4(&mut it) {
+                    Some(v) => v,
+                    None => {
+                        out.push('\u{fffd}');
+                        continue;
+                    }
+                };
+                // 代理对：\uD83D\uDE00 = 😀。单个代理不是合法 char，必须配对。
+                if (0xD800..0xDC00).contains(&hi) {
+                    let mut p = it.clone();
+                    let mut low = None;
+                    if p.next() == Some('\\') && p.next() == Some('u') {
+                        if let Some(v) = hex4(&mut p) {
+                            if (0xDC00..0xE000).contains(&v) {
+                                low = Some(v);
+                                it = p; // 只有配对成功才吃掉后半段
+                            }
+                        }
+                    }
+                    match low {
+                        Some(l) => {
+                            let ch = 0x10000 + ((hi - 0xD800) << 10) + (l - 0xDC00);
+                            out.push(char::from_u32(ch).unwrap_or('\u{fffd}'));
+                        }
+                        None => out.push('\u{fffd}'),
+                    }
+                } else {
+                    out.push(char::from_u32(hi).unwrap_or('\u{fffd}'));
+                }
+            }
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('/') => out.push('/'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            // 非法转义原样保留：宁可让它「找不到文件」时看得见原文，也别悄悄吞掉
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 /// 极简：只从 { "title": "..." } 里取 title。为它引一个 JSON 解析器不值当，
-/// 但**只在最外层找**——值里出现 `}` 也会被正确跳过（因为只匹配第一个闭合引号对）。
+/// 但**只在最外层找**（值里出现 `}` 无所谓：字符串按引号划界），且必须
+/// **跳过转义引号**——`"a\"b"` 里那个 `\"` 不是结尾，按 `find('"')` 会截成 `a\`。
 fn extract_title(body: &str) -> Option<String> {
     let key = body.find("\"title\"")?;
-    let rest = &body[key + 7..];
-    let a = rest.find('"')?;
-    let b = rest[a + 1..].find('"')? + a + 1;
-    Some(rest[a + 1..b].to_string())
+    let rest = body[key + 7..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut raw = String::new();
+    let mut it = rest.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => {
+                raw.push('\\');
+                if let Some(n) = it.next() {
+                    raw.push(n);
+                }
+            }
+            '"' => return Some(unescape_json(&raw)),
+            c => raw.push(c),
+        }
+    }
+    None
 }
 
 /// 对话三个接口的请求体有嵌套结构（history 是对象数组），extract_title 那种
@@ -842,6 +931,16 @@ fn load_node(cfg: &ServeConfig, title: &str) -> Result<CondenseNode, String> {
 thread_local! {
     /// 当前连接线程最近一次写出的 HTTP 状态码（见 respond / ReqLog）
     static LAST_STATUS: std::cell::Cell<u16> = std::cell::Cell::new(0);
+    /// 当前请求的附加说明（写操作至少要记「动了谁」）。
+    /// 2026-10-25 的缺口：日志里只有 `POST /api/approve → 200`，不记 title，
+    /// 事后只能靠文件 mtime 反推认可了哪个节点——这次（10-26）就是这么推的，
+    /// 而且是先推错了一次。补在 ReqLog 上，任何写操作调 note() 都能带上现场。
+    static LAST_NOTE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 给「本请求的日志行」附一句说明（只保留最后一次调用）
+fn note(s: impl Into<String>) {
+    LAST_NOTE.with(|c| *c.borrow_mut() = Some(s.into()));
 }
 
 /// 请求计时守卫：Drop 时把「方法 路径 状态 耗时」写进可观测日志。
@@ -855,6 +954,7 @@ struct ReqLog {
 impl ReqLog {
     fn new(method: &str, path: &str) -> Self {
         LAST_STATUS.with(|c| c.set(0));
+        LAST_NOTE.with(|c| *c.borrow_mut() = None);
         Self {
             start: std::time::Instant::now(),
             method: method.to_string(),
@@ -866,7 +966,14 @@ impl ReqLog {
 impl Drop for ReqLog {
     fn drop(&mut self) {
         let status = LAST_STATUS.with(|c| c.get());
-        crate::obslog::http(&self.method, &self.path, status, self.start.elapsed().as_millis());
+        let extra = LAST_NOTE.with(|c| c.borrow().clone()).unwrap_or_default();
+        crate::obslog::http_extra(
+            &self.method,
+            &self.path,
+            status,
+            self.start.elapsed().as_millis(),
+            &extra,
+        );
     }
 }
 
@@ -961,6 +1068,13 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             };
             let res = match approve_node(&repo.nodes, &title) {
                 Ok(outcome) => {
+                    // 写操作要记「动了谁」：日志里只有 200 的话，事后只能靠文件 mtime 反推
+                    let tag = match &outcome {
+                        ApproveOutcome::Approved { edges } => format!("approved edges={edges}"),
+                        ApproveOutcome::AlreadyFormal => "already_formal".to_string(),
+                        ApproveOutcome::AlreadyYours => "already_yours".to_string(),
+                    };
+                    note(format!(r#"title="{title}" {tag}"#));
                     // 改完 md 就刷新快照，前端拿到的是新状态，不用重启服务
                     let snap = refresh_snapshot(&repo, &cfg.dist);
                     match (&outcome, snap) {
@@ -982,7 +1096,10 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         ),
                     }
                 }
-                Err(e) => format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0)),
+                Err(e) => {
+                    note(format!(r#"title="{title}" err={}"#, e.0));
+                    format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e.0))
+                }
             };
             let (code, reason) = if res.contains(r#""ok":true"#) {
                 (200, "OK")
@@ -1858,7 +1975,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match crate::json_mini::parse_json(&body) {
                 Ok(j) => {
                     let g = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    crate::obslog::client(&g("kind"), &g("detail"), &g("view"), &g("node"), &g("ua"));
+                    crate::obslog::client(&g("kind"), &g("detail"), &g("view"), &g("node"), &g("ua"), &g("ver"));
                     respond_json(&mut stream, 200, "OK", r#"{"ok":true}"#);
                 }
                 Err(e) => respond_json(
@@ -2842,5 +2959,55 @@ mod split_actions_tests {
         let (t, a) = split_actions("看这```condense\n不是json\n```完");
         assert_eq!(a.len(), 0);
         assert!(t.contains("不是json"));
+    }
+}
+
+#[cfg(test)]
+mod extract_title_tests {
+    use super::{extract_title, unescape_json};
+
+    #[test]
+    fn 浏览器发原字符照旧可用() {
+        let b = r#"{"title":"AR 应用与 ControlGlasses 的运行时通信"}"#;
+        assert_eq!(extract_title(b).unwrap(), "AR 应用与 ControlGlasses 的运行时通信");
+    }
+
+    #[test]
+    fn 解_unicode_转义() {
+        // 2026-10-26 的坑：Python json.dumps 默认把中文写成 \uXXXX，
+        // 原来不解转义 → title 带着字面量反斜杠去找文件 → 「找不到节点文件」。
+        let b = r#"{"title":"\u5e94\u7528\u4e0e \u8fd0\u884c\u65f6\u901a\u4fe1"}"#;
+        assert_eq!(extract_title(b).unwrap(), "应用与 运行时通信");
+        // 大小写混写
+        let b = r#"{"title":"\u4E2D\u6587"}"#;
+        assert_eq!(extract_title(b).unwrap(), "中文");
+    }
+
+    #[test]
+    fn 解常见转义与转义引号() {
+        assert_eq!(unescape_json(r#"a\"b"#), "a\"b");
+        assert_eq!(unescape_json(r#"C:\\tmp"#), "C:\\tmp");
+        assert_eq!(unescape_json(r#"a\/b"#), "a/b");
+        assert_eq!(unescape_json(r#"x\ny"#), "x\ny");
+        // title 里带引号时，扫描收尾引号必须跳过转义的那个
+        let b = r#"{"title":"say \"hi\"","x":1}"#;
+        assert_eq!(extract_title(b).unwrap(), "say \"hi\"");
+    }
+
+    #[test]
+    fn 代理对与非法转义() {
+        assert_eq!(unescape_json(r#"\ud83d\ude00"#), "😀");
+        // 孤立代理：不 panic，给替换字符
+        assert_eq!(unescape_json(r#"\ud83d"#), "\u{fffd}");
+        // 非法转义原样保留（看得见原文，比静默吞掉强）
+        assert_eq!(unescape_json(r#"a\qb"#), "a\\qb");
+    }
+
+    #[test]
+    fn 缺字段与格式宽松() {
+        assert!(extract_title(r#"{"other":1}"#).is_none());
+        assert!(extract_title("{}").is_none());
+        // 冒号两侧有空格、键在中间
+        assert_eq!(extract_title(r#"{ "x": 1, "title" : "T" }"#).unwrap(), "T");
     }
 }

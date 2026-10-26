@@ -96,6 +96,12 @@ pub fn line(tag: &str, msg: &str) {
 
 /// HTTP 请求一行。静态资源（非 /api/）只在非 2xx 时记，否则 js/css/图 会把日志刷满。
 pub fn http(method: &str, path: &str, status: u16, ms: u128) {
+    http_extra(method, path, status, ms, "");
+}
+
+/// 同上，但可以带一句现场说明（写操作记「动了谁」）。
+/// 例：`POST /api/approve → 200 368ms · title="ControlGlasses" approved edges=3`
+pub fn http_extra(method: &str, path: &str, status: u16, ms: u128, extra: &str) {
     // 诊断面板每刷一次就 GET /api/logs、每上报一次就 POST /api/log/client，
     // 这两个接口自己写日志会把「用户真正关心的记录」挤出去（2026-10-25 实测：
     // 打开面板后满屏都是 /api/log/client → 200）。只留它们失败时的行。
@@ -105,7 +111,12 @@ pub fn http(method: &str, path: &str, status: u16, ms: u128) {
     if !path.starts_with("/api/") && status < 400 {
         return;
     }
-    line("http", &format!("{method} {path} → {status} {ms}ms"));
+    let tail = if extra.is_empty() {
+        String::new()
+    } else {
+        format!(" · {extra}")
+    };
+    line("http", &format!("{method} {path} → {status} {ms}ms{tail}"));
 }
 
 /// 模型调用一行。tokens 三个数分别对应 prompt / completion / reasoning——
@@ -125,11 +136,13 @@ pub fn llm(phase: &str, model: &str, ms: u128, tokens: (i64, i64, i64), finish: 
 }
 
 /// 前端上报一行。视图/节点/会话都带上——「现场还原」靠这几个字段。
-pub fn client(kind: &str, detail: &str, view: &str, node: &str, ua: &str) {
+pub fn client(kind: &str, detail: &str, view: &str, node: &str, ua: &str, ver: &str) {
     let ua_short: String = ua.chars().take(80).collect();
+    // ver 放在最前面：判断「是不是旧包」比判断机型更快，一列对齐方便扫
+    let ver = if ver.is_empty() { "?" } else { ver };
     line(
         "client",
-        &format!("{kind} | view={view} node={node} | {detail} | ua={ua_short}"),
+        &format!("{kind} | ver={ver} | view={view} node={node} | {detail} | ua={ua_short}"),
     );
 }
 
