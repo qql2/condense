@@ -58,6 +58,17 @@ pub struct ServeConfig {
 /// 现在 `/graph.json` 直接读仓库快照，"副本"这个概念整个消失。
 ///
 /// 写完立刻记指纹：下次 `snapshot_stale()` 才知道这份快照对应磁盘的哪个状态。
+/// 写完数据之后刷快照。
+///
+/// 失败**不翻脸**：数据本身已经落盘（原子写保证了），回 500 会让人以为没存上，
+/// 于是再点一次——那才是真出错。但必须留日志：否则前端拿到旧快照、
+/// 用户以为改动丢了，而日志里一点线索都没有，只能靠猜。
+fn snapshot_after_write(repo: &Repo) {
+    if let Err(e) = refresh_snapshot(repo) {
+        eprintln!("[serve] 数据已写入，但刷新快照失败（前端会暂时看到旧数据）: {e}");
+    }
+}
+
 fn refresh_snapshot(repo: &Repo) -> Result<String, String> {
     // 串行化：并发请求各写一遍 graph.json 会写出半截文件。
     let _guard = lock_recover(&repo.rebuild);
@@ -1825,7 +1836,8 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         &mut stream,
                         400,
                         "Bad Request",
-                        &format!(r#"{{"ok":false,"error":"target 只认 node|stmt|edge（收到 {t}）；stmt/edge 必须带 id"}}"#),
+                        &format!(r#"{{"ok":false,"error":"target 只认 node|stmt|edge（收到 {}）；stmt/edge 必须带 id"}}"#,
+                            json_escape(t)),
                     );
                     return;
                 }
@@ -1924,8 +1936,10 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             }
             // 提案消
             let rest: Vec<_> = list.into_iter().filter(|p| p.id() != id).collect();
-            let _ = compare::write_proposals(&path, &gen_at.unwrap_or_else(now_shanghai), &rest);
-            let _ = refresh_snapshot(&repo);
+            if let Err(e) = compare::write_proposals(&path, &gen_at.unwrap_or_else(now_shanghai), &rest) {
+                eprintln!("[serve] 融合已落盘，但提案没消掉（刷新后可能重复出现）: {e}");
+            }
+            snapshot_after_write(&repo);
             respond_json(&mut stream, 200, "OK", &format!(
                 r#"{{"ok":true,"node":"{}","merged_text":"{}","remaining":{}}}"#,
                 json_escape(&prop.new_title), json_escape(&draft), rest.len()
@@ -2325,7 +2339,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match goals::save(&repo, &gf) {
                 Ok(_) => {
                     // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
-                    let _ = refresh_snapshot(&repo);
+                    snapshot_after_write(&repo);
                     respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
                 }
                 Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
@@ -2390,7 +2404,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match goals::save(&repo, &gf) {
                 Ok(_) => {
                     // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
-                    let _ = refresh_snapshot(&repo);
+                    snapshot_after_write(&repo);
                     respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"what":"{}","goals":{content}}}"#, json_escape(&what)))
                 }
                 Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
@@ -2418,7 +2432,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match goals::save(&repo, &gf) {
                 Ok(_) => {
                     // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
-                    let _ = refresh_snapshot(&repo);
+                    snapshot_after_write(&repo);
                     respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
                 }
                 Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
@@ -2450,7 +2464,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match goals::save(&repo, &gf) {
                 Ok(_) => {
                     // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
-                    let _ = refresh_snapshot(&repo);
+                    snapshot_after_write(&repo);
                     respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
                 }
                 Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
@@ -2830,7 +2844,8 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         &mut stream,
                         400,
                         "Bad Request",
-                        &format!(r#"{{"ok":false,"error":"target 只认 card|stmt|edge（收到 {t}）；stmt/edge 必须带 id"}}"#),
+                        &format!(r#"{{"ok":false,"error":"target 只认 card|stmt|edge（收到 {}）；stmt/edge 必须带 id"}}"#,
+                            json_escape(t)),
                     );
                     return;
                 }
