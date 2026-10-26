@@ -1112,8 +1112,22 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
                 width={f.w}
                 height={f.h}
                 rx={f.h / 2 > 18 ? 13 : 17}
-                className={'bnode-rect' + stCls + (goalW.has(n.title) ? ' goal-w' + goalW.get(n.title) : '')}
+                className={'bnode-rect' + stCls}
               />
+              {/* 目标档位角标（v0.9.39）。以前档位改的是**描边色**，和「状态」抢同一个
+                  通道：候选的虚线 + 相关的绿 = 绿虚线、候选 + 核心 = 紫虚线，图例上
+                  根本无解可查（用户报「紫虚线/绿虚线是什么意思」就是这个）。
+                  现在描边只讲状态（线型 + 固定色），档位收成一个右上角小点——
+                  两个维度分居两条视觉通道，各自都能单独读。
+                  了解档不画点：图上少一个噪音，它在抽屉的 GoalChip 里仍然看得到。 */}
+              {goalW.get(n.title) >= 2 && (
+                <circle
+                  cx={f.w / 2 - 1}
+                  cy={-f.h / 2 + 1}
+                  r={3.4}
+                  className={'goal-dot goal-dot-' + goalW.get(n.title)}
+                />
+              )}
               {st === '你的' && (
                 <rect x={-f.w / 2 - 3.5} y={-f.h / 2 - 3.5} width={f.w + 7} height={f.h + 7} rx={(f.h + 7) / 2 > 18 ? 15 : 20} className="bnode-rect bnode-yours-ring" />
               )}
@@ -1153,6 +1167,16 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
               title="点开节点详情"
             >
               <rect x={-f.w / 2} y={-f.h / 2} width={f.w} height={f.h} rx={f.h / 2 > 22 ? 15 : 22} className={'bnode-rect' + stCls} />
+              {/* 中心节点也要有档位角标：它是全图最中心的一块，缺了这个点会让人以为
+                  「中心不在目标里」——跟旁边带点的节点自相矛盾。 */}
+              {goalW.get(center) >= 2 && (
+                <circle
+                  cx={f.w / 2 - 1}
+                  cy={-f.h / 2 + 1}
+                  r={4}
+                  className={'goal-dot goal-dot-' + goalW.get(center)}
+                />
+              )}
               {centerNode.status === '你的' && (
                 <rect x={-f.w / 2 - 4} y={-f.h / 2 - 4} width={f.w + 8} height={f.h + 8} rx={(f.h + 8) / 2 > 22 ? 17 : 25} className="bnode-rect bnode-yours-ring" />
               )}
@@ -1264,17 +1288,35 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
               </button>
             </div>
           )}
+          {/* v0.9.39 重做：以前六项混成一行、且档位根本没有条目——「候选」画的是灰虚线，
+              真到目标里的候选却是绿虚线/紫虚线，图例等于骗人。现在分两组：
+              连线讲关系类型，节点讲状态，档位单列成「小圆点」。 */}
           <div className="brain-legend">
-            <span><i className="dot dot-parent" />父级/基础</span>
-            <span><i className="dot dot-child" />子级</span>
-            <span><i className="dot dot-jump" />关联（虚线）</span>
-            <span><i className="dot dot-status ring-cand" />候选</span>
-            <span><i className="dot dot-status ring-formal" />正式</span>
-            <span><i className="dot dot-status ring-yours" />你的</span>
-            {/* 目标模式下必须说明「淡的为什么淡」——否则用户以为是候选/失效状态。
-                入口不在这儿（这里要滚动才看得到），在顶部搜索框右侧的角标。 */}
+            {/* 分组各占一行，不然 flex-wrap 会把「关联」和「候选」排到同一行，
+                读者还是分不清哪些是关系、哪些是节点状态。 */}
+            <div className="lg-row">
+              <span className="lg-group">连线</span>
+              <span><i className="dot dot-parent" />父级/基础</span>
+              <span><i className="dot dot-child" />子级</span>
+              <span><i className="dot dot-jump" />关联</span>
+            </div>
+            <div className="lg-row">
+              <span className="lg-group">节点</span>
+              <span title="AI 写的陈述，还没有人确认过（虚线）">
+                <i className="dot dot-status ring-cand" />候选
+              </span>
+              <span><i className="dot dot-status ring-formal" />正式</span>
+              <span title="你自己说过的陈述（双圈）"><i className="dot dot-status ring-yours" />你的</span>
+            </div>
+            {/* 档位两档只在有激活目标时才有意义 */}
             {goalW.size > 0 && (
-              <span><i className="dot dot-offgoal" />不在目标里</span>
+              <div className="lg-row">
+                <span className="lg-group">目标</span>
+                <span><i className="dot gdot gdot3" />右上角紫点 = 核心</span>
+                <span><i className="dot gdot gdot2" />绿点 = 相关</span>
+                {/* 必须说明「淡的为什么淡」——否则用户以为是候选/失效状态 */}
+                <span><i className="dot dot-offgoal" />淡色 = 不在目标里或只是了解</span>
+              </div>
             )}
           </div>
           <div className="brain-foot-main">

@@ -626,7 +626,18 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 @media (max-width: 480px) {
   .brain-foot { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
 }
-.brain-legend { display: flex; gap: 14px; font-size: 12px; color: var(--text); flex-wrap: wrap; margin-bottom: 8px; }
+.brain-legend { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text); margin-bottom: 8px; }
+.brain-legend .lg-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+/* 分组标签：图例从「六项混一行」改成「连线 / 节点」两组之后，得有东西把组隔开，
+ * 否则读者还是会把「父级/基础」当成一种节点状态 */
+.brain-legend .lg-group {
+  font-weight: 600; color: var(--text-h); opacity: .8;
+  padding-right: 8px; border-right: 1px solid var(--border);
+}
+.brain-legend .lg-tip { opacity: .7; }
+/* 图例里的档位小样：和节点内的角标同色，但不带白色描边 */
+.gdot3 { background: var(--accent); }
+.gdot2 { background: var(--ok); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: 1px; }
 .dot-parent { background: var(--accent); }
 .dot-child { background: var(--ok); }
@@ -925,9 +936,13 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .goal-chip.in + .goal-chip-caret { color: var(--accent); border-color: var(--accent); border-left-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 .goal-chip:hover, .goal-chip-caret:hover { border-color: var(--accent); color: var(--accent); opacity: 1; }
 .goal-chip:disabled, .goal-chip-caret:disabled { opacity: .4; cursor: default; }
-/* 目标档位描边：核心(3)紫粗 / 相关(2)绿 / 了解(1)默认 */
-.bnode-rect.goal-w3 { stroke: var(--accent); stroke-width: 2.5; }
-.bnode-rect.goal-w2 { stroke: var(--ok); stroke-width: 2; }
+/* 目标档位角标（v0.9.39）：以前档位改的是描边色（goal-w3 紫 / goal-w2 绿），
+ * 和「状态」抢同一个通道——候选虚线 + 相关绿 = 绿虚线，候选虚线 + 核心紫 = 紫虚线，
+ * 图例上无解可查。现在描边只讲状态，档位收成节点右上角一个点，
+ * 白描边让它从节点边框上「浮」起来（不描边会看起来像边框的一处破损）。 */
+.goal-dot { stroke: var(--bg); stroke-width: 1.6; }
+.goal-dot-3 { fill: var(--accent); }
+.goal-dot-2 { fill: var(--ok); }
 .goal-list-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .goal-list-row:last-child { border-bottom: none; }
 
