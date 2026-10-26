@@ -526,6 +526,44 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .bnode-rect.bnode-formal { stroke: var(--ok); stroke-width: 2; }
 .bnode-rect.bnode-yours { stroke: var(--ok); stroke-width: 2.5; }
 .bnode-yours-ring { fill: none; stroke: var(--ok); stroke-width: 1.2; opacity: .8; pointer-events: none; }
+
+/* ── 来路：上一站戴环 + 一条指向中心的虚线（v0.9.32）──────────────────────
+   两者分工：环回答「刚才看的是哪个」，线回答「从那边过来的」，线上原有的边标签
+   （父话题/子话题…）就是「跟现在是什么关系」。所以这三个问题都不靠文字提示。
+   环常驻到下次飞行——浏览路径不该过几秒就自己消失。 */
+/* 环**不用虚线**：中心的「候选」态就是紫色虚线，来路再画虚线会跟状态撞语义。
+   实心细环 + 低透明度读起来像「刚才站的地方」的光晕，不会被人当成状态。 */
+.bnode-from-ring {
+  fill: none; stroke: var(--accent); stroke-width: 2.6;
+  pointer-events: none;
+  animation: from-ring-in .45s ease both;
+}
+@keyframes from-ring-in {
+  from { opacity: 0; }
+  to { opacity: .55; }
+}
+/* 线比环晚一点出现（.36s ≈ 交换位移快落地）：线是画到终点的静态线，
+   节点还在半路的时候出现会觉得「线连着空气」。虚线随后跑两遍，指向中心。 */
+.brain-trail {
+  stroke: var(--accent); stroke-width: 2.2; stroke-linecap: round;
+  stroke-dasharray: 7 7; pointer-events: none;
+  animation: trail-in .3s ease .36s both, trail-run 1.1s linear .72s 2;
+}
+@keyframes trail-in {
+  from { opacity: 0; }
+  to { opacity: .6; }
+}
+@keyframes trail-run {
+  to { stroke-dashoffset: -28; }
+}
+/* 来路兜底角标：上一站不在画面里（搜索跳过来 / 被挤掉）时才有，能点回去 */
+.brain-back-row { margin-top: 6px; display: flex; }
+.brain-back-chip {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 999px;
+  border: 1px solid var(--accent); color: var(--accent); background: var(--bg);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .07);
+}
 .bnode-c .bnode-rect.bnode-cand { stroke-dasharray: 5 4; }
 .brain-foot-main { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .brain-center-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -815,3 +853,45 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   color: var(--text-h);
   border-color: var(--text);
 }
+
+/* ── 主界面视图横滑（v0.9.32）────────────────────────────────────────────
+   与脑图抽屉横滑同一套判据（lib/sheet.js 的 resolveTab），所以这里只管三件事：
+   ① 三层结构（live / ghost / park）怎么叠；② 底板长什么样；③ 别把 fixed 后代带歪。
+
+   overflow:hidden 是必须的：底板和快照都排在 ±100% 处，不裁就会撑出横向滚动。
+   代价是 .content 的 padding 不再被 margin 折叠穿透，但各视图都是「卡片自己带下边距」，
+   实测版式无变化（见 progress.md v0.9.32 的像素比对）。 */
+.tabswipe { position: relative; overflow: hidden; }
+/* 这里**不能**写 will-change: transform：它跟 transform 一样会让祖先成为
+   position:fixed 后代的包含块，脑图抽屉一进来就会被按内容区（少 24px）定位。
+   静止时必须让这层「没有 transform 也没有 will-change」。 */
+.tabswipe-track { position: relative; }
+.tabswipe-live { position: relative; }
+.tabswipe-ghost,
+.tabswipe-park {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none; background: var(--bg);
+}
+/* 底板：隔壁页的位置上只有名字。写「下一页」而不是假装内容已经在了——
+   用户需要的是「往这个方向还有一页」，不是「隔壁已经加载好」。
+   高度由 JS 写成「视口在内容里的那一段」（图谱页有几万像素高，铺满会把名字放到页尾）。
+   左/右侧一条分隔线，让露出来的那块读成「另一页的边」而不是「内容到头了」。 */
+.tabswipe-ghost {
+  left: 100%;
+  display: flex; align-items: center; justify-content: flex-start;
+  padding-left: 26px;
+  color: var(--text);
+  box-shadow: inset 1.5px 0 0 var(--border);
+}
+.tabswipe-ghost.prev {
+  left: auto; right: 100%;
+  justify-content: flex-end; padding-left: 0; padding-right: 26px;
+  box-shadow: inset -1.5px 0 0 var(--border);
+}
+.tabswipe-ghost-arrow { font-size: 34px; line-height: 1; color: var(--accent); opacity: .55; }
+.tabswipe-ghost-label { font-size: 15px; font-weight: 600; letter-spacing: .05em; opacity: .55; }
+/* 旧页快照：clone 出来的整份 DOM，只负责在那 200ms 里「原地不动」。
+   注意 :empty —— 平时它是空的，但 background 仍会盖住下面整页（这块踩过），
+   所以没内容时直接不参与布局。 */
+.tabswipe-park { overflow: hidden; }
+.tabswipe-park:empty { display: none; }

@@ -5,6 +5,7 @@ import Review from './views/Review.jsx'
 import Recall, { buildQueue, todayStr } from './views/Recall.jsx'
 import DataView from './views/DataView.jsx'
 import BrainView from './views/BrainView.jsx'
+import TabSwipe from './components/TabSwipe.jsx'
 import DiagPanel from './components/DiagPanel.jsx'
 
 const TABS = [
@@ -392,48 +393,57 @@ export default function App() {
         )}
         <DiagPanel open={diagOpen} onClose={() => setDiagOpen(false)} />
         {error && <div className="card error-card">加载失败：{error}</div>}
-        {!graph && !error && <div className="muted center">加载中…</div>}
-        {graph && route.view === 'graph' && <GraphView graph={graph} />}
-        {graph && route.view === 'brain' && (
-          <BrainView
-            graph={graph}
-            centerInit={route.param || null}
-            onApprove={approve}
-            onSpeak={speak}
-            onReplace={replace}
-            onRename={rename}
-            onEdge={editEdge}
-            onDelStmt={delStmt}
-            onGraphOp={graphOp}
-            onReload={reload}
-          />
-        )}
-        {graph && route.view === 'node' && node && (
-          <NodeDetail
-            node={node}
-            initialSession={sessionParam || null}
-            focusFid={focusFid}
-            graph={graph}
-            onApprove={approve}
-            onSpeak={speak}
-            onReplace={replace}
-            onRename={rename}
-            onEdge={editEdge}
-            onDelStmt={delStmt}
-            onGraphOp={graphOp}
-            onReload={reload}
-          />
-        )}
-        {graph && route.view === 'node' && !node && (
-          <div className="card muted">找不到节点 {route.param}</div>
-        )}
-        {graph && route.view === 'review' && (
-          <Review graph={graph} proposals={proposals} onDismiss={dismissProposal} onApproveType={approveEdgeType} onApprove={approve} onMerge={mergeDone} />
-        )}
-        {graph && route.view === 'recall' && (
-          <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} onQuizAsk={quizAsk} onQuizGrade={quizGrade} />
-        )}
-        {route.view === 'data' && <DataView graph={graph} onReload={reload} />}
+        {/* 视图区横滑换页（v0.9.32）：判据与脑图抽屉横滑同一条曲线。
+            keys 里没有的视图（node 详情）自动不接管——详情页左右滑没有语义。 */}
+        <TabSwipe
+          keys={TABS.map((t) => t[0])}
+          labels={TABS.map((t) => t[1])}
+          active={route.view}
+          onSwitch={goto}
+        >
+          {!graph && !error && <div className="muted center">加载中…</div>}
+          {graph && route.view === 'graph' && <GraphView graph={graph} />}
+          {graph && route.view === 'brain' && (
+            <BrainView
+              graph={graph}
+              centerInit={route.param || null}
+              onApprove={approve}
+              onSpeak={speak}
+              onReplace={replace}
+              onRename={rename}
+              onEdge={editEdge}
+              onDelStmt={delStmt}
+              onGraphOp={graphOp}
+              onReload={reload}
+            />
+          )}
+          {graph && route.view === 'node' && node && (
+            <NodeDetail
+              node={node}
+              initialSession={sessionParam || null}
+              focusFid={focusFid}
+              graph={graph}
+              onApprove={approve}
+              onSpeak={speak}
+              onReplace={replace}
+              onRename={rename}
+              onEdge={editEdge}
+              onDelStmt={delStmt}
+              onGraphOp={graphOp}
+              onReload={reload}
+            />
+          )}
+          {graph && route.view === 'node' && !node && (
+            <div className="card muted">找不到节点 {route.param}</div>
+          )}
+          {graph && route.view === 'review' && (
+            <Review graph={graph} proposals={proposals} onDismiss={dismissProposal} onApproveType={approveEdgeType} onApprove={approve} onMerge={mergeDone} />
+          )}
+          {graph && route.view === 'recall' && (
+            <Recall graph={graph} onRate={reviewSrs} onSnooze={snooze} onQuizAsk={quizAsk} onQuizGrade={quizGrade} />
+          )}
+          {route.view === 'data' && <DataView graph={graph} onReload={reload} />}
+        </TabSwipe>
       </main>
     </div>
   )
