@@ -28,7 +28,7 @@ use crate::data_mgmt::{archive_data, import_files, remove_raw, summarize};
 use crate::compare;
 use crate::edge_types;
 use crate::dialogue;
-use crate::repos::{ExtractProgressState, JobOutcome, Repo, RepoRegistry};
+use crate::repos::{lock_recover, ExtractProgressState, JobOutcome, Repo, RepoRegistry};
 use crate::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
 use crate::goals::{self, GoalLog};
 use crate::json_mini::{parse_json, JsonValue};
@@ -59,7 +59,7 @@ pub struct ServeConfig {
 /// 写完立刻记指纹：下次 `snapshot_stale()` 才知道这份快照对应磁盘的哪个状态。
 fn refresh_snapshot(repo: &Repo) -> Result<String, String> {
     // 串行化：并发请求各写一遍 graph.json 会写出半截文件。
-    let _guard = repo.rebuild.lock();
+    let _guard = lock_recover(&repo.rebuild);
     refresh_snapshot_locked(repo)
 }
 
@@ -91,7 +91,7 @@ fn ensure_snapshot(repo: &Repo) -> bool {
     if !repo.snapshot_stale() {
         return false;
     }
-    let _guard = repo.rebuild.lock();
+    let _guard = lock_recover(&repo.rebuild);
     // 双检：等锁期间可能已经有别的线程重建完了，别白跑第二遍（0.4 秒呢）。
     if !repo.snapshot_stale() {
         return false;
@@ -111,7 +111,7 @@ fn ensure_snapshot(repo: &Repo) -> bool {
 /// 把提取任务挂到后台线程（D11-3/D14）。任务归仓库所有：切走仓库，任务继续写它自己的目录。
 fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String> {
     let key = {
-        let mut job = repo.job.lock().map_err(|_| "任务状态锁损坏".to_string())?;
+        let mut job = lock_recover(&repo.job);
         if job.running {
             return Err("提取已在进行中".into());
         }
@@ -122,9 +122,7 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
             .ok_or_else(|| "未配置 PACKY_API_KEY（启动 serve 的环境变量，不落盘）——提取要调模型".to_string())?;
         job.running = true;
         job.started_at = Some(now_shanghai());
-        if let Ok(mut g) = repo.progress.lock() {
-            *g = None; // 新任务从零计进度
-        }
+        *lock_recover(&repo.progress) = None; // 新任务从零计进度
         key
     };
 
@@ -142,15 +140,14 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
         );
         let prog_repo = Arc::clone(&repo2);
         let on_progress = move |p: ExtractProgress| {
-            if let Ok(mut g) = prog_repo.progress.lock() {
-                let slot = g.get_or_insert_with(|| ExtractProgressState {
-                    total: p.total,
-                    done: 0,
-                    events: Vec::new(),
-                });
-                slot.done = p.done;
-                slot.events.push(p);
-            }
+            let mut g = lock_recover(&prog_repo.progress);
+            let slot = g.get_or_insert_with(|| ExtractProgressState {
+                total: p.total,
+                done: 0,
+                events: Vec::new(),
+            });
+            slot.done = p.done;
+            slot.events.push(p);
         };
         // 网络抖动是已知常态（P2-1 首跑同样栽过）：网络类错误自动重试，
         // 断点缓存保证重试只补没跑完的，不重复花钱；非网络错误不重试，立即报。
@@ -231,12 +228,10 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
         // 原因：D20 比对报告还要调 LLM，卡住/失败会让 UI 一直显示「运行中」、
         // 并且挡住下一次提取（start 会报「已在进行中」）——提取本身此时已经完成。
         let ok = outcome.ok;
-        match repo2.job.lock() {
-            Ok(mut job) => {
-                job.running = false;
-                job.last = Some(outcome);
-            }
-            Err(_) => eprintln!("[serve] 任务状态锁损坏，提取结果丢失"),
+        {
+            let mut job = lock_recover(&repo2.job);
+            job.running = false;
+            job.last = Some(outcome);
         }
         // D20 比对报告：提取成功后自动跑（新陈述 = 脚注 at ≥ 提取开始时间）。
         // 失败只记日志，不影响提取结果；无 key 不会进到这里（提取线程前置挡了）。
@@ -271,40 +266,32 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
 
 /// 提取任务状态的 JSON（{"running":…,"started_at":…,"progress":…,"last":…}），list 与 status 共用。
 fn extract_state_json(repo: &Repo) -> String {
-    let job = match repo.job.lock() {
-        Ok(j) => j,
-        Err(_) => {
-            return r#"{"running":false,"started_at":null,"progress":null,"last":null}"#.into()
-        }
-    };
+    let job = lock_recover(&repo.job);
     let started = match &job.started_at {
         Some(s) => format!(r#""{}""#, json_escape(s)),
         None => "null".into(),
     };
-    let prog = match repo.progress.lock() {
-        Ok(g) => match g.as_ref() {
-            Some(p) => format!(
-                r#"{{"total":{},"done":{},"events":[{}]}}"#,
-                p.total,
-                p.done,
-                p.events
-                    .iter()
-                    .map(|e| {
-                        format!(
-                            r#"{{"file":"{}","secs":{:.1},"cached":{},"nodes":{},"statements":{}}}"#,
-                            json_escape(&e.file),
-                            e.secs,
-                            e.cached,
-                            e.nodes,
-                            e.statements
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            None => "null".into(),
-        },
-        Err(_) => "null".into(),
+    let prog = match lock_recover(&repo.progress).as_ref() {
+        Some(p) => format!(
+            r#"{{"total":{},"done":{},"events":[{}]}}"#,
+            p.total,
+            p.done,
+            p.events
+                .iter()
+                .map(|e| {
+                    format!(
+                        r#"{{"file":"{}","secs":{:.1},"cached":{},"nodes":{},"statements":{}}}"#,
+                        json_escape(&e.file),
+                        e.secs,
+                        e.cached,
+                        e.nodes,
+                        e.statements
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        None => "null".into(),
     };
     let last = match &job.last {
         Some(l) => {
@@ -897,7 +884,7 @@ fn agent_exec<'a>(
                 .find(|g| g.id == *active)
                 .and_then(|g| g.nodes.iter().find(|(t, _)| t == &title))
                 .map(|(_, w)| *w);
-            prop_store.lock().map_err(|_| "提案锁损坏")?.push(GoalProp {
+            lock_recover(&prop_store).push(GoalProp {
                 op: "add",
                 title: title.clone(),
                 weight,
@@ -927,7 +914,7 @@ fn agent_exec<'a>(
             if !in_goal {
                 return Ok(format!("「{title}」本来就不在当前目标里，不用移"));
             }
-            prop_store.lock().map_err(|_| "提案锁损坏")?.push(GoalProp {
+            lock_recover(&prop_store).push(GoalProp {
                 op: "remove",
                 title,
                 weight: 0,
@@ -2875,7 +2862,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
         }
         ("POST", "/api/data/raw/remove") => {
             // P2-3 补充（qql2 2026-10-17）：移除未提取的原材料。提取进行中拒绝——跑到一半的文件列表会被掏空
-            let running = repo.job.lock().map(|j| j.running).unwrap_or(false);
+            let running = lock_recover(&repo.job).running;
             if running {
                 respond_json(
                     &mut stream,
@@ -2921,7 +2908,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
         }
         ("POST", "/api/data/clear") => {
             // P2-3（D11-1）：归档式清空。提取进行中拒绝——一边写 nodes 一边 mv 会打架
-            let running = repo.job.lock().map(|j| j.running).unwrap_or(false);
+            let running = lock_recover(&repo.job).running;
             if running {
                 respond_json(
                     &mut stream,
@@ -2965,7 +2952,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match start_extract(cfg, &repo) {
                 Ok(()) => respond_json(&mut stream, 200, "OK", r#"{"ok":true,"running":true}"#),
                 Err(e) => {
-                    let running = repo.job.lock().map(|j| j.running).unwrap_or(false);
+                    let running = lock_recover(&repo.job).running;
                     let (code, reason) = if running {
                         (409, "Conflict")
                     } else {

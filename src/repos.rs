@@ -12,7 +12,23 @@ use crate::extract::ExtractProgress;
 use crate::node_file::title_to_filename;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+
+/// 取锁；锁被「污染」（曾有线程持锁时 panic）时把锁拿回来继续用。
+///
+/// 为什么不一看到 PoisonError 就放弃：本进程装了 panic 钩子（`obslog`）但不重启，
+/// 一个线程 panic 之后这把锁会**永久**返回 Err。按以前的写法后果是：
+///   - `repo.rebuild` 取不到 → 快照重建的串行化彻底失效 → 并发写 graph.json
+///     → 前端拿到半截 JSON 白屏，而这正是那把锁唯一要防的事故；
+///   - `repo.job` 取不到 → `running` 被当成 false → 放行「清空数据/移除原材料」，
+///     与后台提取线程抢同一批文件。
+/// 也就是说：**锁污染之后，退化行为比继续用这把锁危险得多**。
+///
+/// 污染只说明「上一个持锁者没走完」，不说明数据一定坏了——本文件里这些锁保护的
+/// 都是「可从磁盘重新推导」的状态（快照指纹、任务进度），拿回来接着用是对的。
+pub fn lock_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /* ── 提取任务状态（从 server 迁来：任务归仓库所有）── */
 
@@ -125,7 +141,7 @@ impl Repo {
             return true;
         }
         let now = self.scan_nodes();
-        let known = self.node_fp.lock().ok().and_then(|g| g.clone());
+        let known = (*lock_recover(&self.node_fp)).clone();
         match known {
             Some(old) => old != now,
             None => true,
@@ -135,9 +151,8 @@ impl Repo {
     /// 扫完/建完后调用：把「此刻磁盘长什么样」记下来。
     /// 失败路径也要调——见 `refresh_snapshot_locked` 的注释（坏文件不能每请求重试）。
     pub fn mark_nodes_scanned(&self) {
-        if let Ok(mut g) = self.node_fp.lock() {
-            *g = Some(self.scan_nodes());
-        }
+        let mut g = lock_recover(&self.node_fp);
+        *g = Some(self.scan_nodes());
     }
 }
 
@@ -327,7 +342,7 @@ impl RepoRegistry {
                 name: r.name.clone(),
                 nodes_count: count_md(&r.nodes),
                 raw_count: count_md(&r.raw),
-                extracting: r.job.lock().map(|j| j.running).unwrap_or(false),
+                extracting: lock_recover(&r.job).running,
                 is_current: r.name == cur,
             })
             .collect()
