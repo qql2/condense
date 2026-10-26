@@ -503,6 +503,100 @@ pub fn organize(
     call_chat(api_key, model, &msgs, 0.1, 16384, "organize")
 }
 
+/* ────────────────────── 覆盖判定（v0.9.37 口述去重） ────────────────────── */
+
+/// 一条「被这段理解覆盖的旧陈述」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cover {
+    pub footnote_id: String,
+    /// AI 给的一句话理由（展示给学生看，好让他判断该不该取消勾选）
+    pub why: String,
+}
+
+/// 覆盖判定员的规矩。**窄口径**是这份提示词的全部要点：
+/// 多列一条 = 删掉一条学生有用的知识，所以必须「拿不准就不列」。
+pub const COVER_SYSTEM_PROMPT: &str = r#"你是「凝结」里的去重判定员。学生刚用自己的话解释了一个概念（下面给你他的原话），节点里已经有若干陈述。
+
+你的唯一任务：判断这段理解**覆盖**了哪几条已有陈述。
+
+「覆盖」的定义很窄——旧陈述的**全部**信息都已经包含在学生的这段话里，留着它只会重复：
+- 学生只是在**补充**（说了新的东西，但没取代旧的）→ 不列
+- 旧陈述里有**哪怕一处**信息是学生没说的 → 不列（列了就等于把这条知识删了）
+- 同一件事的两种说法 → 列
+- 学生换了个说法但**更粗**、丢了细节 → 不列
+
+纪律：
+1. **宁少不多**。拿不准就不列。漏列只是留一条重复，多列是删掉一条知识。
+2. 学生自己的旧陈述（kind=user）也可以列——他刚说得更好，旧的就该让位。
+3. footnote_id 必须**一字不差**地取自下面「陈述」列表里的方括号 id，不许自己编。
+4. 一条都没有 → 输出 `[]`。
+
+只输出一个 JSON 数组，不要解释、不要代码围栏、不要任何前后缀：
+[{"footnote_id":"xxx-s2","why":"旧陈述只说了 A，学生的理解把 A 和 B 都说了"}]"#;
+
+/// 口述去重·第一步：这段理解覆盖了节点里哪几条已有陈述。
+///
+/// 与 `organize` **并行**跑（server 里两个线程），所以喂的是**原话**而不是整理稿——
+/// 整理是学生在等的那一步，不能因为加了个判定就慢一倍。代价是判定基于原话
+/// （信息更全，只可能判多不会判少），多判的部分由学生在确认卡上取消勾选来纠正。
+///
+/// 返回空 Vec 表示「没有覆盖」或「模型没给出可解析的东西」——**两者都不算错**：
+/// 去重是锦上添花，判定失败绝不能连累整理稿（那才是学生真要的）。
+pub fn covers(api_key: &str, model: &str, context: &str, words: &str) -> Result<Vec<Cover>, String> {
+    let msgs = vec![
+        (
+            "system".into(),
+            format!("{COVER_SYSTEM_PROMPT}\n\n===== 节点现状（判定对象都在这份陈述列表里） =====\n{context}"),
+        ),
+        ("user".into(), format!("这是我的原话：\n{words}")),
+    ];
+    let text = call_chat(api_key, model, &msgs, 0.0, 8192, "covers")?;
+    Ok(parse_covers(&text))
+}
+
+/// 解析覆盖判定结果（纯函数，可单测）。坏格式 → 空 Vec，不炸。
+///
+/// 容错三件事：① 模型可能带 ```json 围栏或前后废话 → 取第一个 `[` 到最后一个 `]`；
+/// ② 可能把 id 写成 `[^xxx-s2]`（图谱里就长这样）→ 剥掉壳；
+/// ③ 缺 why → 空串，不影响判定。
+pub fn parse_covers(text: &str) -> Vec<Cover> {
+    let t = text.trim();
+    let json = if t.starts_with('[') && t.ends_with(']') {
+        t.to_string()
+    } else {
+        match (t.find('['), t.rfind(']')) {
+            (Some(a), Some(b)) if b > a => t[a..=b].to_string(),
+            _ => return Vec::new(),
+        }
+    };
+    let j = match parse_json(&json) {
+        Ok(j) => j,
+        Err(_) => return Vec::new(),
+    };
+    let arr = match j.as_arr() {
+        Some(a) => a,
+        None => return Vec::new(),
+    };
+    let mut out: Vec<Cover> = Vec::new();
+    for it in arr {
+        let Some(raw) = it.get("footnote_id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let id = raw.trim().trim_start_matches("[^").trim_end_matches(']').trim().to_string();
+        if id.is_empty() || out.iter().any(|c| c.footnote_id == id) {
+            continue;
+        }
+        let why = it
+            .get("why")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        out.push(Cover { footnote_id: id, why });
+    }
+    out
+}
+
 /// 带 tools 的调用：返回 choices[0].message 的**原样 JSON**（含 tool_calls 时原样回灌用）
 /// 与 finish_reason。tools 传空串则不带工具字段。
 /// 从响应里取 (prompt, completion, reasoning) 三个 token 数。
@@ -808,5 +902,55 @@ mod tests {
         // 前端传错 id 不该让整轮对话失败——顶多没焦点
         let ctx = build_context(&sample(), Some("不存在的-id"), &[]);
         assert!(!ctx.contains("←"), "id 对不上就不标: {ctx}");
+    }
+}
+
+#[cfg(test)]
+mod parse_covers_tests {
+    use super::{parse_covers, Cover};
+
+    #[test]
+    fn 干净数组_正常解析() {
+        let got = parse_covers(
+            r#"[{"footnote_id":"n-s2","why":"旧陈述只说了 A"},{"footnote_id":"n-s5","why":"同一件事"}]"#,
+        );
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].footnote_id, "n-s2");
+        assert_eq!(got[1].why, "同一件事");
+    }
+
+    #[test]
+    fn 带围栏和前后废话_也能抠出来() {
+        let got = parse_covers(
+            "我看了一下：\n```json\n[{\"footnote_id\":\"n-s2\",\"why\":\"x\"}]\n```\n就这一条。",
+        );
+        assert_eq!(got, vec![Cover { footnote_id: "n-s2".into(), why: "x".into() }]);
+    }
+
+    #[test]
+    fn 把id写成脚注标记_剥掉壳() {
+        let got = parse_covers(r#"[{"footnote_id":"[^n-s2]","why":""}]"#);
+        assert_eq!(got[0].footnote_id, "n-s2");
+        assert_eq!(got[0].why, "");
+    }
+
+    #[test]
+    fn 空数组_坏格式_非数组_都是空() {
+        assert!(parse_covers("[]").is_empty());
+        assert!(parse_covers("没有覆盖到任何一条。").is_empty());
+        assert!(parse_covers(r#"{"footnote_id":"n-s2"}"#).is_empty());
+        assert!(parse_covers("").is_empty());
+        // 缺 footnote_id 的条目丢弃，其余照收
+        let got = parse_covers(r#"[{"why":"没给 id"},{"footnote_id":"n-s3","why":"y"}]"#);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].footnote_id, "n-s3");
+    }
+
+    #[test]
+    fn 重复id去重() {
+        let got = parse_covers(
+            r#"[{"footnote_id":"n-s2","why":"a"},{"footnote_id":"n-s2","why":"b"}]"#,
+        );
+        assert_eq!(got.len(), 1);
     }
 }

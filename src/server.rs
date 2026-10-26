@@ -35,9 +35,10 @@ use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
 use crate::writeback::{
-    add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace, review,
-    review_item, speak, snooze, snooze_item, ApproveOutcome, EdgeOutcome, Rating, ReplaceOutcome,
-    ReviewItem, create_node, delete_node, delete_stmt, move_stmt, split_stmt, add_stmt_reflow,
+    absorb, add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace,
+    review, review_item, speak, snooze, snooze_item, AbsorbOutcome, ApproveOutcome, EdgeOutcome,
+    Rating, ReplaceOutcome, ReviewItem, create_node, delete_node, delete_stmt, move_stmt,
+    split_stmt, add_stmt_reflow,
 };
 
 pub struct ServeConfig {
@@ -460,6 +461,21 @@ fn extract_title(body: &str) -> Option<String> {
 /// 字符串查找不够用——这里直接上 json_mini（本来就是零依赖自己人）。
 fn field_str(j: &JsonValue, key: &str) -> Option<String> {
     j.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+/// 可选字符串数组字段（v0.9.37 /api/speak 的 absorbs）：缺省/非数组/空 → 空 Vec。
+/// 坏条目不报错——去重清单是「建议」，里面掺一条坏的不该让整句口述失败。
+fn field_str_arr(j: &JsonValue, key: &str) -> Vec<String> {
+    j.get(key)
+        .and_then(|v| v.as_arr())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// D20 融合历史（qql2 2026-10-20 拍板）：解析可选 merged_from 数组
@@ -1178,12 +1194,41 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             };
             let ctx = dialogue::build_context(&node, target.as_deref(), &incoming) + &goal_ctx;
             let prop_store = std::sync::Mutex::new(Vec::<GoalProp>::new());
+            // v0.9.37 口述去重：覆盖判定（原话 → 覆盖了哪几条已有陈述）。
+            // 判定失败不当错误——去重是锦上添花，不能连累整理稿。
+            let mut covers: Vec<dialogue::Cover> = Vec::new();
             let result: Result<(String, Vec<String>), String> = if organize {
                 let words = field_str(&j, "words").unwrap_or_default();
                 if words.trim().is_empty() {
                     Err("words 不能为空（还没说话呢）".to_string())
                 } else {
-                    dialogue::organize(&key, DEFAULT_MODEL, &ctx, &words).map(|t| (t, Vec::new()))
+                    // 整理与判定**并行**发：整理是学生正在等的那一步，
+                    // 加个去重判定不能让它慢一倍（串行 = t1 + t2，并行 = max(t1, t2)）。
+                    // 两个都是纯 HTTP 调用，没有共享可变状态，thread::scope 足够。
+                    let (org, cov) = std::thread::scope(|s| {
+                        let h1 = s.spawn(|| dialogue::organize(&key, DEFAULT_MODEL, &ctx, &words));
+                        let h2 = s.spawn(|| dialogue::covers(&key, DEFAULT_MODEL, &ctx, &words));
+                        let join = |r: std::thread::Result<Result<String, String>>, whose: &str| {
+                            match r {
+                                Ok(v) => v,
+                                Err(_) => Err(format!("{whose}线程异常退出")),
+                            }
+                        };
+                        let cov = match h2.join() {
+                            Ok(v) => v,
+                            Err(_) => Err("覆盖判定线程异常退出".to_string()),
+                        };
+                        (join(h1.join(), "整理"), cov)
+                    });
+                    match cov {
+                        Ok(mut c) => {
+                            // 模型编的 id 一律丢掉：只认正文里真有的陈述
+                            c.retain(|x| node.statements.iter().any(|s| s.footnote_id == x.footnote_id));
+                            covers = c;
+                        }
+                        Err(e) => eprintln!("[serve] 覆盖判定失败（不影响整理）: {e}"),
+                    }
+                    org.map(|t| (t, Vec::new()))
                 }
             } else {
                 let message = field_str(&j, "message").unwrap_or_default();
@@ -1199,11 +1244,27 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             match result {
                 Ok((text, tool_trace)) => {
                     if organize {
+                        // covers：这段理解覆盖了哪几条已有陈述（前端渲染成勾选清单）。
+                        // 空数组 = 没有覆盖 / 判定没跑成，前端此时与旧版行为完全一致。
+                        let cj: Vec<String> = covers
+                            .iter()
+                            .map(|c| {
+                                format!(
+                                    r#"{{"footnote_id":"{}","why":"{}"}}"#,
+                                    json_escape(&c.footnote_id),
+                                    json_escape(&c.why)
+                                )
+                            })
+                            .collect();
                         respond_json(
                             &mut stream,
                             200,
                             "OK",
-                            &format!(r#"{{"ok":true,"draft":"{}"}}"#, json_escape(&text)),
+                            &format!(
+                                r#"{{"ok":true,"draft":"{}","covers":[{}]}}"#,
+                                json_escape(&text),
+                                cj.join(",")
+                            ),
                         );
                     } else {
                         // 教练可能顺带给了结构变更提案（P1-5 AI 代理路径）——
@@ -1306,8 +1367,24 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"缺 title 或 text"}"#);
                 return;
             };
-            match speak(&repo.nodes, &title, &text, &cfg.user) {
-                Ok(out) => {
+            // v0.9.37 口述去重：带 absorbs = 这段理解覆盖了这几条旧陈述——
+            // 新陈述进正文，它们离场，它们的历史挂到新陈述的历史树里（writeback::absorb）。
+            // 不带 = 老行为（纯追加，一个陈述都不动），老调用方零感知。
+            let absorbs = field_str_arr(&j, "absorbs");
+            let outcome: Result<(String, usize, usize), NodeFileError> = if absorbs.is_empty() {
+                speak(&repo.nodes, &title, &text, &cfg.user)
+                    .map(|o| (o.footnote_id, o.statements, 0usize))
+            } else {
+                absorb(&repo.nodes, &title, &text, &absorbs, &cfg.user).map(|o| match o {
+                    AbsorbOutcome::Absorbed { footnote_id, statements, absorbed } => {
+                        (footnote_id, statements, absorbed)
+                    }
+                    // 幂等分支：不是新增，只是重复提交——statements 用 0 表示「没数过」
+                    AbsorbOutcome::AlreadyAbsorbed => (String::new(), 0, 0),
+                })
+            };
+            match outcome {
+                Ok((fid, statements, absorbed)) => {
                     // 与 approve 同一条：改完 md 就刷新快照，前端拿到的是新状态
                     let snap = refresh_snapshot(&repo, &cfg.dist);
                     match snap {
@@ -1316,9 +1393,10 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                             200,
                             "OK",
                             &format!(
-                                r#"{{"ok":true,"footnote_id":"{}","statements":{},"status":"你的"}}"#,
-                                json_escape(&out.footnote_id),
-                                out.statements
+                                r#"{{"ok":true,"footnote_id":"{}","statements":{},"absorbed":{},"status":"你的"}}"#,
+                                json_escape(&fid),
+                                statements,
+                                absorbed
                             ),
                         ),
                         Err(e) => respond_json(
