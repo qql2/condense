@@ -774,10 +774,25 @@ pub fn read_node(md: &str) -> Result<CondenseNode, NodeFileError> {
 /* ────────────────────────── 写 ────────────────────────── */
 
 fn footnote_block(f: &Footnote) -> String {
-    let Some(kind) = f.kind else {
-        return format!("[^{}]: {}", f.id, f.text);
-    };
     let pad = " ".repeat(CONT_INDENT);
+    let Some(kind) = f.kind else {
+        // 边说明脚注（无 kind 首行）。多行时**必须**和陈述脚注一样缩进续行：
+        // 以前这里一行拼完，多出来的行顶格输出，而 collect_footnotes 见到顶格行
+        // 就当「下一个脚注」——于是写出来的文件自己读不回来（报「第 N 行不是脚注定义」）。
+        // 手改过或用外部工具生成的多行边说明会踩到。
+        if !f.text.contains('\n') {
+            return format!("[^{}]: {}", f.id, f.text);
+        }
+        let mut out: Vec<String> = Vec::new();
+        for (i, t) in f.text.split('\n').enumerate() {
+            if i == 0 {
+                out.push(format!("[^{}]: {}", f.id, t));
+            } else {
+                out.push(format!("{}{}", pad, t));
+            }
+        }
+        return out.join("\n");
+    };
     let mut out: Vec<String> = vec![format!(
         "[^{}]: {} · {} · {}",
         f.id,
@@ -1009,14 +1024,29 @@ pub struct ValidateResult {
     pub warnings: Vec<String>,
 }
 
-fn check_citation(c: &Citation, where_: &str, raw_root: &Path, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
+/// 原材料内容缓存：同一份材料会被一个节点的多条引文反复引用，
+/// 不缓存就是每条引文一次全量 read_to_string + 一次全文 replace。
+/// 只在一次 `validate_citations` 内有效（校验完就扔，不占常驻内存）。
+type RawCache = std::collections::BTreeMap<std::path::PathBuf, String>;
+
+fn check_citation(
+    c: &Citation,
+    where_: &str,
+    raw_root: &Path,
+    cache: &mut RawCache,
+    errors: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
     let p = raw_root.join(&c.file);
-    let text = match std::fs::read_to_string(&p) {
-        Ok(t) => t.replace("\r\n", "\n"),
-        Err(_) => {
-            errors.push(format!("{}: 原材料打不开 {}", where_, p.display()));
-            return;
-        }
+    let text = match cache.entry(p.clone()) {
+        std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::btree_map::Entry::Vacant(e) => match std::fs::read_to_string(&p) {
+            Ok(t) => e.insert(t.replace("\r\n", "\n")),
+            Err(_) => {
+                errors.push(format!("{}: 原材料打不开 {}", where_, p.display()));
+                return;
+            }
+        },
     };
     let idx = match c.line.checked_sub(1) {
         Some(i) => i,
@@ -1025,13 +1055,16 @@ fn check_citation(c: &Citation, where_: &str, raw_root: &Path, errors: &mut Vec<
             return;
         }
     };
-    let line = match text.split('\n').nth(idx) {
-        Some(l) => l,
-        None => {
-            errors.push(format!("{}: {} 没有第 {} 行", where_, c.file, c.line));
-            return;
-        }
-    };
+    // 引文可以是多行的（写入时每个 `>` 行拼成 \n，读取时同理）。
+    // 以前只取 `c.line` 那**一行**去 contains，多行引文必然不命中——
+    // 于是报「引文不在 file:line」的假错，而引文其实一字不差。
+    let lines: Vec<&str> = text.split('\n').collect();
+    if idx >= lines.len() {
+        errors.push(format!("{}: {} 没有第 {} 行", where_, c.file, c.line));
+        return;
+    }
+    let span = c.quote.split('\n').count().max(1);
+    let line = lines[idx..(idx + span).min(lines.len())].join("\n");
     if c.quote.is_empty() {
         errors.push(format!(
             "{}: {}:{} 依据缺逐字引文",
@@ -1040,7 +1073,7 @@ fn check_citation(c: &Citation, where_: &str, raw_root: &Path, errors: &mut Vec<
         return;
     }
     if !line.contains(&c.quote) {
-        if let Some(reason) = loose_match(&c.quote, line) {
+        if let Some(reason) = loose_match(&c.quote, &line) {
             warnings.push(format!(
                 "{}: {}:{} {}",
                 where_, c.file, c.line, reason
@@ -1176,16 +1209,31 @@ fn truncate_bytes(s: &str, max: usize) -> String {
 pub fn validate_citations(node: &CondenseNode, raw_root: &Path) -> ValidateResult {
     let mut errors: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
+    let mut cache: RawCache = RawCache::new();
     for f in &node.footnotes {
         if f.kind.is_none() {
             continue;
         }
         for (i, c) in f.citations.iter().enumerate() {
-            check_citation(c, &format!("[^{}] 依据#{}", f.id, i + 1), raw_root, &mut errors, &mut warnings);
+            check_citation(
+                c,
+                &format!("[^{}] 依据#{}", f.id, i + 1),
+                raw_root,
+                &mut cache,
+                &mut errors,
+                &mut warnings,
+            );
         }
         for (i, h) in f.history.iter().enumerate() {
             if let Some(c) = &h.citation {
-                check_citation(c, &format!("[^{}] 历史#{}", f.id, i + 1), raw_root, &mut errors, &mut warnings);
+                check_citation(
+                    c,
+                    &format!("[^{}] 历史#{}", f.id, i + 1),
+                    raw_root,
+                    &mut cache,
+                    &mut errors,
+                    &mut warnings,
+                );
             }
         }
     }

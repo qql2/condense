@@ -599,3 +599,53 @@ fn 历史项_fused_不再被吞成正文() {
     assert_eq!(back.footnotes[0].text, "原话「新陈述。」", "正文没被历史行污染");
     assert_eq!(write_node(&back).unwrap(), out);
 }
+
+#[test]
+fn 边说明脚注多行_写出来还能读回来() {
+    // 回归：footnote_block 以前对边说明脚注（无 kind 首行）一行拼完，
+    // 多出来的行顶格输出 → 重读时 collect_footnotes 见到顶格行当成「下一个脚注」，
+    // 于是报「第 N 行不是脚注定义」——写出来的文件自己读不回来。
+    let md = "---\ntitle: 多行边说明\nstatus: 正式\nedges:\n- {type: Child, to: vue, status: 正式, note: \"[^e-1]\"}\nbuilt:\n- {by: ai, at: 2026-10-17T20:00, via: extract, model: deepseek-flash, src: m.md}\n---\n\n# 多行边说明\n\n一句陈述。[^m-s1]\n\n<!-- ── 脚注区：正文不显示，点角标才展开 ── -->\n\n[^m-s1]: ai_written · 2026-10-17T20:00 · deepseek-flash\n     依据《m.md:1》\n     > x\n\n[^e-1]: 边说明一\n";
+    let mut node = read_node(md).unwrap();
+    // 改成多行（手改过 / 外部工具生成的文件里会有）
+    node.footnotes
+        .iter_mut()
+        .find(|f| f.id == "e-1")
+        .unwrap()
+        .text = "第一行说明\n第二行说明\n第三行说明".to_string();
+
+    let out = write_node(&node).unwrap();
+    let back = read_node(&out).unwrap_or_else(|e| panic!("写出来的文件读不回来: {e}\n---\n{out}"));
+    let e1 = back.footnotes.iter().find(|f| f.id == "e-1").unwrap();
+    assert_eq!(e1.text, "第一行说明\n第二行说明\n第三行说明");
+    // 还要能再写一遍且逐字节相等（roundtrip 幂等是硬约束）
+    assert_eq!(write_node(&back).unwrap(), out);
+}
+
+#[test]
+fn 引文跨多行_逐字命中不算错() {
+    // 回归：校验以前只取 c.line 那一行去 contains，而 quote 可以是若干 `>` 行拼的
+    // 多行引文 → 必然不命中，报「引文不在 file:line」的假错。
+    let dir = std::env::temp_dir().join(format!("condense-cit-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("raw.md"),
+        "第一行\n引文开头\n引文结尾\n第四行\n",
+    )
+    .unwrap();
+
+    let node = read_node(
+        "---\ntitle: 多行引文\nstatus: 正式\nedges: []\nbuilt:\n- {by: ai, at: 2026-10-17T20:00, via: extract, model: deepseek-flash, src: raw.md}\n---\n\n# 多行引文\n\n一句陈述。[^c-s1]\n\n<!-- ── 脚注区：正文不显示，点角标才展开 ── -->\n\n[^c-s1]: ai_written · 2026-10-17T20:00 · deepseek-flash\n     依据《raw.md:2》\n     > 引文开头\n     > 引文结尾\n",
+    )
+    .unwrap();
+    let v = validate_citations(&node, &dir);
+    assert!(v.ok, "多行引文应当逐字命中，实际报错: {:?}", v.errors);
+
+    // 改一个字还是要被抓出来——不能为了修假错把真校验放水
+    let mut bad = node.clone();
+    bad.footnotes[0].citations[0].quote = "引文开头\n引文结尾X".to_string();
+    let v = validate_citations(&bad, &dir);
+    assert!(!v.ok, "改了字必须报错");
+    fs::remove_dir_all(&dir).unwrap();
+}
