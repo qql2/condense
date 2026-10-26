@@ -15,6 +15,7 @@ use std::path::Path;
 // 这里不用 `use std::fs`：本文件内部一律写全 `std::fs::`，与「数据落盘」有关的调用
 // 在代码审查时一眼可见（后面几处都是写用户数据的地方）。
 use crate::json_mini::parse_json;
+use crate::fsutil::atomic_write;
 
 pub struct EdgeType {
     pub name: String,
@@ -128,7 +129,7 @@ pub fn save(path: &Path, vocab: &[EdgeType]) -> Result<(), String> {
         })
         .collect();
     let text = format!(r#"{{"types":[{}]}}"#, items.join(","));
-    std::fs::write(path, text).map_err(|e| format!("写 {}: {e}", path.display()))?;
+    atomic_write(path, text).map_err(|e| format!("写 {}: {e}", path.display()))?;
     Ok(())
 }
 
@@ -222,7 +223,7 @@ mod tests {
 
         // 造一个节点：1 条已知类型边 + 1 条词表外（Supersedes）
         let md = "---\ntitle: A\nstatus: 正式\nsrs: {due: null, interval: 0, ease: 2.5, reps: 0}\nedges:\n- {type: Use, to: B, status: 正式, note: \"[^e-1]\"}\n- {type: Supersedes, to: C, status: 候选, note: \"[^e-2]\"}\nbuilt:\n- {by: ai, at: 2026-10-17T20:00, via: extract, model: deepseek-flash, src: m.md}\n---\n\n# A\n\n陈述一。[^a-s1]\n\n<!-- ── 脚注区：正文不显示，点角标才展开 ── -->\n\n[^a-s1]: ai_written · 2026-10-17T20:00 · deepseek-flash\n     依据《m.md:1》\n     > x\n\n[^e-1]: 边说明一\n\n[^e-2]: 边说明二\n";
-        std::fs::write(tmp.join("nodes").join("A.md"), md).unwrap();
+        atomic_write(tmp.join("nodes").join("A.md"), md).unwrap();
 
         let n = scan_and_nominate(tmp.join("nodes").as_path(), &vp, &pp).unwrap();
         assert_eq!(n, 1, "只有 Supersedes 一个词表外类型");

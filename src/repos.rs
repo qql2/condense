@@ -13,6 +13,7 @@ use crate::node_file::title_to_filename;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use crate::fsutil::atomic_write;
 
 /// 取锁；锁被「污染」（曾有线程持锁时 panic）时把锁拿回来继续用。
 ///
@@ -427,7 +428,7 @@ impl RepoRegistry {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        if let Err(e) = fs::write(self.root.join(REGISTRY_FILE), body) {
+        if let Err(e) = atomic_write(self.root.join(REGISTRY_FILE), body) {
             eprintln!("[repos] 写注册表失败（不影响本次运行）: {e}");
         }
     }

@@ -10,6 +10,7 @@
 use crate::extract::now_shanghai;
 use crate::node_file::title_to_filename;
 use std::path::Path;
+use crate::fsutil::atomic_write;
 
 /// 单文件导入上限（文本）：再大 LLM 上下文也装不下，多半是传错了文件。
 pub const IMPORT_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -63,7 +64,7 @@ pub fn import_files(
             skipped.push((name.clone(), format!("同名原材料已存在：{final_name}")));
             continue;
         }
-        std::fs::write(&dst, content).map_err(|e| format!("写 {} 失败: {e}", dst.display()))?;
+        atomic_write(&dst, content).map_err(|e| format!("写 {} 失败: {e}", dst.display()))?;
         imported.push(final_name);
     }
     Ok((imported, skipped))

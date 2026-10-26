@@ -19,6 +19,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::extract::{now_shanghai, shanghai_in_hours, slug};
+use crate::fsutil::atomic_write;
 use crate::node_file::{
     read_node, title_to_filename, write_node, BuiltEntry, CondenseNode, Edge, Footnote,
     HistoryEntry, NodeFileError, SourceKind, Srs, Statement,
@@ -85,7 +86,7 @@ pub fn approve_node(dir: &Path, title: &str) -> Result<ApproveOutcome, NodeFileE
     }
 
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(ApproveOutcome::Approved { edges })
 }
 
@@ -176,7 +177,7 @@ pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutco
     node.status = STATUS_YOURS.to_string();
 
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(SpeakOutcome {
         footnote_id: fid,
         statements: node.statements.len(),
@@ -397,7 +398,7 @@ pub fn absorb(
     node.status = STATUS_YOURS.to_string();
 
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(AbsorbOutcome::Absorbed {
         footnote_id: fid,
         statements: node.statements.len(),
@@ -477,7 +478,7 @@ pub fn add_stmt_reflow(
     });
 
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(fid)
 }
 
@@ -650,7 +651,7 @@ pub fn replace(
     node.status = if is_merge { STATUS_CANDIDATE.to_string() } else { STATUS_YOURS.to_string() };
 
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(ReplaceOutcome::Replaced { old_kind })
 }
 
@@ -718,7 +719,7 @@ pub fn delete_stmt(
     });
 
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(kind)
 }
 
@@ -757,7 +758,7 @@ pub fn create_node(dir: &Path, title: &str, by: &str) -> Result<String, NodeFile
         footnotes: vec![],
     };
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(title.to_string())
 }
 
@@ -818,7 +819,7 @@ pub fn delete_node(dir: &Path, title: &str, by: &str) -> Result<usize, NodeFileE
             src: Some(title.to_string()),
         });
         let out = write_node(&other)?;
-        fs::write(&ep, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", ep.display())))?;
+        atomic_write(&ep, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", ep.display())))?;
         cleaned += removed_notes.len();
     }
     fs::remove_file(&p).map_err(|e| NodeFileError(format!("删 {} 失败: {e}", p.display())))?;
@@ -887,7 +888,7 @@ pub fn move_stmt(
         src: Some(format!("{to}#{footnote_id}")),
     });
     let out = write_node(&src)?;
-    fs::write(&pf, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pf.display())))?;
+    atomic_write(&pf, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pf.display())))?;
 
     let mdt =
         fs::read_to_string(&pt).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", pt.display())))?;
@@ -903,7 +904,7 @@ pub fn move_stmt(
         src: Some(format!("{from}#{footnote_id}")),
     });
     let out = write_node(&dst)?;
-    fs::write(&pt, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pt.display())))?;
+    atomic_write(&pt, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pt.display())))?;
     Ok(kind)
 }
 
@@ -969,7 +970,7 @@ pub fn split_stmt(
         src: Some(format!("{new_title}#{footnote_id}")),
     });
     let out = write_node(&src)?;
-    fs::write(&pf, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pf.display())))?;
+    atomic_write(&pf, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pf.display())))?;
 
     let fresh = CondenseNode {
         title: new_title.to_string(),
@@ -991,7 +992,7 @@ pub fn split_stmt(
         footnotes: vec![footnote],
     };
     let out = write_node(&fresh)?;
-    fs::write(&pn, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pn.display())))?;
+    atomic_write(&pn, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pn.display())))?;
     Ok(new_title.to_string())
 }
 
@@ -1013,7 +1014,7 @@ pub fn snooze(dir: &Path, title: &str) -> Result<String, NodeFileError> {
     let until = shanghai_in_hours(SNOOZE_HOURS);
     node.srs.snooze = Some(until.clone());
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(until)
 }
 
@@ -1160,7 +1161,7 @@ pub fn review(dir: &Path, title: &str, rating: Rating) -> Result<ReviewOutcome, 
     node.srs = schedule_srs(&node.srs, rating, &today);
 
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(ReviewOutcome {
         srs: node.srs.clone(),
         status: node.status,
@@ -1230,7 +1231,7 @@ pub fn review_item(
     *entry = srs.clone();
 
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok((srs, node.status))
 }
 
@@ -1293,7 +1294,7 @@ pub fn rename(dir: &Path, old: &str, new: &str, by: &str) -> Result<RenameOutcom
         src: Some(old.to_string()),
     });
     let out = write_node(&node)?;
-    fs::write(&new_p, out)
+    atomic_write(&new_p, out)
         .map_err(|e| NodeFileError(format!("写 {} 失败: {e}", new_p.display())))?;
     fs::remove_file(&old_p).map_err(|e| NodeFileError(format!("删旧文件失败: {e}")))?;
 
@@ -1320,7 +1321,7 @@ pub fn rename(dir: &Path, old: &str, new: &str, by: &str) -> Result<RenameOutcom
         }
         if changed {
             let out = write_node(&n)?;
-            fs::write(&p, out)
+            atomic_write(&p, out)
                 .map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
         }
     }
@@ -1429,7 +1430,7 @@ pub fn add_edge(
         src: Some(to.to_string()),
     });
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(EdgeOutcome::Added { note_id })
 }
 
@@ -1458,7 +1459,7 @@ pub fn remove_edge(
         src: Some(note_id.to_string()),
     });
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(EdgeOutcome::Removed)
 }
 
@@ -1558,7 +1559,7 @@ pub fn edit_edge(
         }
     }
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(EdgeOutcome::Edited)
 }
 
@@ -1621,6 +1622,6 @@ pub fn snooze_item(dir: &Path, title: &str, item: &ReviewItem) -> Result<String,
     entry.snooze = Some(until.clone());
 
     let out = write_node(&node)?;
-    fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(until)
 }

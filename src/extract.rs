@@ -27,6 +27,7 @@ use crate::node_file::{
     CondenseNode, Citation, Edge, Footnote, SourceKind, Statement, Srs,
 };
 use crate::writeback::STATUS_CANDIDATE;
+use crate::fsutil::atomic_write;
 
 pub const BASE_URL: &str = "https://www.packyapi.ai/v1/chat/completions";
 pub const DEFAULT_MODEL: &str = "deepseek-flash"; // P0-1 关账定档（findings §七）
@@ -831,7 +832,7 @@ pub fn run_extract(
                 "{{\"file\":\"{name}\",\"finish_reason\":\"{}\",\"schema_path\":\"{}\",\"usage\":{{\"completion_tokens\":{},\"reasoning_tokens\":{} }} }}",
                 json_escape(&r.finish_reason), json_escape(&r.schema_path), r.completion_tokens, r.reasoning_tokens,
             );
-            fs::write(&cache, format!("{{\"meta\":{record},\"content\":\"{}\"}}", json_escape(&r.content)))
+            atomic_write(&cache, format!("{{\"meta\":{record},\"content\":\"{}\"}}", json_escape(&r.content)))
                 .map_err(|e| format!("写 {cache:?}: {e}"))?;
             content = r.content;
         }
@@ -865,7 +866,7 @@ pub fn run_extract(
         // 存量文件可能是净化前的脏名（如 `:class 绑定对象.md`）。新名写成功后删掉旧名，
         // 重跑自愈、幂等；内容已由下面这次写入完整覆盖，不存在丢数据。
         let legacy = nodes_dir.join(format!("{}.md", node.title));
-        fs::write(&p, write_node(node).map_err(|e| e.0)?).map_err(|e| format!("写 {p:?}: {e}"))?;
+        atomic_write(&p, write_node(node).map_err(|e| e.0)?).map_err(|e| format!("写 {p:?}: {e}"))?;
         if legacy != p && legacy.exists() {
             fs::remove_file(&legacy).map_err(|e| format!("删旧名 {legacy:?}: {e}"))?;
             renamed.push(legacy.file_name().unwrap().to_string_lossy().to_string());
@@ -1062,7 +1063,7 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
     if let Some(parent) = out_json.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("建 {parent:?}: {e}"))?;
     }
-    fs::write(out_json, &graph).map_err(|e| format!("写 {out_json:?}: {e}"))?;
+    atomic_write(out_json, &graph).map_err(|e| format!("写 {out_json:?}: {e}"))?;
     Ok(ExportStats { nodes: nodes.len(), statements: statements_total, ai_inferred: ai_inferred_total, warnings: warnings.len() })
 }
 

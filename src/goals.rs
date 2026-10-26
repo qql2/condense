@@ -20,6 +20,7 @@ use crate::json_mini::{parse_json, JsonValue};
 use crate::repos::Repo;
 use std::fs;
 use std::path::PathBuf;
+use crate::fsutil::atomic_write;
 
 pub struct GoalLog {
     pub at: String,
@@ -76,7 +77,7 @@ pub fn save(repo: &Repo, g: &GoalsFile) -> Result<PathBuf, String> {
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("建 {parent:?}: {e}"))?;
     }
-    fs::write(&p, &content).map_err(|e| format!("写 {p:?}: {e}"))?;
+    atomic_write(&p, &content).map_err(|e| format!("写 {p:?}: {e}"))?;
     Ok(p)
 }
 

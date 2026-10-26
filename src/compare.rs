@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 
 use crate::node_file::{read_node, CondenseNode};
+use crate::fsutil::atomic_write;
 
 /// 候选对的最小重叠：交集 bigram 数（太少的一对就算 overlap 高也是噪音）
 pub const MIN_OVERLAP_COUNT: usize = 2;
@@ -278,7 +279,7 @@ pub fn write_proposals(
         crate::extract::json_escape(generated_at),
         items.join(",")
     );
-    std::fs::write(path, text).map_err(|e| format!("写 {}: {e}", path.display()))?;
+    atomic_write(path, text).map_err(|e| format!("写 {}: {e}", path.display()))?;
     Ok(list.len())
 }
 

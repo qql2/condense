@@ -14,6 +14,7 @@
  *   server     —— 最小 HTTP 服务（手写，零依赖）：静态托管 dist + /api/approve + 对话三接口
  *   yaml_mini  —— frontmatter 的 YAML 子集解析器（手写，零依赖）
  *   json_mini  —— 极简 JSON 解析器（手写，零依赖；读 P0-1 探针输出用）
+ *   fsutil     —— 落盘的唯一入口：原子写（临时文件 + fsync + rename）
  *   obslog     —— 可观测日志：请求/模型调用/panic/前端上报落盘（手写，零依赖）
  *
  * 格式规范的唯一事实源是 docs/core-design.md §五；本库是它的可执行版本。
@@ -25,6 +26,7 @@ pub mod dialogue;
 pub mod repos;
 pub mod edge_types;
 pub mod extract;
+pub mod fsutil;
 pub mod goals;
 pub mod json_mini;
 pub mod node_file;

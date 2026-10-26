@@ -34,6 +34,7 @@ use crate::goals::{self, GoalLog};
 use crate::json_mini::{parse_json, JsonValue};
 use crate::node_file::{read_node, title_to_filename, CondenseNode};
 use crate::node_file::NodeFileError;
+use crate::fsutil::atomic_write;
 use crate::writeback::{
     absorb, add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace,
     review, review_item, speak, snooze, snooze_item, AbsorbOutcome, ApproveOutcome, EdgeOutcome,
@@ -669,7 +670,7 @@ fn save_chat_session(repo: &Repo, id: &str, node: &str, msgs: &[String]) -> Resu
     out.push_str(r#"]}"#);
     // 写盘自校验（同 goals 的教训：手拼 JSON 必须先 parse 再落盘）
     crate::json_mini::parse_json(&out).map_err(|e| format!("会话序列化非法，拒绝写盘: {e}"))?;
-    fs::write(dir.join(format!("{id}.json")), out).map_err(|e| format!("写会话: {e}"))
+    atomic_write(dir.join(format!("{id}.json")), out).map_err(|e| format!("写会话: {e}"))
 }
 
 /// 待确认提案的旁挂文件：sessions/pending/<会话id>.jsonl（一行一条提议）
@@ -717,7 +718,7 @@ fn save_chat_pending(repo: &Repo, id: &str, actions: &[String], goals: &[String]
         let body = line.split_once(' ').map(|(_, b)| b).unwrap_or("");
         crate::json_mini::parse_json(body).map_err(|e| format!("待确认提案序列化非法，拒绝写盘: {e}"))?;
     }
-    fs::write(pending_file(repo, id), out).map_err(|e| format!("写待确认提案: {e}"))
+    atomic_write(pending_file(repo, id), out).map_err(|e| format!("写待确认提案: {e}"))
 }
 
 /// 读待确认提案，拼成 `{"actions":[..],"goal_proposals":[..]}`；没有文件就返回 None。
@@ -769,7 +770,7 @@ fn clear_chat_pending(repo: &Repo, id: &str, kind: Option<&str>) -> Result<(), S
     if kept.is_empty() {
         return fs::remove_file(&p).map_err(|e| format!("清待确认提案: {e}"));
     }
-    fs::write(&p, kept.join("\n") + "\n").map_err(|e| format!("写待确认提案: {e}"))
+    atomic_write(&p, kept.join("\n") + "\n").map_err(|e| format!("写待确认提案: {e}"))
 }
 
 /// 会话列表/搜索：遍历 sessions/*.json，q 命中节点名或任一消息内容；node 参数按节点过滤
@@ -2714,7 +2715,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     None => dialogue::quiz_ask(key, DEFAULT_MODEL, &ctx).and_then(|q| {
                         // 写缓存失败不挡返回：题目照常给，只是下次还得再花一次调用
                         let _ = fs::create_dir_all(cache.parent().unwrap_or(Path::new(".")));
-                        let _ = fs::write(
+                        let _ = atomic_write(
                             &cache,
                             format!(
                                 r#"{{"question":"{}","statements_fp":"{}","generated_at":"{}"}}"#,
