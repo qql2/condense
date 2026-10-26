@@ -258,6 +258,9 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .bubble-me {
   align-self: flex-end; background: var(--accent-soft);
   color: var(--text-h); border-top-right-radius: 4px;
+  /* 「再想一下」四个字被撑成一条 88% 宽的紫条，不像对话气泡。
+   * fit-content + margin-left:auto 在 flex 和 block 两种父布局下都能右对齐并收缩。 */
+  width: fit-content; margin-left: auto;
 }
 /* 思考程度（v0.9.38）：两段式而不是滑块——网关只有开/关，中间档是假的。
  * 常驻但极轻（12px、灰底），它得能被找到（用户报「没见到」），又不能抢戏。 */
