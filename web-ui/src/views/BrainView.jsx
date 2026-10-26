@@ -29,6 +29,12 @@ const MAX_SHOW = { parent: 6, child: 8, jump: 10 }
 // 不是「一整页重排」。再长用户就会觉得点了没反应。
 const FLIP_MS = 460
 const FLIP_TRANS = `transform ${FLIP_MS}ms cubic-bezier(.22,.9,.34,1)`
+// 来路是有寿命的（v0.9.35）。它回答的是「我刚才从哪过来」——这个问题在落地后
+// 一两秒内就答完了；再挂着就只剩两件事：压住节点、持续把注意力往后拽。
+// 停留时长要够读完一屏：交换位移 460ms + 线延迟 360ms 才出现，所以 3.6s 里
+// 线实际可见约 2.7s；长条因为要读一整句标题，给到 5.2s 再收成小圆。
+const TRAIL_MS = 3600
+const BACK_FOLD_MS = 5200
 const EDGE_LABEL = { Base: '基于', Child: '子话题', Use: '用到', Mention: '提及', Contradicts: '矛盾' }
 // 陈述来源徽章（与 NodeDetail 对齐）
 const KIND_META = {
@@ -127,9 +133,15 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
 
   const [center, setCenter] = useState((centerInit || '').replace(/~focus$/, '') || defaultCenter)
   const [dip, setDip] = useState(false) // 线层透明度低谷：节点飞行期间线瞬移不明显
-  // 上一站（v0.9.32）：飞过去之后，来路节点戴一圈虚线环、拉一条虚线连到中心。
-  // 环常驻到下次飞——「刚才看的是什么、跟现在什么关系」这件事不该过几秒就忘掉。
+  // 上一站（v0.9.32）：飞过去之后，来路节点戴一圈环、拉一条虚线连到中心。
+  // v0.9.35：改成**有寿命**的——3.6s 后淡出（trailOn=false）。用户的原话是
+  // 「环和箭头也延时自动消失，防止弄脏页面、过多消耗注意力」。
+  // 返回能力不跟着死：from 一直留着，角标淡出成一个 22px 小圆（backOpen=false）。
   const [from, setFrom] = useState(null)
+  const [trailOn, setTrailOn] = useState(false) // 环 + 虚线是否还亮着
+  const [backOpen, setBackOpen] = useState(false) // 角标展开成长条（false = 收成小圆）
+  const trailTimer = useRef(null)
+  const backTimer = useRef(null)
   const [edgeInfo, setEdgeInfo] = useState(null) // 点中的边（dir/edgeType/note）→ 描述浮层
   // D26 详情抽屉：脑图 Tab 获得节点详情页全部功能（复用同一批组件）
   // hash 带 ~focus 后缀（#/brain/x~focus）= 抽屉直接以聚焦档打开（自动化验证/分享锚点）
@@ -818,6 +830,20 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
 
   const centerNode = idx.get(center)
 
+  // 重新点亮来路（环 + 线）：每次飞行、以及用户点小圆唤回时都走这里。
+  // 计时器必须 clearTimeout 再设——快速连点节点时，否则上一轮的「该灭了」会提前打断新的。
+  const armTrail = () => {
+    setTrailOn(true)
+    clearTimeout(trailTimer.current)
+    trailTimer.current = setTimeout(() => setTrailOn(false), TRAIL_MS)
+  }
+  // 长条 → 小圆。折叠后仍可点（那才是「返回」这件事的常驻形态）。
+  const armBack = () => {
+    setBackOpen(true)
+    clearTimeout(backTimer.current)
+    backTimer.current = setTimeout(() => setBackOpen(false), BACK_FOLD_MS)
+  }
+
   const fly = (title) => {
     if (title === center) return
     // 起飞前记下「被点节点此刻在屏幕上的哪」——FLIP 的起点。用 pos（当前布局）而不是
@@ -825,6 +851,8 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     const p = pos[title]
     flipRef.current = p ? { x: p.x, y: p.y, prev: center } : null
     setFrom(center) // 来路：换中心的同时记下上一站
+    armTrail()
+    armBack()
     setCenter(title)
     setEdgeInfo(null) // 换中心后旧关系描述作废
     setTarget(null) // 换中心后旧替换目标作废
@@ -833,7 +861,14 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     clearTimeout(dipTimer.current)
     dipTimer.current = setTimeout(() => setDip(false), 460)
   }
-  useEffect(() => () => clearTimeout(dipTimer.current), [])
+  useEffect(
+    () => () => {
+      clearTimeout(dipTimer.current)
+      clearTimeout(trailTimer.current)
+      clearTimeout(backTimer.current)
+    },
+    [],
+  )
 
   // FLIP：被点的节点从原位置飞向中心，原中心滑到它的新位（两个元素互换）。
   // 为什么必须在 useLayoutEffect 里：起点要在浏览器绘制前写好，否则会先闪一帧
@@ -914,13 +949,25 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             </button>
           )}
         </div>
-        {/* 来路兜底（v0.9.32）：上一站不在新画面里（搜索跳过来、或它被挤掉了）
-            就画不出环——但「从哪来」这件事不能因此丢掉，给一个能点回去的角标。 */}
+        {/* 来路兜底（v0.9.32 / v0.9.35 改）：上一站不在新画面里（搜索跳过来、或它被挤掉了）
+            就画不出环——但「从哪来」这件事不能因此丢掉，给一个能点回去的角标。
+            它现在是**有寿命**的：5.2s 后从一整条标题收成一个 22px 小圆。
+            原因很实在——长条横在搜索框下面，正好压住上半屏的节点，而且一直在读它
+            的注意力里；但直接删掉又会让「回上一站」变成没有入口的功能。
+
+            上一站在画面里时这里什么都不渲染：环亮着的时候点环就行，环灭了那个节点
+            也还在原地——再加一个小圆属于「同一件事给两个入口」，只会多一个常驻物。 */}
         {from && !fromP && (
           <div className="brain-back-row">
-            <button className="brain-back-chip" onClick={() => fly(from)} title={`回到「${from}」`}>
-              ← {from}
-            </button>
+            {backOpen ? (
+              <button className="brain-back-chip" onClick={() => fly(from)} title={`回到「${from}」`}>
+                ← {from}
+              </button>
+            ) : (
+              <button className="brain-back-dot" onClick={() => fly(from)} title={`回到「${from}」`}>
+                ←
+              </button>
+            )}
           </div>
         )}
         {hits.length > 0 && (
@@ -992,7 +1039,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           const gap = fit(center, true).h / 2 + 16 // 停在中心胶囊外面，箭头才看得见
           return (
             <line
-              className="brain-trail"
+              className={'brain-trail' + (trailOn ? '' : ' out')}
               x1={fromP.x}
               y1={fromP.y}
               x2={CX - (vx / len) * gap}
@@ -1070,9 +1117,17 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
               {st === '你的' && (
                 <rect x={-f.w / 2 - 3.5} y={-f.h / 2 - 3.5} width={f.w + 7} height={f.h + 7} rx={(f.h + 7) / 2 > 18 ? 15 : 20} className="bnode-rect bnode-yours-ring" />
               )}
-              {/* 来路环：比「你的」外圈再外一环，两种环可以同时存在（一个说状态、一个说路径） */}
+              {/* 来路环：比「你的」外圈再外一环，两种环可以同时存在（一个说状态、一个说路径）。
+                  v0.9.35：3.6s 后加 .out 淡出——节点本体留着，只是不再被强调。 */}
               {isFrom && (
-                <rect x={-f.w / 2 - 8} y={-f.h / 2 - 8} width={f.w + 16} height={f.h + 16} rx={(f.h + 16) / 2 > 20 ? 17 : 25} className="bnode-from-ring" />
+                <rect
+                  x={-f.w / 2 - 8}
+                  y={-f.h / 2 - 8}
+                  width={f.w + 16}
+                  height={f.h + 16}
+                  rx={(f.h + 16) / 2 > 20 ? 17 : 25}
+                  className={'bnode-from-ring' + (trailOn ? '' : ' out')}
+                />
               )}
               <text className="bnode-text" textAnchor="middle" dominantBaseline="central">
                 {f.lines.map((l, i) => (
