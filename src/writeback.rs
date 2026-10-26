@@ -185,13 +185,19 @@ pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutco
 
 /// 口述去重（吸收）的结果。
 #[derive(Debug, PartialEq, Eq)]
-pub struct AbsorbOutcome {
-    /// 新陈述用的脚注 id
-    pub footnote_id: String,
-    /// 吸收后节点的陈述总数
-    pub statements: usize,
-    /// 被并进来的旧陈述条数
-    pub absorbed: usize,
+pub enum AbsorbOutcome {
+    /// 真的吸收了
+    Absorbed {
+        /// 新陈述用的脚注 id
+        footnote_id: String,
+        /// 吸收后节点的陈述总数
+        statements: usize,
+        /// 被并进来的旧陈述条数
+        absorbed: usize,
+    },
+    /// 无操作：这几条早就不在正文里了，而正文里已经有同样的话
+    /// （双击 / 重发 / 用户切页回来又点了一次）
+    AlreadyAbsorbed,
 }
 
 /// 口述去重（v0.9.37）：用户的这段理解**覆盖**了 N 条已有陈述——
@@ -258,7 +264,7 @@ pub fn absorb(
         .collect();
     if gone.len() == ids.len() {
         if node.statements.iter().any(|s| s.text == text) {
-            return Ok(AbsorbOutcome { footnote_id: String::new(), statements: node.statements.len(), absorbed: 0 });
+            return Ok(AbsorbOutcome::AlreadyAbsorbed);
         }
         return Err(NodeFileError(format!(
             "这几条陈述已经不在正文里了（可能刚被别处改过），刷新后再试：{}",
@@ -392,7 +398,7 @@ pub fn absorb(
 
     let out = write_node(&node)?;
     fs::write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
-    Ok(AbsorbOutcome {
+    Ok(AbsorbOutcome::Absorbed {
         footnote_id: fid,
         statements: node.statements.len(),
         absorbed,

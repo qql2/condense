@@ -1375,6 +1375,14 @@ fn make_three_stmt(title: &str) -> (std::path::PathBuf, String, String, String) 
     (dir, s1, s2, s3)
 }
 
+/// 取出「真的吸收了」的三元组；幂等分支直接炸（测试里不该走到）
+fn absorbed_ok(out: AbsorbOutcome) -> (String, usize, usize) {
+    match out {
+        AbsorbOutcome::Absorbed { footnote_id, statements, absorbed } => (footnote_id, statements, absorbed),
+        AbsorbOutcome::AlreadyAbsorbed => panic!("期望真的吸收了，却是 AlreadyAbsorbed"),
+    }
+}
+
 fn read_title(dir: &std::path::Path, title: &str) -> CondenseNode {
     let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
     read_node(&fs::read_to_string(&p).unwrap()).unwrap()
@@ -1387,7 +1395,7 @@ fn 吸收_新陈述进正文_旧陈述离场_历史挂成子树() {
     let old1 = read_title(&dir, title).statements[0].text.clone();
 
     let out = absorb(&dir, title, "甲乙两条合成一句更准的话。", &[s1.clone(), s2.clone()], "qql2").unwrap();
-    let AbsorbOutcome { footnote_id: fid, statements, absorbed } = out;
+    let (fid, statements, absorbed) = absorbed_ok(out);
     assert_eq!(statements, 2, "1 条留存 + 1 条新的");
     assert_eq!(absorbed, 2);
 
@@ -1450,7 +1458,7 @@ fn 吸收幂等_重复提交不报错也不重复吸() {
 
     // 双击/重发：旧 id 已经不在了，但正文里已经有这句话 → 无操作、不报错
     let again = absorb(&dir, title, "合成一句。", &[s1, s2], "qql2").unwrap();
-    assert_eq!(again.absorbed, 0);
+    assert_eq!(again, AbsorbOutcome::AlreadyAbsorbed);
     let after = fs::read_to_string(dir.join(format!("{}.md", condense::node_file::title_to_filename(title)))).unwrap();
     assert_eq!(before, after, "幂等：文件一个字节都不动");
 }
@@ -1481,16 +1489,18 @@ fn 吸收全部陈述_正文只留新的一条_排期一起清() {
     n.srs_stmt.insert(s2.clone(), Srs::fresh());
     fs::write(&p, write_node(&n).unwrap()).unwrap();
 
-    let out = absorb(&dir, title, "三句话合成一条。", &[s1, s2.clone(), s3], "qql2").unwrap();
-    assert_eq!(out.statements, 1);
-    assert_eq!(out.absorbed, 3);
+    let (fid, statements, absorbed) = absorbed_ok(
+        absorb(&dir, title, "三句话合成一条。", &[s1, s2.clone(), s3], "qql2").unwrap(),
+    );
+    assert_eq!(statements, 1);
+    assert_eq!(absorbed, 3);
 
     let n = read_title(&dir, title);
     assert_eq!(n.statements.len(), 1);
-    assert_eq!(n.statements[0].footnote_id, out.footnote_id);
+    assert_eq!(n.statements[0].footnote_id, fid);
     assert!(n.srs_stmt.is_empty(), "被吸收陈述的排期要一起清");
     // 三条的原文都在子树里（0 条丢失）
-    let f = n.footnotes.iter().find(|x| x.id == out.footnote_id).unwrap();
+    let f = n.footnotes.iter().find(|x| x.id == fid).unwrap();
     let texts: Vec<&str> = f.history.iter().map(|h| h.content.as_str()).collect();
     assert!(texts.contains(&"甲的理解。") && texts.contains(&"乙的理解。"), "{texts:?}");
     assert_eq!(f.history.iter().filter(|h| h.depth == 1).count(), 3, "三条各成一个子树根");
