@@ -866,7 +866,16 @@ pub fn run_extract(
         // 存量文件可能是净化前的脏名（如 `:class 绑定对象.md`）。新名写成功后删掉旧名，
         // 重跑自愈、幂等；内容已由下面这次写入完整覆盖，不存在丢数据。
         let legacy = nodes_dir.join(format!("{}.md", node.title));
-        atomic_write(&p, write_node(node).map_err(|e| e.0)?).map_err(|e| format!("写 {p:?}: {e}"))?;
+        let out = write_node(node).map_err(|e| e.0)?;
+        // 内容没变就别写。一次提取真正动到的往往只有少数几个节点，全量重写会把
+        // 「写一半崩掉」的风险面从几个文件放大到几百个（原子写能保证单个文件不坏，
+        // 但少写永远比多写安全），也白白多几百次 fsync。
+        // 注意：nodes_written 仍然统计全部节点文件——它报的是「图里有多少个节点」，
+        // 不是「这次真写了几个」，改了口径会让 CLI 报告和既有测试对不上。
+        let unchanged = fs::read_to_string(&p).map(|old| old == out).unwrap_or(false);
+        if !unchanged {
+            atomic_write(&p, &out).map_err(|e| format!("写 {p:?}: {e}"))?;
+        }
         if legacy != p && legacy.exists() {
             fs::remove_file(&legacy).map_err(|e| format!("删旧名 {legacy:?}: {e}"))?;
             renamed.push(legacy.file_name().unwrap().to_string_lossy().to_string());
