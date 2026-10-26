@@ -129,7 +129,6 @@ fn start_extract(cfg: &Arc<ServeConfig>, repo: &Arc<Repo>) -> Result<(), String>
     };
 
     let repo2 = Arc::clone(repo);
-    let dist = cfg.dist.clone();
     let user = cfg.user.clone();
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();

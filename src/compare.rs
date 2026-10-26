@@ -322,7 +322,7 @@ pub fn run_compare(
             }
             new_count += 1;
             // 自融合 bug 的正解：候选里排除自己（同节点同脚注），其余照常比对
-            let mut cands: Vec<_> = idx
+            let cands: Vec<_> = idx
                 .candidates(&st.text, TOP_K)
                 .into_iter()
                 .filter(|(hit, _)| !(hit.title == n.title && hit.footnote_id == st.footnote_id))
