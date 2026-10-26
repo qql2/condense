@@ -783,11 +783,32 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .goal-banner-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; flex: 1; }
 .goal-adj-pop {
   position: absolute; right: 0; top: 30px; z-index: 30; min-width: 140px;
+  max-width: calc(100vw - 24px);
   background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
   padding: 6px; display: flex; flex-direction: column; gap: 4px;
   box-shadow: 0 4px 16px rgba(0,0,0,.14);
 }
 .goal-adj-pop .chip { text-align: left; }
+.goal-adj-title {
+  display: block; padding: 2px 4px 4px; font-size: 12px; opacity: .65;
+  max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 节点头的「目标档位」开关（v0.9.36）：主体点一下 = 加入/移出，右侧 ▾ = 展开三档。
+   做成一枚连体胶囊而不是两个按钮——它俩说的是同一件事（这个节点在目标里的状态），
+   分开画会读成两个独立操作。 */
+.goal-chip-wrap { position: relative; display: inline-flex; align-items: stretch; }
+.goal-chip,
+.goal-chip-caret {
+  border: 1px solid var(--border); background: transparent; color: var(--text);
+  font: inherit; font-size: 12px; line-height: 1; cursor: pointer;
+  padding: 4px 8px; white-space: nowrap;
+}
+.goal-chip { border-radius: 999px 0 0 999px; border-right: none; }
+.goal-chip-caret { border-radius: 0 999px 999px 0; padding: 4px 5px; opacity: .55; }
+.goal-chip.in { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.goal-chip.in + .goal-chip-caret { color: var(--accent); border-color: var(--accent); border-left-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.goal-chip:hover, .goal-chip-caret:hover { border-color: var(--accent); color: var(--accent); opacity: 1; }
+.goal-chip:disabled, .goal-chip-caret:disabled { opacity: .4; cursor: default; }
 /* 目标档位描边：核心(3)紫粗 / 相关(2)绿 / 了解(1)默认 */
 .bnode-rect.goal-w3 { stroke: var(--accent); stroke-width: 2.5; }
 .bnode-rect.goal-w2 { stroke: var(--ok); stroke-width: 2; }

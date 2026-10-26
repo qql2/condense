@@ -19,6 +19,7 @@ export default function NodeDetail({
   onDelStmt,
   onGraphOp,
   onReload,
+  onGoal,
   focusFid,
   initialSession,
 }) {
@@ -45,6 +46,7 @@ export default function NodeDetail({
         onApprove={onApprove}
         onRename={onRename}
         onNext={(t) => { location.hash = `#/node/${encodeURIComponent(t)}` }}
+        onGoal={onGoal}
       />
 
       <StmtList node={node} graph={graph} onDelStmt={onDelStmt} onReplaceStart={startReplace} focusFid={focusFid} />

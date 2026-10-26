@@ -5,8 +5,6 @@ import { goto } from '../App.jsx'
  * 数据 goals.json（git 版本化）；AI 起草 → 一度邻居铺「相关」、二度铺「了解」→ 人认可。
  * 纪律与对话一致：AI 起草不算数，点「保存并激活」才落盘。 */
 
-export const LEVEL_LABEL = { 3: '核心', 2: '相关', 1: '了解' }
-
 /* 手动挑核心：搜索 + 点击加入/移除（key 缺失/不想用 AI 时的兜底路径） */
 function ManualPicker({ graph, cores, onChange }) {
   const [q, setQ] = useState('')
@@ -75,15 +73,6 @@ export function spreadWeights(graph, cores) {
     for (const t1 of ns)
       for (const t2 of nb(t1)) if (!w.has(t2)) w.set(t2, 1)
   return w
-}
-
-/* 活跃目标的权重表（graph.goals → Map）——Recall 过滤与脑图滤镜共用 */
-export function activeWeights(graph) {
-  const g = graph?.goals
-  if (!g?.active) return null
-  const goal = (g.goals || []).find((x) => x.id === g.active)
-  if (!goal) return null
-  return { goal, weights: new Map(Object.entries(goal.nodes || {})) }
 }
 
 export function GoalsPanel({ graph, onReload }) {

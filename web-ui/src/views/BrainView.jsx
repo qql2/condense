@@ -116,7 +116,7 @@ function makeFitter(capN) {
   }
 }
 
-export default function BrainView({ graph, centerInit, onApprove, onSpeak, onReplace, onRename, onEdge, onDelStmt, onGraphOp, onReload }) {
+export default function BrainView({ graph, centerInit, onApprove, onSpeak, onReplace, onRename, onEdge, onDelStmt, onGraphOp, onReload, onGoal }) {
   // 中心优先级：hash param（从详情页跳入）> 度数最高的枢纽 > 第一个节点
   const defaultCenter = useMemo(() => {
     let best = null
@@ -1350,6 +1350,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
                 onApprove={onApprove}
                 onRename={onRename}
                 onNext={fly}
+                onGoal={onGoal}
               />
             </div>
           )}

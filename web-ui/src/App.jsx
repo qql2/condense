@@ -142,6 +142,43 @@ export default function App() {
     }
   }
 
+  // 学习目标档位（v0.9.36）：weight 0=移出、1/2/3=了解/相关/核心。
+  // 后端 /api/goal/adjust 已经会写 goals.json（带 log）+ refresh_snapshot，
+  // 前端只负责发请求、reload、把后端返回的 what（「移出「X」」这种原话）当 toast。
+  // **失败必须 throw**：GoalChip 靠它决定「不关面板」——吞掉错误等于骗用户改成功了。
+  const adjustGoal = async (title, weight) => {
+    const goalId = graph?.goals?.active
+    setToast(null)
+    let reported = false
+    try {
+      if (!goalId) throw new Error('当前没有激活的学习目标')
+      const r = await fetch('/api/goal/adjust', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal_id: goalId, title, weight }),
+      })
+      const raw = await r.text()
+      let j = null
+      try {
+        j = JSON.parse(raw)
+      } catch {
+        /* 非 JSON：按响应异常处理，下面带上前 120 字 */
+      }
+      if (!j || !j.ok) {
+        const why = (j && j.error) || `响应不是 JSON（HTTP ${r.status}）：${raw.slice(0, 120)}`
+        reportClient('goal_adjust_fail', `${title} :: w=${weight} :: HTTP ${r.status} :: ${why}`)
+        reported = true
+        throw new Error(why)
+      }
+      await reload()
+      setToast({ kind: 'ok', text: j.what || '已更新目标' })
+    } catch (e) {
+      if (!reported) reportClient('goal_adjust_exc', `${title} :: w=${weight} :: ${e.message}`)
+      setToast({ kind: 'err', text: e.message })
+      throw e
+    }
+  }
+
   // 口述入正文：候选/正式 → 你的（core-design §3.3）。与 approve 同一条纪律——
   // 写盘由后端 /api/speak 做，前端只发请求和刷新快照，绝不自己改 md。
   const speak = async (title, text) => {
@@ -438,6 +475,7 @@ export default function App() {
               onDelStmt={delStmt}
               onGraphOp={graphOp}
               onReload={reload}
+              onGoal={adjustGoal}
             />
           )}
           {graph && route.view === 'node' && node && (
@@ -454,6 +492,7 @@ export default function App() {
               onDelStmt={delStmt}
               onGraphOp={graphOp}
               onReload={reload}
+              onGoal={adjustGoal}
             />
           )}
           {graph && route.view === 'node' && !node && (

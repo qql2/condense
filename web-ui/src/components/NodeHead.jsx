@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { VIA_LABEL, fmtTime } from './nodeShared.js'
 import { NextPendingBtn } from './NextPendingBtn.jsx'
+import { GoalChip } from './GoalChip.jsx'
 
 /* 节点头卡：AI 修改摘要 + 标题/状态/认可/下一个待处理/改名 + 构建历史折叠。
  * D26 从 NodeDetail 原样抽出（JSX 逐行保留），详情页与脑图抽屉共用。
- * onNext(title)：跳下一个待处理——调用方决定怎么跳（详情页走 hash，脑图走飞行） */
-export function NodeHead({ node, graph, onApprove, onRename, onNext }) {
+ * onNext(title)：跳下一个待处理——调用方决定怎么跳（详情页走 hash，脑图走飞行）
+ * onGoal(title, weight)：收进/移出当前学习目标（v0.9.36，抽屉与详情页同一份） */
+export function NodeHead({ node, graph, onApprove, onRename, onNext, onGoal }) {
   const canApprove = node.status === '候选'
   const [renaming, setRenaming] = useState(false)
   const [newTitle, setNewTitle] = useState('')
@@ -57,6 +59,9 @@ export function NodeHead({ node, graph, onApprove, onRename, onNext }) {
           <span className={`badge s-${node.status === '正式' ? 'ok' : node.status === '你的' ? 'mine' : 'cand'}`}>
             {node.status}
           </span>
+          {/* 目标档位开关（v0.9.36）：紧挨状态徽章——它说的是「这个节点对我现在重要吗」，
+              跟状态（正式/候选）是同一个层面的判断，不该被推到「改名」那一组操作里。 */}
+          {onGoal && <GoalChip graph={graph} title={node.title} onAdjust={onGoal} />}
           {canApprove ? (
             <button
               className="approve-btn"

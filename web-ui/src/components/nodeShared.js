@@ -59,6 +59,22 @@ export const parseMergeRefs = (src) => {
 }
 
 
+/* 目标档位的人话（D27 权重 3/2/1）。放这里而不是 GoalsPanel：
+ * 现在有三处要用它（复习卡 / 节点头 / GoalsPanel 自己），而 GoalsPanel 是组件，
+ * 从组件模块 import 常量属于借道——nodeShared 本来就是「两处共享」的模块。 */
+export const LEVEL_LABEL = { 3: '核心', 2: '相关', 1: '了解' }
+
+/* 活跃目标 + 它的权重表（Map<title, weight>）。没有激活目标 → null。
+ * 三处消费：脑图滤镜、复习过滤、节点头的「在不在目标里」。
+ * 判据只有一份，避免「脑图认为在目标里、抽屉认为不在」这种分裂。 */
+export function activeGoal(graph) {
+  const g = graph?.goals
+  if (!g?.active) return null
+  const goal = (g.goals || []).find((x) => x.id === g.active)
+  if (!goal) return null
+  return { goal, weights: new Map(Object.entries(goal.nodes || {})) }
+}
+
 /* 「下一个待处理」= 下一个候选节点（2026-10-25 修：原来两处裸 find 完全不看目标）。
  *
  * 判据是**排序**而不是**过滤**：目标内优先，目标内清完才轮到目标外。

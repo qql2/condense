@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { goto } from '../App.jsx'
-import { LEVEL_LABEL } from '../components/GoalsPanel.jsx'
+import { GoalChip } from '../components/GoalChip.jsx'
 
 // ── 复习（P1-4，D9）：Anki 同款间隔重复 ──
 // 队列前端自己算（graph.json 带 status+srs，不加 GET 接口）；评分走 POST /api/review，
@@ -165,7 +165,6 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
   const [cardErr, setCardErr] = useState(null) // 卡片页操作失败的红字（埋卡/评分失败不再静默）
   const [quiz, setQuiz] = useState(null) // AI 考试（D18）：null | {stage:'asking'} | {stage:'answer',question,answer} | {stage:'graded',question,feedback,suggested}
   // D27 学习目标：graph.goals（export 带出）。调整走 /api/goal/adjust，完成后 onReload 刷新
-  const [gAdjOpen, setGAdjOpen] = useState(false)
   const goal =
     graph?.goals?.active ? (graph.goals.goals || []).find((g) => g.id === graph.goals.active) : null
   const goalW = useMemo(
@@ -182,10 +181,11 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
       })
       const j = await r.json()
       if (!j.ok) throw new Error(j.error || '调整失败')
-      setGAdjOpen(false)
       await onReload()
     } catch (e) {
       setCardErr(e.message)
+      // 必须往上抛：GoalChip 靠这个异常决定「不关面板」。吞掉就等于告诉用户改成功了。
+      throw e
     } finally {
       setBusy(false)
     }
@@ -502,38 +502,11 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
             {node.title}
           </h3>
           <StatusBadge status={node.status} />
-          {/* D27 复习中随时调档：该节点在此目标下的权重 / 加入 / 移出 */}
-          {goal && (
-            <span style={{ position: 'relative', marginLeft: 'auto' }}>
-              <button className="chip" onClick={() => setGAdjOpen(!gAdjOpen)}>
-                {goalW.has(node.title) ? LEVEL_LABEL[goalW.get(node.title)] : '+ 目标'}
-              </button>
-              {gAdjOpen && (
-                <span className="goal-adj-pop">
-                  {goalW.has(node.title) && (
-                    <span className="muted small" style={{ display: 'block', padding: '2px 4px' }}>
-                      在「{goal.title}」里当前是{LEVEL_LABEL[goalW.get(node.title)]}
-                    </span>
-                  )}
-                  {[3, 2, 1].map((w) => (
-                    <button
-                      key={w}
-                      className={'chip' + (goalW.get(node.title) === w ? ' active' : '')}
-                      onClick={() => adjustGoal(node.title, w)}
-                      disabled={busy}
-                    >
-                      {LEVEL_LABEL[w]}
-                    </button>
-                  ))}
-                  {goalW.has(node.title) && (
-                    <button className="chip" onClick={() => adjustGoal(node.title, 0)} disabled={busy}>
-                      移出目标
-                    </button>
-                  )}
-                </span>
-              )}
-            </span>
-          )}
+          {/* D27 复习中随时调档：与抽屉/详情页共用同一个 GoalChip（v0.9.36）。
+              这里靠 marginLeft:auto 贴到行尾——复习卡是「标题 + 状态」的行，不像节点头有认可按钮。 */}
+          <span style={{ marginLeft: 'auto' }}>
+            <GoalChip graph={graph} title={node.title} onAdjust={adjustGoal} />
+          </span>
         </div>
 
         {!revealed ? (
