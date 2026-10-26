@@ -963,8 +963,8 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
                 let cit = h.citation.as_ref().map(|c| {
                     format!("{{\"file\":{},\"line\":{},\"quote\":{}}}", jstr(&c.file), c.line, jstr(&c.quote))
                 }).unwrap_or_else(|| "null".into());
-                format!("{{\"kind\":{},\"at\":{},\"content\":{},\"citation\":{}}}",
-                    jstr(h.kind.as_str()), jstr(&h.at), jstr(&h.content), cit)
+                format!("{{\"kind\":{},\"at\":{},\"content\":{},\"citation\":{},\"depth\":{}}}",
+                    jstr(h.kind.as_str()), jstr(&h.at), jstr(&h.content), cit, h.depth)
             }).collect();
             format!("{{\"id\":{},\"kind\":{},\"at\":{},\"by\":{},\"text\":{},\"citations\":[{}],\"history\":[{}]}}",
                 jstr(&f.id), kind, jopt(&f.at), jopt(&f.by), jstr(&f.text),

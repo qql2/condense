@@ -63,12 +63,20 @@ pub struct Citation {
     pub quote: String,
 }
 
+/// 一条历史项。`depth` 让它能表达**树**（v0.9.37）：
+/// 0 = 这条陈述自己的旧版本；≥1 = 被吸收（口述去重）陈述带来的子树，
+/// 深度由 md 里 `↳` 的个数承载。父节点 = 前面最近一条 depth-1 的项。
+///
+/// 不做 `children: Vec<HistoryEntry>` 递归：md 是唯一真相源，而**缩进/前缀本来就是
+/// 扁平序列上的相对量**——写成扁平 Vec 后，读写各改一处即可，git diff 也友好；
+/// 实际树深只有 1~2 层，递归 API 换不来什么。
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryEntry {
     pub kind: SourceKind,
     pub at: String,
     pub content: String,
     pub citation: Option<Citation>,
+    pub depth: u8,
 }
 
 /// 陈述脚注（kind 存在）或边说明脚注（kind 为空）
@@ -200,35 +208,30 @@ fn parse_cit_anchor(s: &str) -> Option<(String, usize)> {
     None
 }
 
-/// `^历史\[(ai_written|ai_inferred|user)\s*·\s*(.+?)\]:\s*(.*)$`
-fn parse_hist_anchor(s: &str) -> Option<(SourceKind, String, String)> {
-    let rest = s.strip_prefix("历史[")?;
-    let mut kind = None;
-    let mut after_kind = "";
-    for k in [
-        SourceKind::AiWritten,
-        SourceKind::AiInferred,
-        SourceKind::User,
-    ] {
-        if let Some(r) = rest.strip_prefix(k.as_str()) {
-            kind = Some(k);
-            after_kind = r;
-            break;
-        }
+/// `^↳*历史\[(ai_written|ai_inferred|user|fused)\s*·\s*(.+?)\]:\s*(.*)$`
+/// 返回 (来源, 时间, 内容, 层级)。层级 = 前置 `↳` 的个数（v0.9.37 构建历史树）。
+fn parse_hist_anchor(s: &str) -> Option<(SourceKind, String, String, u8)> {
+    // 前缀 ↳ 表示「这是上一条的子树」：口述去重时被吸收陈述的构建历史挂在这里
+    let mut depth = 0u8;
+    let mut rest = s;
+    while let Some(r) = rest.strip_prefix('↳') {
+        depth = depth.saturating_add(1);
+        rest = r;
     }
-    let kind = kind?;
-    let after = after_kind.trim_start();
-    if !after.starts_with('·') {
-        return None;
-    }
-    let after = after.strip_prefix('·').unwrap().trim_start();
+    let rest = rest.strip_prefix("历史[")?;
+    // kind 取到第一个 `·` 为止，交给 SourceKind::parse 认——别在这里再抄一份名单：
+    // 这里原本手写 [ai_written, ai_inferred, user]，漏了 fused，于是
+    // `历史[fused · …]` 解析失败、被当成脚注正文吞掉（重跑一次就多一行噪声）。
+    let sp = rest.find('·')?;
+    let kind = SourceKind::parse(rest[..sp].trim())?;
+    let after = rest[sp..].strip_prefix('·').unwrap().trim_start();
     let pos = after.find("]:")?;
     let g2 = after[..pos].trim();
     if g2.is_empty() {
         return None;
     }
     let g3 = after[pos + 2..].trim();
-    Some((kind, g2.to_string(), g3.to_string()))
+    Some((kind, g2.to_string(), g3.to_string(), depth))
 }
 
 /// `^(.+)\[\^([^\]]+)\]\s*$` —— 贪婪：取行尾最后一个 `[^id]`
@@ -484,12 +487,18 @@ fn parse_statement_footnote(
     let mut open_hist: Option<usize> = None;
     let mut open_cit: Option<CitSlot> = None;
     for line in cont {
-        if let Some((k, at2, content)) = parse_hist_anchor(line) {
+        if let Some((k, at2, content, d)) = parse_hist_anchor(line) {
+            // 夹一层：扁平表示法允许「跳到不存在的父级」（手改文件就能造出来），
+            // 前端按 depth 缩进时那种行会悬空。深度最多比上一条多 1；
+            // 第一条的上一条当作 0（所以首条只能是 0 或 1——吸收来的子树根就是 1）。
+            let prev = f.history.last().map(|h| h.depth).unwrap_or(0);
+            let depth = d.min(prev + 1);
             f.history.push(HistoryEntry {
                 kind: k,
                 at: at2,
                 content,
                 citation: None,
+                depth,
             });
             open_hist = Some(f.history.len() - 1);
             open_cit = None;
@@ -791,9 +800,15 @@ fn footnote_block(f: &Footnote) -> String {
         emit_cit(c, &mut out, &pad);
     }
     for h in &f.history {
+        // `↳` 的个数 = 层级（v0.9.37 构建历史树）。缩进不动——CONT_INDENT 是续行
+        // 收集的锚（collect_footnotes 按首条续行的缩进推断），改缩进会连带错位。
         out.push(format!(
-            "{}历史[{} · {}]: {}",
-            pad, h.kind.as_str(), h.at, h.content
+            "{}{}历史[{} · {}]: {}",
+            pad,
+            "↳".repeat(h.depth as usize),
+            h.kind.as_str(),
+            h.at,
+            h.content
         ));
         if let Some(c) = &h.citation {
             emit_cit(c, &mut out, &pad);

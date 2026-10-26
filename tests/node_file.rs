@@ -496,3 +496,106 @@ fn built_targets_有值写入无值省略_往返一致() {
     assert!(!out2.contains("targets:"), "空 targets 不落盘");
     assert_eq!(write_node(&read_node(&out2).unwrap()).unwrap(), out2);
 }
+
+/// v0.9.37 构建历史树：`↳` 前缀 = 层级，读写往返不丢；老文件（无 ↳）逐字节不变。
+#[test]
+fn 历史树_台阶前缀表层级_读写往返() {
+    use condense::node_file::HistoryEntry;
+
+    fn mk(history: Vec<HistoryEntry>) -> CondenseNode {
+        CondenseNode {
+            title: "历史树".into(),
+            status: "你的".into(),
+            aliases: vec![],
+            srs: Srs::fresh(),
+            srs_stmt: std::collections::BTreeMap::new(),
+            srs_edge: std::collections::BTreeMap::new(),
+            edges: vec![],
+            built: vec![],
+            statements: vec![Statement { text: "新陈述。".into(), footnote_id: "t-s1".into() }],
+            footnotes: vec![Footnote {
+                id: "t-s1".into(),
+                kind: Some(SourceKind::User),
+                at: Some("2026-10-26T10:00".into()),
+                by: Some("qql2".into()),
+                text: "原话「新陈述。」".into(),
+                citations: vec![],
+                history,
+            }],
+        }
+    }
+    let h = |depth, content: &str| HistoryEntry {
+        kind: SourceKind::AiWritten,
+        at: "2026-10-20T09:00".into(),
+        content: content.into(),
+        citation: None,
+        depth,
+    };
+
+    // 有层级：写出的行带 ↳，读回来层级一致
+    let node = mk(vec![h(0, "自己的旧版"), h(1, "被吸收陈述的原文"), h(2, "它更早的版本")]);
+    let out = write_node(&node).unwrap();
+    assert!(out.contains("历史[ai_written · 2026-10-20T09:00]: 自己的旧版"));
+    assert!(out.contains("↳历史[ai_written · 2026-10-20T09:00]: 被吸收陈述的原文"));
+    assert!(out.contains("↳↳历史[ai_written · 2026-10-20T09:00]: 它更早的版本"));
+    let back = read_node(&out).unwrap();
+    assert_eq!(
+        back.footnotes[0].history.iter().map(|x| x.depth).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert_eq!(back.footnotes[0].history[2].content, "它更早的版本");
+    assert_eq!(write_node(&back).unwrap(), out, "带 ↳ 的历史读写往返逐字节一致");
+
+    // 手改造出来的「跳级」（0 → 3）要被夹回 1：前端按 depth 缩进时不能悬空
+    let broken = out.replace("↳↳历史", "↳↳↳↳历史");
+    let got = read_node(&broken).unwrap();
+    assert_eq!(
+        got.footnotes[0].history.iter().map(|x| x.depth).collect::<Vec<_>>(),
+        vec![0, 1, 2],
+        "跳级被夹到上一条 +1"
+    );
+
+    // 老文件（全 depth=0）：一个 ↳ 都不写
+    let flat = mk(vec![h(0, "只有旧版")]);
+    let fout = write_node(&flat).unwrap();
+    assert!(!fout.contains('↳'), "无子树时不能出现 ↳");
+}
+
+/// fused 的历史项要能读回来。以前 parse_hist_anchor 手写 kind 名单漏了 fused，
+/// `历史[fused · …]` 解析失败就被当脚注正文吞掉（重跑一次多一行噪声）。
+#[test]
+fn 历史项_fused_不再被吞成正文() {
+    use condense::node_file::HistoryEntry;
+    let node = CondenseNode {
+        title: "融合史".into(),
+        status: "你的".into(),
+        aliases: vec![],
+        srs: Srs::fresh(),
+        srs_stmt: std::collections::BTreeMap::new(),
+        srs_edge: std::collections::BTreeMap::new(),
+        edges: vec![],
+        built: vec![],
+        statements: vec![Statement { text: "新陈述。".into(), footnote_id: "t-s1".into() }],
+        footnotes: vec![Footnote {
+            id: "t-s1".into(),
+            kind: Some(SourceKind::User),
+            at: Some("2026-10-26T10:00".into()),
+            by: Some("qql2".into()),
+            text: "原话「新陈述。」".into(),
+            citations: vec![],
+            history: vec![HistoryEntry {
+                kind: SourceKind::Fused,
+                at: "2026-10-20T09:00".into(),
+                content: "上上一版是融合稿".into(),
+                citation: None,
+                depth: 0,
+            }],
+        }],
+    };
+    let out = write_node(&node).unwrap();
+    let back = read_node(&out).unwrap();
+    assert_eq!(back.footnotes[0].history.len(), 1, "历史项没被丢");
+    assert_eq!(back.footnotes[0].history[0].kind, SourceKind::Fused);
+    assert_eq!(back.footnotes[0].text, "原话「新陈述。」", "正文没被历史行污染");
+    assert_eq!(write_node(&back).unwrap(), out);
+}
