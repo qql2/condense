@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { goto } from '../App.jsx'
 import { EDGE_LABEL, OLD_KIND_LABEL, KIND_META, shortFid } from './nodeShared.js'
+import MiniMd from './MiniMd.jsx'
 
 // 在途的那一轮（2026-10-25）
 //
@@ -534,7 +535,11 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
                   ))}
                 </div>
               )}
-              <div className={`bubble bubble-${m.role === 'ai' ? 'ai' : 'me'}`}>{m.content}</div>
+              {/* 只有 AI 侧按 markdown 渲染：学生自己打的话里 2 * 3、max_tokens 这类
+                  「像语法的东西」是正常文本，按 markdown 解释成斜体是纯伤害 */}
+              <div className={`bubble bubble-${m.role === 'ai' ? 'ai' : 'me'}`}>
+                {m.role === 'ai' ? <MiniMd text={m.content} /> : m.content}
+              </div>
             </div>
           ))}
           {busy && orgText === null && <div className="bubble bubble-ai muted">想…</div>}

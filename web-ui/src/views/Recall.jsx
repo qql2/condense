@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { goto } from '../App.jsx'
 import { GoalChip } from '../components/GoalChip.jsx'
+import MiniMd from '../components/MiniMd.jsx'
 
 // ── 复习（P1-4，D9）：Anki 同款间隔重复 ──
 // 队列前端自己算（graph.json 带 status+srs，不加 GET 接口）；评分走 POST /api/review，
@@ -547,7 +548,9 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                         换一题
                       </button>
                     </div>
-                    <div className="statement" style={{ whiteSpace: 'pre-wrap' }}>{quiz.question}</div>
+                    <div className="statement">
+                      <MiniMd text={quiz.question} />
+                    </div>
                     <textarea
                       className="chat-input"
                       rows={3}
@@ -585,7 +588,9 @@ export default function Recall({ graph, onRate, onSnooze, onQuizAsk, onQuizGrade
                         ? '✗ 没答上'
                         : '已判卷'}
                 </div>
-                <div style={{ whiteSpace: 'pre-wrap' }}>{quiz.feedback}</div>
+                <div>
+                  <MiniMd text={quiz.feedback} />
+                </div>
                 <div className="muted small" style={{ marginTop: 6 }}>
                   {/* D23：整卡四档取消了，AI 建议档位改用文字说（信息不丢） */}
                   AI 建议档位：
