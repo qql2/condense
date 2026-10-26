@@ -151,6 +151,41 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .fn-history { margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 6px; }
 .hist-item { font-size: 13px; margin: 6px 0; }
 
+/* 构建历史树（v0.9.37 口述去重）：depth ≥ 1 = 被吸收陈述带来的子树。
+   类名刻意不叫 hist-item——会话历史列表占了那个名字，那条规则带 display:flex，
+   会把「历史[...]：内容」和它的引文排成一行。 */
+.fn-hist { font-size: 13px; margin: 6px 0; line-height: 170%; }
+.fn-hist-child {
+  margin-left: 10px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+  border-radius: 1px;
+}
+.fn-hist-arrow { color: var(--accent); margin-right: 3px; }
+
+/* 整理卡里的「覆盖清单」：这段理解覆盖了哪几条已有陈述（勾上的从正文移出） */
+.cover-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.cover-title { font-size: 12.5px; color: var(--text); opacity: 0.85; line-height: 160%; margin-bottom: 6px; }
+.cover-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 0;
+  cursor: pointer;
+  border-top: 1px dashed var(--border);
+}
+.cover-item:first-of-type { border-top: none; }
+.cover-item input { margin-top: 3px; flex: none; }
+.cover-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cover-text { font-size: 13px; line-height: 155%; word-break: break-word; }
+.cover-meta { font-size: 11.5px; opacity: 0.6; line-height: 150%; }
+
 /* 边 */
 .edge-item { padding: 9px 0; border-bottom: 1px solid var(--border); cursor: pointer; }
 .edge-item:last-child { border-bottom: none; }

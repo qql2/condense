@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { KIND_META, fmtTime, VIA_LABEL, parseMergeRefs } from './nodeShared.js'
+import { KIND_META, fmtTime, VIA_LABEL, parseMergeRefs, shortSrc } from './nodeShared.js'
 
 /* 脚注展开：依据引用 + 构建链 + 融合历史（T1）。陈述级溯源的唯一入口，
  * NodeDetail 与脑图详情抽屉共用（D26 抽包，逻辑与原实现逐行一致） */
@@ -31,7 +31,10 @@ export function Footnote({ fid, node, graph, forceOpen }) {
             // 融合历史（qql2 2026-10-20）：两句话融成一句——旧①取本条脚注最近
             // 一次降级的历史文本（多引文会重复降级同文，去重取尾），旧②+从
             // built.src 指针现查来源节点原文（被删则指针仍在，注明原句不在）
-            const lastHist = [...new Set((fn.history || []).map((h) => h.content))].at(-1)
+            // 旧①取本条脚注最近一次降级的历史文本（多引文会重复降级同文，去重取尾）。
+            // 只看 depth 0：depth ≥ 1 是「被吸收陈述」的子树（v0.9.37），
+            // 它们不是这条陈述自己的旧版，混进来会把「旧①」显示成别人的句子。
+            const lastHist = [...new Set((fn.history || []).filter((h) => !h.depth).map((h) => h.content))].at(-1)
             return (
               ev.length > 0 && (
                 <div className="fn-built">
@@ -53,7 +56,7 @@ export function Footnote({ fid, node, graph, forceOpen }) {
                   ) : (
                     <div key={i} className="muted small">
                       · {VIA_LABEL[b.via] || b.via} · {fmtTime(b.at)}
-                      {b.src ? ` · ${b.src}` : ''}
+                      {b.src ? ` · ${shortSrc(b.src)}` : ''}
                     </div>
                   ))}
                 </div>
@@ -62,18 +65,25 @@ export function Footnote({ fid, node, graph, forceOpen }) {
           })()}
           {fn.history.length > 0 && (
             <div className="fn-history">
-              {fn.history.map((h, i) => (
-                <div key={i} className="hist-item">
-                  <span className="muted">历史[{h.kind} · {h.at}]：</span>
-                  {h.content}
-                  {h.citation && (
-                    <div className="citation">
-                      <div className="cit-src">依据《{h.citation.file}:{h.citation.line}》</div>
-                      <blockquote className="cit-quote">{h.citation.quote}</blockquote>
-                    </div>
-                  )}
-                </div>
-              ))}
+              {/* 历史是**树**（v0.9.37）：depth ≥ 1 = 被吸收陈述带来的子树。
+                  类名用 fn-hist 而不是 hist-item——后者被会话历史列表占着，
+                  那条规则带 display:flex，会把历史项和它的引文排成一行。 */}
+              {fn.history.map((h, i) => {
+                const d = h.depth || 0
+                return (
+                  <div key={i} className={'fn-hist' + (d > 0 ? ' fn-hist-child' : '')} data-depth={d}>
+                    {d > 0 && <span className="fn-hist-arrow" aria-hidden="true">{'↳'}</span>}
+                    <span className="muted">历史[{h.kind} · {fmtTime(h.at)}]：</span>
+                    {h.content}
+                    {h.citation && (
+                      <div className="citation">
+                        <div className="cit-src">依据《{h.citation.file}:{h.citation.line}》</div>
+                        <blockquote className="cit-quote">{h.citation.quote}</blockquote>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )}
         </span>

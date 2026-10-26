@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { goto } from '../App.jsx'
-import { EDGE_LABEL, OLD_KIND_LABEL } from './nodeShared.js'
+import { EDGE_LABEL, OLD_KIND_LABEL, KIND_META, shortFid } from './nodeShared.js'
 
 // 在途的那一轮（2026-10-25）
 //
@@ -18,6 +18,11 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
   const [err, setErr] = useState(null)
   const [note, setNote] = useState(null)    // 成功提示（入正文/替换后的那行绿字）
   const [orgText, setOrgText] = useState(null) // 整理稿（非 null = 整理中）
+  // v0.9.37 口述去重：这段理解覆盖了哪几条已有陈述（后端判定），以及勾了哪几条。
+  // 默认**全勾**——AI 说覆盖了就默认清；被清内容不是销毁（进历史树），
+  // 所以默认勾的代价可控，学生要否决就取消勾选。
+  const [covers, setCovers] = useState([])
+  const [coverSel, setCoverSel] = useState(() => new Set())
   // P1-5 AI 代理路径：教练顺带给的结构变更提案。**提案不算数**，你点确认才执行
   const [proposals, setProposals] = useState([])
   // D27b 目标提案：AI 调 goal_add_node/goal_remove_node 工具产生的待确认项（不落盘）
@@ -319,6 +324,10 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
       if (!j.ok) throw new Error(j.error || '整理失败')
       if (!j.draft || !j.draft.trim()) throw new Error('整理结果是空的（模型没给出有效内容），可重试一次')
       setOrgText(j.draft)
+      // 覆盖清单只在「入正文」时有用；替换模式走 replace，不去重
+      const cs = target ? [] : (j.covers || [])
+      setCovers(cs)
+      setCoverSel(new Set(cs.map((c) => c.footnote_id)))
     } catch (e) {
       setErr(e.message)
     } finally {
@@ -343,10 +352,19 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
         )
         onCancelTarget()
       } else {
-        const j = await onSpeak(node.title, text)
+        const absorbs = covers.filter((c) => coverSel.has(c.footnote_id)).map((c) => c.footnote_id)
+        const j = await onSpeak(node.title, text, absorbs)
         setOrgText(null)
+        setCovers([])
+        setCoverSel(new Set())
         setMsgs([])
-        setNote(`已入正文：陈述第 ${j.statements} 条是你的话，节点 → 你的`)
+        setNote(
+          j.absorbed > 0
+            ? `已入正文：并入 ${j.absorbed} 条旧陈述，它们的来历与构建历史挂在这条下面（点脚注 ▸ 可翻）`
+            : j.statements === 0
+              ? '这句已经入过正文了（无操作）'
+              : `已入正文：陈述第 ${j.statements} 条是你的话，节点 → 你的`,
+        )
       }
     } catch (e) {
       setErr(e.message)
@@ -618,11 +636,59 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
             value={orgText}
             onChange={(e) => setOrgText(e.target.value)}
           />
+          {/* 覆盖清单（v0.9.37 口述去重）：这段理解覆盖了哪几条已有陈述。
+              勾上的会从正文移出——**不是删掉**，它们的来历、依据和自己的构建历史
+              会挂到新陈述的历史树里，点脚注 ▸ 还能一层层翻回来。 */}
+          {covers.length > 0 && (
+            <div className="cover-box">
+              <div className="cover-title">
+                这段理解看起来覆盖了 <b>{covers.length}</b> 条已有陈述：
+              勾上的会从正文移出，它们的来历与构建历史挂到新陈述下面（可追溯，不是删除）。
+              </div>
+              {covers.map((c) => {
+                const st = node.statements.find((s) => s.footnote_id === c.footnote_id)
+                if (!st) return null
+                const fn = (node.footnotes || []).find((f) => f.id === c.footnote_id) || {}
+                const km = KIND_META[fn.kind] || null
+                const mine = fn.kind === 'user'
+                return (
+                  <label key={c.footnote_id} className="cover-item">
+                    <input
+                      type="checkbox"
+                      checked={coverSel.has(c.footnote_id)}
+                      onChange={(e) => {
+                        const on = e.target.checked
+                        setCoverSel((prev) => {
+                          const next = new Set(prev)
+                          if (on) next.add(c.footnote_id)
+                          else next.delete(c.footnote_id)
+                          return next
+                        })
+                      }}
+                    />
+                    <span className="cover-body">
+                      <span className="cover-text">{st.text}</span>
+                      <span className="cover-meta">
+                        {shortFid(c.footnote_id)} {mine ? '你自己以前的话' : (km ? km.label : 'AI 写的')}
+                        {c.why ? ` · ${c.why}` : ''}
+                      </span>
+                    </span>
+                  </label>
+                )
+              })}
+            </div>
+          )}
           <div className="org-actions">
             <button className="approve-btn" onClick={confirm} disabled={busy || !orgText.trim()}>
-              {target ? '确认替换' : '确认入正文'}
+              {target
+                ? '确认替换'
+                : `确认入正文${covers.length ? `（并入 ${coverSel.size} 条）` : ''}`}
             </button>
-            <button className="org-cancel" onClick={() => setOrgText(null)} disabled={busy}>
+            <button
+              className="org-cancel"
+              onClick={() => { setOrgText(null); setCovers([]); setCoverSel(new Set()) }}
+              disabled={busy}
+            >
               再聊聊
             </button>
           </div>

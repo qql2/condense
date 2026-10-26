@@ -16,6 +16,14 @@ export const OLD_KIND_LABEL = {
 
 export const fmtTime = (t) => (t || '').replace('T', ' ')
 
+// 脚注 id 的短形：`arfoundation的xxx组件-s2` → `[s2]`。
+// 只在**展示**时用（节点内部 sN 就是唯一编号），落盘/请求仍用完整 id。
+export const shortFid = (id) => '[' + String(id || '').split('-').pop() + ']'
+
+// 构建链 src 里的多来源指针：`并入 [^slug-s1]、[^slug-s3]` → `[^s1]、[^s3]`。
+// 同样是展示用——完整 id 留在 md 里，溯源不靠肉眼。
+export const shortSrc = (src) => (src || '').replace(/\[\^[^\]]*-(s\d+)\]/g, '[^$1]')
+
 export const EDGE_LABEL = {
   Base: '基于', Child: '子话题', Use: '用到', Mention: '提及', Contradicts: '矛盾',
 }
@@ -33,6 +41,8 @@ export const EDGE_TYPES = ['Base', 'Child', 'Use', 'Mention', 'Contradicts']
 // 构建记录的 via → 人话。用户的动作不止「口述」一种，改名/改边都得说清楚是谁干的
 export const VIA_LABEL = {
   speak: '口述录入',
+  absorb: '口述去重（并入旧陈述）',
+  reflow: '外部讨论回流',
   replace: '替换陈述',
   merge: '融合陈述',
   rename: '改名',

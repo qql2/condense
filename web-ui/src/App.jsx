@@ -181,11 +181,13 @@ export default function App() {
 
   // 口述入正文：候选/正式 → 你的（core-design §3.3）。与 approve 同一条纪律——
   // 写盘由后端 /api/speak 做，前端只发请求和刷新快照，绝不自己改 md。
-  const speak = async (title, text) => {
+  // absorbs（v0.9.37 口述去重）：这段理解覆盖了哪几条旧陈述——带了就由后端
+  // absorb（新陈述进正文、旧陈述离场、它们的历史挂成子树）；不带还是纯追加。
+  const speak = async (title, text, absorbs) => {
     const r = await fetch('/api/speak', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, text }),
+      body: JSON.stringify(absorbs && absorbs.length ? { title, text, absorbs } : { title, text }),
     })
     const j = await r.json()
     if (!j.ok) throw new Error(j.error || '入正文失败')

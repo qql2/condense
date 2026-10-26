@@ -14,7 +14,9 @@ const stmtOf = (graph, node, fid) =>
   graph?.nodes.find((n) => n.title === node)?.statements.find((s) => s.footnote_id === fid)?.text
 const oldOf = (graph, node, fid) => {
   const f = graph?.nodes.find((n) => n.title === node)?.footnotes.find((x) => x.id === fid)
-  return f && [...new Set((f.history || []).map((h) => h.content))].at(-1)
+  // 只看 depth 0：depth ≥ 1 是「被吸收陈述」的子树（v0.9.37 口述去重），
+  // 它们不是这条陈述的上一版，拿来当「旧版」展示会张冠李戴。
+  return f && [...new Set((f.history || []).filter((h) => !h.depth).map((h) => h.content))].at(-1)
 }
 
 const KIND_META = {
