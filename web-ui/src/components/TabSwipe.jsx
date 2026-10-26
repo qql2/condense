@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { pushSample, resolveTab, tabTranslate, velocityOf } from '../lib/sheet.js'
+import { laneTranslate, pushSample, resolveTab, velocityOf } from '../lib/sheet.js'
 
 /* 主界面视图横滑（v0.9.32）：换页判据与抽屉横滑**同一条曲线**（resolveTab）。
  *
@@ -169,7 +169,9 @@ export default function TabSwipe({ keys, labels, active, onSwitch, children }) {
       const k = dx > 0 ? i - 1 : i + 1
       const ok = k >= 0 && k < keys.length
       setGhost(ok ? { dir: dx > 0 ? 'prev' : 'next', label: labels[k], top: g.top, h: g.h } : null)
-      setTrack(Math.round(tabTranslate(i, keys.length, dx, W())), 0)
+      // 基准恒为 0（一条 track 上只有当前页，见 laneTranslate 的注释）。
+      // 不能用 tabTranslate：它按 index 减页宽，在第 3 个 tab 上第一帧就把整页推出屏幕。
+      setTrack(Math.round(laneTranslate(dx, i > 0, i < keys.length - 1)), 0)
     }
 
     const finish = (ev) => {

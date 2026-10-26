@@ -213,8 +213,9 @@ export function resolveTab(index, count, dx, vx, width) {
   return Math.max(0, Math.min(count - 1, j))
 }
 
-// 横向平移量：base 是当前 tab 的位置，dx 是手指位移；首尾越界做橡皮筋（×0.35），
-// 让「已经没有下一个了」这件事在手上能感觉到，而不是硬顶住。
+// 横向平移量（抽屉：三个 pane 都挂在同一条 track 上）：base 是当前 tab 的位置，
+// dx 是手指位移；首尾越界做橡皮筋（×0.35），让「已经没有下一个了」这件事在手上
+// 能感觉到，而不是硬顶住。
 export function tabTranslate(index, count, dx, width) {
   const w = Math.max(1, width || 1)
   const base = -index * w
@@ -224,4 +225,22 @@ export function tabTranslate(index, count, dx, width) {
   if (raw > max) return max + (raw - max) * 0.35
   if (raw < min) return min + (raw - min) * 0.35
   return raw
+}
+
+// 横向平移量（主界面：track 上只有**当前页**一页，隔壁是底板）。
+//
+// 基准永远是 0 —— 这是 tabTranslate 与它的唯一区别，也正是一条必须分开的理由：
+// 主界面 5 个视图各自都重，不能像抽屉那样把 5 个 pane 都挂上 track，
+// 所以「第 i 个 tab 要左移 i 个页宽」这个设定在这里没有对象。
+// 2026-10-26 的 bug 就是混用了：在 /recall（第 3 个 tab）上轻轻一滑，
+// tabTranslate 先减掉 2 个页宽 → 整页瞬间飞出屏幕，看着像「一碰就没了」。
+// 判据（resolveTab）仍然共用，因为它算的是「够不够换页」，与基准无关。
+//
+// 到头/到尾时从**第一个像素**就橡皮筋：没有下一页这件事应当立刻在手上感觉到，
+// 而不是先白走半屏再弹回来。
+export function laneTranslate(dx, hasPrev, hasNext) {
+  const d = dx || 0
+  if (d > 0 && !hasPrev) return d * 0.35
+  if (d < 0 && !hasNext) return d * 0.35
+  return d
 }
