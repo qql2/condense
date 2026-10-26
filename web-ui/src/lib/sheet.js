@@ -68,11 +68,19 @@ const VMAX = 3.0 // px/ms，速度钳制（再快也不把阈值压成负数）
 // 同方向同位移不同结果，本身就是割裂。
 const STEP_BASE = 110 // 停住松手时换档要走的行程（≈17mm）
 const CLOSE_BASE = STEP_BASE
-// 横滑**不能**跟竖向共用 260 的斜率：竖向走得比横滑远得多，260 会让横滑在
-// 0.2px/ms 时就只要 8px，拇指划一下正文就翻 tab。横滑单独一条缓的。
-const TAB_MIN = 30 // 横滑行程下限（窄机上别让拇指轻微歪一下就翻页）
-const TAB_RATIO = 0.12 // 横滑行程按屏宽比例取，390 → 47
-const TAB_PROJ = 150 // 横滑的投影时长，约为竖向的六成
+// —— 横滑（v0.9.31 起与竖向同一条曲线，只是换了 BASE）——
+//
+// 用户 2026-10-26 给的量：「如果松手速度很慢，行程至少需要另一个 Tab 覆盖半边屏幕」。
+// 「另一个 Tab 覆盖半边屏幕」在像素上就是 `dx = 0.5 * 屏宽`——track 平移多少，
+// 隔壁 pane 就露出多少，所以这句要求翻译成一个数就是 195px（390 屏）。
+// 之前是 `max(30, .12w)` = 47px，等于拇指轻轻一划就翻页。
+//
+// 斜率不另调，直接沿用竖向的**同一比例**：PROJ / BASE。
+// 竖向是 260 / 110 = 2.36，横滑也取 2.36 —— 于是「同一个速度把行程压到几成」
+// 在两个方向上完全一致，手感不会一边贼一边钝。BASE 变了，投影时长跟着按比例变。
+const TAB_MIN = 120 // 行程下限（只在 width 异常时兜底；正常屏宽下 0.5w 远大于它）
+const TAB_RATIO = 0.5 // 停住松手要拖半个屏宽（390 → 195），隔壁 Tab 正好露出半屏
+const TAB_PROJ_RATIO = PROJ / STEP_BASE // 与竖向同一个「投影时长 / BASE」比例（≈2.36）
 
 // 给定「没有速度时需要的行程」，按松手速度折算出实际需要的行程。
 // v 是速度绝对值（px/ms），方向由调用方判。
@@ -189,15 +197,18 @@ export function resolveDrag({ snap, dy, vy, h, H }) {
 
 // 横滑 → 目标 tab 下标。dx / vx 都是「手指向右为正」。
 // 手指右滑 = 看前一个 tab（内容跟着手指往右走，左边那个进来）。
-// 行程判据与竖向共用 needTravel，但斜率缓得多（TAB_PROJ）：
-// 竖向的 260 会让横滑在 0.2px/ms 就只要 8px，拇指划一下正文就翻 tab。
+//
+// 判据与竖向完全同构：`mag >= needTravel(BASE_tab, 速度, PROJ_tab)`。
+// 差别只有 BASE —— 竖向是「一档」，横滑是「半个屏宽」。
+// 慢速要拖到隔壁 Tab 露出半屏（390 → 195px），快甩仍只要 FLOOR(8px)。
 export function resolveTab(index, count, dx, vx, width) {
   const w = Math.max(1, width || 1)
   const mag = Math.abs(dx)
   if (mag < FLOOR) return index // 手抖，不算滑动
   const dir = dx > 0 ? 1 : -1
   const speed = along(vx, dx)
-  if (mag < needTravel(Math.max(TAB_MIN, w * TAB_RATIO), speed, TAB_PROJ)) return index // 不够 → 回弹原 tab
+  const base = Math.max(TAB_MIN, w * TAB_RATIO)
+  if (mag < needTravel(base, speed, base * TAB_PROJ_RATIO)) return index // 不够 → 回弹原 tab
   const j = index - dir
   return Math.max(0, Math.min(count - 1, j))
 }
