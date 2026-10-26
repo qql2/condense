@@ -580,7 +580,6 @@ fn 替换自己的旧话_旧版也进历史() {
 
 // ───────────────────────── P1-4 复习（D9） ─────────────────────────
 
-use condense::writeback::ReviewOutcome;
 
 fn new_srs() -> Srs {
     Srs::fresh()
@@ -1046,6 +1045,7 @@ fn 删陈述_最后一条拒绝() {
 }
 
 #[test]
+#[allow(non_snake_case)] // 中文测试名是项目约定，这里的 AI 是大写缩写
 fn 删陈述_AI不删学生的话_手动可以() {
     let dir = make_3stmt_node("删陈述丙");
     let err = delete_stmt(&dir, "删陈述丙", "删陈述丙-s3", "ai", true).unwrap_err();
@@ -1213,7 +1213,7 @@ fn 细颗粒评分_陈述推进且节点级不受影响() {
         dir.join(format!("{}.md", condense::node_file::title_to_filename("细颗粒评分测试"))),
     ).unwrap()).unwrap();
     let sid = probe.statements[0].footnote_id.clone();
-    let eid = probe.edges[0].note_id.clone();
+    let _eid = probe.edges[0].note_id.clone();
 
     let err = review_item(&dir, "细颗粒评分测试", &ReviewItem::Statement(sid.clone()), Rating::Good).unwrap_err();
     assert!(err.0.contains("候选"), "候选节点应拒绝细颗粒评分: {}", err.0);
@@ -1504,4 +1504,45 @@ fn 吸收全部陈述_正文只留新的一条_排期一起清() {
     let texts: Vec<&str> = f.history.iter().map(|h| h.content.as_str()).collect();
     assert!(texts.contains(&"甲的理解。") && texts.contains(&"乙的理解。"), "{texts:?}");
     assert_eq!(f.history.iter().filter(|h| h.depth == 1).count(), 3, "三条各成一个子树根");
+}
+
+/// 并发安全：8 个线程同时给同一个节点口述，一条都不能丢。
+///
+/// 加写锁之前这是典型的 lost update：所有线程读到同一份 md，各自在内存里
+/// 追加一条，然后依次覆盖写回——最后盘上只剩最后一个线程的那一条，
+/// 而 8 个请求全都返回 200，成功提示是真的，改动大半是假的。
+#[test]
+fn 并发口述_八条各写各的_一条都不丢() {
+    let dir = std::env::temp_dir().join(format!("condense-conc-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let title = "并发节点";
+    let p = dir.join(format!("{}.md", condense::node_file::title_to_filename(title)));
+    fs::write(
+        &p,
+        "---\ntitle: 并发节点\nstatus: 正式\nedges: []\nbuilt:\n- {by: ai, at: 2026-10-20T10:00, via: extract, model: m, src: s.md}\n---\n\n# 并发节点\n\n起始陈述。[^c-s1]\n\n<!-- ── 脚注区 ── -->\n\n[^c-s1]: ai_written · 2026-10-20T10:00 · m\n",
+    )
+    .unwrap();
+
+    let dir = std::sync::Arc::new(dir);
+    let mut hs = Vec::new();
+    for i in 0..8 {
+        let d = std::sync::Arc::clone(&dir);
+        hs.push(std::thread::spawn(move || {
+            speak(&d, title, &format!("第 {} 条并发陈述。", i), "并发").unwrap();
+        }));
+    }
+    for h in hs {
+        h.join().expect("并发线程不能 panic");
+    }
+
+    let n = read_title(&dir, title);
+    assert_eq!(n.statements.len(), 9, "起始 1 条 + 并发 8 条，一条都不能丢");
+    for i in 0..8 {
+        assert!(
+            n.statements.iter().any(|s| s.text == format!("第 {} 条并发陈述。", i)),
+            "第 {i} 条丢了"
+        );
+    }
+    fs::remove_dir_all(std::sync::Arc::try_unwrap(dir).unwrap()).unwrap();
 }

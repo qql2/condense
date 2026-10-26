@@ -235,7 +235,7 @@ fn 移除已贡献过的拒绝_via_src是语义真值() {
 #[test]
 fn 移除拒绝路径穿越与不存在的名字() {
     let d = tmp("rm3");
-    let (raw, nodes, cache, arch) = (d.join("raw"), d.join("nodes"), d.join("cache"), d.join("archive"));
+    let (raw, nodes, _cache, arch) = (d.join("raw"), d.join("nodes"), d.join("cache"), d.join("archive"));
     fs::create_dir_all(&nodes).unwrap();
     put(&raw, "甲.md", "x");
     assert!(remove_raw(&raw, &nodes, &arch, "../x.md").is_err(), "路径穿越拒绝");
@@ -247,7 +247,7 @@ fn 移除拒绝路径穿越与不存在的名字() {
 #[test]
 fn 移除归档目录撞名加序号() {
     let d = tmp("rm4");
-    let (raw, nodes, cache, arch) = (d.join("raw"), d.join("nodes"), d.join("cache"), d.join("archive"));
+    let (raw, nodes, _cache, arch) = (d.join("raw"), d.join("nodes"), d.join("cache"), d.join("archive"));
     fs::create_dir_all(&nodes).unwrap();
     put(&raw, "甲.md", "一");
     put(&raw, "乙.md", "二");

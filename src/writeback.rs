@@ -25,6 +25,29 @@ use crate::node_file::{
     HistoryEntry, NodeFileError, SourceKind, Srs, Statement,
 };
 
+/* ────────────────── 写入串行锁 ────────────────── */
+
+/// 进程内把所有「改节点」的动作串成一条线。
+///
+/// 为什么需要：服务是每请求一线程，而每个写动作都是「读 md → 改内存 → 写回」。
+/// 两个请求同时改同一个节点（双击、重发、两个标签页）就是经典的 lost update：
+/// 后写的覆盖先写的，先那次改的陈述/边凭空消失，而且两边都返回 200——
+/// 成功提示是真的，改动却是假的。原子写（fsutil）只保证**单个文件**不写坏，
+/// 保证不了「读到的还是不是刚才那个版本」。
+///
+/// 为什么是一把全局锁而不是按 title 分片：单人自用的工具，写操作是
+/// 「一次认可 / 一次口述」这种低频动作，抢锁的概率可以忽略；
+/// 分片锁要多维护一张 title → 锁的映射，还得处理 rename 期间换名，不值。
+///
+/// 覆盖不到的：另一个进程（比如 CLI 同时敲 condense approve）不在这把锁里。
+/// 真有那天再换文件锁（flock），现在没有这个场景。
+static NODE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 取写锁。锁被污染（曾有线程持锁时 panic）时照样拿回来——理由同 repos::lock_recover。
+fn write_guard() -> std::sync::MutexGuard<'static, ()> {
+    NODE_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub const STATUS_CANDIDATE: &str = "候选";
 pub const STATUS_FORMAL: &str = "正式";
 pub const STATUS_YOURS: &str = "你的";
@@ -58,6 +81,7 @@ fn node_path(dir: &Path, title: &str) -> std::path::PathBuf {
 ///
 /// 只动这个节点自己的边，不顺着边去认别人——那是另一个节点的事。
 pub fn approve_node(dir: &Path, title: &str) -> Result<ApproveOutcome, NodeFileError> {
+    let _write = write_guard();
     let p = node_path(dir, title);
     if !p.exists() {
         return Err(NodeFileError(format!("找不到节点文件（title={title}）: {}", p.display())));
@@ -108,6 +132,7 @@ pub struct SpeakOutcome {
 ///
 /// text 是用户在 UI 上确认过的最终文本（organize 只产草稿，不进这里）。
 pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutcome, NodeFileError> {
+    let _write = write_guard();
     // 一段一句：换行会把陈述行切成两半，reader 下次就把下半句当孤儿行——格式直接坏
     let text = text.trim();
     if text.is_empty() {
@@ -224,6 +249,7 @@ pub fn absorb(
     absorbs: &[String],
     by: &str,
 ) -> Result<AbsorbOutcome, NodeFileError> {
+    let _write = write_guard();
     let text = text.trim();
     if text.is_empty() {
         return Err(NodeFileError("陈述不能为空".into()));
@@ -419,6 +445,7 @@ pub fn add_stmt_reflow(
     by: &str,
     src_note: &str,
 ) -> Result<String, NodeFileError> {
+    let _write = write_guard();
     let text = text.trim();
     if text.is_empty() {
         return Err(NodeFileError("陈述不能为空".into()));
@@ -532,6 +559,7 @@ pub fn replace(
     by: &str,
     merged_from: Option<&[MergeRef]>,
 ) -> Result<ReplaceOutcome, NodeFileError> {
+    let _write = write_guard();
     // 与 speak 同款校验：一段一句；换行会把陈述行切成两半，reader 下次就把
     // 下半句当孤儿行；[^ 会跟脚注标记混，读者会拆错
     let text = text.trim();
@@ -669,6 +697,7 @@ pub fn delete_stmt(
     by: &str,
     via_ai: bool,
 ) -> Result<SourceKind, NodeFileError> {
+    let _write = write_guard();
     let p = node_path(dir, title);
     if !p.exists() {
         return Err(NodeFileError(format!(
@@ -728,6 +757,7 @@ pub fn delete_stmt(
 /// 新建空候选节点。空陈述是合法状态（学生以后往里说、或让 AI 挪陈述进来）。
 /// 同名（净化后同文件）已存在 → 拒绝。
 pub fn create_node(dir: &Path, title: &str, by: &str) -> Result<String, NodeFileError> {
+    let _write = write_guard();
     let title = title.trim();
     if title.is_empty() {
         return Err(NodeFileError("节点名不能为空".into()));
@@ -766,6 +796,7 @@ pub fn create_node(dir: &Path, title: &str, by: &str) -> Result<String, NodeFile
 /// 节点里有学生自己的话（user 陈述）→ 拒绝：AI 不碰学生的话，先挪走或用清空。
 /// 返回清理掉的「别的节点指向它」的边数。
 pub fn delete_node(dir: &Path, title: &str, by: &str) -> Result<usize, NodeFileError> {
+    let _write = write_guard();
     let p = node_path(dir, title);
     if !p.exists() {
         return Err(NodeFileError(format!(
@@ -836,6 +867,7 @@ pub fn move_stmt(
     to: &str,
     by: &str,
 ) -> Result<SourceKind, NodeFileError> {
+    let _write = write_guard();
     if from == to {
         return Err(NodeFileError("源节点和目标节点是同一个".into()));
     }
@@ -917,6 +949,7 @@ pub fn split_stmt(
     new_title: &str,
     by: &str,
 ) -> Result<String, NodeFileError> {
+    let _write = write_guard();
     let new_title = new_title.trim();
     if new_title.is_empty() {
         return Err(NodeFileError("新节点名不能为空".into()));
@@ -1002,6 +1035,7 @@ pub fn split_stmt(
 pub const SNOOZE_HOURS: i64 = 4;
 
 pub fn snooze(dir: &Path, title: &str) -> Result<String, NodeFileError> {
+    let _write = write_guard();
     let p = node_path(dir, title);
     if !p.exists() {
         return Err(NodeFileError(format!(
@@ -1143,6 +1177,7 @@ pub fn schedule_srs(srs: &Srs, rating: Rating, today: &str) -> Srs {
 /// 候选拒绝评分（core-design ③：候选没过你的眼，不算数，不进复习队列）——
 /// 排队规则在前端按 status 过滤，这里是最后一道闸。
 pub fn review(dir: &Path, title: &str, rating: Rating) -> Result<ReviewOutcome, NodeFileError> {
+    let _write = write_guard();
     let p = node_path(dir, title);
     if !p.exists() {
         return Err(NodeFileError(format!("找不到节点文件（title={title}）: {}", p.display())));
@@ -1191,6 +1226,7 @@ pub fn review_item(
     item: &ReviewItem,
     rating: Rating,
 ) -> Result<(Srs, String), NodeFileError> {
+    let _write = write_guard();
     let p = node_path(dir, title);
     if !p.exists() {
         return Err(NodeFileError(format!(
@@ -1257,6 +1293,7 @@ pub struct RenameOutcome {
 ///   2. **级联改边**——不改就是悬空引用
 ///   3. 撞名报错——身份不能撞车
 pub fn rename(dir: &Path, old: &str, new: &str, by: &str) -> Result<RenameOutcome, NodeFileError> {
+    let _write = write_guard();
     let new = new.trim();
     if new.is_empty() {
         return Err(NodeFileError("新名字不能为空".into()));
@@ -1381,6 +1418,7 @@ pub fn add_edge(
     note: &str,
     by: &str,
 ) -> Result<EdgeOutcome, NodeFileError> {
+    let _write = write_guard();
     let note = note.trim();
     if note.is_empty() {
         return Err(NodeFileError("关系说明不能为空".into()));
@@ -1441,6 +1479,7 @@ pub fn remove_edge(
     note_id: &str,
     by: &str,
 ) -> Result<EdgeOutcome, NodeFileError> {
+    let _write = write_guard();
     let (p, mut node) = load_node(dir, from)?;
     let before = node.edges.len();
     node.edges.retain(|e| e.note_id != note_id);
@@ -1477,6 +1516,7 @@ pub fn edit_edge(
     by: &str,
     merged_from: Option<&[MergeRef]>,
 ) -> Result<EdgeOutcome, NodeFileError> {
+    let _write = write_guard();
     if new_type.is_none() && new_note.is_none() {
         return Err(NodeFileError("没有要改的内容".into()));
     }
@@ -1589,6 +1629,7 @@ pub fn find_edge_note_id(
 /// 条目可能从没评过分（srs_stmt / srs_edge 里没有它）——埋卡也要能生效，
 /// 所以用 fresh 建一条只带 snooze 的记录；评分时 schedule_srs 会把它整条换掉（snooze 自然清空）。
 pub fn snooze_item(dir: &Path, title: &str, item: &ReviewItem) -> Result<String, NodeFileError> {
+    let _write = write_guard();
     let p = node_path(dir, title);
     if !p.exists() {
         return Err(NodeFileError(format!(

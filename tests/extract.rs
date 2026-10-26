@@ -281,7 +281,7 @@ fn 别名命中即合并_新称呼自动扩充() {
         5,
         r#"{"nodes":[]}"#,
     );
-    let written = process_content(&mut store, "m2.md", &c2, "deepseek-flash", "t", false).unwrap();
+    let _written = process_content(&mut store, "m2.md", &c2, "deepseek-flash", "t", false).unwrap();
     store.apply_edges();
 
     assert_eq!(store.nodes.len(), 1, "别名命中应合并，不得新建节点");
