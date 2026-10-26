@@ -12,10 +12,33 @@ import MiniMd from './MiniMd.jsx'
 // key 用节点标题——同一个节点同一时刻只聊一路，跟界面上的表现一致。
 const INFLIGHT = new Map() // title -> { promise, msgs }
 
+/* 思考档位的记忆（v0.9.38）。默认深想 = 这个开关出现之前的行为，老用户零感知。
+ * try/catch 一半是给 SSR（ssr-check 在 node 里跑，localStorage 不存在），
+ * 一半是给无痕模式（setItem 会抛 QuotaExceededError）。 */
+const THINK_KEY = 'condense-think'
+const readDeep = () => {
+  try {
+    return localStorage.getItem(THINK_KEY) !== 'fast'
+  } catch {
+    return true
+  }
+}
+const writeDeep = (v) => {
+  try {
+    localStorage.setItem(THINK_KEY, v ? 'deep' : 'fast')
+  } catch {
+    /* 存不下就只影响「记住上次选择」，不影响这一轮的档位 */
+  }
+}
+
 export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, onRename, onEdge, onDelStmt, onGraphOp, graph, onReload, initialSession }) {
   const [msgs, setMsgs] = useState([])      // [{role:'user'|'ai', content}]
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
+  // 思考程度（v0.9.38）：deep = 深想（默认，= 改动前的唯一行为）/ fast = 快答（关思考）。
+  // 网关只有开/关两档（budget_tokens、reasoning_effort 实测都被忽略），所以这里不装
+  // 中间档。记住上次选择：同一段学习里深浅是连续偏好，不该每轮重选。
+  const [deep, setDeep] = useState(readDeep)
   const [err, setErr] = useState(null)
   const [note, setNote] = useState(null)    // 成功提示（入正文/替换后的那行绿字）
   const [orgText, setOrgText] = useState(null) // 整理稿（非 null = 整理中）
@@ -142,6 +165,7 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
         session_id: sessionId,
         history: withMe.slice(0, -1).map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content })),
         message: text,
+        think: deep,
         ...targetField,
       }),
     }).then(async (r) => {
@@ -542,7 +566,10 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
               </div>
             </div>
           ))}
-          {busy && orgText === null && <div className="bubble bubble-ai muted">想…</div>}
+          {/* 档位反馈只在等的时候出现，答完不留任何常驻标记（来路那轮的教训：常驻=噪音） */}
+          {busy && orgText === null && (
+            <div className="bubble bubble-ai muted">{deep ? '深想中…' : '回答中…'}</div>
+          )}
         </div>
       )}
 
@@ -619,6 +646,30 @@ export function ChatPanel({ node, target, onCancelTarget, onSpeak, onReplace, on
             <button className="chat-send" onClick={send} disabled={busy || !draft.trim()}>
               {busy ? '想…' : '说'}
             </button>
+          </div>
+          <div className="chat-tools">
+            <span className="muted small">思考</span>
+            <div className="think-seg" role="group" aria-label="思考程度">
+              <button
+                type="button"
+                className={deep ? 'on' : ''}
+                aria-pressed={deep}
+                title="先想清楚再答（默认）——解释、判断、提案都用这个"
+                onClick={() => { setDeep(true); writeDeep(true) }}
+              >
+                深想
+              </button>
+              <button
+                type="button"
+                className={deep ? '' : 'on'}
+                aria-pressed={!deep}
+                title="不思考直接答，明显更快；只适合确认、闲聊、你已经知道的"
+                onClick={() => { setDeep(false); writeDeep(false) }}
+              >
+                快答
+              </button>
+            </div>
+            <span className="muted small">{deep ? '想清楚再答' : '不思考，直接答'}</span>
           </div>
           <button
             className="org-btn"
