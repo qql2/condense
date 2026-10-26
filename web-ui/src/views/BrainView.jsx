@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { goto } from '../App.jsx'
 import { NodeHead } from '../components/NodeHead.jsx'
 import { NextPendingBtn } from '../components/NextPendingBtn.jsx'
@@ -25,6 +25,10 @@ import { sheetHeights, dragHeight, resolveDrag, resolveTab, tabTranslate, pushSa
 
 const BUCKET_PRIO = { parent: 0, child: 1, jump: 2 }
 const MAX_SHOW = { parent: 6, child: 8, jump: 10 }
+// 换中心的交换位移（v0.9.32）：比抽屉的 .55s 略短，因为它是「一次点击的回应」，
+// 不是「一整页重排」。再长用户就会觉得点了没反应。
+const FLIP_MS = 460
+const FLIP_TRANS = `transform ${FLIP_MS}ms cubic-bezier(.22,.9,.34,1)`
 const EDGE_LABEL = { Base: '基于', Child: '子话题', Use: '用到', Mention: '提及', Contradicts: '矛盾' }
 // 陈述来源徽章（与 NodeDetail 对齐）
 const KIND_META = {
@@ -123,6 +127,9 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
 
   const [center, setCenter] = useState((centerInit || '').replace(/~focus$/, '') || defaultCenter)
   const [dip, setDip] = useState(false) // 线层透明度低谷：节点飞行期间线瞬移不明显
+  // 上一站（v0.9.32）：飞过去之后，来路节点戴一圈虚线环、拉一条虚线连到中心。
+  // 环常驻到下次飞——「刚才看的是什么、跟现在什么关系」这件事不该过几秒就忘掉。
+  const [from, setFrom] = useState(null)
   const [edgeInfo, setEdgeInfo] = useState(null) // 点中的边（dir/edgeType/note）→ 描述浮层
   // D26 详情抽屉：脑图 Tab 获得节点详情页全部功能（复用同一批组件）
   // hash 带 ~focus 后缀（#/brain/x~focus）= 抽屉直接以聚焦档打开（自动化验证/分享锚点）
@@ -160,6 +167,12 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
   const drawerBody = useRef(null)
   const drawerHead = useRef(null)
   const paneRefs = useRef({}) // tab -> 滚动容器（每个 pane 自己滚，切回来保留阅读位置）
+  // —— 换中心时的 FLIP（v0.9.32）——
+  // 被点的节点飞向中心、原中心滑到它新位，两个元素**交换位置**。
+  // 其余邻居不动画：30 个节点同时飞没人看得懂，两个节点互换位置才是一条可读的「来路」。
+  const flipRef = useRef(null) // { x, y, prev }：被点节点起飞前的坐标 + 原中心标题
+  const centerRef = useRef(null) // 中心 <g>
+  const nodeRefs = useRef(new Map()) // 邻居标题 -> <g>（FLIP 要直接写它的 transform）
 
   // —— 三档抽屉：高度、手势（拖动跟手 / 松手确认）——
   // 高度在 JS 里算成 px 而不是各写一个 vh 的 CSS class：拖动要连续值，
@@ -442,7 +455,11 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
 
   // hash param 变化（其他视图跳入）→ 跟随；视图内点击只改 state，不写 hash（不污染历史）
   useEffect(() => {
-    if (centerInit && centerInit.replace(/~focus$/, '') !== center) setCenter(centerInit.replace(/~focus$/, ''))
+    if (centerInit && centerInit.replace(/~focus$/, '') !== center) {
+      setFrom(null) // 外部跳进来没有「来路」可言，硬画一条线是撒谎
+      flipRef.current = null
+      setCenter(centerInit.replace(/~focus$/, ''))
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [centerInit])
 
@@ -511,6 +528,17 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
     const list = [...map.values()]
     const byB = { parent: [], child: [], jump: [] }
     for (const it of list) byB[it.bucket].push(it)
+    // v0.9.32「来路不许被裁」：把上一站提到它所在桶的第一位。
+    //
+    // 这里的裁剪全都是**从尾部淘汰**的（见下面那段注释），所以「排第一」就等于
+    // 「免疫裁剪」——不用为它单写一套豁免逻辑，也不会破坏「谁排在后面谁先被牺牲」
+    // 这条已经立住的规矩。来路必须永远在画面里：它是用户唯一的回溯锚点。
+    if (from) {
+      for (const b of ['parent', 'child', 'jump']) {
+        const k = byB[b].findIndex((n) => n.title === from)
+        if (k > 0) byB[b].unshift(...byB[b].splice(k, 1))
+      }
+    }
     // D27 目标模式（v0.9.21 重定）：**目标只定优先级，空间才定隐藏**。
     //
     // 旧写法是 `goalW.size ? byB[b].filter(在目标里) : byB[b]`——目标模式在进布局
@@ -533,12 +561,16 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       offTotal += arr.filter((n) => !goalW.has(n.title)).length
       const inG = []
       const outG = []
-      for (const n of arr) (goalW.has(n.title) ? inG : outG).push(n)
+      // 来路按「目标内」算配额（v0.9.32）：目标模式的上限是给「要背的节点」留的，
+      // 但上一站不是内容、是**路径**——它被目标挤掉，用户就丢了回溯锚点。
+      // 实测就是这么丢的：点进 3.0 之后，上一站 Hand Tracking 不在目标里，
+      // outG 的配额被 inG 吃成 0，环和线一起消失。
+      for (const n of arr) (goalW.has(n.title) || n.title === from ? inG : outG).push(n)
       // 目标内先占配额 —— 上限先被要背的节点吃掉，剩下的才轮到目标外
       shown.push(...inG, ...outG.slice(0, Math.max(0, MAX_SHOW[b] - inG.length)))
     }
     return { shown, hidden: list.length - shown.length, all: list, offTotal }
-  }, [adj, center, idx, goalW])
+  }, [adj, center, idx, goalW, from])
 
   // 布局：左父右子上下关联；列内按节点实际高度累计排布（多行节点不互相
   // 压），上下两组绕开中心胶囊带；fit 的行数决定高度
@@ -695,6 +727,8 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
 
   // 容量裁剪后真正有坐标的显示集——所有 pos 消费端必须用它（裁掉的没有坐标）
   const shownOk = useMemo(() => neighbors.shown.filter((n) => pos[n.title]), [neighbors, pos])
+  // 来路节点在当前布局里的坐标；null = 它不在画面里（搜索跳、或挤掉了）→ 不画环不画线
+  const fromP = from && pos[from] ? pos[from] : null
   // 没画出来的邻居全量清单（图例「未展开 N 个」点开看的就是它）：
   // 两个来源合并——MAX_SHOW 上限没进 shown 的 + 进了 shown 但布局排不下的
   const hiddenList = useMemo(() => {
@@ -786,15 +820,62 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
 
   const fly = (title) => {
     if (title === center) return
+    // 起飞前记下「被点节点此刻在屏幕上的哪」——FLIP 的起点。用 pos（当前布局）而不是
+    // 之后的新布局：用户手指点的是**旧画面**里的位置，动效必须从那里出发。
+    const p = pos[title]
+    flipRef.current = p ? { x: p.x, y: p.y, prev: center } : null
+    setFrom(center) // 来路：换中心的同时记下上一站
     setCenter(title)
     setEdgeInfo(null) // 换中心后旧关系描述作废
     setTarget(null) // 换中心后旧替换目标作废
     setMoreOpen(false) // 换中心后未展开清单也作废
     setDip(true)
     clearTimeout(dipTimer.current)
-    dipTimer.current = setTimeout(() => setDip(false), 420)
+    dipTimer.current = setTimeout(() => setDip(false), 460)
   }
   useEffect(() => () => clearTimeout(dipTimer.current), [])
+
+  // FLIP：被点的节点从原位置飞向中心，原中心滑到它的新位（两个元素互换）。
+  // 为什么必须在 useLayoutEffect 里：起点要在浏览器绘制前写好，否则会先闪一帧
+  // 「新中心已经在正中间」。双 rAF 是为了让浏览器认下起点、再交给 CSS 过渡。
+  // 其余邻居不做动画：30 个节点同时飞没人看得懂；而线层这时正被 dip 压到 0.12，
+  // 看不出「线还连着旧位置」。
+  useLayoutEffect(() => {
+    const f = flipRef.current
+    flipRef.current = null
+    if (!f) return
+    const cEl = centerRef.current
+    const pEl = nodeRefs.current.get(f.prev)
+    const put = (el, x, y, tr) => {
+      if (!el) return
+      el.style.transition = tr
+      el.style.transform = `translate(${x}px, ${y}px)`
+    }
+    put(cEl, f.x, f.y, 'none')
+    put(pEl, CX, CY, 'none')
+    let raf2 = 0
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        put(cEl, CX, CY, FLIP_TRANS)
+        const q = pos[f.prev]
+        if (q) put(pEl, q.x, q.y, FLIP_TRANS)
+      })
+    })
+    // 过渡结束后把 transition 还回去：邻居节点的 inline transition 原本只管 opacity
+    const restore = () => {
+      if (cEl) cEl.style.transition = ''
+      if (pEl) pEl.style.transition = 'opacity .4s'
+    }
+    const t = setTimeout(restore, FLIP_MS + 60)
+    return () => {
+      cancelAnimationFrame(raf1)
+      cancelAnimationFrame(raf2)
+      clearTimeout(t)
+      // 连续快速点击时这段会被打断：别把 transition 留在元素上
+      restore()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [center])
 
   // 搜索定位（537 节点必须给入口）
   const [q, setQ] = useState('')
@@ -833,6 +914,15 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             </button>
           )}
         </div>
+        {/* 来路兜底（v0.9.32）：上一站不在新画面里（搜索跳过来、或它被挤掉了）
+            就画不出环——但「从哪来」这件事不能因此丢掉，给一个能点回去的角标。 */}
+        {from && !fromP && (
+          <div className="brain-back-row">
+            <button className="brain-back-chip" onClick={() => fly(from)} title={`回到「${from}」`}>
+              ← {from}
+            </button>
+          </div>
+        )}
         {hits.length > 0 && (
           <div className="brain-hits">
             {hits.map((n) => (
@@ -853,16 +943,25 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
       </div>
 
       <svg className="brain-svg" viewBox={`0 0 ${vp.w} ${vp.h}`} preserveAspectRatio="xMidYMid meet">
-        {/* 二度淡出层 */}
-        {d2.map((n) => (
-          <g key={'d2-' + n.title} className="bnode bnode-faded" style={{ transform: `translate(${n.x}px, ${n.y}px)` }}>
-            <line className="bedge" x1={CX} y1={CY} x2={n.x} y2={n.y} />
-            <rect x={-n.hw} y={-14} width={n.hw * 2} height={28} rx={14} className="bnode-rect bnode-rect-d2" />
-            <text className="bnode-text bnode-text-d2" textAnchor="middle" dominantBaseline="central">
-              {n.short}
-            </text>
-          </g>
-        ))}
+        {/* 来路箭头的箭头本体（v0.9.32）：marker 只定义一次，线用 marker-end 引 */}
+        <defs>
+          <marker id="brain-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)" />
+          </marker>
+        </defs>
+        {/* 二度淡出层。飞行期间整层一起压暗：它的连线是画到 (CX,CY) 的静态线，
+            被点的节点正在往中心飞，线还连在原地会露馅。 */}
+        <g style={{ opacity: dip ? 0.12 : 1, transition: 'opacity .25s' }}>
+          {d2.map((n) => (
+            <g key={'d2-' + n.title} className="bnode bnode-faded" style={{ transform: `translate(${n.x}px, ${n.y}px)` }}>
+              <line className="bedge" x1={CX} y1={CY} x2={n.x} y2={n.y} />
+              <rect x={-n.hw} y={-14} width={n.hw * 2} height={28} rx={14} className="bnode-rect bnode-rect-d2" />
+              <text className="bnode-text bnode-text-d2" textAnchor="middle" dominantBaseline="central">
+                {n.short}
+              </text>
+            </g>
+          ))}
+        </g>
         <g className="brain-edges" style={{ opacity: dip ? 0.12 : 0.5 }}>
           {shownOk.map((n) => {
             const p = pos[n.title]
@@ -883,6 +982,25 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             )
           })}
         </g>
+        {/* 来路线（v0.9.32）：上一站 → 中心，箭头指向中心 = 「我是从这边过来的」。
+            画的时机比节点晚（CSS 里 delay 到交换位移快落地），否则线先出现在终点、
+            节点还在半路，看着像两回事。 */}
+        {fromP && (() => {
+          const vx = CX - fromP.x
+          const vy = CY - fromP.y
+          const len = Math.hypot(vx, vy) || 1
+          const gap = fit(center, true).h / 2 + 16 // 停在中心胶囊外面，箭头才看得见
+          return (
+            <line
+              className="brain-trail"
+              x1={fromP.x}
+              y1={fromP.y}
+              x2={CX - (vx / len) * gap}
+              y2={CY - (vy / len) * gap}
+              markerEnd="url(#brain-arrow)"
+            />
+          )
+        })()}
         {/* 关系标签：线中点标出边类型（反向按视角选词），避让节点 */}
         {shownOk.map((n) => {
           const lp = labelPos[n.title]
@@ -929,10 +1047,15 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           // 目标外节点：淡化但**不隐身**（v0.9.21）。0.14 等于幽灵，扫一眼看不见，
           // 那就还是「孤立感」；0.5 能读清字，但一眼看出不是主角。
           const off = goalW.size > 0 && !goalW.has(n.title)
+          const isFrom = n.title === from
           return (
             <g
               key={n.title}
-              className={'bnode' + (off ? ' bnode-off' : '')}
+              ref={(el) => {
+                if (el) nodeRefs.current.set(n.title, el)
+                else nodeRefs.current.delete(n.title)
+              }}
+              className={'bnode' + (off ? ' bnode-off' : '') + (isFrom ? ' bnode-from' : '')}
               style={{ transform: `translate(${p.x}px, ${p.y}px)`, transition: 'opacity .4s' }}
               onClick={() => fly(n.title)}
             >
@@ -946,6 +1069,10 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
               />
               {st === '你的' && (
                 <rect x={-f.w / 2 - 3.5} y={-f.h / 2 - 3.5} width={f.w + 7} height={f.h + 7} rx={(f.h + 7) / 2 > 18 ? 15 : 20} className="bnode-rect bnode-yours-ring" />
+              )}
+              {/* 来路环：比「你的」外圈再外一环，两种环可以同时存在（一个说状态、一个说路径） */}
+              {isFrom && (
+                <rect x={-f.w / 2 - 8} y={-f.h / 2 - 8} width={f.w + 16} height={f.h + 16} rx={(f.h + 16) / 2 > 20 ? 17 : 25} className="bnode-from-ring" />
               )}
               <text className="bnode-text" textAnchor="middle" dominantBaseline="central">
                 {f.lines.map((l, i) => (
@@ -964,6 +1091,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
           const stCls = centerNode.status === '正式' ? ' bnode-formal' : centerNode.status === '你的' ? ' bnode-yours' : ' bnode-cand'
           return (
             <g
+              ref={centerRef}
               className="bnode bnode-c"
               style={{ transform: `translate(${CX}px, ${CY}px)`, cursor: 'pointer' }}
               onClick={() => openDrawer(window.matchMedia?.('(pointer: coarse)').matches ? 'peek' : 'browse')}
