@@ -1035,9 +1035,16 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 /// 单行（请求行 / 头部）上限 16KB，头部条数上限 64。
 const MAX_LINE: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
-/// 读写超时：没有超时的话，客户端连上只发半个请求就能永久占住一个线程
-/// （服务是每请求一线程），几次就把服务拖死。
-const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// 三个阶段分开设超时——一个数字管全场会砍掉慢请求。
+///
+/// 原来是一个 IO_TIMEOUT=60s 统管读写，但 `/api/chat` 的历史实测最长 **50.5 秒**
+/// （见 logs 里的 llm 行；ReAct 多轮工具调用还会叠加），60 秒离它只差 10 秒。
+/// 而超时发生在「模型还在想」时，服务端其实还在正常调模型——用户看到请求失败，
+/// 数据却已经改了。这种误判比不设超时更难查。
+const HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10); // 连上不发请求行
+const BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60); // 8MB 上传余量
+/// 响应超时给宽：慢模型跑完后写响应不该再被卡一次。
+const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// 读一行，最多 cap 字节。
 ///
@@ -1058,9 +1065,9 @@ fn read_line_capped(r: &mut impl BufRead, cap: usize) -> std::io::Result<String>
 }
 
 fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
-    // 超时先装上：后面 read_exact 才不会永久卡住一个线程
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    // 读头阶段短超时：防「连上不发数据」永久占住一个线程
+    let _ = stream.set_read_timeout(Some(HEADER_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     // 以前是 .unwrap()：fd 耗尽时 panic，这个请求线程直接崩、连接没人回
     let Ok(clone) = stream.try_clone() else {
         return;
@@ -1107,11 +1114,18 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
         respond_text(&mut stream, 413, "Payload Too Large", "请求体太大");
         return;
     }
+    // 读 body 阶段放宽（手机信号差时传 8MB 可能超过读头那个 10s）
+    let _ = stream.set_read_timeout(Some(BODY_TIMEOUT));
     let mut body = vec![0u8; content_len];
     if content_len > 0 && reader.read_exact(&mut body).is_err() {
         return;
     }
     let body = String::from_utf8_lossy(&body).to_string();
+    // 请求已经完整收到，进入处理阶段：**放开读超时**。
+    // 这里往后是「调模型 / 扫描全库 / 生成导出」，耗时取决于机器和网络，
+    // 不该被一个固定在 60 秒的读超时判死——判死的代价是「用户看到失败，其实已经成功」。
+    // 挂死风险仍在两头兜着：读头 10s、写响应 300s。
+    let _ = stream.set_read_timeout(None);
 
     if method == "OPTIONS" {
         respond_text(&mut stream, 204, "No Content", "");
