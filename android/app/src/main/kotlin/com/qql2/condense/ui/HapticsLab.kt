@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -79,8 +78,8 @@ fun HapticsLab() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            // 用了 enableEdgeToEdge，内容会顶到状态栏底下——必须自己让开，否则标题被吃掉
-            .statusBarsPadding()
+            // 状态栏 inset 由 MainActivity 顶栏负责（两处都加会双倍留白），
+            // 这里只让开导航栏
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 12.dp),
