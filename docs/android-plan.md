@@ -203,14 +203,85 @@ S3–S5 是功能对齐，相对确定。
 
 ## 八、环境状态
 
-| 项 | 状态 |
-|---|---|
-| macOS / brew | ✅ 有（`/usr/local/bin/brew`，Intel 前缀） |
-| JDK | 安装中（`openjdk@21`，formula 安装，不需要 sudo） |
-| Android SDK | 待装（`cmdline-tools` + `platform-tools` + `build-tools` + `platforms;android-37`） |
-| 模拟器 | 待定（真机优先；模拟器镜像约 1.5GB） |
-| 下载连通性 | ✅ `dl.google.com` 直连 200（2.4s） |
-| 磁盘 | 剩 53GB（SDK 约 2GB，够） |
+**全部手动装好了**（2026-10-28 12:00–13:00）。这台机器上 brew **不可用**，踩了三个坑：
+
+| 项 | 状态 | 怎么装的 |
+|---|---|---|
+| JDK | ✅ Temurin 21.0.13 LTS | `brew install openjdk@21` 报成功但 `/usr/local/Cellar` 是空的 → 改用官方 tar.gz 解压到 `~/.jdks/` |
+| cmdline-tools | ✅ | `brew install --cask` 同样报没装 → 直接下 `commandlinetools-mac-9862592_latest.zip` 解压到 `~/Library/Android/sdk/cmdline-tools/latest` |
+| platform-tools / build-tools | ✅ 36.0.0 + 37.0.0 | `sdkmanager`（AGP 首次构建时也自己补了 36） |
+| platforms | ✅ android-37.0 | 注意目录名带 minor 版本，AGP 又下一份到 `android-37.0-2` 并警告重复 |
+| Gradle | ✅ 9.8.2 | 官方 zip 解压到 `~/.gradle-dist/`；wrapper 已生成，之后用 `./gradlew` |
+| 模拟器 | ⏳ 镜像手动下 | `sdkmanager` 下 1.2GB 镜像会卡死（10 分钟 0 进展）→ 直接下 `x86_64-36-ext19_r01.zip` |
+| 下载连通性 | ✅ | `dl.google.com` / `services.gradle.org` 直连可用；但**工具默认 2 分钟超时**，大包必须放后台 |
+| 磁盘 | 剩 53GB | SDK 约 2GB + Gradle 缓存 |
+
+**关键约定**：所有 gradle/SDK 命令前先 `source android/env.sh`。
+`gradle.properties` 里的 `org.gradle.java.home` **帮不上忙**——gradle 启动脚本要先找到 JVM
+才开始读配置，所以 `JAVA_HOME` 必须是环境变量。
 
 **分支与目录约定**：安卓开发在 `android-dev` 分支、独立 worktree
-`~/code/condense-android`。主目录 `~/code/condense`（`deepseek-dev`，端口 8080）不动。
+`~/code/condense-android`。主目录 `~/code/condense`（`deepseek-dev`，端口 8080）不动，
+`~/code/condense-aiagent`（`aiagent-unattended`，无人值守迭代）也不动。
+
+---
+
+## 八、S1 落地记录：本地 md → 内存模型（2026-10-28）
+
+**验收结论：手机已经能独立读自己的知识库，且读出来的东西与 PC 端逐字段相等。**
+
+| 项 | 结果 |
+|---|---|
+| Kotlin 解析 537 个真实节点 | 0 失败 |
+| 陈述数 | 1539（与 `graph.json` 的 counts 一致） |
+| 逐字段对账（status/陈述/边/脚注/引文/built） | 完全一致 |
+| 扫描 | 14ms（优化前 371ms） |
+| 解析 | 0.7~1.4s（主机 JVM 353ms） |
+| 解析失败 | 0 |
+
+### 为什么对账比"能读"重要
+
+「手机本地优先」意味着同一套 md 有**两份解析器**。写出来不难，难的是两份不悄悄分叉
+——同一个文件在手机和 PC 上显示成两个样子，而且没人会立刻发现。
+
+所以 `CorpusContractTest` 不测"能不能解析"，测"结果是否与 Rust 导出一致"：
+把 Kotlin 的解析结果与 `graph.json` 逐节点、逐陈述、逐脚注、逐引文比对（引文连换行都要一致）。
+语料不塞进 git，靠 `-Pcorpus.dir=` 传；**没传时 JUnit 记 skipped 而不是 passed**，
+不能假装测过。
+
+### 三个实测才发现的东西
+
+**1. 未使用的开销把冷启动吃掉一半。**
+`(文件名, mtime, 大小)` 指纹每个文件要两次 stat，537 个在模拟器上 **~600ms**——
+而它这一轮根本没有消费者（变更检测要等接缓存那一轮）。改成 `by lazy`：不进热路径，
+真要用时算一次并复用。
+
+**2. `listFiles()` + `filter { it.isFile }` = 每个条目一次 stat。**
+为了统计"被忽略的元数据文件"又 stat 一遍，带 537 个元数据文件时约 2000 次 stat，
+光"扫描"就 **371ms**。改成 `list()` 只拿文件名（纯字符串判断）→ **14ms**。
+**同一件事的开销差 26 倍，只因为一个是 syscall、一个是字符串。**
+
+**3. macOS 的 `._X.md` 会被当成节点。**
+`tar` 一次就把 537 个节点变成 1074 个「文件」，页面红成 "537 个解析失败"。
+这类 AppleDouble 是**传输残留，不是坏节点**：必须忽略并单独报个数，
+否则用户会以为知识库坏了。`push-data.sh` 里已写死 `COPYFILE_DISABLE=1`。
+
+### 一个语言层面的坑
+
+Kotlin 的块注释**可嵌套**。注释里写 `nodes/*.md` 的 `/*` 会开启一个永不关闭的注释，
+报 `Unclosed comment` 而不是报格式错——排查时会以为是编码问题。
+
+### 本轮刻意没做
+
+- **写回（序列化 md）**：排到 S5，且必须过三道防线（共享 fixture / 字节级往返 /
+  端到端对账）才允许碰用户数据。读错只是显示错，写错是把人家的知识库改坏。
+- **磁盘索引**：537 个文件全量解析 0.35~1.4s，冷启动一次做掉，比维护
+  「索引与 md 不一致」这个故障面划算。等上千节点或实测超 1 秒再做。
+- **`/api/bundle` 下载**：先靠 `adb push`（`push-data.sh`）把开发跑通。
+
+### 下一步（S2）
+
+脑图 + 手势 + 触感。布局要移植 `BrainView.jsx` 里的 `fit()` / 桶排序 / 配额裁剪，
+先只做「一圈邻居 + 中心」，够用再补。手感判据要**重新标定**——Web 那套
+`need(v)=clamp(BASE-max(0,|v|-0.08)*PROJ, 8, BASE)` 的速度采样是按
+touch 事件算的，Compose 的采样率不同，数字不能直接搬。
