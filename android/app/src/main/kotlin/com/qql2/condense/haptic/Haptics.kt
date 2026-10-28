@@ -97,6 +97,35 @@ object Haptics {
     }
 
     /**
+     * 四档评分的触感：强度随档位递增（忘了最轻、太简单最重）。
+     *
+     * 档位是「量」，用强度区分——一次性的 CONFIRM 表达不了「我评的是哪一档」。
+     * PRIMITIVE_* 组合是 API 30+；低版本没有振幅原语，退化为普通 TICK
+     * （听不出档位，但至少有「评上了」的确认）。
+     */
+    fun ratingTick(context: Context, level: Int) {
+        val v = vibrator(context) ?: return
+        if (!hasVibrator(context)) return
+        val scale = when (level.coerceIn(0, 3)) {
+            0 -> 0.4f
+            1 -> 0.6f
+            2 -> 0.8f
+            else -> 1.0f
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 30) {
+                v.vibrate(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, scale)
+                        .compose(),
+                )
+            } else {
+                v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+            }
+        }
+    }
+
+    /**
      * 跟手阻尼（抽屉拖动时按越界比例给强度）。
      *
      * API 36 用 envelope：intensity 随 [intensity] 变化，sharpness 固定中等，

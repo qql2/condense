@@ -34,9 +34,11 @@ import androidx.compose.ui.unit.dp
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.NodeWrite
+import com.qql2.condense.data.ReviewItem
 import com.qql2.condense.ui.BrainScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.HapticsLab
+import com.qql2.condense.ui.ReviewScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +69,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class Screen(val label: String) {
     BRAIN("脑图"),
+    REVIEW("复习"),
     DATA("知识库"),
     HAPTICS("手感"),
 }
@@ -136,6 +139,23 @@ private fun AppRoot() {
                             reload()
                             outcome
                         },
+                    )
+                }
+                Screen.REVIEW -> {
+                    val s = snapshot
+                    if (s == null) Loading() else ReviewScreen(
+                        nodes = s.nodes,
+                        onReview = { title, item, rating ->
+                            val dir = KnowledgeStore.nodesDir(context)
+                            withContext(Dispatchers.IO) { NodeWrite.reviewItem(dir, title, item, rating) }
+                        },
+                        onSnooze = { title, item ->
+                            val dir = KnowledgeStore.nodesDir(context)
+                            withContext(Dispatchers.IO) { NodeWrite.snoozeItem(dir, title, item) }
+                        },
+                        // 会话结束（完成/中途退出）刷一次：评分写的 srs 要反映到快照。
+                        // 会话中途不刷——逐条评分记在本地，磁盘是真相源，中途杀掉也不丢一致性。
+                        onSessionEnd = ::reload,
                     )
                 }
                 Screen.DATA -> DataScreen(snapshot, loading, ::reload)

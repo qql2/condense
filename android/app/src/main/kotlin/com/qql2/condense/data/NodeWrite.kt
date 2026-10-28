@@ -152,6 +152,96 @@ object NodeWrite {
         atomicWrite(p, out)
         ApproveOutcome.Approved(edges)
     }
+
+/**
+ * 埋卡时长（小时）。跳过 = 4 小时内不再出现，不动排期——到点自然回来。
+ */
+private const val SNOOZE_HOURS = 4L
+
+/**
+ * 细颗粒复习：给某条陈述/边说明打一次分，该条的 srs 独立推进，**其余分毫不动**。
+ *
+ * 校验与 Rust 同闸：
+ *  - id 必须真实存在于该节点（防幽灵 id 写出孤儿调度）；
+ *  - 候选拒绝评分（core-design ③：候选没过你的眼，不算数，不进复习队列）。
+ */
+fun reviewItem(nodesDir: File, title: String, item: ReviewItem, rating: Rating): Srs = LOCK.withLock {
+    val p = nodeFile(nodesDir, title)
+    if (!p.isFile) throw NodeFileException("找不到节点文件（title=$title）: ${p.absolutePath}")
+    val node = readNode(p.readText())
+    if (node.status == NodeStatus.CANDIDATE) {
+        throw NodeFileException("节点「$title」还是候选——候选不进复习队列，先在图谱里认可它")
+    }
+    val (id, isStatement) = when (item) {
+        is ReviewItem.Statement -> {
+            if (node.statements.none { it.footnoteId == item.id }) {
+                throw NodeFileException("节点「$title」没有陈述脚注 [${item.id}]")
+            }
+            item.id to true
+        }
+
+        is ReviewItem.Edge -> {
+            if (node.edges.none { it.noteId == item.id }) {
+                throw NodeFileException("节点「$title」没有边说明 [${item.id}]")
+            }
+            item.id to false
+        }
+    }
+
+    val current = (if (isStatement) node.srsStmt[id] else node.srsEdge[id]) ?: Srs()
+    val next = scheduleSrs(current, rating, todayShanghai())
+    val updated = if (isStatement) {
+        node.copy(srsStmt = node.srsStmt + (id to next))
+    } else {
+        node.copy(srsEdge = node.srsEdge + (id to next))
+    }
+    val out = writeNode(updated)
+    backup(p)
+    atomicWrite(p, out)
+    next
+}
+
+/**
+ * 跳过这一条（埋卡）：`srs.<id>.snooze = now + 4h`，**不动排期**。
+ * 与「忘了」的区别：忘了是「我不会」，调度要重置；跳过是「现在没空/不想看这条」，
+ * 排期保持，到点自动回来。
+ */
+fun snoozeItem(nodesDir: File, title: String, item: ReviewItem): String = LOCK.withLock {
+    val p = nodeFile(nodesDir, title)
+    if (!p.isFile) throw NodeFileException("找不到节点文件（title=$title）: ${p.absolutePath}")
+    val node = readNode(p.readText())
+    if (node.status == NodeStatus.CANDIDATE) {
+        throw NodeFileException("节点「$title」还是候选——候选不进复习队列，先在图谱里认可它")
+    }
+    val (id, isStatement) = when (item) {
+        is ReviewItem.Statement -> {
+            if (node.statements.none { it.footnoteId == item.id }) {
+                throw NodeFileException("节点「$title」没有陈述脚注 [${item.id}]")
+            }
+            item.id to true
+        }
+
+        is ReviewItem.Edge -> {
+            if (node.edges.none { it.noteId == item.id }) {
+                throw NodeFileException("节点「$title」没有边说明 [${item.id}]")
+            }
+            item.id to false
+        }
+    }
+
+    val until = shanghaiInHours(SNOOZE_HOURS)
+    val current = (if (isStatement) node.srsStmt[id] else node.srsEdge[id]) ?: Srs()
+    val next = current.copy(snooze = until)
+    val updated = if (isStatement) {
+        node.copy(srsStmt = node.srsStmt + (id to next))
+    } else {
+        node.copy(srsEdge = node.srsEdge + (id to next))
+    }
+    val out = writeNode(updated)
+    backup(p)
+    atomicWrite(p, out)
+    until
+    }
 }
 
 /**
@@ -168,4 +258,13 @@ sealed interface ApproveOutcome {
 
     /** 已是「你的」——终态且优于正式，不能再认（认了等于降级） */
     data object AlreadyYours : ApproveOutcome
+}
+
+/**
+ * 复习目标：一条陈述（脚注 id）或一条边的人话说明（note 脚注 id）。
+ * 调度分别记在 `srs_stmt.<id>` / `srs_edge.<id>`，与节点级 srs 互不干扰（D19）。
+ */
+sealed interface ReviewItem {
+    data class Statement(val id: String) : ReviewItem
+    data class Edge(val id: String) : ReviewItem
 }

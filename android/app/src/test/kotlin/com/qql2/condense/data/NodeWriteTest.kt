@@ -374,6 +374,88 @@ class NodeWriteTest {
         assertEquals("按 3 字节对齐", 240, cut.toByteArray().size)
     }
 
+    /* ────────────────── 写操作：复习评分（条目级） ────────────────── */
+
+    private val formalMd = candidateMd(status = "正式", edgeStatus = "正式")
+
+    @Test
+    fun `给陈述评分_调度进srs_stmt且其余分毫不动`() {
+        val nodes = tempNodes(formalMd)
+        val srs = NodeWrite.reviewItem(nodes, "测试节点", ReviewItem.Statement("s1"), Rating.GOOD)
+
+        assertEquals(1.0, srs.interval, 1e-9)
+        assertEquals(1.0, srs.reps, 1e-9)
+        assertTrue("due 应该有值", srs.due != null)
+
+        val after = File(nodes, "测试节点.md").readText()
+        // 调度落在扁平键上（D19），且能读回来
+        val back = readNode(after)
+        assertEquals(srs, back.srsStmt["s1"])
+        // 陈述、边、脚注一概没动
+        assertEquals(1, back.statements.size)
+        assertEquals(1, back.edges.size)
+        assertEquals(NodeStatus.FORMAL, back.status)
+        // 落盘的文件自己读得回来再写回去，逐字节一致（roundtrip 幂等）
+        assertEquals(after, writeNode(back))
+    }
+
+    @Test
+    fun `连续评分覆盖上一条而不是叠加`() {
+        val nodes = tempNodes(formalMd)
+        NodeWrite.reviewItem(nodes, "测试节点", ReviewItem.Statement("s1"), Rating.GOOD)
+        val second = NodeWrite.reviewItem(nodes, "测试节点", ReviewItem.Statement("s1"), Rating.EASY)
+        val back = readNode(File(nodes, "测试节点.md").readText())
+        assertEquals(1, back.srsStmt.size) // 一条陈述只有一份调度
+        assertEquals(second, back.srsStmt["s1"])
+        assertEquals(2.0, second.reps, 1e-9)
+    }
+
+    @Test
+    fun `给边说明评分_调度进srs_edge`() {
+        val nodes = tempNodes(formalMd)
+        NodeWrite.reviewItem(nodes, "测试节点", ReviewItem.Edge("e1"), Rating.FORGOT)
+        val back = readNode(File(nodes, "测试节点.md").readText())
+        assertEquals(1, back.srsEdge.size)
+        assertEquals(0.0, back.srsEdge["e1"]!!.interval, 1e-9)
+        assertEquals(0, back.srsStmt.size) // 边的调度不污染陈述的
+    }
+
+    @Test
+    fun `幽灵id拒绝评分`() {
+        val nodes = tempNodes(formalMd)
+        val e = runCatching {
+            NodeWrite.reviewItem(nodes, "测试节点", ReviewItem.Statement("不存在"), Rating.GOOD)
+        }.exceptionOrNull()
+        assertTrue(e is NodeFileException)
+        assertTrue(e!!.message!!.contains("没有陈述脚注"))
+        // 拒绝时文件没动
+        assertEquals(formalMd, File(nodes, "测试节点.md").readText())
+    }
+
+    @Test
+    fun `候选节点拒绝评分`() {
+        val nodes = tempNodes(candidateMd()) // status: 候选
+        val e = runCatching {
+            NodeWrite.reviewItem(nodes, "测试节点", ReviewItem.Statement("s1"), Rating.GOOD)
+        }.exceptionOrNull()
+        assertTrue("应当抛 NodeFileException，实际：$e", e is NodeFileException)
+        assertTrue(e!!.message!!.contains("候选"))
+    }
+
+    @Test
+    fun `跳过_只埋卡不动排期`() {
+        val nodes = tempNodes(formalMd)
+        val until = NodeWrite.snoozeItem(nodes, "测试节点", ReviewItem.Statement("s1"))
+        val back = readNode(File(nodes, "测试节点.md").readText())
+        val srs = back.srsStmt["s1"]!!
+        assertEquals(until, srs.snooze)
+        // 没动调度：没评过分的条目 interval/ease/reps 保持初始值
+        assertEquals(0.0, srs.interval, 1e-9)
+        assertEquals(2.5, srs.ease, 1e-9)
+        assertEquals(0.0, srs.reps, 1e-9)
+        assertEquals(null, srs.due)
+    }
+
     /* ────────────────── 工具 ────────────────── */
 
     private fun stripTrailing(s: String): String =
