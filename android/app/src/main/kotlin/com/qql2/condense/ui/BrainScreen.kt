@@ -44,6 +44,7 @@ import com.qql2.condense.brain.Bucket
 import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.TextWidth
 import com.qql2.condense.brain.buildNeighbors
+import com.qql2.condense.brain.relationsOf
 import com.qql2.condense.brain.layoutBrain
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.NodeStatus
@@ -353,6 +354,7 @@ fun BrainScreen(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 NodeSheet(
                     node = sn,
+                    relations = relationsOf(sn, nodes),
                     // 视口高度用本组件的（已经在顶栏之下），所以 topbarH 传 0：
                     // focus 档正好铺满这块区域，不会盖住顶部的分段切换。
                     viewportHeightPx = size.height.toFloat(),

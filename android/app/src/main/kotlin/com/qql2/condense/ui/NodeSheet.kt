@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.brain.Relation
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.data.SourceKind
@@ -74,6 +75,7 @@ private val KIND_LABEL = mapOf(
 @Composable
 fun NodeSheet(
     node: CondenseNode,
+    relations: List<Relation>,
     viewportHeightPx: Float,
     topbarHeightPx: Float,
     onClose: () -> Unit,
@@ -183,7 +185,7 @@ fun NodeSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "${node.status.label} · ${node.statements.size} 条陈述 · ${node.edges.size} 条关系",
+                        "${node.status.label} · ${node.statements.size} 条陈述 · ${relations.size} 条关系",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -200,18 +202,18 @@ fun NodeSheet(
 
             Spacer(Modifier.height(6.dp))
             HorizontalDivider()
-            DetailBody(node)
+            DetailBody(node, relations)
         }
     }
 }
 
 @Composable
-private fun DetailBody(node: CondenseNode) {
-    // 陈述与关系各一屏。对话（S4）与复习卡（S5）之后接进来，这里先用两段。
+private fun DetailBody(node: CondenseNode, relations: List<Relation>) {
+    // 三屏：陈述 / 关系 / 对话。复习卡（S5）之后接在这里。
     var tab by remember { mutableStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("陈述", "关系").forEachIndexed { i, label ->
+            listOf("陈述", "关系", "对话").forEachIndexed { i, label ->
                 val on = tab == i
                 Text(
                     label,
@@ -228,10 +230,10 @@ private fun DetailBody(node: CondenseNode) {
             }
         }
         HorizontalDivider()
-        if (tab == 0) {
-            StatementList(node)
-        } else {
-            EdgeList(node)
+        when (tab) {
+            0 -> StatementList(node)
+            1 -> EdgeList(relations)
+            else -> ChatPane(node)
         }
     }
 }
@@ -296,30 +298,30 @@ private fun KindBadge(kind: SourceKind?) {
 }
 
 @Composable
-private fun EdgeList(node: CondenseNode) {
-    if (node.edges.isEmpty()) {
+private fun EdgeList(relations: List<Relation>) {
+    if (relations.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("这个节点没有关系", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
     LazyColumn(Modifier.fillMaxSize()) {
-        itemsIndexed(node.edges) { _, e ->
+        itemsIndexed(relations) { _, r ->
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.Top,
             ) {
                 Text(
-                    edgeLabel(e.type),
+                    r.label,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.width(56.dp),
                 )
                 Column(Modifier.weight(1f)) {
-                    Text(e.to, style = MaterialTheme.typography.bodyMedium)
-                    if (e.noteText.isNotBlank()) {
+                    Text(r.target, style = MaterialTheme.typography.bodyMedium)
+                    if (r.note.isNotBlank()) {
                         Text(
-                            e.noteText,
+                            r.note,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -328,9 +330,9 @@ private fun EdgeList(node: CondenseNode) {
                     }
                 }
                 Text(
-                    e.status,
+                    r.status,
                     style = MaterialTheme.typography.labelSmall,
-                    color = statusColor(runCatching { NodeStatus.valueOf(e.status) }.getOrDefault(NodeStatus.UNKNOWN)),
+                    color = statusColor(runCatching { NodeStatus.valueOf(r.status) }.getOrDefault(NodeStatus.UNKNOWN)),
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -338,25 +340,6 @@ private fun EdgeList(node: CondenseNode) {
     }
 }
 
-/**
- * 关系词用**目标视角**（PC 端 `EDGE_LABEL_REV`）。
- *
- * 这里列的全是本节点的出边：`我 -Child-> Y` 的含义是「我是 Y 的子项」，
- * 所以 Y 是**父话题**。第一版直接用了原表（`EDGE_LABEL`，那是「源的身份」），
- * 于是每条都写成「子级」——方向整个反了。
- *
- * 这类错很容易漏：字面上"Child 就是子"，而实际语义是"我是子、对面是父"。
- * 判断依据是**看谁站在哪一边**，不是看边的名字。
- */
-private fun edgeLabel(type: String): String = when (type) {
-    "Child" -> "父话题"
-    "Base" -> "基座"
-    "Use" -> "被用到"
-    "Mention" -> "被提及"
-    "Contradicts" -> "矛盾"
-    "Related" -> "相关"
-    else -> type
-}
 
 private fun statusColor(s: NodeStatus): Color = when (s) {
     NodeStatus.CANDIDATE -> Color(0xFF7C5CFF)

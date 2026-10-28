@@ -1,0 +1,56 @@
+package com.qql2.condense.brain
+
+import com.qql2.condense.data.CondenseNode
+
+/**
+ * 一个节点在**两个方向**上的关系。
+ *
+ * 为什么必须有这个：节点文件里只存出边（`edges:`），入边是别人文件里指向我的那些。
+ * 只列出边的话，一个只有入边的节点会显示「0 条关系」——而脑图上明明画着线，
+ * 用户看到的是自相矛盾的信息。
+ *
+ * 方向决定用哪张词表（与 PC 端一致）：
+ * - 出边 `我 -Child-> Y`：Y 是**父话题** → 用反向表
+ * - 入边 `X -Child-> 我`：X 是**子话题** → 用原表
+ * 词表说的都是「对面那个节点是什么」，不是这条边叫什么。
+ */
+data class Relation(
+    val label: String,
+    val target: String,
+    val note: String,
+    val status: String,
+    /** "out" = 我指向它；"in" = 它指向我。 */
+    val dir: String,
+)
+
+private val LABEL_OUT = mapOf(
+    "Child" to "父话题",
+    "Base" to "基座",
+    "Use" to "被用到",
+    "Mention" to "被提及",
+    "Contradicts" to "矛盾",
+)
+
+private val LABEL_IN = mapOf(
+    "Child" to "子话题",
+    "Base" to "基于",
+    "Use" to "用到",
+    "Mention" to "提及",
+    "Contradicts" to "矛盾",
+)
+
+fun relationsOf(node: CondenseNode, all: List<CondenseNode>): List<Relation> {
+    val out = node.edges.map { e ->
+        Relation(LABEL_OUT[e.type] ?: e.type, e.to, e.noteText, e.status, "out")
+    }
+    val inEdges = all.asSequence()
+        .filter { it.title != node.title }
+        .flatMap { other -> other.edges.asSequence().map { other to it } }
+        .filter { (_, e) -> e.to == node.title }
+        .map { (other, e) ->
+            Relation(LABEL_IN[e.type] ?: e.type, other.title, e.noteText, e.status, "in")
+        }
+        .toList()
+    // 出边在前（这是节点文件里自己写的），入边在后
+    return out + inEdges
+}
