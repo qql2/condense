@@ -93,14 +93,25 @@ class NodeWriteTest {
         var exact = 0
         val trailingOnly = mutableListOf<String>()
         val broken = mutableListOf<String>()
+        // 顺带验文件名净化：title 反推回来必须等于它自己的文件名。
+        // 写操作靠 title 反推路径，这条只要有一点和 Rust 不一致，手机就「找不到节点文件」。
+        val nameMismatch = mutableListOf<String>()
         val started = System.currentTimeMillis()
 
         for (f in files) {
             val md = f.readText()
-            val out = try {
-                writeNode(readNode(md))
+            val node = try {
+                readNode(md)
             } catch (e: Exception) {
-                broken.add("${f.name}: ${e.javaClass.simpleName}: ${e.message}")
+                broken.add("${f.name}: 读失败 ${e.javaClass.simpleName}: ${e.message}")
+                continue
+            }
+            val expectName = titleToFilename(node.title) + ".md"
+            if (expectName != f.name) nameMismatch.add("${f.name} → 反推成 $expectName")
+            val out = try {
+                writeNode(node)
+            } catch (e: Exception) {
+                broken.add("${f.name}: 写失败 ${e.javaClass.simpleName}: ${e.message}")
                 continue
             }
             when {
@@ -122,6 +133,11 @@ class NodeWriteTest {
             "共 ${broken.size} 个节点写回后内容变了（最多显示 5 条）：\n" +
                 broken.take(5).joinToString("\n\n"),
             broken.isEmpty(),
+        )
+        assertTrue(
+            "共 ${nameMismatch.size} 个节点的 title 反推出的文件名与实际不符（写操作会找不到文件）：\n" +
+                nameMismatch.take(5).joinToString("\n"),
+            nameMismatch.isEmpty(),
         )
         // 大方向上应该是绝大多数逐字节一致；这条防「三档判据把真问题全归到第 2 档」
         assertTrue(
@@ -215,6 +231,147 @@ class NodeWriteTest {
         assertEquals("2026-11-02T08:00", q("2026-11-02T08:00")) // 带 T 不算裸日期
         assertEquals("\"\"", q("")) // 空串必须写成 ""，不然读回来是 null
         assertEquals("\" 前后有空格 \"", q(" 前后有空格 "))
+    }
+
+    /* ────────────────── 写操作：认可 ────────────────── */
+
+    /** 造一个临时知识库：`nodes/` 下放一个候选节点（带一条候选边）。 */
+    private fun tempNodes(md: String, name: String = "测试节点.md"): File {
+        val root = java.nio.file.Files.createTempDirectory("condense-write").toFile()
+        val nodes = File(root, "nodes").apply { mkdirs() }
+        File(nodes, name).writeText(md)
+        return nodes
+    }
+
+    private fun candidateMd(status: String = "候选", edgeStatus: String = "候选") = """
+        ---
+        title: 测试节点
+        status: $status
+        srs: {due: null, interval: 0, ease: 2.5, reps: 0}
+        edges:
+        - {type: Base, to: 另一个节点, status: $edgeStatus, note: "[^e1]"}
+        built:
+        ---
+
+        # 测试节点
+
+        一句话。[^s1]
+
+        <!-- ── 脚注区：正文不显示，点角标才展开 ── -->
+
+        [^s1]: user · 2026-10-28T10:00 · me
+        [^e1]: 边说明
+    """.trimIndent() + "\n"
+
+    @Test
+    fun `认可候选节点_节点与边一起转正式并留备份`() {
+        val nodes = tempNodes(candidateMd())
+        val out = NodeWrite.approve(nodes, "测试节点")
+        assertEquals("应当返回 Approved(1)", ApproveOutcome.Approved(1), out)
+
+        val after = File(nodes, "测试节点.md").readText()
+        assertTrue("status 应转正式：\n$after", after.contains("status: 正式"))
+        assertTrue("边状态应一起转正式：\n$after", after.contains("status: 正式, note:"))
+        // 落盘的东西必须自己读得回来（写坏文件比写错字段更糟）
+        assertEquals(NodeStatus.FORMAL, readNode(after).status)
+        assertEquals(NodeStatus.FORMAL.wire, readNode(after).edges[0].status)
+
+        val backups = NodeWrite.backupDir(nodes).listFiles()
+        assertEquals("应当留下 1 份备份", 1, backups?.size ?: 0)
+        // 备份里必须是**改动前**的内容
+        assertTrue(backups!![0].readText().contains("status: 候选"))
+    }
+
+    @Test
+    fun `重复认可不写文件也不留备份`() {
+        val nodes = tempNodes(candidateMd(status = "正式", edgeStatus = "正式"))
+        val file = File(nodes, "测试节点.md")
+        val before = file.readText()
+        val mtime = file.lastModified()
+
+        assertEquals(ApproveOutcome.AlreadyFormal, NodeWrite.approve(nodes, "测试节点"))
+        assertEquals("字节必须一模一样", before, file.readText())
+        assertEquals("不该动文件", mtime, file.lastModified())
+        assertEquals("不该产生备份", 0, NodeWrite.backupDir(nodes).listFiles()?.size ?: 0)
+    }
+
+    @Test
+    fun `已是你的时拒绝降级`() {
+        val nodes = tempNodes(candidateMd(status = "你的"))
+        val file = File(nodes, "测试节点.md")
+        val before = file.readText()
+        assertEquals(ApproveOutcome.AlreadyYours, NodeWrite.approve(nodes, "测试节点"))
+        assertEquals(before, file.readText())
+    }
+
+    @Test
+    fun `未知status拒绝认可且不动文件`() {
+        val nodes = tempNodes(candidateMd(status = "草案"))
+        val file = File(nodes, "测试节点.md")
+        val before = file.readText()
+        val e = runCatching { NodeWrite.approve(nodes, "测试节点") }.exceptionOrNull()
+        assertTrue("应当抛 NodeFileException，实际：$e", e is NodeFileException)
+        assertTrue("错误文案要带上那个未知值：${e!!.message}", e.message!!.contains("草案"))
+        assertEquals("拒绝时必须一个字节都没动", before, file.readText())
+    }
+
+    /**
+     * 并发认可同一个节点：只允许一次生效。
+     *
+     * 这是写锁存在的理由。没有锁时 4 个线程各自「读 → 改 → 写」，最后一个覆盖前面的，
+     * 而**每个都返回成功**——成功提示是真的，改动是假的。手机上双击、连点两次很容易造出来。
+     */
+    @Test
+    fun `并发认可只生效一次`() {
+        val nodes = tempNodes(candidateMd())
+        val okCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val start = java.util.concurrent.CountDownLatch(1)
+        val threads = (1..4).map {
+            Thread {
+                start.await()
+                try {
+                    if (NodeWrite.approve(nodes, "测试节点") is ApproveOutcome.Approved) okCount.incrementAndGet()
+                } catch (e: Exception) {
+                    errors.add("${e.javaClass.simpleName}: ${e.message}")
+                }
+            }.apply { start() }
+        }
+        start.countDown()
+        threads.forEach { it.join() }
+
+        assertTrue("不该有异常：$errors", errors.isEmpty())
+        assertEquals("只能有一次真的改动", 1, okCount.get())
+        // 胜负之外，文件必须还是合法可读的（写坏了就是 4 个线程写同一份临时文件的结果）
+        val after = readNode(File(nodes, "测试节点.md").readText())
+        assertEquals(NodeStatus.FORMAL, after.status)
+        assertEquals(1, after.edges.size)
+    }
+
+    /* ────────────────── 文件名净化 ────────────────── */
+
+    @Test
+    fun `titleToFilename_与Rust规则一致`() {
+        // 普通标题原样
+        assertEquals("NRSDK 的 Raycast 交点检测", titleToFilename("NRSDK 的 Raycast 交点检测"))
+        // 路径分隔符换成全角，不删除（肉眼还能看出原意）
+        assertEquals("getter ／ setter", titleToFilename("getter / setter"))
+        assertEquals("A： B", titleToFilename("A: B"))
+        // 控制字符直接丢
+        assertEquals("ab", titleToFilename("a\nb"))
+        // 首尾的点会让文件变隐藏文件
+        assertEquals("x", titleToFilename("..x.."))
+        // Windows 保留名加下划线
+        assertEquals("con_", titleToFilename("con"))
+        assertEquals("COM1_", titleToFilename("COM1"))
+        // 空标题有兜底，绝不返回空串（空名字拼出来是 `nodes/.md`）
+        assertEquals("untitled", titleToFilename("   "))
+        assertEquals("untitled", titleToFilename("..."))
+        // 长标题按字节截断且不切断中文
+        val long = "中".repeat(200) // 600 字节
+        val cut = titleToFilename(long)
+        assertTrue("截断后不能超过 240 字节，实际 ${cut.toByteArray().size}", cut.toByteArray().size <= 240)
+        assertEquals("按 3 字节对齐", 240, cut.toByteArray().size)
     }
 
     /* ────────────────── 工具 ────────────────── */

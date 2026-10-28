@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.brain.Relation
+import com.qql2.condense.data.ApproveOutcome
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.data.SourceKind
@@ -50,6 +51,7 @@ import com.qql2.condense.haptic.Haptics
 import com.qql2.condense.sheet.SheetHeights
 import com.qql2.condense.sheet.SheetMath
 import com.qql2.condense.sheet.Snap
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val KIND_LABEL = mapOf(
@@ -79,6 +81,11 @@ fun NodeSheet(
     viewportHeightPx: Float,
     topbarHeightPx: Float,
     onClose: () -> Unit,
+    /**
+     * 认可。挂起函数是因为它真的会写盘——放到主线程上做文件 IO 会卡帧，
+     * 而「点了没反应」比「卡一下」更糟，所以调用方负责切到 IO 线程。
+     */
+    onApprove: suspend (CondenseNode) -> ApproveOutcome = { ApproveOutcome.AlreadyFormal },
 ) {
     val density = LocalDensity.current.density
     val view = LocalView.current
@@ -202,9 +209,120 @@ fun NodeSheet(
 
             Spacer(Modifier.height(6.dp))
             HorizontalDivider()
+            ApproveBar(node, onApprove)
             DetailBody(node, relations)
         }
     }
+}
+
+/**
+ * 认可条（S5）：抽屉里唯一会**改用户文件**的地方。
+ *
+ * 三条与 Web 端对齐的口径：
+ *  1. **重复认可不算错误**。写操作返回 `AlreadyFormal` / `AlreadyYours`，这里给一句
+ *     中性提示，不弹红字——用户连点两下不该看到「失败」；
+ *  2. **成功提示自动消失，错误提示留着**。成功是「知道了」，错误是「得处理」，
+ *     同一个 1.8s 会把错误也一起吞掉（Web 端 v0.9.38 定的同一条规则）；
+ *  3. **触感只加强已经发生的事**。成功 CONFIRM、失败 REJECT，且都是「视觉上已经
+ *     看到结果之后」的加强——有人关掉触感，信息也不能丢。
+ */
+@Composable
+private fun ApproveBar(node: CondenseNode, onApprove: suspend (CondenseNode) -> ApproveOutcome) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    // 本地状态：认可成功后立刻显示「正式」，不等快照重新加载。
+    // 这不算乐观更新——写操作已经返回成功（文件已落盘），改成正式是事实。
+    // key 用 title：换节点时重置，同一个节点重组时保留（否则快照一刷新就闪回「候选」）。
+    var status by remember(node.title) { mutableStateOf(node.status) }
+    var busy by remember(node.title) { mutableStateOf(false) }
+    var msg by remember(node.title) { mutableStateOf<String?>(null) }
+    var isError by remember(node.title) { mutableStateOf(false) }
+
+    // 成功提示自动消失；错误保留
+    LaunchedEffect(msg, isError) {
+        if (msg != null && !isError) {
+            delay(1800)
+            msg = null
+        }
+    }
+
+    fun fire() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                when (val r = onApprove(node)) {
+                    is ApproveOutcome.Approved -> {
+                        status = NodeStatus.FORMAL
+                        Haptics.confirm(view)
+                        isError = false
+                        msg = if (r.edges > 0) "已认可 · 连 ${r.edges} 条关系一起" else "已认可"
+                    }
+
+                    ApproveOutcome.AlreadyFormal -> {
+                        status = NodeStatus.FORMAL
+                        isError = false
+                        msg = "已经是「正式」了"
+                    }
+
+                    ApproveOutcome.AlreadyYours -> {
+                        status = NodeStatus.YOURS
+                        isError = false
+                        msg = "这是「你的」，不用再认可"
+                    }
+                }
+            } catch (e: Exception) {
+                Haptics.reject(view)
+                isError = true
+                // 文案带异常类型名：message 为 null 时只显示「失败」等于没报错
+                msg = "认可失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(7.dp).background(statusColor(status), CircleShape))
+            Spacer(Modifier.width(8.dp))
+            Text(status.label, style = MaterialTheme.typography.labelMedium, color = statusColor(status))
+            Spacer(Modifier.weight(1f))
+            if (status == NodeStatus.CANDIDATE) {
+                Box(
+                    Modifier
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(999.dp))
+                        // clickable **在 padding 之前**：内边距算进命中区
+                        .clickable(enabled = !busy) { fire() }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        if (busy) "认可中…" else "认可",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            } else {
+                Text(
+                    if (status == NodeStatus.YOURS) "你的" else "已认可",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+        val m = msg
+        if (m != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                m,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+    HorizontalDivider()
 }
 
 @Composable

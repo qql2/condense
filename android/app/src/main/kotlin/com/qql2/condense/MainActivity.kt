@@ -33,10 +33,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
+import com.qql2.condense.data.NodeWrite
 import com.qql2.condense.ui.BrainScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.HapticsLab
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 入口。三屏，顶部分段切换：
@@ -119,7 +122,21 @@ private fun AppRoot() {
             when (screen) {
                 Screen.BRAIN -> {
                     val s = snapshot
-                    if (s == null) Loading() else if (s.nodes.isEmpty()) Empty() else BrainScreen(s.nodes)
+                    if (s == null) Loading() else if (s.nodes.isEmpty()) Empty() else BrainScreen(
+                        nodes = s.nodes,
+                        onApprove = { node ->
+                            // 写盘切到 IO：主线程做文件 IO 会卡帧，而抽屉正开着动画
+                            val dir = KnowledgeStore.nodesDir(context)
+                            val outcome = withContext(Dispatchers.IO) {
+                                NodeWrite.approve(dir, node.title)
+                            }
+                            // 写完重读一遍。只更新内存里那一个节点会引入
+                            // 「内存和磁盘不一致」这个额外故障面，而 537 个文件的
+                            // 全量解析在手机上只有几百毫秒——不值。
+                            reload()
+                            outcome
+                        },
+                    )
                 }
                 Screen.DATA -> DataScreen(snapshot, loading, ::reload)
                 Screen.HAPTICS -> HapticsLab()

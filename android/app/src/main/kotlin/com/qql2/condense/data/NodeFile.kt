@@ -543,6 +543,59 @@ fun readNode(md: String): CondenseNode {
     )
 }
 
+/* ────────────────────────── 文件名净化（D1「title 即文件名」的写入层职责） ────────────────────────── */
+
+/**
+ * 文件名非法字符 → 全角替身。
+ * `/` `\` 是路径分隔符；`:` 在 Windows 非法且 macOS 下易被误认 scheme；
+ * `*` `?` `"` `<` `>` `|` 在 Windows 非法。
+ *
+ * **净化只改文件名，文件内 title 一律原样不动**——title 是身份，文件名只是存储键。
+ */
+private val FILENAME_ESCAPES = mapOf(
+    '/' to '／', '\\' to '＼', ':' to '：', '*' to '＊', '?' to '？',
+    '"' to '＂', '<' to '＜', '>' to '＞', '|' to '｜',
+)
+
+/** Windows 保留设备名（不带扩展名也中招，如 `con.md` 就是 CON 设备）。 */
+private val WINDOWS_RESERVED: Set<String> =
+    setOf("con", "prn", "aux", "nul") + (1..9).flatMap { listOf("com$it", "lpt$it") }
+
+/** 文件名主体（不含 .md）的字节上限。ext4 / APFS 都是 255 字节，给 `.md` 留余量。 */
+private const val FILENAME_MAX_BYTES = 240
+
+/**
+ * title → 落盘文件名（不含 `.md` 后缀）。逐条对照 Rust `title_to_filename`。
+ *
+ * 写操作必须靠它把 title 反推成路径。读的时候不需要——读是 `list()` 拿到的真名。
+ * 所以这条规则只要有一点和 Rust 不一致，手机认可节点就会去找一个不存在的路径，
+ * 报「找不到节点文件」，而电脑上同一个节点好好的。
+ *
+ * 真实语料 537 个文件的往返测试会顺带验证这一点（每个节点的 title 反推回来必须
+ * 等于它自己的文件名），不用另外造样例。
+ */
+fun titleToFilename(title: String): String {
+    var s = title
+        .filter { !it.isISOControl() } // 控制字符（含 \n \r \t \0）直接丢弃
+        .map { FILENAME_ESCAPES[it] ?: it }
+        .joinToString("")
+    // 收尾清理：Windows 吃掉尾部点/空格，前导点会变成隐藏文件
+    s = s.trim().trim('.').trim()
+    if (s.isEmpty()) s = "untitled"
+    if (WINDOWS_RESERVED.any { it.equals(s, ignoreCase = true) }) s = s + "_"
+    return truncateBytes(s, FILENAME_MAX_BYTES)
+}
+
+/** 按字节截断，且不切断 UTF-8 字符（Rust 用 `is_char_boundary`，这里按首字节判断）。 */
+private fun truncateBytes(s: String, max: Int): String {
+    val bytes = s.toByteArray(Charsets.UTF_8)
+    if (bytes.size <= max) return s
+    var end = max
+    // UTF-8 续字节是 10xxxxxx；退到第一个「不是续字节」的位置 = 字符起点 = 合法截断点
+    while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) end--
+    return String(bytes, 0, end, Charsets.UTF_8)
+}
+
 /* ────────────────────────── 写 ────────────────────────── */
 
 /** 脚注续行缩进。读取时按「首条续行的缩进」推断，写出时统一用它——canonical 格式。 */

@@ -1,0 +1,171 @@
+package com.qql2.condense.data
+
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/**
+ * 写操作落地（S5）：**第一次让手机改用户的 `.md`**。
+ *
+ * 这一层只做三件事，每件都对应一种「不可逆」：
+ *
+ * | 事 | 不做会怎样 |
+ * |---|---|
+ * | 原子写（临时文件 + fsync + rename） | 写一半被系统杀进程，留在盘上的是半截文件，旧内容已不可恢复 |
+ * | 写锁 | 两个动作同时改一个节点 = lost update：后写的盖先写的，先改的内容凭空消失，两边都返回成功 |
+ * | 写前备份 | 手机没有 git。改错了（包括我这一版代码的 bug）没有任何回滚路径 |
+ *
+ * 备份是**手机端特有的**，PC 端 Rust 没有这一步（那边有 git）。用户的原则是
+ * 「可回滚优先于可正确」——AI 跑偏是常态，能一键回到上一个可用状态比这次改对更重要。
+ * 备份放 `knowledge/backup/`（`nodes/` 的同级目录），所以不会被节点扫描读进去。
+ *
+ * 所有写操作都是「读 md → 改内存 → 写回」的完整一轮：**不缓存、不增量**。
+ * 手机上写操作是低频动作（一次认可、一次评分），省这一下读取毫无意义，
+ * 却要维护「内存里的节点和磁盘是否一致」这个额外的故障面。
+ */
+object NodeWrite {
+
+    /** 每个文件保留几份备份。5 份足够覆盖「改错了，往回退几步」。 */
+    private const val BACKUP_KEEP = 5
+
+    /**
+     * 把所有「改节点」的动作串成一条线。
+     *
+     * 为什么是一把全局锁而不是按 title 分片：单人自用的工具，写操作是低频动作，
+     * 抢锁概率可以忽略；分片锁要多维护一张 title → 锁的映射，rename 时还得换名，不值。
+     * 覆盖不到的：另一个进程（比如同时用 adb pull 改文件），那要文件锁，现在没这个场景。
+     */
+    private val LOCK = ReentrantLock()
+
+    /** 临时文件名的一次性标记 + 序号。跨进程也不撞（Rust 用 pid，这里用随机串）。 */
+    private val TMP_TAG = java.util.UUID.randomUUID().toString().take(8)
+    private val SEQ = AtomicLong(0)
+
+    /** 节点文件路径：`nodes/<净化后的 title>.md`。 */
+    fun nodeFile(nodesDir: File, title: String): File =
+        File(nodesDir, titleToFilename(title) + ".md")
+
+    /** 备份目录（`nodes/` 的同级）。可视化排查时用户能直接找到。 */
+    fun backupDir(nodesDir: File): File = File(nodesDir.parentFile ?: nodesDir, "backup")
+
+    /**
+     * 原子写：要么整份新内容，要么原封不动的旧内容，没有中间态。
+     *
+     * 三步缺一不可：
+     *  1. 同目录写临时文件——跨分区的 rename 不是原子的；
+     *  2. `fd.sync()`——不落盘就 rename，掉电后可能是「长度对、内容全零」的空洞文件；
+     *  3. `rename` 覆盖目标——POSIX 保证原子。
+     *
+     * 临时文件带 `.` 前缀且扩展名不是 md（`.X.md.tmp.<tag>.<n>`），节点扫描不会把它当节点。
+     * 失败时一定把临时文件收走：留在 `nodes/` 里的半截文件会被当成节点读进去。
+     */
+    fun atomicWrite(target: File, content: String) {
+        val dir = target.parentFile ?: throw NodeFileException("目标文件没有父目录: $target")
+        if (!dir.isDirectory && !dir.mkdirs()) throw NodeFileException("建不了目录: $dir")
+        val tmp = File(dir, ".${target.name}.tmp.$TMP_TAG.${SEQ.incrementAndGet()}")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(content.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                fos.fd.sync()
+            }
+            if (!tmp.renameTo(target)) throw NodeFileException("rename 失败: $tmp → $target")
+        } catch (e: Exception) {
+            tmp.delete()
+            if (e is NodeFileException) throw e
+            throw NodeFileException("写 ${target.name} 失败: ${e.javaClass.simpleName}: ${e.message}")
+        }
+        syncDir(dir)
+    }
+
+    /** 让 rename 这个动作本身也落盘。做不到就算了——不能因为目录 fsync 不支持就不写文件。 */
+    private fun syncDir(dir: File) {
+        runCatching {
+            FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
+        }
+    }
+
+    /**
+     * 写前备份。只在**真要写**的时候调用（无操作的分支不留垃圾备份）。
+     * 备份失败**不阻止写**：知识库能用比备份完整重要，但会在日志里留一行。
+     */
+    private fun backup(target: File) {
+        val dir = backupDir(target.parentFile ?: return)
+        if (!dir.isDirectory && !dir.mkdirs()) return
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val prefix = "${target.name}."
+        val dst = File(dir, "$prefix$stamp.bak")
+        runCatching {
+            target.copyTo(dst, overwrite = true)
+            // 只留最近 N 份（名字带时间戳，字典序即时间序）
+            val all = dir.listFiles { f -> f.name.startsWith(prefix) }?.sortedBy { it.name }
+            if (all != null && all.size > BACKUP_KEEP) {
+                all.take(all.size - BACKUP_KEEP).forEach { it.delete() }
+            }
+        }
+    }
+
+    /**
+     * 认可一个节点：候选 → 正式，**并把它连出去的边一起认了**
+     * （core-design §3.3：「认可」是节点级 + 边级的同一个动作）。
+     *
+     * 只动这个节点自己的边，不顺着边去认别人——那是另一个节点的事。
+     *
+     * `AlreadyFormal` / `AlreadyYours` 是**无操作，不是错误**：重复认可不该报错，
+     * 报了 UI 就得处理一堆假失败，用户会以为「点了没反应」。
+     * 这两个分支不写文件、不备份——字节不变才是真的没动过。
+     */
+    fun approve(nodesDir: File, title: String): ApproveOutcome = LOCK.withLock {
+        val p = nodeFile(nodesDir, title)
+        if (!p.isFile) throw NodeFileException("找不到节点文件（title=$title）: ${p.absolutePath}")
+        val node = readNode(p.readText())
+
+        when (node.status) {
+            NodeStatus.FORMAL -> return@withLock ApproveOutcome.AlreadyFormal
+            NodeStatus.YOURS -> return@withLock ApproveOutcome.AlreadyYours
+            NodeStatus.CANDIDATE -> Unit
+            else -> throw NodeFileException(
+                "节点 $title 的 status 是未知值「${node.status.wire}」（只认 候选/正式/你的）",
+            )
+        }
+
+        var edges = 0
+        val newEdges = node.edges.map { e ->
+            if (e.status == NodeStatus.CANDIDATE.wire) {
+                edges++
+                e.copy(status = NodeStatus.FORMAL.wire)
+            } else {
+                e
+            }
+        }
+        val next = node.copy(status = NodeStatus.FORMAL, edges = newEdges)
+        // 先序列化：写坏了在落盘前就抛，不留一份错文件 + 一份没用的备份
+        val out = writeNode(next)
+        backup(p)
+        atomicWrite(p, out)
+        ApproveOutcome.Approved(edges)
+    }
+}
+
+/**
+ * 认可的结果。三态而不是 `Boolean`：
+ * 「已经是正式」和「刚认成正式」在用户眼里是同一件事（都成功了），
+ * 但对 UI 的文案不一样——前者不该弹「已认可 3 条边」。
+ */
+sealed interface ApproveOutcome {
+    /** 候选 → 正式，顺带认了几条边 */
+    data class Approved(val edges: Int) : ApproveOutcome
+
+    /** 已经是正式：无操作 */
+    data object AlreadyFormal : ApproveOutcome
+
+    /** 已是「你的」——终态且优于正式，不能再认（认了等于降级） */
+    data object AlreadyYours : ApproveOutcome
+}

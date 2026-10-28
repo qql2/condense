@@ -46,6 +46,7 @@ import com.qql2.condense.brain.TextWidth
 import com.qql2.condense.brain.buildNeighbors
 import com.qql2.condense.brain.relationsOf
 import com.qql2.condense.brain.layoutBrain
+import com.qql2.condense.data.ApproveOutcome
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.haptic.Haptics
@@ -73,6 +74,7 @@ import kotlinx.coroutines.launch
 fun BrainScreen(
     nodes: List<CondenseNode>,
     startCenter: String? = null,
+    onApprove: suspend (CondenseNode) -> ApproveOutcome = { ApproveOutcome.AlreadyFormal },
 ) {
     val view = LocalView.current
     val measurer = rememberTextMeasurer()
@@ -112,6 +114,13 @@ fun BrainScreen(
     // 一个手势不能既飞又开抽屉（用户会分不清自己触发了哪个）。
     var sheetNode by remember { mutableStateOf<CondenseNode?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
+
+    // 快照刷新后，抽屉里挂着的是**旧对象**（status 还写着「候选」、边还没转正）。
+    // 按 title 重新绑一次；不绑的话认可是真的成功了，抽屉上却还显示「候选」——
+    // 用户会以为没生效，再点一次（幸好写操作幂等，但那是一次假失败体验）。
+    LaunchedEffect(nodes) {
+        sheetNode = sheetNode?.let { old -> nodes.firstOrNull { it.title == old.title } }
+    }
 
     // 邻接表：节点文件里只有出边，入边要靠反向索引补齐
     val adjacency = remember(nodes) {
@@ -360,6 +369,7 @@ fun BrainScreen(
                     viewportHeightPx = size.height.toFloat(),
                     topbarHeightPx = 0f,
                     onClose = { sheetNode = null },
+                    onApprove = onApprove,
                 )
             }
         }
