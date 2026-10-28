@@ -15,31 +15,38 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.data.KnowledgeSnapshot
+import com.qql2.condense.data.KnowledgeStore
+import com.qql2.condense.ui.BrainScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.HapticsLab
+import kotlinx.coroutines.launch
 
 /**
- * 入口。
+ * 入口。三屏，顶部分段切换：
  *
- * 两屏，切换靠顶部分段控件：
- * - **知识库**（S1）：本地 md → 内存模型。证明「手机能独立读自己的知识库」。
- * - **手感**（S0）：触感 + 跟手 + 回弹的实验室，S2 做脑图前的基准。
+ * - **脑图**（S2）：主视图。一圈邻居 + 点节点飞过去 + 触感。
+ * - **知识库**（S1）：验收工具。节点数 / 陈述数 / 解析耗时 / 失败清单。
+ * - **手感**（S0）：触感与跟手的基准台。调手势时回来对照。
  *
- * 为什么现在还留着实验室：脑图的手势（抽屉三档、飞行、来路光晕）全部建立在
- * 「跟手不飘、弹簧不抖、触感能分辨」之上。这两件事一旦混在一起做，出问题就分不清
- * 是布局算法错还是渲染路径错。留着它当基准台，后面每次调手势都能回来对照。
+ * 知识库只加载一次，脑图和数据页共享同一份解析结果——两边各读一遍既慢，
+ * 又会出现「数据页说 537、脑图里只有 500」这种一眼看不出原因的分歧。
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,15 +63,31 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Screen(val label: String) {
+    BRAIN("脑图"),
     DATA("知识库"),
     HAPTICS("手感"),
 }
 
 @Composable
 private fun AppRoot() {
-    var screen by remember { mutableStateOf(Screen.DATA) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var screen by remember { mutableStateOf(Screen.BRAIN) }
+    var snapshot by remember { mutableStateOf<KnowledgeSnapshot?>(null) }
+    var loading by remember { mutableStateOf(true) }
+
+    fun reload() {
+        scope.launch {
+            loading = true
+            snapshot = KnowledgeStore.load(context)
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { reload() }
+
     Column(Modifier.fillMaxSize()) {
-        // 状态栏 inset 由这个顶栏负责，各屏只处理导航栏 —— 两处都加会变成双倍留白
+        // 状态栏 inset 由这个顶栏负责；各屏只处理导航栏——两处都加会变成双倍留白
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -94,9 +117,39 @@ private fun AppRoot() {
         }
         Box(Modifier.weight(1f)) {
             when (screen) {
-                Screen.DATA -> DataScreen()
+                Screen.BRAIN -> {
+                    val s = snapshot
+                    if (s == null) Loading() else if (s.nodes.isEmpty()) Empty() else BrainScreen(s.nodes)
+                }
+                Screen.DATA -> DataScreen(snapshot, loading, ::reload)
                 Screen.HAPTICS -> HapticsLab()
             }
         }
+    }
+}
+
+@Composable
+private fun Loading() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator()
+            Text(
+                "读取本地知识库…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Empty() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(
+            "还没有数据，去「知识库」页看看怎么推进来",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(24.dp),
+        )
     }
 }

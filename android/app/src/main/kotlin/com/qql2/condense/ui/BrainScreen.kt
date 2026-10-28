@@ -1,0 +1,411 @@
+package com.qql2.condense.ui
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.qql2.condense.brain.BrainConst
+import com.qql2.condense.brain.Bucket
+import com.qql2.condense.brain.Pt
+import com.qql2.condense.brain.TextWidth
+import com.qql2.condense.brain.buildNeighbors
+import com.qql2.condense.brain.layoutBrain
+import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.NodeStatus
+import com.qql2.condense.haptic.Haptics
+import kotlin.math.hypot
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * 脑图（S2）。
+ *
+ * ── 与 Web 版：三处一致，一处不同 ──
+ *
+ * 一致：
+ * 1. **固定视口、单圈、宁裁不压**。没有缩放平移——这不是偷懒，是 Web 版立住的设计：
+ *    一圈邻居 + 装不下就裁，比自由画布更适合手机（拇指够得到的范围就那么大）。
+ *    裁掉几个也**必须说出来**（底部那行「还有 N 个未展开」），否则用户会以为节点是孤立的。
+ * 2. **点节点飞过去**：所有节点一起从旧位置滑到新位置，460ms、`cubic-bezier(.22,.9,.34,1)`；
+ *    同时线层压到 0.12，否则「线还连着旧位置」一眼就看得出来。
+ * 3. **来路有寿命**：上一站戴实心光晕环 + 一条虚线连到中心，3.6s 后淡出。
+ *    常驻标记是噪音（v0.9.35 用户明确否过）。
+ *
+ * 不同：触感。点击给 `SEGMENT_TICK`，这是原生才有的反馈通道。
+ */
+@Composable
+fun BrainScreen(
+    nodes: List<CondenseNode>,
+    startCenter: String? = null,
+) {
+    val view = LocalView.current
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current.density
+
+    // 全部布局在 **dp 空间** 里算，只在绘制时乘回物理像素。
+    //
+    // 这不是洁癖，是一个踩过的坑：Web 版的布局常数（胶囊 118、字号 13、边距 48…）
+    // 单位都是 CSS 像素，在 390 宽的手机上 ≈ dp。而 Android 的 Canvas 是物理像素
+    // （这台模拟器 1080 宽）。把 1080 直接喂进布局，`capNFor(1080)` 会算出 165——
+    // 那是 165 物理像素 ≈ 63dp，13sp 的字根本装不下，于是字溢出框、节点互相压。
+    // 所以：measure 除以 density、视口除以 density，绘制时再乘回来。
+
+    val nodeStyle = remember { TextStyle(fontSize = 13.sp, color = Color(0xFF4A4A55)) }
+    val centerStyle = remember {
+        TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF14131A))
+    }
+
+    // 文字宽度缓存：一次布局要量几百次（逐 token 试折行），而标题在同一个中心下不变。
+    // 没有缓存的话每次重组都重量一遍——这是布局里唯一明显吃 CPU 的地方。
+    val widthCache = remember { HashMap<String, Float>() }
+    val measure = remember(measurer) {
+        TextWidth { text, center ->
+            widthCache.getOrPut((if (center) "c:" else "n:") + text) {
+                measurer.measure(AnnotatedString(text), style = if (center) centerStyle else nodeStyle)
+                    .size.width.toFloat() / density
+            }
+        }
+    }
+
+    // 默认中心：度数最高的枢纽（与 Web 同一规则），没有边就取第一个节点
+    val defaultCenter = remember(nodes) { nodes.maxByOrNull { it.edges.size }?.title }
+    var center by remember { mutableStateOf(startCenter ?: defaultCenter ?: "") }
+    var from by remember { mutableStateOf<String?>(null) }
+    var trailOn by remember { mutableStateOf(false) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+
+    // 邻接表：节点文件里只有出边，入边要靠反向索引补齐
+    val adjacency = remember(nodes) {
+        val idx = nodes.mapTo(HashSet()) { it.title }
+        val out = HashMap<String, MutableList<Triple<String, String, String>>>()
+        for (n in nodes) {
+            for (e in n.edges) {
+                if (e.to !in idx) continue
+                out.getOrPut(n.title) { mutableListOf() }.add(Triple(e.to, e.type, "out"))
+                out.getOrPut(e.to) { mutableListOf() }.add(Triple(n.title, e.type, "in"))
+            }
+        }
+        out
+    }
+    val known = remember(nodes) { nodes.mapTo(HashSet()) { it.title } }
+
+    val neighbors = remember(center, adjacency, from) {
+        val raw = buildNeighbors(center, adjacency[center].orEmpty(), known)
+        if (from == null) {
+            raw
+        } else {
+            // 来路提首位 = 免疫裁剪（所有裁剪都是从尾部淘汰的）
+            val byB = raw.groupBy { it.bucket }.toMutableMap()
+            for (k in byB.keys.toList()) {
+                val arr = byB.getValue(k).toMutableList()
+                val i = arr.indexOfFirst { it.title == from }
+                if (i > 0) arr.add(0, arr.removeAt(i))
+                byB[k] = arr
+            }
+            Bucket.entries.flatMap { byB[it].orEmpty() }
+        }
+    }
+
+    val layout = remember(neighbors, size, center) {
+        if (size.width == 0 || size.height == 0) {
+            null
+        } else {
+            layoutBrain(
+                center = center,
+                neighbors = neighbors,
+                vw = size.width / density,
+                vh = size.height / density,
+                measure = measure,
+                from = from,
+            )
+        }
+    }
+
+    // 位移动画：所有节点一起滑（Web 是 CSS transition，这里是同一个曲线的插值）
+    var prevPositions by remember { mutableStateOf(emptyMap<String, Pt>()) }
+    val prog = remember { Animatable(1f) }
+    val ease = remember { CubicBezierEasing(0.22f, 0.9f, 0.34f, 1f) }
+
+    LaunchedEffect(layout) {
+        val l = layout ?: return@LaunchedEffect
+        if (prevPositions.isEmpty()) {
+            prevPositions = l.positions
+            return@LaunchedEffect
+        }
+        prog.snapTo(0f)
+        prog.animateTo(1f, tween(BrainConst.FLIP_MS, easing = ease))
+        prevPositions = l.positions
+    }
+
+    // 来路寿命
+    LaunchedEffect(from) {
+        if (from == null) return@LaunchedEffect
+        trailOn = true
+        delay(3600)
+        trailOn = false
+    }
+
+    val lineLayouts = remember(layout) {
+        val out = HashMap<String, List<TextLayoutResult>>()
+        layout?.boxes?.forEach { (t, b) ->
+            out[t] = b.lines.map { measurer.measure(AnnotatedString(it), style = nodeStyle) }
+        }
+        out
+    }
+    val centerLines = remember(layout) {
+        layout?.centerBox?.lines?.map { measurer.measure(AnnotatedString(it), style = centerStyle) }
+            ?: emptyList()
+    }
+    val entries = remember(layout) {
+        buildList {
+            layout?.positions?.forEach { (t, p) -> add(Triple(t, p, layout.boxes.getValue(t))) }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onSizeChanged { size = it },
+    ) {
+        Canvas(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(entries, center) {
+                    detectTapGestures { off ->
+                        // 倒序（后画的在上层）。命中用目标位置：动画中点到的概率极低，
+                        // 而按目标位置判断更「跟手」——手指落点与心里想的那块更一致。
+                        val hit = entries.lastOrNull { (_, p, b) ->
+                            val x = (p.x * density).toFloat()
+                            val y = (p.y * density).toFloat()
+                            val w = (b.w * density).toFloat() / 2
+                            val h = (b.h * density).toFloat() / 2
+                            off.x >= x - w && off.x <= x + w && off.y >= y - h && off.y <= y + h
+                        } ?: return@detectTapGestures
+                        val title = hit.first
+                        if (title == center) return@detectTapGestures
+                        Haptics.segmentTick(view)
+                        from = center
+                        center = title
+                    }
+                },
+        ) {
+            val l = layout ?: return@Canvas
+            // 布局是 dp，绘制是物理像素——只在这一层换算
+            fun px(v: Float) = v * density
+            val p = prog.value
+            fun at(t: String): Offset {
+                val to = l.positions[t] ?: return Offset.Zero
+                val f = prevPositions[t] ?: return Offset(px(to.x), px(to.y))
+                return Offset(px(f.x + (to.x - f.x) * p), px(f.y + (to.y - f.y) * p))
+            }
+
+            val lineAlpha = if (prog.isRunning) 0.12f else 1f
+            val centerPt = Offset(px(l.cx), px(l.cy))
+
+            // 1) 连线
+            for (n in neighbors) {
+                if (!l.positions.containsKey(n.title)) continue
+                val color = when (n.kind) {
+                    "parent" -> COLOR_PARENT
+                    "child" -> COLOR_CHILD
+                    "contradicts" -> COLOR_WARN
+                    else -> COLOR_JUMP
+                }
+                val jump = n.bucket == Bucket.JUMP
+                drawLine(
+                    color = color.copy(alpha = lineAlpha),
+                    start = centerPt,
+                    end = at(n.title),
+                    strokeWidth = (if (jump) 1.2f else 1.8f).dp.toPx(),
+                    pathEffect = if (jump) {
+                        PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
+                    } else {
+                        null
+                    },
+                )
+            }
+
+            // 2) 来路灯（环 + 虚线）。淡出用 alpha，不删元素——删会闪
+            val fromTitle = from
+            if (fromTitle != null && trailOn && l.positions.containsKey(fromTitle)) {
+                val fp = at(fromTitle)
+                val b = l.boxes.getValue(fromTitle)
+                val pad = 6.dp.toPx()
+                val hw = px(b.w) / 2 + pad
+                val hh = px(b.h) / 2 + pad
+                drawRoundRect(
+                    color = COLOR_TRAIL,
+                    topLeft = Offset(fp.x - hw, fp.y - hh),
+                    size = Size(hw * 2, hh * 2),
+                    cornerRadius = CornerRadius(hh),
+                    style = Stroke(width = 2.dp.toPx()),
+                )
+                val dx = centerPt.x - fp.x
+                val dy = centerPt.y - fp.y
+                val len = hypot(dx, dy).coerceAtLeast(1f)
+                val startGap = hh + 6.dp.toPx()
+                val endGap = px(l.centerBox.h) / 2 + 8.dp.toPx()
+                drawLine(
+                    color = COLOR_TRAIL,
+                    start = Offset(fp.x + dx / len * startGap, fp.y + dy / len * startGap),
+                    end = Offset(centerPt.x - dx / len * endGap, centerPt.y - dy / len * endGap),
+                    strokeWidth = 1.6f.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
+                )
+            }
+
+            // 3) 邻居节点
+            for (n in neighbors) {
+                if (!l.positions.containsKey(n.title)) continue
+                val c = at(n.title)
+                val b = l.boxes.getValue(n.title)
+                val node = nodes.firstOrNull { it.title == n.title }
+                // 动画中新冒出来的从 0 淡入，否则会「啪」地出现
+                val appear = if (prevPositions.containsKey(n.title)) 1f else p
+                drawNode(
+                    center = c,
+                    w = px(b.w),
+                    h = px(b.h),
+                    status = node?.status ?: NodeStatus.UNKNOWN,
+                    alpha = appear,
+                )
+                drawLines(lineLayouts[n.title].orEmpty(), c, px(b.lineHeight), COLOR_TEXT.copy(alpha = appear))
+            }
+
+            // 4) 中心（最后画，压在最上层）
+            val cb = l.centerBox
+            val cw = px(cb.w)
+            val ch = px(cb.h)
+            val tl = Offset(centerPt.x - cw / 2, centerPt.y - ch / 2)
+            val sz = Size(cw, ch)
+            drawRoundRect(COLOR_CENTER_BG, tl, sz, CornerRadius(15.dp.toPx()))
+            drawRoundRect(
+                COLOR_ACCENT, tl, sz, CornerRadius(15.dp.toPx()),
+                style = Stroke(width = 2.5f.dp.toPx()),
+            )
+            drawLines(centerLines, centerPt, px(cb.lineHeight), COLOR_TEXT_H)
+        }
+
+        val hidden = layout?.hidden ?: 0
+        if (hidden > 0) {
+            // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
+            Text(
+                "还有 $hidden 个未展开（空间不够，宁裁不压）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+            )
+        }
+    }
+}
+
+private val COLOR_ACCENT = Color(0xFF7C5CFF)
+private val COLOR_PARENT = Color(0xFF7C5CFF)
+private val COLOR_CHILD = Color(0xFF2E9E5B)
+private val COLOR_JUMP = Color(0xFF8A8A94)
+private val COLOR_WARN = Color(0xFFD98A1F)
+private val COLOR_TRAIL = Color(0xFF7C5CFF)
+private val COLOR_CENTER_BG = Color(0xFFEFEBFF)
+private val COLOR_TEXT = Color(0xFF4A4A55)
+private val COLOR_TEXT_H = Color(0xFF14131A)
+
+/**
+ * 节点框：填充 + 描边。描边只讲**状态**，不讲别的——
+ * v0.9.39 定下的纪律：一个视觉通道只承载一个维度。
+ * 候选虚线 / 正式绿实线 / 你的双圈。
+ */
+private fun DrawScope.drawNode(
+    center: Offset,
+    w: Float,
+    h: Float,
+    status: NodeStatus,
+    alpha: Float,
+) {
+    val capR = h / 2f
+    val r = CornerRadius(if (capR > 18.dp.toPx()) 13.dp.toPx() else 17.dp.toPx())
+    val topLeft = Offset(center.x - w / 2, center.y - h / 2)
+    val size = Size(w, h)
+    drawRoundRect(Color(0xFFF7F7FA).copy(alpha = alpha), topLeft, size, r)
+
+    val (stroke, dashed) = when (status) {
+        NodeStatus.FORMAL -> COLOR_CHILD to false
+        NodeStatus.YOURS -> Color(0xFF1F7AE0) to false
+        NodeStatus.CANDIDATE -> COLOR_JUMP to true
+        NodeStatus.UNKNOWN -> COLOR_JUMP to false
+    }
+    drawRoundRect(
+        color = stroke.copy(alpha = alpha),
+        topLeft = topLeft,
+        size = size,
+        cornerRadius = r,
+        style = Stroke(
+            width = 1.5f.dp.toPx(),
+            pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())) else null,
+        ),
+    )
+    if (status == NodeStatus.YOURS) {
+        // 「你的」= 双圈：内缩一道淡一点的线
+        val inset = 3.dp.toPx()
+        drawRoundRect(
+            color = Color(0xFF1F7AE0).copy(alpha = alpha * 0.7f),
+            topLeft = Offset(topLeft.x + inset, topLeft.y + inset),
+            size = Size(size.width - inset * 2, size.height - inset * 2),
+            cornerRadius = r,
+            style = Stroke(width = 1.dp.toPx()),
+        )
+    }
+}
+
+/** 多行标题居中：行高由布局给（16/19），不能靠字形高度堆——那会让两行标题错位。 */
+private fun DrawScope.drawLines(
+    lines: List<TextLayoutResult>,
+    center: Offset,
+    lineHeight: Float,
+    color: Color,
+) {
+    if (lines.isEmpty()) return
+    val total = lineHeight * lines.size
+    lines.forEachIndexed { i, tl ->
+        val ly = center.y - total / 2 + lineHeight * (i + 0.5f)
+        drawText(
+            textLayoutResult = tl,
+            topLeft = Offset(center.x - tl.size.width / 2f, ly - tl.size.height / 2f),
+            color = color,
+        )
+    }
+}

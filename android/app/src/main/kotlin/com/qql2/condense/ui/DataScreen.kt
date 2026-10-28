@@ -52,20 +52,11 @@ import kotlinx.coroutines.launch
  * - 解析失败必须显式列出，而不是安静少几个节点——少节点是最难发现的坏。
  */
 @Composable
-fun DataScreen() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var snapshot by remember { mutableStateOf<KnowledgeSnapshot?>(null) }
-    var loading by remember { mutableStateOf(true) }
-
-    suspend fun reload() {
-        loading = true
-        snapshot = KnowledgeStore.load(context)
-        loading = false
-    }
-
-    LaunchedEffect(Unit) { reload() }
-
+fun DataScreen(
+    snapshot: KnowledgeSnapshot?,
+    loading: Boolean,
+    onReload: () -> Unit,
+) {
     val s = snapshot
     Column(
         Modifier
@@ -86,7 +77,7 @@ fun DataScreen() {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            OutlinedButton(onClick = { scope.launch { reload() } }, enabled = !loading) {
+            OutlinedButton(onClick = onReload, enabled = !loading) {
                 Text(if (loading) "读取中…" else "重新读取")
             }
         }
