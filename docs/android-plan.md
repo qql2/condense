@@ -203,14 +203,23 @@ S3–S5 是功能对齐，相对确定。
 
 ## 八、环境状态
 
-| 项 | 状态 |
-|---|---|
-| macOS / brew | ✅ 有（`/usr/local/bin/brew`，Intel 前缀） |
-| JDK | 安装中（`openjdk@21`，formula 安装，不需要 sudo） |
-| Android SDK | 待装（`cmdline-tools` + `platform-tools` + `build-tools` + `platforms;android-37`） |
-| 模拟器 | 待定（真机优先；模拟器镜像约 1.5GB） |
-| 下载连通性 | ✅ `dl.google.com` 直连 200（2.4s） |
-| 磁盘 | 剩 53GB（SDK 约 2GB，够） |
+**全部手动装好了**（2026-10-28 12:00–13:00）。这台机器上 brew **不可用**，踩了三个坑：
+
+| 项 | 状态 | 怎么装的 |
+|---|---|---|
+| JDK | ✅ Temurin 21.0.13 LTS | `brew install openjdk@21` 报成功但 `/usr/local/Cellar` 是空的 → 改用官方 tar.gz 解压到 `~/.jdks/` |
+| cmdline-tools | ✅ | `brew install --cask` 同样报没装 → 直接下 `commandlinetools-mac-9862592_latest.zip` 解压到 `~/Library/Android/sdk/cmdline-tools/latest` |
+| platform-tools / build-tools | ✅ 36.0.0 + 37.0.0 | `sdkmanager`（AGP 首次构建时也自己补了 36） |
+| platforms | ✅ android-37.0 | 注意目录名带 minor 版本，AGP 又下一份到 `android-37.0-2` 并警告重复 |
+| Gradle | ✅ 9.8.2 | 官方 zip 解压到 `~/.gradle-dist/`；wrapper 已生成，之后用 `./gradlew` |
+| 模拟器 | ⏳ 镜像手动下 | `sdkmanager` 下 1.2GB 镜像会卡死（10 分钟 0 进展）→ 直接下 `x86_64-36-ext19_r01.zip` |
+| 下载连通性 | ✅ | `dl.google.com` / `services.gradle.org` 直连可用；但**工具默认 2 分钟超时**，大包必须放后台 |
+| 磁盘 | 剩 53GB | SDK 约 2GB + Gradle 缓存 |
+
+**关键约定**：所有 gradle/SDK 命令前先 `source android/env.sh`。
+`gradle.properties` 里的 `org.gradle.java.home` **帮不上忙**——gradle 启动脚本要先找到 JVM
+才开始读配置，所以 `JAVA_HOME` 必须是环境变量。
 
 **分支与目录约定**：安卓开发在 `android-dev` 分支、独立 worktree
-`~/code/condense-android`。主目录 `~/code/condense`（`deepseek-dev`，端口 8080）不动。
+`~/code/condense-android`。主目录 `~/code/condense`（`deepseek-dev`，端口 8080）不动，
+`~/code/condense-aiagent`（`aiagent-unattended`，无人值守迭代）也不动。
