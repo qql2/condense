@@ -10,7 +10,7 @@
 export JAVA_HOME="$HOME/.jdks/jdk-21.0.13+9/Contents/Home"
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
-export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 
 # gradle 本体也是手动解压的（wrapper 生成之后就只用 ./gradlew）
 export GRADLE_BIN="$HOME/.gradle-dist/gradle-9.8.2/bin/gradle"
