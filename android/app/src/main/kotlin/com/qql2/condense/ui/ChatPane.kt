@@ -1,0 +1,322 @@
+package com.qql2.condense.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import com.qql2.condense.chat.ChatApi
+import com.qql2.condense.chat.ChatConfig
+import com.qql2.condense.chat.ChatMsg
+import com.qql2.condense.chat.ChatResult
+import com.qql2.condense.chat.ChatSettings
+import com.qql2.condense.chat.Coach
+import com.qql2.condense.chat.isOnline
+import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.haptic.Haptics
+import kotlinx.coroutines.launch
+
+/** 对话记录：**只在内存里**（字段级落盘等 S5 一起做，那时要连带"待回传"队列一起设计）。 */
+object ChatStore {
+    private val map = HashMap<String, MutableList<ChatMsg>>()
+    fun of(title: String): MutableList<ChatMsg> = map.getOrPut(title) { mutableListOf() }
+}
+
+/**
+ * 对话页（S4）。
+ *
+ * 三件事按用户定的约束落实：
+ * 1. **不依赖外部服务器**：直接连模型网关（自己的 key 存在本机），不经过 PC。
+ * 2. **没网就不能用**，而且要说清为什么——不做排队待发。
+ *    「以为发出去了其实在等」比明确不可用更糟：用户会以为模型在思考。
+ * 3. **没配 key 就引导配置**，而不是发出去再报错。
+ */
+@Composable
+fun ChatPane(node: CondenseNode) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+
+    var cfg by remember { mutableStateOf(ChatSettings.load(ctx)) }
+    var showSettings by remember { mutableStateOf(false) }
+    var online by remember { mutableStateOf(isOnline(ctx)) }
+    var draft by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var lastError by remember { mutableStateOf<String?>(null) }
+    val msgs = remember(node.title) { ChatStore.of(node.title) }
+    // 进来先重算一次联网状态：用户可能刚切完飞行模式
+    LaunchedEffect(Unit) { online = isOnline(ctx) }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(msgs.size, busy) {
+        if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.size - 1)
+    }
+
+    fun send() {
+        val text = draft.trim()
+        if (text.isEmpty() || busy) return
+        online = isOnline(ctx)
+        if (!online) {
+            lastError = "现在没有网络。对话需要联网（模型在远端），本机不缓存对话。"
+            return
+        }
+        if (!cfg.configured) {
+            showSettings = true
+            return
+        }
+        draft = ""
+        lastError = null
+        msgs.add(ChatMsg("user", text))
+        busy = true
+        Haptics.tick(ctx)
+        scope.launch {
+            val history = msgs.dropLast(1).takeLast(10)
+            val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+            val system = Coach.SYSTEM_PROMPT + "\n\n===== 上下文 =====\n" + Coach.buildContext(node)
+            // **必须切到 IO**：scope.launch 默认跑在主线程上，直接发请求会抛
+            // NetworkOnMainThreadException，而它的 message 是 null——界面上只会看到
+            // 「请求出错：null」这种毫无信息量的提示（实测踩到）。
+            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                api.chat(system, history, text)
+            }
+            when (r) {
+                is ChatResult.Ok -> {
+                    msgs.add(ChatMsg("assistant", r.reply))
+                    Haptics.confirm(view)
+                }
+                is ChatResult.Fail -> {
+                    // 失败不写进对话历史：那是错误，不是教练说的话。
+                    // 但也绝不能静默——用户点发送后什么都没发生，是最差的体验。
+                    lastError = r.reason
+                }
+            }
+            busy = false
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        if (!online) {
+            NoticeBar("没有网络，对话不可用。对话本身需要联网，本地只保证读和复习。")
+        } else if (!cfg.configured) {
+            NoticeBar(
+                "还没配置模型 Key。手机直连模型网关，不经过电脑。",
+                action = "去配置",
+                onAction = { showSettings = true },
+            )
+        }
+
+        Box(Modifier.weight(1f)) {
+            if (msgs.isEmpty()) {
+                EmptyChat(node)
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    itemsIndexed(msgs) { _, m -> Bubble(m) }
+                    if (busy) {
+                        item { Text("教练在想…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
+            }
+            if (busy) {
+                CircularProgressIndicator(
+                    Modifier.align(Alignment.TopEnd).padding(12.dp).width(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+
+        lastError?.let { err ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    err,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { lastError = null }) { Text("知道了") }
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("用自己的话说一遍…", style = MaterialTheme.typography.bodySmall) },
+                textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                maxLines = 4,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send() }),
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = { send() }, enabled = !busy && draft.isNotBlank()) { Text("发送") }
+        }
+    }
+
+    if (showSettings) {
+        SettingsDialog(
+            cfg = cfg,
+            onDismiss = { showSettings = false },
+            onSave = {
+                ChatSettings.save(ctx, it)
+                cfg = ChatSettings.load(ctx)
+                showSettings = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun NoticeBar(text: String, action: String? = null, onAction: (() -> Unit)? = null) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.weight(1f),
+        )
+        if (action != null && onAction != null) {
+            TextButton(onClick = onAction) { Text(action, style = MaterialTheme.typography.labelSmall) }
+        }
+    }
+}
+
+@Composable
+private fun EmptyChat(node: CondenseNode) {
+    Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("跟教练说说你的理解", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text(
+            "他会先判定你哪句对、哪句错，再给正确答案——不会只反问你。" +
+                "他说的话不会自动写进你的知识库，要入库得你自己动手。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "这个节点有 ${node.statements.size} 条陈述，教练能看到它们的依据原文。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun Bubble(m: ChatMsg) {
+    val mine = m.role == "user"
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+        Box(
+            Modifier
+                .widthIn(max = 300.dp)
+                .background(
+                    if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(14.dp),
+                )
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+        ) {
+            // 只有 AI 侧按 markdown 渲染：学生自己打的 `2 * 3`、`max_tokens` 是正常文本，
+            // 按 markdown 解释成强调是纯伤害（PC 端同一条判断）。
+            Text(
+                if (mine) androidx.compose.ui.text.AnnotatedString(m.text) else MiniMd.render(m.text),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsDialog(cfg: ChatConfig, onDismiss: () -> Unit, onSave: (ChatConfig) -> Unit) {
+    var endpoint by remember { mutableStateOf(cfg.endpoint) }
+    var key by remember { mutableStateOf(cfg.apiKey) }
+    var model by remember { mutableStateOf(cfg.model) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("对话设置") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Key 只存在这台手机上，不经过任何服务器。手机直连模型网关，电脑关机也能用。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    label = { Text("接口地址") },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                )
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it },
+                    label = { Text("API Key") },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                )
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = { model = it },
+                    label = { Text("模型") },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(ChatConfig(endpoint, key, model)) }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}

@@ -5,9 +5,13 @@
          不需要这个权限，但 envelope / 原语组合走 Vibrator.vibrate，必须有。 -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- 首版要连 PC 后端（导入数据、在线对话），所以需要网络。
-         明文 HTTP 也放行：局域网里的 condense serve 是 http://192.168.x.x:8080。 -->
+    <!-- 对话要联网（模型在远端）。**但不连 PC 后端**：手机自己直连模型网关，
+         用户的要求是「手机能独立使用，不依赖外部服务器」。
+         明文 HTTP 仍放行，只为开发期把地址指到本机 mock。 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 判断"有没有网"必须靠它：读 NetworkCapabilities 需要这个权限，
+         而它属于normal 权限（安装即授予，不用弹窗）。 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:allowBackup="true"
