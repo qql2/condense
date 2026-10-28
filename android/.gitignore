@@ -1,0 +1,8 @@
+# 安卓构建产物（都不进 git）
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+.cxx/
+captures/

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 只用系统内置主题（不引 View 体系的 Material Components）：
+         界面全部是 Compose，View 层只需要一个没有 ActionBar 的壳。 -->
+    <style name="Theme.Condense" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>

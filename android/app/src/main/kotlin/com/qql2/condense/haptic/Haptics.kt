@@ -1,0 +1,130 @@
+package com.qql2.condense.haptic
+
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.HapticFeedbackConstants
+import android.view.View
+
+/**
+ * 触感的唯一入口。
+ *
+ * 为什么要有这一层：Android 的触感 API 分了四代，能力差异极大，
+ * 而**同一句「振一下」在四代上是四种代码**。散落在各处必然写错版本判断。
+ *
+ * 选型顺序（能用低代就不用高代，兼容性优先）：
+ * 1. `performHapticFeedback(HapticFeedbackConstants.*)` —— 无权限、语义化（CONFIRM/REJECT…）、
+ *    系统会按用户设置与机型自动处理，**首选**。
+ * 2. `VibrationEffect.createPredefined(CLICK/TICK)` —— 需要 VIBRATE 权限。
+ * 3. `BasicEnvelopeBuilder`（API 36+）—— 唯一能表达「强度随手指位移连续变化」的 API，
+ *    抽屉跟手阻尼靠它。
+ * 4. `VibrationEffect.startComposition().addPrimitive(...)`（API 30+）—— 落点、甩动。
+ *
+ * 所有方法都不抛异常：触感失败（没马达、用户关了）不该影响业务。
+ */
+object Haptics {
+
+    /** 设备有没有真马达。`getDefaultVibrator` 在没有马达的设备上也返回非 null 对象，必须问 hasVibrator。 */
+    fun hasVibrator(context: Context): Boolean = runCatching {
+        vibrator(context)?.hasVibrator() == true
+    }.getOrDefault(false)
+
+    /** 有振幅控制的机型才能表达「强弱」；否则任何非零振幅都会被拉满。 */
+    fun hasAmplitudeControl(context: Context): Boolean = runCatching {
+        vibrator(context)?.hasAmplitudeControl() == true
+    }.getOrDefault(false)
+
+    /** envelope（波形包络）只有 API 36+ 支持，而且不是所有 36 机型都有。 */
+    fun supportsEnvelope(context: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT < 36) return false
+        vibrator(context)?.areEnvelopeEffectsSupported() == true
+    }.getOrDefault(false)
+
+    private fun vibrator(context: Context): Vibrator? = runCatching {
+        if (Build.VERSION.SDK_INT >= 31) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
+                ?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }.getOrNull()
+
+    /**
+     * 动作成功 / 确认（认可节点、抽屉吸附落定）。
+     * 这个常量 API 30 才有；低版本退回 `LONG_PRESS`（虽然语义不同，但它是全版本最接近的「确认」感）。
+     */
+    fun confirm(view: View) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        } else {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+    }
+
+    /** 动作被拒绝 / 失败。API 30+ 有专门的 REJECT。 */
+    fun reject(view: View) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+        } else {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+    }
+
+    /** 区间切换（横滑换页、档位换档）。API 34+ 才有 SEGMENT_TICK。 */
+    fun segmentTick(view: View) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            view.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
+        } else {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
+    /**
+     * 抬起/落点这种「轻点一下」的触感，用预定义 TICK。
+     *
+     * 不查 `areEffectsSupported`：官方文档明确说常量在没有设备优化实现时会走**平台标准兜底**，
+     * 那个查询只用于「想不想利用设备特调」，我们不需要区分。少一个分支也少一个出错点。
+     */
+    fun tick(context: Context) {
+        val v = vibrator(context) ?: return
+        if (!hasVibrator(context)) return
+        runCatching {
+            v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+        }
+    }
+
+    /**
+     * 跟手阻尼（抽屉拖动时按越界比例给强度）。
+     *
+     * API 36 用 envelope：intensity 随 [intensity] 变化，sharpness 固定中等，
+     * 这样「拖得越远，反馈越强」是连续的——一次性振动表达不了这个。
+     * 低版本降级成一次 TICK（能听懂「过线了」，但听不出「过了多少」）。
+     */
+    fun dragResistance(context: Context, intensity: Float) {
+        val clamped = intensity.coerceIn(0f, 1f)
+        if (clamped <= 0.01f) return
+        val v = vibrator(context) ?: return
+        if (!hasVibrator(context)) return
+
+        if (supportsEnvelope(context)) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 36) {
+                    val effect = VibrationEffect.BasicEnvelopeBuilder()
+                        .setInitialSharpness(0.4f)
+                        .addControlPoint(clamped, 0.6f, 24)
+                        .addControlPoint(0f, 0.4f, 32)
+                        .build()
+                    v.vibrate(effect)
+                }
+            }.onFailure {
+                // envelope 在个别机型上会抛（参数边界），退化成一次 tick，别让手感断掉
+                tick(context)
+            }
+            return
+        }
+        tick(context)
+    }
+}

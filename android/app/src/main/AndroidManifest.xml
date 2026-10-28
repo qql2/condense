@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 触感需要 VIBRATE。注意：只用 HapticFeedbackConstants（performHapticFeedback）
+         不需要这个权限，但 envelope / 原语组合走 Vibrator.vibrate，必须有。 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- 首版要连 PC 后端（导入数据、在线对话），所以需要网络。
+         明文 HTTP 也放行：局域网里的 condense serve 是 http://192.168.x.x:8080。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="true"
+        android:label="凝结"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Condense"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@style/Theme.Condense">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
