@@ -8,6 +8,13 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// 真实语料对账用的节点目录。不把 500+ 个 md 塞进 git，靠参数传：
+//   ./gradlew :app:testDebugUnitTest -Pcorpus.dir=/path/to/data/repos/xreal-dev
+// 没传时对账测试会 skip（JUnit 记 skipped，不是 passed——不能假装测过）。
+val corpusDir: String? =
+    providers.gradleProperty("corpus.dir").orNull
+        ?: providers.environmentVariable("CONDENSE_CORPUS").orNull
+
 android {
     namespace = "com.qql2.condense"
     compileSdk = 37
@@ -36,6 +43,18 @@ android {
         release {
             // 首版不上架，先不折腾混淆；真机验证用 debug 就够
             isMinifyEnabled = false
+        }
+    }
+
+    testOptions {
+        // all 的参数是 (Test) -> Unit，接收者是参数不是 this，所以用 it
+        unitTests.all {
+            // 把语料目录透传进测试 JVM（gradle 命令行的 -D 到不了测试进程，必须显式设）
+            if (!corpusDir.isNullOrBlank()) it.systemProperty("corpus.dir", corpusDir)
+            it.testLogging {
+                // 让 println 里的对账统计出现在控制台，不然「绿了」看不出跑了多少
+                showStandardStreams = true
+            }
         }
     }
 }

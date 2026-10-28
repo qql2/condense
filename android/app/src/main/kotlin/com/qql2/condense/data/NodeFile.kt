@@ -1,0 +1,525 @@
+package com.qql2.condense.data
+
+import java.util.TreeMap
+
+/**
+ * node_file —— 节点文件的读取（Kotlin 版，只读）
+ *
+ * 从 Rust `src/node_file.rs` 的 `read_node` 平移。格式 v0.1 的三条决策不变：
+ *   D1 节点身份 = title，文件 = nodes/<title>.md，边 to: 引 title
+ *   D2 脚注严格首行 `[^id]: kind · at · by`（kind ∈ ai_written/ai_inferred/user/fused），
+ *      依据锚点 `依据《file:line》` + `> 逐字引文`，历史锚点 `历史[kind · at]: content`
+ *      其余自由 Markdown，parser 只咬死上述锚点
+ *   D3 零第三方依赖（与 Rust 版同构，便于逐条对照）
+ *
+ * **本轮只做读**。写回（序列化 md）排在 S5，且必须先过三道防线
+ * （共享 fixture / 字节级往返 / 端到端对账）才允许碰用户数据——
+ * 读错只是显示错，写错是把人家的知识库改坏。
+ */
+class NodeFileException(message: String) : Exception(message)
+
+enum class SourceKind(val wire: String) {
+    AI_WRITTEN("ai_written"),
+    AI_INFERRED("ai_inferred"),
+    USER("user"),
+
+    /** 融合陈述（归并自其它陈述的新内容）。徽章常驻——认可后 kind 不动。 */
+    FUSED("fused");
+
+    companion object {
+        fun parse(s: String): SourceKind? = entries.firstOrNull { it.wire == s }
+    }
+}
+
+enum class NodeStatus(val wire: String, val label: String) {
+    CANDIDATE("候选", "候选"),
+    FORMAL("正式", "正式"),
+    YOURS("你的", "你的"),
+    UNKNOWN("", "?");
+
+    companion object {
+        fun parse(s: String): NodeStatus = entries.firstOrNull { it.wire == s && it != UNKNOWN } ?: UNKNOWN
+    }
+}
+
+data class Citation(val file: String, val line: Int, val quote: String)
+
+/**
+ * 一条历史项。`depth` 让它能表达**树**：
+ * 0 = 这条陈述自己的旧版本；≥1 = 被吸收陈述带来的子树，深度由 md 里 `↳` 的个数承载。
+ *
+ * 不做 children 递归：md 是唯一真相源，缩进/前缀本来就是扁平序列上的相对量，
+ * 写成扁平 List 后读写各改一处即可。实际树深只有 1~2 层。
+ */
+data class HistoryEntry(
+    val kind: SourceKind,
+    val at: String,
+    val content: String,
+    val citation: Citation?,
+    val depth: Int,
+)
+
+/** 陈述脚注（kind 存在）或边说明脚注（kind 为空） */
+data class Footnote(
+    val id: String,
+    val kind: SourceKind?,
+    val at: String?,
+    val by: String?,
+    val text: String,
+    val citations: List<Citation>,
+    val history: List<HistoryEntry>,
+)
+
+data class Statement(val text: String, val footnoteId: String)
+
+data class Edge(
+    val type: String,
+    val to: String,
+    val status: String,
+    val noteId: String,
+    val noteText: String,
+)
+
+data class Srs(
+    val due: String? = null,
+    val snooze: String? = null,
+    val interval: Double = 0.0,
+    val ease: Double = 2.5,
+    val reps: Double = 0.0,
+)
+
+data class BuiltEntry(
+    val by: String,
+    val model: String?,
+    val at: String,
+    val via: String,
+    val src: String?,
+    val targets: List<String>,
+)
+
+data class CondenseNode(
+    val title: String,
+    val status: NodeStatus,
+    val aliases: List<String>,
+    val srs: Srs,
+    val srsStmt: Map<String, Srs>,
+    val srsEdge: Map<String, Srs>,
+    val edges: List<Edge>,
+    val built: List<BuiltEntry>,
+    val statements: List<Statement>,
+    val footnotes: List<Footnote>,
+) {
+    /** 陈述脚注（有 kind 的那些），UI 展开陈述依据时用。 */
+    val statementFootnotes: Map<String, Footnote> by lazy {
+        footnotes.filter { it.kind != null }.associateBy { it.id }
+    }
+}
+
+/* ────────────────────────── 锚点解析 ────────────────────────── */
+
+/** `^(ai_written|ai_inferred|user|fused)\s*·\s*(.+?)\s*·\s*(.+)$` */
+private fun parseKindLine(s: String): Triple<SourceKind, String, String>? {
+    for (k in SourceKind.entries) {
+        if (!s.startsWith(k.wire)) continue
+        var rest = s.substring(k.wire.length).trimStart()
+        // 前缀命中但不是分隔符：不再试其它 kind（与 Rust 一致——前缀互不重叠）
+        if (!rest.startsWith("·")) return null
+        rest = rest.substring(1).trimStart()
+        val pos = rest.indexOf('·')
+        if (pos < 0) return null
+        val g2 = rest.substring(0, pos).trim()
+        val g3 = rest.substring(pos + 1).trim()
+        if (g2.isEmpty() || g3.isEmpty()) return null
+        return Triple(k, g2, g3)
+    }
+    return null
+}
+
+/** `^依据《(.+?):(\d+)》$` */
+private fun parseCitAnchor(s: String): Pair<String, Int>? {
+    if (!s.startsWith("依据《") || !s.endsWith("》")) return null
+    val inner = s.substring(3, s.length - 1)
+    var i = inner.length - 1
+    while (i > 0) {
+        if (inner[i] == ':') {
+            val after = inner.substring(i + 1)
+            // 只认 ASCII 数字（与 Rust 的 is_ascii_digit 一致，全角数字不算）
+            if (after.isNotEmpty() && after.all { it in '0'..'9' }) {
+                return inner.substring(0, i) to (after.toIntOrNull() ?: return null)
+            }
+        }
+        i--
+    }
+    return null
+}
+
+private class HistAnchor(val kind: SourceKind, val at: String, val content: String, val depth: Int)
+
+/** `^↳*历史\[(kind)\s*·\s*(.+?)\]:\s*(.*)$` —— 返回 (来源, 时间, 内容, 层级) */
+private fun parseHistAnchor(s: String): HistAnchor? {
+    var depth = 0
+    var rest = s
+    while (rest.startsWith("↳")) {
+        depth = if (depth < 255) depth + 1 else 255
+        rest = rest.substring(1)
+    }
+    if (!rest.startsWith("历史[")) return null
+    rest = rest.substring(3)
+    val sp = rest.indexOf('·')
+    if (sp < 0) return null
+    // kind 取到第一个 · 为止，交给 SourceKind.parse 认——不在这里再抄一份名单：
+    // Rust 版这里手写过 [ai_written, ai_inferred, user]，漏了 fused，
+    // 于是 `历史[fused · …]` 解析失败、被当成脚注正文吞掉。
+    val kind = SourceKind.parse(rest.substring(0, sp).trim()) ?: return null
+    var after = rest.substring(sp)
+    after = after.substring(1).trimStart()
+    val pos = after.indexOf("]:")
+    if (pos < 0) return null
+    val g2 = after.substring(0, pos).trim()
+    if (g2.isEmpty()) return null
+    return HistAnchor(kind, g2, after.substring(pos + 2).trim(), depth)
+}
+
+/** `^(.+)\[\^([^\]]+)\]\s*$` —— 贪婪：取行尾最后一个 `[^id]` */
+private fun parseStmtLine(line: String): Pair<String, String>? {
+    val t = line.trimEnd()
+    if (!t.endsWith("]")) return null
+    val start = t.lastIndexOf("[^")
+    if (start < 0) return null
+    val id = t.substring(start + 2, t.length - 1)
+    if (id.isEmpty() || id.contains(']')) return null
+    val text = t.substring(0, start)
+    if (text.isEmpty()) return null
+    return text to id
+}
+
+/** 正文里是否还残留另一个脚注标记（一句只能有一个句尾标记） */
+private fun hasFootnoteMarker(s: String): Boolean {
+    var rest = s
+    while (true) {
+        val i = rest.indexOf("[^")
+        if (i < 0) return false
+        val after = rest.substring(i + 2)
+        val j = after.indexOf(']')
+        if (j >= 0 && after.substring(0, j).isNotEmpty()) return true
+        rest = after
+    }
+}
+
+/** `^\[\^([^\]]+)\]:(.*)$` —— 脚注定义首行 */
+private fun footnoteHead(line: String): Pair<String, String>? {
+    if (!line.startsWith("[^")) return null
+    val p = line.indexOf(']')
+    if (p < 0) return null
+    if (p + 1 >= line.length || line[p + 1] != ':') return null
+    val id = line.substring(2, p)
+    if (id.isEmpty()) return null
+    return id to line.substring(p + 2).trim()
+}
+
+/* ────────────────────────── 读 ────────────────────────── */
+
+private fun splitFrontmatter(md: String): Pair<String, String> {
+    val normalized = md.replace("\r\n", "\n")
+    val lines = normalized.split('\n')
+    if (lines.firstOrNull()?.trim() != "---") {
+        throw NodeFileException("文件必须以 --- frontmatter 开头")
+    }
+    var end = -1
+    for (i in 1 until lines.size) {
+        if (lines[i].trim() == "---") {
+            end = i
+            break
+        }
+    }
+    if (end < 0) throw NodeFileException("frontmatter 未闭合（缺第二个 ---）")
+    return lines.subList(1, end).joinToString("\n") to lines.subList(end + 1, lines.size).joinToString("\n")
+}
+
+private fun numField(m: Map<String, YamlValue>, key: String, default: Double): Double =
+    (m[key] as? YamlValue.Num)?.v ?: default
+
+/** `^\[\^([^\]]+)\]$` */
+private fun parseNoteRef(s: String): String? {
+    if (!s.startsWith("[^") || !s.endsWith("]")) return null
+    val inner = s.substring(2, s.length - 1)
+    return if (inner.isEmpty() || inner.contains(']')) null else inner
+}
+
+private fun fmToEdges(v: YamlValue?): List<Edge> {
+    if (v == null || v is YamlValue.Null) return emptyList()
+    val items = v.asSeqOrNull() ?: throw NodeFileException("edges 必须是列表")
+    return items.mapIndexed { i, item ->
+        val m = item.asMapOrNull() ?: throw NodeFileException("edges[$i] 必须是映射")
+        val vals = listOf("type", "to", "status", "note").map { k ->
+            m[k]?.asStrOrNull() ?: throw NodeFileException("edges[$i].$k 缺失或不是字符串")
+        }
+        val noteId = parseNoteRef(vals[3])
+            ?: throw NodeFileException("edges[$i].note 必须是 [^id] 形式，得到: ${vals[3]}")
+        Edge(vals[0], vals[1], vals[2], noteId, "")
+    }
+}
+
+private fun fmToBuilt(v: YamlValue?): List<BuiltEntry> {
+    if (v == null || v is YamlValue.Null) return emptyList()
+    val items = v.asSeqOrNull() ?: throw NodeFileException("built 必须是列表")
+    return items.mapIndexed { i, item ->
+        val m = item.asMapOrNull() ?: throw NodeFileException("built[$i] 必须是映射")
+        val by = m["by"]?.asStrOrNull()
+        val at = m["at"]?.asStrOrNull()
+        val via = m["via"]?.asStrOrNull()
+        if (by == null || at == null || via == null) throw NodeFileException("built[$i] 缺 by/at/via")
+        BuiltEntry(
+            by = by,
+            model = m["model"]?.asStrOrNull(),
+            at = at,
+            via = via,
+            src = m["src"]?.asStrOrNull(),
+            targets = m["targets"]?.asStrOrNull()?.split('|')?.filter { it.isNotEmpty() } ?: emptyList(),
+        )
+    }
+}
+
+private fun collectSrsMap(fm: Map<String, YamlValue>, prefix: String): Map<String, Srs> {
+    val out = TreeMap<String, Srs>()
+    for ((k, v) in fm) {
+        if (!k.startsWith(prefix)) continue
+        // 值不是流式映射的条目忽略（容忍手改坏行，不让整个文件读不出来）
+        val m = v.asMapOrNull() ?: continue
+        out[k.substring(prefix.length)] = srsFromMap(m)
+    }
+    return out
+}
+
+private fun srsFromMap(m: Map<String, YamlValue>): Srs = Srs(
+    due = m["due"]?.asStrOrNull(),
+    snooze = m["snooze"]?.asStrOrNull(),
+    interval = numField(m, "interval", 0.0),
+    ease = numField(m, "ease", 2.5),
+    reps = numField(m, "reps", 0.0),
+)
+
+private class Collected(val id: String, var payload: String, val cont: MutableList<String>, val next: Int)
+
+/** 收集一个脚注的原始行（首行 payload + 续行数组，续行已去缩进） */
+private fun collectFootnotes(bodyLines: List<String>, startIdx: Int, startLineNo: Int): Collected {
+    val head = footnoteHead(bodyLines[startIdx])
+        ?: throw NodeFileException("第 $startLineNo 行不是脚注定义: ${bodyLines[startIdx]}")
+    var payload = head.second
+    val cont = mutableListOf<String>()
+    var i = startIdx + 1
+    var indent: Int? = null
+    while (i < bodyLines.size) {
+        val l = bodyLines[i]
+        if (l.isBlank()) {
+            i++
+            continue // 脚注之间的空行
+        }
+        val first = l.firstOrNull() ?: 'x'
+        if (!(first == ' ' || first == '\t')) break // 回到列 0：下一个脚注或结束
+        val ind = l.length - l.trimStart().length
+        if (indent == null) indent = ind
+        val stripped = l.substring(minOf(indent, l.length)).trimEnd()
+        if (payload.isEmpty() && cont.isEmpty()) payload = stripped else cont.add(stripped)
+        i++
+    }
+    return Collected(head.first, payload, cont, i)
+}
+
+private sealed interface CitSlot {
+    data class Own(val i: Int) : CitSlot
+    data class Hist(val i: Int) : CitSlot
+}
+
+private fun parseStatementFootnote(id: String, payload: String, cont: List<String>, lineNo: Int): Footnote {
+    val (kind, at, by) = parseKindLine(payload)
+        ?: throw NodeFileException("第 $lineNo 行脚注 [$id] 首行不是 kind · at · by: $payload")
+    val citations = mutableListOf<Citation>()
+    val history = mutableListOf<HistoryEntry>()
+    var openHist: Int? = null
+    var openCit: CitSlot? = null
+    // 自由文本按原顺序累积。**不能事后重扫一遍再 join**：Rust 版是
+    // 「text 为空就赋这一行、否则 concatenate」，当某行续行缩进不足首行、被剥成空串时，
+    // 它会把这个空串吸收掉；重扫再 join 会留下一个前导换行，字节级比对就差了。
+    var text = ""
+    for (line in cont) {
+        val h = parseHistAnchor(line)
+        if (h != null) {
+            // 夹一层：扁平表示法允许「跳到不存在的父级」（手改文件能造出来），
+            // 前端按 depth 缩进时那种行会悬空。深度最多比上一条多 1。
+            val prev = history.lastOrNull()?.depth ?: 0
+            val depth = minOf(h.depth, prev + 1)
+            history.add(HistoryEntry(h.kind, h.at, h.content, null, depth))
+            openHist = history.size - 1
+            openCit = null
+            continue
+        }
+        val cit = parseCitAnchor(line)
+        if (cit != null) {
+            val c = Citation(cit.first, cit.second, "")
+            val hi = openHist
+            if (hi != null) {
+                history[hi] = history[hi].copy(citation = c)
+                openCit = CitSlot.Hist(hi)
+            } else {
+                citations.add(c)
+                openCit = CitSlot.Own(citations.size - 1)
+            }
+            continue
+        }
+        if (line.startsWith(">")) {
+            // 只剥 writer 固定写的那一个空格，引文自身的缩进要原样保留——
+            // 引文是「逐字」的，缩进有意义（代码块的层级）。
+            val after = line.substring(1)
+            val q = if (after.startsWith(" ")) after.substring(1) else after
+            when (val slot = openCit) {
+                null -> throw NodeFileException("第 $lineNo 行脚注 [$id] 的引文行前面没有 依据《》: $line")
+                is CitSlot.Own -> {
+                    val old = citations[slot.i]
+                    citations[slot.i] = old.copy(quote = if (old.quote.isEmpty()) q else old.quote + "\n" + q)
+                }
+                is CitSlot.Hist -> {
+                    val old = history[slot.i]
+                    // 进 Hist 分支的前提就是这轮刚给 history[i] 赋过 citation，不会是 null
+                    val cit = old.citation ?: Citation("", 0, "")
+                    history[slot.i] = old.copy(
+                        citation = cit.copy(quote = if (cit.quote.isEmpty()) q else cit.quote + "\n" + q),
+                    )
+                }
+            }
+            continue
+        }
+        openCit = null
+        text = if (text.isEmpty()) line else text + "\n" + line
+    }
+    return Footnote(id, kind, at, by, text, citations, history)
+}
+
+private fun parseEdgeFootnote(id: String, payload: String, cont: List<String>): Footnote = Footnote(
+    id = id,
+    kind = null,
+    at = null,
+    by = null,
+    text = (listOf(payload) + cont).filter { it.isNotEmpty() }.joinToString("\n"),
+    citations = emptyList(),
+    history = emptyList(),
+)
+
+/**
+ * 解析一个节点文件。
+ *
+ * 严格的边界：正文第一行必须是 `# 标题` 且与 frontmatter title 一致；每句陈述必须
+ * 以 `[^id]` 结尾；所有脚注必须被引用（孤儿脚注报错）；陈述脚注必须有 kind、
+ * 边说明脚注不能有 kind。这些不是「过度严格」，是让格式漂移在第一时间暴露。
+ */
+fun readNode(md: String): CondenseNode {
+    val (fmText, body) = splitFrontmatter(md)
+    val fm = try {
+        parseYaml(fmText)
+    } catch (e: YamlException) {
+        throw NodeFileException("frontmatter 解析失败: ${e.message}")
+    }
+
+    val title = fm["title"]?.asStrOrNull() ?: throw NodeFileException("frontmatter 缺 title")
+    val statusRaw = fm["status"]?.asStrOrNull() ?: throw NodeFileException("frontmatter 缺 status")
+    val srs = fm["srs"]?.asMapOrNull()?.let { srsFromMap(it) } ?: Srs()
+    val aliases = fm["aliases"]?.asSeqOrNull()?.mapNotNull { it.asStrOrNull() } ?: emptyList()
+
+    val bodyLines = body.split('\n')
+    val statements = mutableListOf<Statement>()
+    val footnotes = mutableListOf<Footnote>()
+    val edges = fmToEdges(fm["edges"])
+
+    var i = 0
+    var headingSeen = false
+    var inFootnotes = false
+    while (i < bodyLines.size) {
+        val line = bodyLines[i].trimEnd('\r')
+        val lineNo = i + 1
+        if (line.isBlank()) {
+            i++
+            continue
+        }
+
+        if (!headingSeen && !inFootnotes) {
+            if (line.startsWith("# ") && line.length > 2) {
+                val h = line.substring(2)
+                if (h.trim() != title) {
+                    throw NodeFileException("第 $lineNo 行：正文标题「$h」与 frontmatter title「$title」不一致")
+                }
+                headingSeen = true
+                i++
+                continue
+            }
+            throw NodeFileException("第 $lineNo 行：正文必须以 \"# 标题\" 开头，得到: $line")
+        }
+
+        if (!inFootnotes && footnoteHead(line) != null) {
+            inFootnotes = true
+            continue // 下一轮同一行进 inFootnotes 分支
+        }
+        if (inFootnotes) {
+            val collected = collectFootnotes(bodyLines, i, lineNo)
+            val isStatement = parseKindLine(collected.payload) != null
+            footnotes.add(
+                if (isStatement) {
+                    parseStatementFootnote(collected.id, collected.payload, collected.cont, lineNo)
+                } else {
+                    parseEdgeFootnote(collected.id, collected.payload, collected.cont)
+                },
+            )
+            i = collected.next
+            continue
+        }
+
+        if (line.startsWith("<!--")) {
+            if (!line.trimEnd().endsWith("-->")) throw NodeFileException("第 $lineNo 行：暂不支持跨行注释")
+            i++
+            continue
+        }
+        val stmt = parseStmtLine(line)
+        if (stmt != null) {
+            if (hasFootnoteMarker(stmt.first)) {
+                throw NodeFileException("第 $lineNo 行：一句陈述只能有一个句尾脚注标记")
+            }
+            statements.add(Statement(stmt.first.trim(), stmt.second))
+            i++
+            continue
+        }
+        throw NodeFileException("第 $lineNo 行：正文出现无法识别的行: $line")
+    }
+    if (!headingSeen) throw NodeFileException("正文缺少 \"# 标题\" 行")
+
+    // 引用完整性
+    val byId = footnotes.associateBy { it.id }
+    val used = mutableSetOf<String>()
+    statements.forEachIndexed { idx, st ->
+        val f = byId[st.footnoteId]
+            ?: throw NodeFileException("第 ${idx + 1} 句的脚注 [^${st.footnoteId}] 不存在")
+        if (f.kind == null) throw NodeFileException("陈述 [^${st.footnoteId}] 的脚注缺少 kind 首行")
+        used.add(st.footnoteId)
+    }
+    val edgesWithText = edges.map { e ->
+        val f = byId[e.noteId]
+            ?: throw NodeFileException("边 ${e.type}→${e.to} 的说明脚注 [^${e.noteId}] 不存在")
+        if (f.kind != null) throw NodeFileException("边说明脚注 [^${e.noteId}] 不应带 kind 首行")
+        used.add(e.noteId)
+        e.copy(noteText = f.text)
+    }
+    footnotes.firstOrNull { it.id !in used }?.let {
+        throw NodeFileException("脚注 [^${it.id}] 没有被任何陈述或边引用（孤儿脚注）")
+    }
+
+    return CondenseNode(
+        title = title,
+        status = NodeStatus.parse(statusRaw),
+        aliases = aliases,
+        srs = srs,
+        srsStmt = collectSrsMap(fm, "srs_stmt."),
+        srsEdge = collectSrsMap(fm, "srs_edge."),
+        edges = edgesWithText,
+        built = fmToBuilt(fm["built"]),
+        statements = statements,
+        footnotes = footnotes,
+    )
+}
