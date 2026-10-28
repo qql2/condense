@@ -51,6 +51,11 @@ android {
         unitTests.all {
             // 把语料目录透传进测试 JVM（gradle 命令行的 -D 到不了测试进程，必须显式设）
             if (!corpusDir.isNullOrBlank()) it.systemProperty("corpus.dir", corpusDir)
+            // 共享 fixture：与 Rust 侧 tests/fixtures 是同一批文件（同一份 md，两边都跑往返）
+            it.systemProperty(
+                "fixtures.dir",
+                rootProject.file("../tests/fixtures").absolutePath,
+            )
             it.testLogging {
                 // 让 println 里的对账统计出现在控制台，不然「绿了」看不出跑了多少
                 showStandardStreams = true

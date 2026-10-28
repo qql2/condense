@@ -398,7 +398,8 @@ private fun DrawScope.drawNode(
         NodeStatus.FORMAL -> COLOR_CHILD to false
         NodeStatus.YOURS -> Color(0xFF1F7AE0) to false
         NodeStatus.CANDIDATE -> COLOR_JUMP to true
-        NodeStatus.UNKNOWN -> COLOR_JUMP to false
+        // 未知状态（手改的「草案」之类）画实线紫框：和「候选」（虚线，可升级）区分开
+        else -> COLOR_JUMP to false
     }
     drawRoundRect(
         color = stroke.copy(alpha = alpha),

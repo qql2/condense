@@ -31,14 +31,33 @@ enum class SourceKind(val wire: String) {
     }
 }
 
-enum class NodeStatus(val wire: String, val label: String) {
-    CANDIDATE("候选", "候选"),
-    FORMAL("正式", "正式"),
-    YOURS("你的", "你的"),
-    UNKNOWN("", "?");
+/**
+ * 节点状态。**不是 enum，是「包着原始字符串的值类」**——这一点在写回（S5）时是硬要求。
+ *
+ * Rust 侧 `CondenseNode.status` 是 `String`，写回时原样吐出。Kotlin 侧原来把它解析成
+ * 四个枚举值，未知值（手改的「草案」、以后新增的「归档」）一律折成 `UNKNOWN("")`——
+ * 读的时候只丢一个标签，写回的时候就是把别人的 status 清空。**读错只是显示错，
+ * 写错是改坏知识库**，所以这里必须能保存原文。
+ *
+ * 换成 value class 后 `status == NodeStatus.FORMAL` 仍然成立（按 raw 比较），
+ * 调用方不用改判断逻辑。
+ */
+@JvmInline
+value class NodeStatus(val wire: String) {
+    /** UI 显示用。未知值原样显示——比显示「?」诚实：文件里写了什么就能看见什么。 */
+    val label: String get() = wire.ifEmpty { "?" }
+
+    override fun toString(): String = label
 
     companion object {
-        fun parse(s: String): NodeStatus = entries.firstOrNull { it.wire == s && it != UNKNOWN } ?: UNKNOWN
+        val CANDIDATE = NodeStatus("候选")
+        val FORMAL = NodeStatus("正式")
+        val YOURS = NodeStatus("你的")
+
+        /** 占位用（节点查不到时）。写回路径不该出现——真写出去就是一个空 status。 */
+        val UNKNOWN = NodeStatus("")
+
+        fun parse(s: String): NodeStatus = NodeStatus(s)
     }
 }
 
@@ -522,4 +541,150 @@ fun readNode(md: String): CondenseNode {
         statements = statements,
         footnotes = footnotes,
     )
+}
+
+/* ────────────────────────── 写 ────────────────────────── */
+
+/** 脚注续行缩进。读取时按「首条续行的缩进」推断，写出时统一用它——canonical 格式。 */
+private const val CONT_INDENT = 5
+
+private fun footnoteBlock(f: Footnote): String {
+    val pad = " ".repeat(CONT_INDENT)
+    val kind = f.kind
+    if (kind == null) {
+        // 边说明脚注（无 kind 首行）。多行时**必须**缩进续行：collectFootnotes 见到
+        // 顶格行就当「下一个脚注」，于是写出来的文件自己读不回来。
+        if (!f.text.contains('\n')) return "[^${f.id}]: ${f.text}"
+        return f.text.split('\n').mapIndexed { i, t ->
+            if (i == 0) "[^${f.id}]: $t" else "$pad$t"
+        }.joinToString("\n")
+    }
+    val out = mutableListOf("[^${f.id}]: ${kind.wire} · ${f.at ?: ""} · ${f.by ?: ""}")
+    fun emitCit(c: Citation) {
+        out.add("${pad}依据《${c.file}:${c.line}》")
+        for (q in c.quote.split('\n')) out.add("$pad> $q")
+    }
+    if (f.text.isNotEmpty()) {
+        for (t in f.text.split('\n')) out.add("$pad$t")
+    }
+    for (c in f.citations) emitCit(c)
+    for (h in f.history) {
+        // `↳` 的个数 = 层级；缩进不动（CONT_INDENT 是续行收集的锚）
+        out.add("$pad${"↳".repeat(h.depth)}历史[${h.kind.wire} · ${h.at}]: ${h.content}")
+        h.citation?.let { emitCit(it) }
+    }
+    return out.joinToString("\n")
+}
+
+/**
+ * D19 细颗粒调度一行（`srs_stmt.<id>: {…}`）。
+ * id 含会破坏顶层键解析的字符（`: { } , [ ] # 空白`）时跳过不写——
+ * 调度不丢内容，只是该条暂不排期。
+ */
+private fun srsItemLine(prefix: String, id: String, s: Srs): String? {
+    if (id.isEmpty() || id.any { it in ":{}[],# \t" }) return null
+    val pairs = mutableListOf<Pair<String, YamlValue>>(
+        "due" to (s.due?.let { YamlValue.Str(it) } ?: YamlValue.Null),
+        "interval" to YamlValue.Num(s.interval),
+        "ease" to YamlValue.Num(s.ease),
+        "reps" to YamlValue.Num(s.reps),
+    )
+    s.snooze?.let { pairs.add("snooze" to YamlValue.Str(it)) }
+    return "$prefix.$id: ${flowMap(pairs)}"
+}
+
+/**
+ * 序列化一个节点文件（canonical 格式）。逐行对照 Rust `write_node`。
+ *
+ * 三条不变量（写回路径的地基，测试直接按它们断言）：
+ *  1. **幂等**：`readNode(writeNode(n)).let { writeNode(it) } == writeNode(n)`；
+ *  2. **字段不丢**：读出来什么就写回去什么，不认识的 frontmatter 键是唯一例外
+ *     （writer 只写自己知道的键——这与 Rust 一致，也是 PC 端的既有行为）；
+ *  3. **顺序稳定**：陈述按正文顺序、脚注按首次引用顺序、srs_* 按 id 字典序。
+ *
+ * 校验先于输出：陈述脚注必须有 kind、边说明脚注必须没有 kind、被引用的脚注必须存在。
+ * 这些在读的时候就检过了，这里再检一次是为了「手工拼出来的 CondenseNode」也拦得住——
+ * 写坏一个文件比抛一个异常贵得多。
+ */
+fun writeNode(node: CondenseNode): String {
+    val l = mutableListOf<String>()
+    l.add("---")
+    l.add("title: ${flowValue(YamlValue.Str(node.title))}")
+    l.add("status: ${flowValue(YamlValue.Str(node.status.wire))}")
+
+    val srsPairs = mutableListOf<Pair<String, YamlValue>>(
+        "due" to (node.srs.due?.let { YamlValue.Str(it) } ?: YamlValue.Null),
+        "interval" to YamlValue.Num(node.srs.interval),
+        "ease" to YamlValue.Num(node.srs.ease),
+        "reps" to YamlValue.Num(node.srs.reps),
+    )
+    // snooze 只在有值时写——旧文件没这个字段，重写保持逐字节不变
+    node.srs.snooze?.let { srsPairs.add("snooze" to YamlValue.Str(it)) }
+    l.add("srs: ${flowMap(srsPairs)}")
+
+    // 别名空则一个键都不写（旧文件逐字节不变），块式列表逐行
+    if (node.aliases.isNotEmpty()) {
+        l.add("aliases:")
+        for (a in node.aliases) l.add("- ${flowValue(YamlValue.Str(a))}")
+    }
+    for ((id, s) in node.srsStmt) srsItemLine("srs_stmt", id, s)?.let { l.add(it) }
+    for ((id, s) in node.srsEdge) srsItemLine("srs_edge", id, s)?.let { l.add(it) }
+
+    l.add("edges:")
+    for (e in node.edges) {
+        l.add(
+            "- " + flowMap(
+                listOf(
+                    "type" to YamlValue.Str(e.type),
+                    "to" to YamlValue.Str(e.to),
+                    "status" to YamlValue.Str(e.status),
+                    "note" to YamlValue.Str("[^${e.noteId}]"),
+                ),
+            ),
+        )
+    }
+
+    l.add("built:")
+    for (b in node.built) {
+        val entries = mutableListOf<Pair<String, YamlValue>>(
+            "by" to YamlValue.Str(b.by),
+            "at" to YamlValue.Str(b.at),
+            "via" to YamlValue.Str(b.via),
+        )
+        b.model?.takeIf { it.isNotEmpty() }?.let { entries.add("model" to YamlValue.Str(it)) }
+        b.src?.takeIf { it.isNotEmpty() }?.let { entries.add("src" to YamlValue.Str(it)) }
+        if (b.targets.isNotEmpty()) {
+            entries.add("targets" to YamlValue.Str(b.targets.joinToString("|")))
+        }
+        l.add("- ${flowMap(entries)}")
+    }
+    l.add("---")
+    l.add("")
+    l.add("# ${node.title}")
+    l.add("")
+    for (st in node.statements) l.add("${st.text}[^${st.footnoteId}]")
+    l.add("")
+    l.add("<!-- ── 脚注区：正文不显示，点角标才展开 ── -->")
+    l.add("")
+
+    val byId = node.footnotes.associateBy { it.id }
+    val emitted = mutableSetOf<String>()
+    for (st in node.statements) {
+        if (!emitted.add(st.footnoteId)) continue
+        val f = byId[st.footnoteId]
+        if (f == null || f.kind == null) {
+            throw NodeFileException("陈述引用的脚注 [^${st.footnoteId}] 缺失或无 kind")
+        }
+        l.add(footnoteBlock(f))
+        l.add("")
+    }
+    for (e in node.edges) {
+        if (!emitted.add(e.noteId)) continue
+        val f = byId[e.noteId] ?: throw NodeFileException("边说明脚注 [^${e.noteId}] 缺失")
+        if (f.kind != null) throw NodeFileException("边说明脚注 [^${e.noteId}] 不应带 kind")
+        l.add(footnoteBlock(f))
+        l.add("")
+    }
+    while (l.isNotEmpty() && l.last().isEmpty()) l.removeAt(l.size - 1)
+    return l.joinToString("\n") + "\n"
 }

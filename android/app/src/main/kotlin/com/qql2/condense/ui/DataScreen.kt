@@ -201,7 +201,8 @@ private fun statusColor(s: NodeStatus): Color = when (s) {
     NodeStatus.CANDIDATE -> CANDIDATE
     NodeStatus.FORMAL -> FORMAL
     NodeStatus.YOURS -> YOURS
-    NodeStatus.UNKNOWN -> UNKNOWN
+    // NodeStatus 是「包着原文的值类」，不认识的状态会走到这里（灰点），不会炸
+    else -> UNKNOWN
 }
 
 @Composable

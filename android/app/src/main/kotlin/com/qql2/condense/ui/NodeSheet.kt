@@ -332,7 +332,7 @@ private fun EdgeList(relations: List<Relation>) {
                 Text(
                     r.status,
                     style = MaterialTheme.typography.labelSmall,
-                    color = statusColor(runCatching { NodeStatus.valueOf(r.status) }.getOrDefault(NodeStatus.UNKNOWN)),
+                    color = statusColor(NodeStatus.parse(r.status)),
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -345,7 +345,7 @@ private fun statusColor(s: NodeStatus): Color = when (s) {
     NodeStatus.CANDIDATE -> Color(0xFF7C5CFF)
     NodeStatus.FORMAL -> Color(0xFF2E9E5B)
     NodeStatus.YOURS -> Color(0xFF1F7AE0)
-    NodeStatus.UNKNOWN -> Color(0xFF8A8A94)
+    else -> Color(0xFF8A8A94)
 }
 
 /** 供外部复用：状态 → 颜色（脑图与抽屉必须同一套，否则同一个节点两处颜色不同）。 */

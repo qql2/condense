@@ -237,3 +237,65 @@ fun YamlValue.asStrOrNull(): String? = (this as? YamlValue.Str)?.v
 fun YamlValue.asMapOrNull(): TreeMap<String, YamlValue>? = (this as? YamlValue.Mapping)?.entries
 
 fun YamlValue.asSeqOrNull(): List<YamlValue>? = (this as? YamlValue.Seq)?.items
+
+/* ────────────────────── 序列化（写回用，对应 Rust yaml_mini.rs 的 flow_value / flow_map） ────────────────────── */
+
+/**
+ * 数字格式化——**必须和 Rust 的 `format!("{}", f64)` 逐字符一致**。
+ *
+ * 这不是洁癖：`srs: {interval: 1, ease: 2.5}` 里差一个字符，字节级往返就红了，
+ * 而红的原因全是格式差异、和逻辑无关，排查成本极高。两边的差异有三处：
+ *
+ * | 值 | Rust `{}` | Kotlin `toString()` |
+ * |---|---|---|
+ * | 1.0 | `1` | `1.0` |
+ * | 1e300 | 301 位十进制全文 | `1.0E300` |
+ * | 1e-7 | `0.0000001` | `1.0E-7` |
+ *
+ * Rust 的 Display 永不用指数记数法（那是 `{:e}`），整数也不留 `.0`。所以这里把
+ * Kotlin 的最短往返表示（`toString()` 本身也是最短往返，这点两边一致）先展开成
+ * 十进制全文，再削掉末尾 `.0`。
+ */
+fun fmtNum(d: Double): String {
+    // 与 Rust 一致：NaN / inf / -inf（不是 JVM 的 Infinity）
+    if (d.isNaN()) return "NaN"
+    if (d.isInfinite()) return if (d > 0) "inf" else "-inf"
+    val s = d.toString()
+    val plain = if (s.indexOf('E') >= 0 || s.indexOf('e') >= 0) {
+        // 必须先 stripTrailingZeros：`1.0E-7` 直接 toPlainString 会得到 `0.00000010`
+        // （"1.0" 那个尾零被当有效小数位保留），而 Rust 给的是 `0.0000001`。
+        java.math.BigDecimal(s).stripTrailingZeros().toPlainString()
+    } else {
+        s
+    }
+    return if (plain.length > 2 && plain.endsWith(".0")) plain.dropLast(2) else plain
+}
+
+/**
+ * 值 → 行内写法。照抄 Rust 的「按需加引号」规则，一条都不能少：
+ * 少了就写出 `title: A: B` 这种自己读不回来的文件；
+ * 多了（比如无条件加引号）就让全量往返出现 500 处无意义差异。
+ */
+fun flowValue(v: YamlValue): String = when (v) {
+    is YamlValue.Null -> "null"
+    is YamlValue.Num -> fmtNum(v.v)
+    is YamlValue.Bool -> v.v.toString()
+    is YamlValue.Mapping -> flowMap(v.entries.map { it.key to it.value })
+    is YamlValue.Seq -> "[" + v.items.joinToString(", ") { flowValue(it) } + "]"
+    is YamlValue.Str -> {
+        val s = v.v
+        // 裸日期（YYYY-MM-DD）在 YAML 1.1 里是 date 类型，Obsidian 读 frontmatter 会变类型
+        val bareDate = s.length == 10 && s[4] == '-' && s[7] == '-' &&
+            s.withIndex().all { (i, c) -> i == 4 || i == 7 || c in '0'..'9' }
+        // `#` 开头会被当注释；`-` `?` `:` 开头能引发块结构误判（Rust 只列了下面这些，
+        // 这里不擅自扩充：多引一个字符，全量往返就多一处差异）
+        val needQuote = s.isEmpty() || bareDate ||
+            s[0] in ",{}[]#&*!|>'\"%@`" ||
+            s.contains(": ") || s.contains(", ") || s.endsWith(" #") || s != s.trim()
+        if (needQuote) "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" else s
+    }
+}
+
+/** 单层流式映射。顺序由调用方给定（canonical 顺序在 writer 里写死）。 */
+fun flowMap(entries: List<Pair<String, YamlValue>>): String =
+    "{" + entries.joinToString(", ") { "${it.first}: ${flowValue(it.second)}" } + "}"
