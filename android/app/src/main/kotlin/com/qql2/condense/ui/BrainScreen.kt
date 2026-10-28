@@ -107,6 +107,9 @@ fun BrainScreen(
     var center by remember { mutableStateOf(startCenter ?: defaultCenter ?: "") }
     var from by remember { mutableStateOf<String?>(null) }
     var trailOn by remember { mutableStateOf(false) }
+    // 详情抽屉：点**中心**打开。为什么不是点邻居——点邻居的语义已经是「飞过去」，
+    // 一个手势不能既飞又开抽屉（用户会分不清自己触发了哪个）。
+    var sheetNode by remember { mutableStateOf<CondenseNode?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
 
     // 邻接表：节点文件里只有出边，入边要靠反向索引补齐
@@ -191,9 +194,14 @@ fun BrainScreen(
         layout?.centerBox?.lines?.map { measurer.measure(AnnotatedString(it), style = centerStyle) }
             ?: emptyList()
     }
-    val entries = remember(layout) {
+    // 命中目标：**中心也算一个**。
+    // 第一版漏了它——布局的 positions 只含邻居（中心是单独画在最上层的），
+    // 于是点中心什么都不发生。中心的框在 layout.centerBox 里，单独拼进来。
+    val entries = remember(layout, center) {
         buildList {
-            layout?.positions?.forEach { (t, p) -> add(Triple(t, p, layout.boxes.getValue(t))) }
+            val l = layout ?: return@buildList
+            add(Triple(center, Pt(l.cx, l.cy), l.centerBox))
+            l.positions.forEach { (t, p) -> add(Triple(t, p, l.boxes.getValue(t))) }
         }
     }
 
@@ -205,7 +213,7 @@ fun BrainScreen(
         Canvas(
             Modifier
                 .fillMaxSize()
-                .pointerInput(entries, center) {
+                .pointerInput(entries, center, nodes) {
                     detectTapGestures { off ->
                         // 倒序（后画的在上层）。命中用目标位置：动画中点到的概率极低，
                         // 而按目标位置判断更「跟手」——手指落点与心里想的那块更一致。
@@ -217,7 +225,12 @@ fun BrainScreen(
                             off.x >= x - w && off.x <= x + w && off.y >= y - h && off.y <= y + h
                         } ?: return@detectTapGestures
                         val title = hit.first
-                        if (title == center) return@detectTapGestures
+                        if (title == center) {
+                            // 中心已被点中：它是「当前在读的那个」，点它看详情
+                            Haptics.confirm(view)
+                            sheetNode = nodes.firstOrNull { it.title == center }
+                            return@detectTapGestures
+                        }
                         Haptics.segmentTick(view)
                         from = center
                         center = title
@@ -330,6 +343,23 @@ fun BrainScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
             )
+        }
+
+        // 详情抽屉必须是 Box 的**最后一个**子节点。
+        // 第一版把它放在「还有 N 个未展开」之前，结果那行字画在抽屉上面——
+        // Compose 没有 z-index 的概念，后组合的就是在上面。
+        val sn = sheetNode
+        if (sn != null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                NodeSheet(
+                    node = sn,
+                    // 视口高度用本组件的（已经在顶栏之下），所以 topbarH 传 0：
+                    // focus 档正好铺满这块区域，不会盖住顶部的分段切换。
+                    viewportHeightPx = size.height.toFloat(),
+                    topbarHeightPx = 0f,
+                    onClose = { sheetNode = null },
+                )
+            }
         }
     }
 }
