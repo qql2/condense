@@ -33,6 +33,18 @@ echo "→ 解压到 App 私有目录"
 "$ADB" shell run-as "$PKG" sh -c 'rm -rf files/knowledge/nodes/* files/knowledge/nodes/.[!.]* 2>/dev/null || true'
 "$ADB" shell "run-as $PKG sh -c 'cd files/knowledge/nodes && tar xf /data/local/tmp/condense-nodes.tar'"
 
+# goals.json（学习目标）：与 nodes 同级。手机端只读它，用来做「只看目标」的复习收敛。
+# 没有这个文件不是错误（App 侧按「没有目标」处理），所以推失败只提示不中断。
+GOALS="$(dirname "$DIR")/goals.json"
+if [ -f "$GOALS" ]; then
+  echo "→ 推送 goals.json"
+  "$ADB" push "$GOALS" /data/local/tmp/condense-goals.json > /dev/null
+  "$ADB" shell "run-as $PKG sh -c 'cp /data/local/tmp/condense-goals.json files/knowledge/goals.json'" \
+    && echo "   已更新 goals.json" || echo "   goals.json 推送失败（App 会按没有目标处理）"
+else
+  echo "→ 没有 goals.json（跳过）"
+fi
+
 COUNT=$("$ADB" shell "run-as $PKG sh -c 'ls -a files/knowledge/nodes | wc -l'" | tr -d '\r')
 echo "→ 完成，目录内条目 $COUNT 个（含 . 与 ..）"
 echo "   现在打开 App 点「重新读取」，或重新启动 App。"

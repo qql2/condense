@@ -205,6 +205,7 @@ private fun AppRoot() {
                         // 会话结束（完成/中途退出）刷一次：评分写的 srs 要反映到快照。
                         // 会话中途不刷——逐条评分记在本地，磁盘是真相源，中途杀掉也不丢一致性。
                         onSessionEnd = ::reload,
+                        goals = s.goals,
                     )
                 }
                 Screen.DATA -> DataScreen(snapshot, loading, ::reload)

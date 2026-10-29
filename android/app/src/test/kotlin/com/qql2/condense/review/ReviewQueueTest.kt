@@ -128,4 +128,40 @@ class ReviewQueueTest {
         val q = buildQueue(nodes, today, now)
         assertEquals(listOf("甲", "乙"), q.map { it.title })
     }
+
+    /* ── D27 目标模式：只在显式开启时收敛 ── */
+
+    @Test
+    fun `不传目标权重时全部入队_默认行为不变`() {
+        val nodes = listOf(
+            node("目标内", statements = listOf("s1" to "s1")),
+            node("目标外", statements = listOf("s1" to "s1")),
+        )
+        assertEquals(2, buildQueue(nodes, today, now).size)
+        assertEquals(2, buildQueue(nodes, today, now, null).size)
+    }
+
+    @Test
+    fun `只看目标时只排目标内_并按权重降序`() {
+        val nodes = listOf(
+            node("了解项", statements = listOf("s1" to "s1")),
+            node("核心项", statements = listOf("s1" to "s1")),
+            node("相关项", statements = listOf("s1" to "s1")),
+            node("目标外", statements = listOf("s1" to "s1")),
+        )
+        val weights = mapOf("核心项" to 3, "相关项" to 2, "了解项" to 1)
+        val q = buildQueue(nodes, today, now, weights)
+        // 权重降序在前：核心 → 相关 → 了解；目标外整个不出现
+        assertEquals(listOf("核心项", "相关项", "了解项"), q.map { it.title })
+    }
+
+    @Test
+    fun `目标里全是候选或没有到期条目时队列为空`() {
+        val nodes = listOf(
+            node("目标内但是候选", NodeStatus.CANDIDATE, statements = listOf("s1" to "s1")),
+            node("目标外", statements = listOf("s1" to "s1")),
+        )
+        val q = buildQueue(nodes, today, now, mapOf("目标内但是候选" to 3))
+        assertTrue(q.isEmpty())
+    }
 }

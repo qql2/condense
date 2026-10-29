@@ -66,19 +66,34 @@ private val TITLE_ORDER = java.text.Collator.getInstance(java.util.Locale.CHINES
  * 复习队列：只排「正式/你的」（候选没过你的眼，不算数，core-design ③），
  * 且有待复习条目的节点。
  *
+ * `goalWeights`：
+ *  - `null`（默认）→ **不按目标过滤**，全部待复习节点入队；
+ *  - 非 null → **只排目标内的节点**，且按权重降序（3 核心 → 2 相关 → 1 了解）优先。
+ *
+ * 为什么做成参数而不是直接按目标过滤：目标只是「此刻的意图」，用户可能就想通读一遍
+ * 全部待复习内容。默认不过滤 = 不改变已有行为，要不要收敛由用户在队列页上决定。
+ *
  * 排序：新卡（有未排期条目）最前 → 最早到期升序（逾期的自然排最前面）→ title。
+ * 目标模式下权重插在最前面——「先背核心」是建目标的目的。
  */
-fun buildQueue(nodes: List<CondenseNode>, today: String, now: LocalDateTime): List<CondenseNode> =
+fun buildQueue(
+    nodes: List<CondenseNode>,
+    today: String,
+    now: LocalDateTime,
+    goalWeights: Map<String, Int>? = null,
+): List<CondenseNode> =
     nodes
         .filter {
             (it.status == com.qql2.condense.data.NodeStatus.FORMAL ||
                 it.status == com.qql2.condense.data.NodeStatus.YOURS) &&
-                pendingItems(it, today, now).isNotEmpty()
+                pendingItems(it, today, now).isNotEmpty() &&
+                (goalWeights == null || it.title in goalWeights)
         }
-        // 排序键先算一次：newest 在前 / 最早到期升序（null 排最前）/ title（拼音序）
+        // 排序键先算一次：权重（仅目标模式）/ newest / 最早到期（null 排最前）/ title（拼音序）
         .map { it to earliestDue(it) }
         .sortedWith(
             compareBy(
+                { (n, _) -> -(goalWeights?.get(n.title) ?: 0) },
                 { (_, k) -> !k.first }, // 新卡（isNew=true）排前面
                 { (_, k) -> k.second ?: "" }, // 最早到期升序；null（新卡）按空串排最前
                 { (n, _) -> TITLE_ORDER.getCollationKey(n.title) },

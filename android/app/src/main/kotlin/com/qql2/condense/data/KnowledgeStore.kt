@@ -40,6 +40,8 @@ data class KnowledgeSnapshot(
     val parseMs: Long,
     /** 被忽略的 macOS 元数据文件数（`._X.md`）。不参与解析，只在页面上报个数。 */
     val skippedJunk: Int = 0,
+    /** 学习目标（goals.json）。手机端只读；文件不存在就是空（不是错误）。 */
+    val goals: GoalsFile = GoalsFile.EMPTY,
     private val files: List<File> = emptyList(),
 ) {
     /**
@@ -68,6 +70,7 @@ data class KnowledgeSnapshot(
             scanMs = 0,
             parseMs = 0,
             skippedJunk = 0,
+            goals = GoalsFile.EMPTY,
         )
     }
 }
@@ -98,6 +101,9 @@ object KnowledgeStore {
 
     fun nodesDir(context: Context): File = File(context.filesDir, NODES_REL)
 
+    /** `knowledge/goals.json`。与 nodes 同级，PC 端 `push-data.sh` 会一起推过来。 */
+    fun goalsFile(context: Context): File = File(context.filesDir, "knowledge/goals.json")
+
     /** 扫描 + 解析 + 建索引。全部在 Default 线程，调用方（UI）只负责拿结果。 */
     suspend fun load(context: Context): KnowledgeSnapshot = withContext(Dispatchers.Default) {
         val dir = nodesDir(context)
@@ -114,8 +120,19 @@ object KnowledgeStore {
         val skipped = names.count { it.endsWith(".md") && it.startsWith("._") }
         val scanMs = System.currentTimeMillis() - scanStart
 
+        // 目标是可选输入：没有这个文件不是错误（真机上用户可能就不建目标）
+        val goals = runCatching {
+            val gf = goalsFile(context)
+            if (gf.isFile) parseGoals(gf.readText()) else GoalsFile.EMPTY
+        }.getOrDefault(GoalsFile.EMPTY)
+
         if (files.isEmpty()) {
-            return@withContext KnowledgeSnapshot.EMPTY.copy(root = dir, scanMs = scanMs, skippedJunk = skipped)
+            return@withContext KnowledgeSnapshot.EMPTY.copy(
+                root = dir,
+                scanMs = scanMs,
+                skippedJunk = skipped,
+                goals = goals,
+            )
         }
 
         val parseStart = System.currentTimeMillis()
@@ -154,6 +171,7 @@ object KnowledgeStore {
             scanMs = scanMs,
             parseMs = parseMs,
             skippedJunk = skipped,
+            goals = goals,
             files = files,
         )
     }

@@ -35,9 +35,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.Goal
+import com.qql2.condense.data.GoalsFile
 import com.qql2.condense.data.Rating
 import com.qql2.condense.data.ReviewItem
 import com.qql2.condense.data.Srs
+import com.qql2.condense.data.levelLabel
 import com.qql2.condense.data.todayShanghai
 import com.qql2.condense.haptic.Haptics
 import com.qql2.condense.review.PendingItem
@@ -77,6 +80,7 @@ fun ReviewScreen(
     onReview: suspend (String, ReviewItem, Rating) -> Srs,
     onSnooze: suspend (String, ReviewItem) -> String,
     onSessionEnd: () -> Unit,
+    goals: GoalsFile = GoalsFile.EMPTY,
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -97,7 +101,12 @@ fun ReviewScreen(
 
     val today = todayShanghai()
     val now = remember(today) { LocalDateTime.now() }
-    val dueQueue = remember(nodes, today) { buildQueue(nodes, today, now) }
+    val activeGoal = goals.activeGoal
+    // 只在有目标时才给这个开关——没目标却给一个「只看目标」的开关是纯噪音
+    var onlyGoal by remember(activeGoal?.id) { mutableStateOf(false) }
+    val dueQueue = remember(nodes, today, onlyGoal, activeGoal?.id) {
+        buildQueue(nodes, today, now, if (onlyGoal) activeGoal?.nodes else null)
+    }
 
     fun loadCard() {
         val title = queue.getOrNull(idx) ?: return
@@ -163,7 +172,14 @@ fun ReviewScreen(
     }
 
     when (stage) {
-        "queue" -> QueuePage(dueQueue, today, ::start)
+        "queue" -> QueuePage(
+            queue = dueQueue,
+            today = today,
+            goal = activeGoal,
+            onlyGoal = onlyGoal,
+            onToggleGoal = { onlyGoal = it },
+            onStart = ::start,
+        )
         "card" -> {
             val n = nodes.firstOrNull { it.title == queue.getOrNull(idx) }
             if (n == null) {
@@ -226,10 +242,69 @@ private fun PendingItem.toReviewItem(): ReviewItem =
 /* ────────────────── 队列页 ────────────────── */
 
 @Composable
-private fun QueuePage(queue: List<CondenseNode>, today: String, onStart: () -> Unit) {
+private fun QueuePage(
+    queue: List<CondenseNode>,
+    today: String,
+    goal: Goal?,
+    onlyGoal: Boolean,
+    onToggleGoal: (Boolean) -> Unit,
+    onStart: () -> Unit,
+) {
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("复习", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        // 学习目标：只读展示 + 一个「只看目标」开关。
+        // 目标是从 goals.json 读的（PC 端建、手机端只读），没目标就整块不出现。
+        goal?.let { g ->
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        RoundedCornerShape(10.dp),
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "目标 · ${g.title}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "${g.nodes.size} 个节点 · " +
+                            g.nodes.entries.sortedByDescending { it.value }
+                                .take(3)
+                                .joinToString("、") { "${it.key}(${levelLabel(it.value)})" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                // 开关：clickable 在 padding 之前，整个胶囊都是命中区
+                Box(
+                    Modifier
+                        .background(
+                            if (onlyGoal) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surface,
+                            RoundedCornerShape(999.dp),
+                        )
+                        .clickable { onToggleGoal(!onlyGoal) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        if (onlyGoal) "只看目标" else "全部",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (onlyGoal) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(6.dp))
         Text(
             if (queue.isEmpty()) "队列是空的" else "本轮 ${queue.size} 张 · ${queue.sumOf { com.qql2.condense.review.pendingItems(it, today, LocalDateTime.now()).size }} 条要过",
@@ -239,9 +314,15 @@ private fun QueuePage(queue: List<CondenseNode>, today: String, onStart: () -> U
         Spacer(Modifier.height(24.dp))
         if (queue.isEmpty()) {
             Text(
-                "还没有要复习的内容。\n\n" +
-                    "复习队列只排「正式」和「你的」节点——候选还没过你的眼，不算数。" +
-                    "先去脑图里把学过的节点认可，它们就会排进这里。",
+                if (onlyGoal && goal != null) {
+                    "这个目标里没有要复习的内容。\n\n" +
+                        "目标只包含 goals.json 里显式列出的节点，而且它们还得是「正式/你的」" +
+                        "并且有到期的条目。切回「全部」看整个库。"
+                } else {
+                    "还没有要复习的内容。\n\n" +
+                        "复习队列只排「正式」和「你的」节点——候选还没过你的眼，不算数。" +
+                        "先去脑图里把学过的节点认可，它们就会排进这里。"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

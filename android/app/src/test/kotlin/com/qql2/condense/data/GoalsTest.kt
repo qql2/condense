@@ -1,0 +1,84 @@
+package com.qql2.condense.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * goals.json 解析。真实文件是**人手写过**的（PC 端点几下就可能留下半截），
+ * 所以容错口径是「坏一条就跳一条」，而不是「坏一处整份读不出来」——
+ * 目标是辅助信息，不该成为「打不开知识库」的理由。
+ */
+class GoalsTest {
+
+    private val real = """
+        {"goals":[{"id":"g1a1696feb03","title":"手部交互 demo","created":"2026-10-23T23:45","note":null,
+        "nodes":{"Unity 的 AR Foundation":3,"XREAL SDK 的 Hand Tracking（手部追踪）":3,"XREAL SDK 3.0.0 的 26 关节手部追踪":2},
+        "log":[{"at":"2026-10-23T23:45","by":"你","what":"手动创建"}]}],"active":"g1a1696feb03"}
+    """.trimIndent()
+
+    @Test
+    fun `解析真实文件`() {
+        val g = parseGoals(real)
+        assertEquals(1, g.goals.size)
+        val goal = g.activeGoal!!
+        assertEquals("手部交互 demo", goal.title)
+        assertEquals(3, goal.nodes.size)
+        assertEquals(3, goal.nodes["Unity 的 AR Foundation"])
+        assertEquals(2, goal.nodes["XREAL SDK 3.0.0 的 26 关节手部追踪"])
+        assertEquals(1, goal.logCount)
+        // 核心 = 权重 3 的那两个
+        assertEquals(2, goal.core.size)
+    }
+
+    @Test
+    fun `active 指向不存在的目标时按没有目标处理`() {
+        // 不崩、不猜：宁可「没有激活目标」
+        val g = parseGoals(real.replace("\"active\":\"g1a1696feb03\"", "\"active\":\"g-gone\""))
+        assertEquals(1, g.goals.size)
+        assertNull(g.activeGoal)
+    }
+
+    @Test
+    fun `坏 JSON 返回空而不是抛`() {
+        assertTrue(parseGoals("{ not json").goals.isEmpty())
+        assertTrue(parseGoals("").goals.isEmpty())
+        assertTrue(parseGoals("[]").goals.isEmpty())
+    }
+
+    @Test
+    fun `坏条目单独跳过_好的照读`() {
+        val mixed = """
+            {"goals":[
+              {"id":"a","title":"好的","nodes":{"X":3}},
+              {"id":"b"},
+              {"title":"没有 id","nodes":{}},
+              {"id":"c","title":"也好的","nodes":{}}
+            ],"active":"c"}
+        """.trimIndent()
+        val g = parseGoals(mixed)
+        assertEquals(listOf("好的", "也好的"), g.goals.map { it.title })
+        assertEquals("c", g.activeGoal?.id)
+    }
+
+    @Test
+    fun `权重不是数字时忽略那一条_不丢整个目标`() {
+        val g = parseGoals("""{"goals":[{"id":"a","title":"T","nodes":{"X":3,"Y":"三","Z":1}}],"active":"a"}""")
+        val goal = g.activeGoal!!
+        assertEquals(setOf("X", "Z"), goal.nodes.keys)
+    }
+
+    @Test
+    fun `档位标签与 Web 同值`() {
+        assertEquals("核心", levelLabel(3))
+        assertEquals("相关", levelLabel(2))
+        assertEquals("了解", levelLabel(1))
+        assertEquals("", levelLabel(0))
+    }
+
+    @Test
+    fun `没有 goals 字段返回空`() {
+        assertTrue(parseGoals("""{"other":1}""").goals.isEmpty())
+    }
+}
