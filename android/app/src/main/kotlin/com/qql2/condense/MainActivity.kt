@@ -33,8 +33,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
+import com.qql2.condense.data.LibraryRoot
 import com.qql2.condense.data.NodeWrite
 import com.qql2.condense.data.ReviewItem
+import com.qql2.condense.data.migratePrivateToPublic
 import com.qql2.condense.ui.BrainScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.HapticsLab
@@ -91,7 +93,33 @@ private fun AppRoot() {
         }
     }
 
-    LaunchedEffect(Unit) { reload() }
+    var migrateMsg by remember { mutableStateOf<String?>(null) }
+
+    /**
+     * 拿到「所有文件访问」权限后，把旧数据搬到公共目录（只复制不删除）。
+     *
+     * 放在 `reload()` **之前**：搬完再扫，一次就扫到正确位置，不会先显示私有目录那份。
+     * 这是唯一会「因为换目录而重新扫描」的地方。
+     */
+    suspend fun migrateIfNeeded() {
+        if (!LibraryRoot.hasAccess(context)) return
+        // 先给一句话再动手：模拟器上写 /sdcard 是 0.5 秒/文件，537 个要三分钟多
+        // （真机快得多，但也没理由让人对着「读取中…」猜）。
+        // 不给精确进度是刻意的：537 次回调会频繁触发重组，换来的信息量很小。
+        val pending = LibraryRoot.privateNodeCount(context)
+        if (pending > 0) migrateMsg = "正在把 $pending 个节点搬到公共目录，别退出…"
+        val r = withContext(Dispatchers.IO) { migratePrivateToPublic(context) }
+        migrateMsg = when {
+            r.failed != null -> "搬运失败：${r.failed}"
+            r.copied > 0 -> "已把 ${r.copied} 个节点搬到 ${LibraryRoot.publicRoot()}（旧目录留着当退路）"
+            else -> null
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        migrateIfNeeded()
+        reload()
+    }
 
     Column(Modifier.fillMaxSize()) {
         // 状态栏 inset 由这个顶栏负责；各屏只处理导航栏——两处都加会变成双倍留白
@@ -126,7 +154,7 @@ private fun AppRoot() {
             when (screen) {
                 Screen.BRAIN -> {
                     val s = snapshot
-                    if (s == null) Loading() else if (s.nodes.isEmpty()) Empty() else {
+                    if (s == null) Loading(migrateMsg) else if (s.nodes.isEmpty()) Empty() else {
                         val dir = KnowledgeStore.nodesDir(context)
                         BrainScreen(
                             nodes = s.nodes,
@@ -192,7 +220,7 @@ private fun AppRoot() {
                 }
                 Screen.REVIEW -> {
                     val s = snapshot
-                    if (s == null) Loading() else ReviewScreen(
+                    if (s == null) Loading(migrateMsg) else ReviewScreen(
                         nodes = s.nodes,
                         onReview = { title, item, rating ->
                             val dir = KnowledgeStore.nodesDir(context)
@@ -208,7 +236,19 @@ private fun AppRoot() {
                         goals = s.goals,
                     )
                 }
-                Screen.DATA -> DataScreen(snapshot, loading, ::reload)
+                Screen.DATA -> DataScreen(
+                    snapshot = snapshot,
+                    loading = loading,
+                    onReload = ::reload,
+                    migrateMsg = migrateMsg,
+                    // 用户去系统设置开完权限切回来：搬一次再重扫，不然界面还停在旧路径
+                    onAccessGranted = {
+                        scope.launch {
+                            migrateIfNeeded()
+                            reload()
+                        }
+                    },
+                )
                 Screen.HAPTICS -> HapticsLab()
             }
         }
@@ -216,15 +256,17 @@ private fun AppRoot() {
 }
 
 @Composable
-private fun Loading() {
+private fun Loading(hint: String? = null) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator()
+            // 迁移可能持续几分钟（模拟器上写 /sdcard 极慢），这时光转圈等于「卡死」。
+            // 把当前在做什么写出来，人就知道该等而不是该杀进程。
             Text(
-                "读取本地知识库…",
+                hint ?: "读取本地知识库…",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 12.dp),
+                modifier = Modifier.padding(top = 12.dp, start = 32.dp, end = 32.dp),
             )
         }
     }

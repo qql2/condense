@@ -29,3 +29,13 @@ logs/
 #   - 开发：vite dev 把 /graph.json 代理到 8080（见 vite.config.js）
 web-ui/dist/graph.json
 web-ui/public/graph.json
+
+# 同步工具造的冲突副本（微力/Syncthing/Dropbox）：不是节点，是「同一文件两边都改了」
+# 的证据。留在工作区可以，但绝不能进 git——它的 title 与原文件相同，
+# 进了仓库就变成「两个文件同一个 title」，写操作只能命中一个。
+*.sync-conflict-*
+* (conflicted copy*)
+* (冲突副本)*
+
+# 同步基线（每台设备自己的「上次同步时的原文」），不跨设备共享
+data/repos/*/nodes/.sync/

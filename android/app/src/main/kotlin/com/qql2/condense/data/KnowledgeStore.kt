@@ -9,8 +9,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 /**
- * 本地知识库：`filesDir/knowledge/nodes/` 下的 .md 是真相源，本文件只负责
+ * 本地知识库：`<根>/nodes/` 下的 .md 是真相源，本文件只负责
  * 「扫目录 → 解析 → 建内存索引」，不写任何文件。
+ *
+ * 根目录由 [LibraryRoot] 决定：拿到「所有文件访问」权限时是公共目录
+ * `/sdcard/Documents/Condense`（同步工具读得到），否则退回 App 私有目录
+ * （行为与 S6 一致）。**扫描逻辑不关心在哪**，所以两处只差这一个函数。
  *
  * 分层与 PC 端保持一致：
  *
@@ -156,13 +160,14 @@ internal fun groupDuplicateTitles(parsed: List<Pair<String, CondenseNode>>): Map
 
 object KnowledgeStore {
 
-    /** 相对 filesDir 的节点目录。与 PC 端 `data/repos/<repo>/nodes` 同构，只是换根。 */
-    private const val NODES_REL = "knowledge/nodes"
+    /**
+     * 节点目录。与 PC 端 `data/repos/<repo>/nodes` 同构，只是换根
+     * （根由 [LibraryRoot] 决定：公共目录 or App 私有目录）。
+     */
+    fun nodesDir(context: Context): File = File(LibraryRoot.root(context), "nodes")
 
-    fun nodesDir(context: Context): File = File(context.filesDir, NODES_REL)
-
-    /** `knowledge/goals.json`。与 nodes 同级，PC 端 `push-data.sh` 会一起推过来。 */
-    fun goalsFile(context: Context): File = File(context.filesDir, "knowledge/goals.json")
+    /** `goals.json`。与 nodes 同级，`push-data.sh` 会一起推过来。 */
+    fun goalsFile(context: Context): File = File(LibraryRoot.root(context), "goals.json")
 
     /** 扫描 + 解析 + 建索引。全部在 Default 线程，调用方（UI）只负责拿结果。 */
     suspend fun load(context: Context): KnowledgeSnapshot = withContext(Dispatchers.Default) {

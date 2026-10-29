@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,7 @@ import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.ChangeSet
+import com.qql2.condense.data.LibraryRoot
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.data.Sync
 import com.qql2.condense.data.SyncBaseline
@@ -61,6 +63,10 @@ fun DataScreen(
     snapshot: KnowledgeSnapshot?,
     loading: Boolean,
     onReload: () -> Unit,
+    /** 迁移结果（一次性提示）。搬完才不为空。 */
+    migrateMsg: String? = null,
+    /** 刚从系统设置回来、刚拿到权限时回调：调用方负责搬运 + 重扫。 */
+    onAccessGranted: () -> Unit = {},
 ) {
     val s = snapshot
     Column(
@@ -95,6 +101,10 @@ fun DataScreen(
         }
 
         StatsCard(s)
+
+        // 位置卡片放在最上面一屏能看见的地方：没权限就同步不了，
+        // 而「开了权限」这件事用户得自己去系统设置做，界面不提醒就永远不会发生。
+        LocationCard(migrateMsg, onAccessGranted)
 
         // 冲突副本必须排在同步卡片**前面**：它是「有一份改动还没进来」，
         // 比「这轮改了什么」紧急，不能让人滚过一屏才看见。
@@ -265,6 +275,115 @@ private fun SyncCard() {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/**
+ * 沿 `baseContext` 往上找 Activity。LocalContext 常被主题包成 ContextThemeWrapper，
+ * 直接 `as Activity` 会 ClassCastException。
+ */
+private fun android.content.Context.findComponentActivity(): androidx.activity.ComponentActivity? {
+    var c: android.content.Context = this
+    while (c is android.content.ContextWrapper) {
+        if (c is androidx.activity.ComponentActivity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+/**
+ * 知识库现在放在哪 —— 以及「要同步就得搬家」这件事。
+ *
+ * 三态：
+ * 1. **系统版本不支持**（Android 11 以下）：说明清楚为什么不行。不显示「去授权」按钮——
+ *    给一个点了没用的按钮比不给更糟（S5-e 的教训）；
+ * 2. **支持但没权限**：这是唯一的可操作态。讲清「为什么要这个权限」和「代价是什么」，
+ *    再给一个直达系统设置的按钮；
+ * 3. **已有权限**：只显示路径（顶栏已经显示了），不再啰嗦。
+ *
+ * 权限是 App 切到后台、用户去设置里改的，所以必须监听 ON_RESUME 重查：
+ * 不重查的话，人开完权限切回来看到界面没变，会以为没开成功，然后反复去开。
+ */
+@Composable
+private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
+    val context = LocalContext.current
+    var hasAccess by remember { mutableStateOf(LibraryRoot.hasAccess(context)) }
+    // 不引 LocalLifecycleOwner（这个工程没依赖 lifecycle-runtime-compose，ui 里的那个已废弃）：
+    // 直接从 Context 往上找 Activity 拿 lifecycle。LocalContext 在多主题包装下可能是
+    // ContextThemeWrapper，所以要沿着 baseContext 爬，不能直接强转。
+    val activity = remember(context) { context.findComponentActivity() }
+
+    DisposableEffect(activity) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val now = LibraryRoot.hasAccess(context)
+                // 只在「从无到有」时回调：每次回前台都搬一次是白费力气，
+                // 而且会把 migrateMsg 反复覆盖
+                if (now && !hasAccess) onAccessGranted()
+                hasAccess = now
+            }
+        }
+        activity?.lifecycle?.addObserver(obs)
+        onDispose { activity?.lifecycle?.removeObserver(obs) }
+    }
+
+    if (!LibraryRoot.supported()) {
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("这个系统版本不能放到公共目录", fontWeight = FontWeight.Medium)
+                Text(
+                    "Android 11 起才有「所有文件访问」这个权限。当前版本下知识库留在 App 私有目录，" +
+                        "微力同步读不到，所以同步用不了——数据本身、改、复习都正常。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        return
+    }
+
+    if (hasAccess) {
+        // 已授权：路径在顶栏，这里只在刚搬完时给一句结果，之后整块消失
+        val m = migrateMsg ?: return
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        ) {
+            Text(
+                m,
+                modifier = Modifier.padding(14.dp),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        return
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("要同步，得先把知识库搬到公共目录", fontWeight = FontWeight.Medium, style = MaterialTheme.typography.titleSmall)
+            Text(
+                "App 私有目录从 Android 11 起对其它应用完全不可见，微力同步读不到它。" +
+                    "授权后知识库会放到 " + LibraryRoot.publicRoot().absolutePath +
+                    "，微力那边指向同一个目录就行。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "现有数据会被复制过去（旧目录留着当退路，确认无误后你自己删）。" +
+                    "代价要说清楚：这个权限是「所有文件访问」，范围是全机，不是只有这个目录——" +
+                    "本应用只会碰 Condense 这一个子目录，但权限本身收不窄。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = { LibraryRoot.openSettings(context) }) {
+                Text("去系统设置授权")
+            }
         }
     }
 }
