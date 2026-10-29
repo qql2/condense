@@ -14,6 +14,7 @@ use std::path::Path;
 
 // 这里不用 `use std::fs`：本文件内部一律写全 `std::fs::`，与「数据落盘」有关的调用
 // 在代码审查时一眼可见（后面几处都是写用户数据的地方）。
+use crate::node_file::is_node_path;
 use crate::json_mini::parse_json;
 use crate::fsutil::atomic_write;
 
@@ -147,7 +148,7 @@ pub fn scan_and_nominate(
     let mut names: Vec<_> = std::fs::read_dir(nodes_dir)
         .map_err(|e| format!("读 {nodes_dir:?}: {e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().map_or(false, |x| x == "md"))
+        .filter(|p| is_node_path(p))
         .collect();
     names.sort();
     // 聚合：type → (边数, 用它的节点列表)

@@ -96,6 +96,12 @@ fun DataScreen(
 
         StatsCard(s)
 
+        // 冲突副本必须排在同步卡片**前面**：它是「有一份改动还没进来」，
+        // 比「这轮改了什么」紧急，不能让人滚过一屏才看见。
+        if (s.conflicts.isNotEmpty() || s.duplicateTitles.isNotEmpty()) {
+            ConflictCard(s)
+        }
+
         SyncCard()
 
         if (s.errors.isNotEmpty()) {
@@ -259,6 +265,75 @@ private fun SyncCard() {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/**
+ * 同步冲突（S7-A）。
+ *
+ * 两种异常，后果都不是「显示不对」而是**数据进不来**：
+ *
+ * 1. **冲突副本**：同步工具在「同一个文件两边都改过」时不会合并，把其中一边
+ *    另存成 `<原名>.sync-conflict-<时间>-<设备ID>.md`。判据已把它排除在节点之外
+ *    （否则会出现两个同名节点、写操作只能命中主文件），但**里面的改动也还没进来**，
+ *    所以必须报出来。
+ * 2. **同名节点**：两个文件声明同一个 title。写操作靠 title 反推路径，
+ *    这时只能命中一个。这是比冲突副本更早的警报——任何来源都可能造出来。
+ *
+ * 现在只能看见、还不能自动合（合并是 S7-C 的事）。所以文案写清「去电脑上看」，
+ * 不写「即将支持」——说了要做的功能没做，比不说更消耗信任。
+ */
+@Composable
+private fun ConflictCard(s: KnowledgeSnapshot) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (s.conflicts.isNotEmpty()) {
+                Text("${s.conflicts.size} 份同步冲突副本", fontWeight = FontWeight.Medium)
+                Text(
+                    "同一个文件两边都改过，同步工具没有合并，只把其中一边另存成了副本。" +
+                        "这些副本没有被当成节点（否则会出现两个同名节点），" +
+                        "但里面的改动也还没进来。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                // 只列前 5 份：这一页是验收页，不是日志查看器
+                s.conflicts.take(5).forEach {
+                    Text(
+                        "· $it",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (s.conflicts.size > 5) {
+                    Text("…还有 ${s.conflicts.size - 5} 份", style = MaterialTheme.typography.labelSmall)
+                }
+                Text(
+                    "现在只能在这里看见，还不能一键合并——去电脑上对比这两个文件，" +
+                        "把要保留的改动抄过去，再删掉副本。",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            if (s.duplicateTitles.isNotEmpty()) {
+                if (s.conflicts.isNotEmpty()) Spacer(Modifier.height(6.dp))
+                Text("${s.duplicateTitles.size} 组同名节点", fontWeight = FontWeight.Medium)
+                Text(
+                    "两个文件声明了同一个标题。写操作靠标题反推文件名，这时只能命中其中一个，" +
+                        "另一个改不到。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                s.duplicateTitles.entries.take(3).forEach { (title, files) ->
+                    Text(
+                        "「$title」← ${files.joinToString(" / ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

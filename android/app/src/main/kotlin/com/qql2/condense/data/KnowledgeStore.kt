@@ -40,6 +40,21 @@ data class KnowledgeSnapshot(
     val parseMs: Long,
     /** 被忽略的 macOS 元数据文件数（`._X.md`）。不参与解析，只在页面上报个数。 */
     val skippedJunk: Int = 0,
+    /**
+     * 同步冲突副本的文件名（`.sync-conflict-…` 之类），**已排序**。
+     *
+     * 不参与解析，但必须报出来：它意味着「同一个文件两边都改过，其中一边的版本
+     * 被同步工具另存成了一副本身」。用户不看这个就永远不知道自己的改动在哪儿。
+     */
+    val conflicts: List<String> = emptyList(),
+    /**
+     * title 重复：title → 文件名列表。**正常情况下必须为空**。
+     *
+     * 不为空说明有两个文件声明了同一个 title——写操作靠 title 反推路径，
+     * 这时只能命中其中一个，另一个永远改不到。这是比冲突副本更早的警报，
+     * 因为任何来源（同步、手抖复制、改名失败）都可能造出来。
+     */
+    val duplicateTitles: Map<String, List<String>> = emptyMap(),
     /** 学习目标（goals.json）。手机端只读；文件不存在就是空（不是错误）。 */
     val goals: GoalsFile = GoalsFile.EMPTY,
     private val files: List<File> = emptyList(),
@@ -91,8 +106,53 @@ data class KnowledgeSnapshot(
 internal fun isNodeFileName(name: String): Boolean {
     if (!name.endsWith(".md")) return false
     if (name.startsWith("._")) return false
+    if (isConflictCopyName(name)) return false
     return true
 }
+
+/**
+ * 同步工具造的**冲突副本** —— 不是节点，是「两边都改了同一个文件」的证据。
+ *
+ * 命名来自各家工具：
+ * - Syncthing / 微力同步：`<原名>.sync-conflict-20261029-201500-ABCDEFG.md`
+ * - Dropbox：`<原名> (conflicted copy 2026-10-29).md`
+ * - 本地化过的工具：`<原名> (冲突副本).md`
+ *
+ * **为什么必须排除**：副本里的 `title:` 与原文件完全相同。放它进来就变成
+ * 「两个文件、同一个 title」，后果是三处静默错误：
+ *   1. 脑图上两个同名节点，人分不出哪个是哪个；
+ *   2. 写操作靠 title 反推路径，永远只会写到主文件——副本改不到、也删不掉；
+ *   3. 复习队列按 title 找节点且只取第一个，另一份永远复习不到。
+ *
+ * **只认明确标记，不猜**：像 `xxx 2.md`（浏览器重复下载会造）虽可疑，但也是合法
+ * 节点名。宁可漏判也不能误伤——误判的代价是「用户的一个节点凭空消失」，
+ * 比多显示一个异常文件严重得多。
+ *
+ * 冲突破坏性这么大，所以它不只被「跳过」，还会被单独收集进 [KnowledgeSnapshot.conflicts]，
+ * 在页面上明确报出来，等人来合并（S7 冲突收件箱）。
+ */
+internal fun isConflictCopyName(name: String): Boolean {
+    val lower = name.lowercase()
+    return lower.contains(".sync-conflict-") ||
+        lower.contains("(conflicted copy") ||
+        lower.contains(" conflicted copy ") ||
+        name.contains("(冲突副本")
+}
+
+/**
+ * 同 title 的文件分组 —— **正常必须为空**。
+ *
+ * 为什么值得单独检测：写操作靠 title 反推路径（`titleToFilename(title)`），
+ * 两个文件声明同一个 title 时，那个反推只能命中一个，另一个**永远改不到**。
+ * 而冲突副本恰好就是这个形状（副本里的 `title:` 与原文件相同），
+ * 所以这条检测是「冲突副本漏判」的第二道网——文件名规则变了也能抓到。
+ *
+ * 实测真实语料 537 个节点、537 个唯一 title，0 组重复，所以非空就是异常。
+ */
+internal fun groupDuplicateTitles(parsed: List<Pair<String, CondenseNode>>): Map<String, List<String>> =
+    parsed.groupBy { it.second.title }
+        .filterValues { it.size > 1 }
+        .mapValues { (_, v) -> v.map { it.first }.sorted() }
 
 object KnowledgeStore {
 
@@ -118,6 +178,11 @@ object KnowledgeStore {
         val files = names.filter { isNodeFileName(it) }.sorted().map { File(dir, it) }
         // 被跳过的「像 md 但不是节点」的条目：只为可见性，不参与解析
         val skipped = names.count { it.endsWith(".md") && it.startsWith("._") }
+        // 冲突副本单独收集。它不是「垃圾」，是「等人合并的第二份版本」，
+        // 所以既不静默丢弃，也不当节点——在页面上单独报，进收件箱处理。
+        val conflicts = names
+            .filter { it.endsWith(".md") && isConflictCopyName(it) }
+            .sorted()
         val scanMs = System.currentTimeMillis() - scanStart
 
         // 目标是可选输入：没有这个文件不是错误（真机上用户可能就不建目标）
@@ -131,6 +196,7 @@ object KnowledgeStore {
                 root = dir,
                 scanMs = scanMs,
                 skippedJunk = skipped,
+                conflicts = conflicts,
                 goals = goals,
             )
         }
@@ -142,11 +208,12 @@ object KnowledgeStore {
         val results = coroutineScope {
             chunks.map { chunk ->
                 async(Dispatchers.Default) {
-                    val ok = ArrayList<CondenseNode>(chunk.size)
+                    val ok = ArrayList<Pair<String, CondenseNode>>(chunk.size)
                     val bad = ArrayList<LoadError>()
                     for (f in chunk) {
                         try {
-                            ok.add(readNode(f.readText()))
+                            // 带上文件名：后面要用它做「同 title 不同文件」的检测
+                            ok.add(f.name to readNode(f.readText()))
                         } catch (e: NodeFileException) {
                             bad.add(LoadError(f.name, e.message.orEmpty()))
                         } catch (e: Exception) {
@@ -159,8 +226,12 @@ object KnowledgeStore {
                 }
             }.awaitAll()
         }
-        val nodes = results.flatMap { it.first }.sortedBy { it.title }
+        val parsed = results.flatMap { it.first }
+        val nodes = parsed.map { it.second }.sortedBy { it.title }
         val errors = results.flatMap { it.second }
+        // title 重复：写操作靠 title 反推路径，同一个 title 两个文件时只能命中一个，
+        // 另一个永远改不到。正常语料里这是 0（实测 537 个节点 0 组），所以非空即异常。
+        val dupTitles = groupDuplicateTitles(parsed)
         val parseMs = System.currentTimeMillis() - parseStart
 
         KnowledgeSnapshot(
@@ -171,6 +242,8 @@ object KnowledgeStore {
             scanMs = scanMs,
             parseMs = parseMs,
             skippedJunk = skipped,
+            conflicts = conflicts,
+            duplicateTitles = dupTitles,
             goals = goals,
             files = files,
         )

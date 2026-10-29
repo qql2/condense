@@ -9,7 +9,7 @@
  */
 
 use crate::extract::ExtractProgress;
-use crate::node_file::title_to_filename;
+use crate::node_file::{is_node_path, title_to_filename};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
@@ -116,7 +116,7 @@ impl Repo {
         let mut v: Vec<(String, i64, u64)> = fs::read_dir(&self.nodes)
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
-                    .filter(|e| e.path().extension().map_or(false, |x| x == "md"))
+                    .filter(|e| is_node_path(&e.path()))
                     .filter_map(|e| {
                         let name = e.file_name().to_string_lossy().to_string();
                         let meta = e.metadata().ok()?;
@@ -182,7 +182,7 @@ fn count_md(dir: &Path) -> usize {
     fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
-                .filter(|e| e.path().extension().map_or(false, |x| x == "md"))
+                .filter(|e| is_node_path(&e.path()))
                 .count()
         })
         .unwrap_or(0)
@@ -374,7 +374,7 @@ impl RepoRegistry {
                         .map_err(|e| format!("建 {} 失败: {e}", repo.raw.display()))?;
                     for e in rd.filter_map(|e| e.ok()) {
                         let p = e.path();
-                        if p.extension().map_or(false, |x| x == "md") {
+                        if is_node_path(&p) {
                             if let Some(fname) = p.file_name() {
                                 let dst = repo.raw.join(fname);
                                 fs::copy(&p, &dst)

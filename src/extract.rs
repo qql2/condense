@@ -22,10 +22,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json_mini::parse_json;
-use crate::node_file::{
-    plan_filenames, question_of, read_node, validate_citations, write_node, BuiltEntry,
-    CondenseNode, Citation, Edge, Footnote, SourceKind, Statement, Srs,
-};
+use crate::node_file::{plan_filenames, question_of, read_node, validate_citations, write_node, BuiltEntry,
+    CondenseNode, Citation, Edge, Footnote, SourceKind, Statement, Srs, is_node_path};
 use crate::writeback::STATUS_CANDIDATE;
 use crate::fsutil::atomic_write;
 
@@ -510,7 +508,7 @@ impl NodeStore {
     pub fn load_dir(&mut self, dir: &Path) -> Result<(), String> {
         let mut names: Vec<_> = fs::read_dir(dir).map_err(|e| format!("读 {dir:?}: {e}"))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().map_or(false, |x| x == "md"))
+            .filter(|p| is_node_path(p))
             .collect();
         names.sort();
         for p in names {
@@ -929,7 +927,7 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
     let mut nodes = Vec::new();
     let mut names: Vec<_> = fs::read_dir(nodes_dir).map_err(|e| format!("读 {nodes_dir:?}: {e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().map_or(false, |x| x == "md"))
+        .filter(|p| is_node_path(p))
         .collect();
     names.sort();
     let mut statements_total = 0;

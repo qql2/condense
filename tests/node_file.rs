@@ -649,3 +649,65 @@ fn 引文跨多行_逐字命中不算错() {
     assert!(!v.ok, "改了字必须报错");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/* ────────────────── 同步冲突副本 vs 节点（S7） ────────────────── */
+
+use condense::node_file::{is_conflict_copy, is_node_file_name, is_node_path};
+
+#[test]
+fn 各家同步工具的冲突副本都认得出() {
+    // Syncthing / 微力同步：<原名>.sync-conflict-<日期>-<时间>-<7位设备ID>.md
+    assert!(is_conflict_copy(
+        "XREAL SDK 的 Hand Tracking（手部追踪）.sync-conflict-20261029-201500-ABCDEFG.md"
+    ));
+    // 英文名也一样
+    assert!(is_conflict_copy("Planar Reprojection.sync-conflict-20261029-201500-XYZ2345.md"));
+    // Dropbox
+    assert!(is_conflict_copy("Planar Reprojection (conflicted copy 2026-10-29).md"));
+    // 本地化过的（坚果云/部分国內工具）
+    assert!(is_conflict_copy("平面重投影（Planar Reprojection）(冲突副本).md"));
+}
+
+#[test]
+fn 不误伤合法节点名() {
+    // 这条最重要：宁可漏判，也不能把用户的真实节点判成垃圾——
+    // 判错的代价是「节点凭空消失」，比多一个异常文件严重得多。
+    for name in [
+        "浏览器重复下载看起来像的那样 2.md",
+        "带 sync 字样的节点.md",
+        "conflict 研究.md",
+        "冲突处理.md",
+        "A/B 测试（第二版）.md",
+        "标题里有 .md 字样.md",
+    ] {
+        assert!(!is_conflict_copy(name), "不该判成冲突副本: {name}");
+        assert!(is_node_file_name(name), "不该被判成非节点: {name}");
+    }
+}
+
+#[test]
+fn 节点判据三件事一起挡() {
+    assert!(is_node_file_name("正常节点.md"));
+    // macOS AppleDouble 残留
+    assert!(!is_node_file_name("._正常节点.md"));
+    // 冲突副本
+    assert!(!is_node_file_name("正常节点.sync-conflict-20261029-201500-ABCDEFG.md"));
+    // 非 md
+    assert!(!is_node_file_name("notes.txt"));
+    assert!(!is_node_file_name("正常节点.md.bak"));
+    // 原子写的临时文件（扩展名不是 md，扫描不会当节点）
+    assert!(!is_node_file_name(".正常节点.md.tmp.lock.42"));
+}
+
+#[test]
+fn 路径版与文件名版同结论() {
+    for name in [
+        "正常节点.md",
+        "._残留.md",
+        "X.sync-conflict-20261029-201500-ABCDEFG.md",
+        "材料.txt",
+    ] {
+        let p = PathBuf::from("/tmp/nodes").join(name);
+        assert_eq!(is_node_path(&p), is_node_file_name(name), "{name}");
+    }
+}

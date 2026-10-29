@@ -8,7 +8,7 @@
  */
 
 use crate::extract::now_shanghai;
-use crate::node_file::title_to_filename;
+use crate::node_file::{is_node_path, title_to_filename};
 use std::path::Path;
 use crate::fsutil::atomic_write;
 
@@ -228,7 +228,7 @@ pub fn summarize(
                     .filter(|e| {
                         let p = e.path();
                         if only_md {
-                            p.extension().map_or(false, |x| x == "md")
+                            is_node_path(&p)
                         } else {
                             p.is_file()
                         }

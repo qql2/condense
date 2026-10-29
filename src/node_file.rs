@@ -1147,6 +1147,47 @@ const WINDOWS_RESERVED: [&str; 22] = [
 /// 文件名主体（不含 .md）的字节上限。ext4 / APFS 都是 255 字节，给 `.md` 留余量。
 const FILENAME_MAX_BYTES: usize = 240;
 
+/// 同步工具造的**冲突副本** —— 不是节点，是「同一个文件两边都改过」的证据。
+///
+/// 命名来自各家工具：
+/// - Syncthing / 微力同步：`<原名>.sync-conflict-20261029-201500-ABCDEFG.md`
+/// - Dropbox：`<原名> (conflicted copy 2026-10-29).md`
+/// - 本地化过的：`<原名> (冲突副本).md`
+///
+/// **为什么必须排除**：副本里的 `title:` 与原文件完全相同，放进来就变成
+/// 「两个文件、同一个 title」，写操作靠 title 反推路径时只能命中一个，
+/// 另一个永远改不到也删不掉。
+///
+/// **只认明确标记，不猜**：`xxx 2.md` 虽可疑但也是合法节点名，宁可漏判不能误伤。
+/// 与 Android 端 `isConflictCopyName` 必须一致（双份实现，判据一处都不能差）。
+pub fn is_conflict_copy(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains(".sync-conflict-")
+        || lower.contains("(conflicted copy")
+        || lower.contains(" conflicted copy ")
+        || name.contains("(冲突副本")
+}
+
+/// 这个文件名是不是一个节点（扫描目录时的唯一判据）。
+///
+/// 三件事一起挡：扩展名不是 `.md`、macOS 的 AppleDouble 残留 `._X.md`、
+/// 同步工具的冲突副本。与 Android 端 `isNodeFileName` 同口径。
+pub fn is_node_file_name(name: &str) -> bool {
+    name.ends_with(".md") && !name.starts_with("._") && !is_conflict_copy(name)
+}
+
+/// 路径版：[is_node_file_name] 只看文件名，不看父目录。
+///
+/// 扫描 nodes/ 的每一处都必须走这个函数。以前每个调用点各写一遍
+/// `extension() == "md"`，后来加 `._` 过滤时就有几处漏改（实测漏了会让 537 个节点
+/// 变成 1074 个）。判据只留一份，才不会下次又漏。
+pub fn is_node_path(p: &Path) -> bool {
+    p.file_name()
+        .and_then(|n| n.to_str())
+        .map(is_node_file_name)
+        .unwrap_or(false)
+}
+
 /// title → 落盘文件名（不含 `.md` 后缀）。
 pub fn title_to_filename(title: &str) -> String {
     let mut s: String = title

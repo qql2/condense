@@ -195,11 +195,11 @@ pub fn new_goal_id() -> String {
 /// 节点清单 digest：`标题 · 连接数`（出+入），连接数降序——给模型「多枢纽」的直觉。
 /// 用于 AI 起草核心集（D27）。读 nodes 目录全量（537 个也就毫秒级）。
 pub fn node_digest(repo: &Repo) -> Result<String, String> {
-    use crate::node_file::read_node;
+    use crate::node_file::{is_node_path, read_node};
     let mut ns = Vec::new();
     let rd = fs::read_dir(&repo.nodes).map_err(|e| format!("读 nodes 目录: {e}"))?;
     for p in rd.filter_map(|e| e.ok().map(|e| e.path())) {
-        if p.extension().map_or(false, |x| x == "md") {
+        if is_node_path(&p) {
             let md = fs::read_to_string(&p).map_err(|e| format!("读 {:?}: {e}", p))?;
             let n = read_node(&md).map_err(|e| format!("解析 {:?}: {e}", p.display()))?;
             ns.push((n.title, n.edges.len()));
@@ -210,7 +210,7 @@ pub fn node_digest(repo: &Repo) -> Result<String, String> {
     // 出度已经在 ns 里，入度需要再扫一遍边——但边在节点文件里，上面已经读过；
     // 为了不再读一轮，把 (title, 出边列表) 也带上太重——直接第二遍轻扫即可。
     for p in fs::read_dir(&repo.nodes).map_err(|e| format!("读 nodes 目录: {e}"))?.filter_map(|e| e.ok().map(|e| e.path())) {
-        if p.extension().map_or(false, |x| x == "md") {
+        if is_node_path(&p) {
             if let Ok(md) = fs::read_to_string(&p) {
                 if let Ok(n) = read_node(&md) {
                     for e in &n.edges {

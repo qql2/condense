@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use crate::node_file::{read_node, CondenseNode};
+use crate::node_file::{read_node, CondenseNode, is_node_path};
 use crate::fsutil::atomic_write;
 
 /// 候选对的最小重叠：交集 bigram 数（太少的一对就算 overlap 高也是噪音）
@@ -298,7 +298,7 @@ pub fn run_compare(
     let mut names: Vec<_> = std::fs::read_dir(nodes_dir)
         .map_err(|e| format!("读 {nodes_dir:?}: {e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().map_or(false, |x| x == "md"))
+        .filter(|p| is_node_path(p))
         .collect();
     names.sort();
     let mut nodes = Vec::new();
