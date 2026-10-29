@@ -113,13 +113,25 @@ fun BrainScreen(
     // 详情抽屉：点**中心**打开。为什么不是点邻居——点邻居的语义已经是「飞过去」，
     // 一个手势不能既飞又开抽屉（用户会分不清自己触发了哪个）。
     var sheetNode by remember { mutableStateOf<CondenseNode?>(null) }
+    // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
+    var pendingOpen by remember { mutableStateOf<String?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
 
     // 快照刷新后，抽屉里挂着的是**旧对象**（status 还写着「候选」、边还没转正）。
     // 按 title 重新绑一次；不绑的话认可是真的成功了，抽屉上却还显示「候选」——
     // 用户会以为没生效，再点一次（幸好写操作幂等，但那是一次假失败体验）。
     LaunchedEffect(nodes) {
+        val want = pendingOpen
+        if (want != null) {
+            nodes.firstOrNull { it.title == want }?.let { sheetNode = it }
+            pendingOpen = null
+        }
         sheetNode = sheetNode?.let { old -> nodes.firstOrNull { it.title == old.title } }
+        // 中心节点没了（改名、或数据被换过）→ 退回枢纽节点。
+        // 不兜这一下的话，改名后 center 还指着旧名字，画面上是一个空图。
+        if (nodes.isNotEmpty() && nodes.none { it.title == center }) {
+            center = defaultCenter ?: nodes.first().title
+        }
     }
 
     // 邻接表：节点文件里只有出边，入边要靠反向索引补齐
@@ -369,7 +381,13 @@ fun BrainScreen(
                     viewportHeightPx = size.height.toFloat(),
                     topbarHeightPx = 0f,
                     onClose = { sheetNode = null },
-                    actions = actions,
+                    actions = actions.copy(
+                        // 改名后中心切到新名字、抽屉跟过去：旧 title 已经不存在了
+                        onRenamed = { newTitle ->
+                            center = newTitle
+                            pendingOpen = newTitle // 快照刷新后再打开
+                        },
+                    ),
                     allNodes = nodes,
                 )
             }

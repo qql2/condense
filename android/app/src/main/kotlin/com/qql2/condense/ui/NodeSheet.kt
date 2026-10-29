@@ -55,6 +55,7 @@ import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.EDGE_TYPES
 import com.qql2.condense.data.EdgeOutcome
 import com.qql2.condense.data.NodeStatus
+import com.qql2.condense.data.RenameOutcome
 import com.qql2.condense.data.ReplaceOutcome
 import com.qql2.condense.data.SourceKind
 import com.qql2.condense.haptic.Haptics
@@ -93,6 +94,11 @@ data class NodeSheetActions(
     /** (节点, 脚注 id, 新类型或 null, 新说明或 null) */
     val editEdge: suspend (CondenseNode, String, String?, String?) -> EdgeOutcome =
         { _, _, _, _ -> EdgeOutcome.Edited },
+    /** (节点, 新名字)。**唯一会动很多个文件的操作**，成功后用 onRenamed 把视图切过去。 */
+    val rename: suspend (CondenseNode, String) -> RenameOutcome =
+        { _, _ -> RenameOutcome(0, emptyList()) },
+    /** 改名之后视图要跟着走：旧 title 已经不存在了，还留在旧名字上会看到空图。 */
+    val onRenamed: (String) -> Unit = {},
 )
 
 /**
@@ -283,6 +289,8 @@ private fun ApproveBar(node: CondenseNode, actions: NodeSheetActions) {
     // 备份面板：点「历史」才懒加载（每次进抽屉都列目录没必要）
     var backups by remember(node.title) { mutableStateOf<List<Backup>?>(null) }
     var showHistory by remember(node.title) { mutableStateOf(false) }
+    var showRename by remember(node.title) { mutableStateOf(false) }
+    var renameErr by remember(node.title) { mutableStateOf<String?>(null) }
 
     // 成功提示自动消失；错误保留
     LaunchedEffect(msg, isError) {
@@ -352,6 +360,17 @@ private fun ApproveBar(node: CondenseNode, actions: NodeSheetActions) {
                     }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             )
+            Text(
+                "改名",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clickable(enabled = !busy) {
+                        renameErr = null
+                        showRename = true
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            )
             if (status == NodeStatus.CANDIDATE) {
                 Box(
                     Modifier
@@ -387,6 +406,35 @@ private fun ApproveBar(node: CondenseNode, actions: NodeSheetActions) {
         }
     }
     HorizontalDivider()
+
+    if (showRename) {
+        RenameDialog(
+            current = node.title,
+            busy = busy,
+            error = renameErr,
+            onConfirm = { newName ->
+                if (!busy) {
+                busy = true
+                renameErr = null
+                scope.launch {
+                    try {
+                        val r = actions.rename(node, newName)
+                        Haptics.confirm(view)
+                        showRename = false
+                        actions.onRenamed(newName.trim())
+                    } catch (e: Exception) {
+                        Haptics.reject(view)
+                        // 错误留在对话框里——对话框盖着底部的提示行，写外面等于没提示
+                        renameErr = "改名失败：${e.message ?: e.javaClass.simpleName}"
+                    } finally {
+                        busy = false
+                    }
+                }
+                }
+            },
+            onDismiss = { showRename = false },
+        )
+    }
 
     if (showHistory) {
         HistoryDialog(
@@ -425,6 +473,66 @@ private fun prettyStamp(stamp: String): String {
     } else {
         stamp
     }
+}
+
+/**
+ * 改名。
+ *
+ * 全部动作里最需要「说清楚后果」的一个：它不只改这个节点，还会改掉**全图里指向它
+ * 的那些边**（不改就是悬空引用，脑图上那些线会断）。所以对话框里三件事必须讲明：
+ * 会级联、旧名进别名、每个被改动的文件都会先备份。
+ */
+@Composable
+private fun RenameDialog(
+    current: String,
+    busy: Boolean,
+    error: String?,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("改名") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                    label = { Text("新名字", style = MaterialTheme.typography.labelSmall) },
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "会级联改掉全图里指向这个名字的边——不改那些线就断了。" +
+                        "旧名自动进别名，被改动的每个文件都先留一份备份（能在「历史」里退回去）。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                error?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            val ok = name.trim().isNotEmpty() && name.trim() != current && !busy
+            Text(
+                if (busy) "改…" else "确认改名",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clickable(enabled = ok) { onConfirm(name) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        },
+    )
 }
 
 /**

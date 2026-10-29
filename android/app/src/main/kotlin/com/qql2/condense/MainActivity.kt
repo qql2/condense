@@ -178,6 +178,14 @@ private fun AppRoot() {
                                     reload()
                                     r
                                 },
+                                rename = { node, newName ->
+                                    val r = withContext(Dispatchers.IO) {
+                                        NodeWrite.rename(dir, node.title, newName)
+                                    }
+                                    // 改名会动很多文件（新文件 + 所有指向它的节点），必须重读
+                                    reload()
+                                    r
+                                },
                             ),
                         )
                     }
