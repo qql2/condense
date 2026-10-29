@@ -27,12 +27,22 @@ object ThreeWayMerge {
      * 合并。返回的节点可以直接 `writeNode` 落盘；`conflicts` 非空说明有需要人裁决的地方，
      * 此时 [MergeResult.merged] 里放的是「按我方优先」的临时结果——**不要直接写盘**，
      * 先让人选。
+     *
+     * [preferTheirs] 是「人对每处冲突的裁决」：返回 true 表示这一处用对方的版本。
+     * 为什么做成参数而不是事后打补丁：合并的每一步（标量 / 增删 / 改值）都有「该取哪边」
+     * 的分岔，事后去 merged 上改值要重新处理「一边删了」的情形，比在这里一次判清更绕。
+     * 界面上逐条选完再调一次 `merge`，拿到的是和裁决完全一致的节点。
      */
-    fun merge(base: CondenseNode, mine: CondenseNode, theirs: CondenseNode): MergeResult {
+    fun merge(
+        base: CondenseNode,
+        mine: CondenseNode,
+        theirs: CondenseNode,
+        preferTheirs: (MergeConflict) -> Boolean = { false },
+    ): MergeResult {
         val conflicts = mutableListOf<MergeConflict>()
         val notes = mutableListOf<String>()
 
-        val title = mergeScalar("标题", base.title, mine.title, theirs.title, conflicts, notes)
+        val title = mergeScalar("标题", base.title, mine.title, theirs.title, preferTheirs, conflicts)
             ?: mine.title
 
         // 认可程度是**有序**的（候选 < 正式 < 你的），所以「一边正式一边你的」不该算冲突：
@@ -48,16 +58,23 @@ object ThreeWayMerge {
         else if (mine.srs == base.srs) theirs.srs
         else if (theirs.srs == base.srs) mine.srs
         else {
-            conflicts += MergeConflict.Item("节点级复习排期", "srs", mine.srs.toString(), theirs.srs.toString())
-            mine.srs
+            val c = MergeConflict.Item("节点级复习排期", "srs", mine.srs.toString(), theirs.srs.toString())
+            conflicts += c
+            if (preferTheirs(c)) theirs.srs else mine.srs
         }
 
         // 复习排期：两边都给同一张卡评过分时，取**进度更靠前**的那次（reps 大的）。
         // 复习是单调推进的动作，「复习了两次」比「复习了一次」信息量更大，不算冲突。
-        val srsStmt = mergeMap(base.srsStmt, mine.srsStmt, theirs.srsStmt, "复习排期", conflicts) { m, t ->
+        val srsStmt = mergeMap(
+            base.srsStmt, mine.srsStmt, theirs.srsStmt, "复习排期", conflicts, preferTheirs,
+            render = { "复习过 ${it.reps.toInt()} 次 · 下次 ${it.due ?: "未排"}" },
+        ) { m, t ->
             if (m.reps >= t.reps) m else t
         }
-        val srsEdge = mergeMap(base.srsEdge, mine.srsEdge, theirs.srsEdge, "边复习排期", conflicts) { m, t ->
+        val srsEdge = mergeMap(
+            base.srsEdge, mine.srsEdge, theirs.srsEdge, "边复习排期", conflicts, preferTheirs,
+            render = { "复习过 ${it.reps.toInt()} 次 · 下次 ${it.due ?: "未排"}" },
+        ) { m, t ->
             if (m.reps >= t.reps) m else t
         }
 
@@ -65,7 +82,8 @@ object ThreeWayMerge {
         // 两边都改了同一条边时按字段合：说明取有内容的，认可状态取更高的。
         val edgesByKey = { n: CondenseNode -> n.edges.associateBy { "${it.type}|${it.to}" } }
         val edges = mergeMap(
-            edgesByKey(base), edgesByKey(mine), edgesByKey(theirs), "关系", conflicts,
+            edgesByKey(base), edgesByKey(mine), edgesByKey(theirs), "关系", conflicts, preferTheirs,
+            render = { "${it.type} → ${it.to}（${it.status}）${if (it.noteText.isNotBlank()) "：" + it.noteText else ""}" },
         ) { m, t ->
             val note = if (m.noteText.isNotBlank()) m.noteText else t.noteText
             val noteId = if (m.noteText.isNotBlank()) m.noteId else t.noteId
@@ -82,9 +100,10 @@ object ThreeWayMerge {
         // 同一条陈述两边改了不同内容 —— **这是唯一剩下的真冲突**，必须问人。
         val stByKey = { n: CondenseNode -> n.statements.associateBy { it.footnoteId } }
         val statements = mergeMap(
-            stByKey(base), stByKey(mine), stByKey(theirs), "陈述", conflicts,
+            stByKey(base), stByKey(mine), stByKey(theirs), "陈述", conflicts, preferTheirs,
+            render = { it.text },
         ) { m, t ->
-            if (m.text == t.text) m else null // null → 记为冲突，暂用我方
+            if (m.text == t.text) m else null // null → 记为冲突，按裁决取一边
         }
 
         val footnotes = mergeFootnotes(mine, theirs, statements.values.toList(), edges)
@@ -117,15 +136,16 @@ object ThreeWayMerge {
         base: String,
         mine: String,
         theirs: String,
+        preferTheirs: (MergeConflict) -> Boolean,
         conflicts: MutableList<MergeConflict>,
-        notes: MutableList<String>,
     ): String? = when {
         mine == theirs -> mine
         mine == base -> theirs
         theirs == base -> mine
         else -> {
-            conflicts += MergeConflict.Scalar(field, base, mine, theirs)
-            mine
+            val c = MergeConflict.Scalar(field, base, mine, theirs)
+            conflicts += c
+            if (preferTheirs(c)) theirs else mine
         }
     }
 
@@ -133,7 +153,7 @@ object ThreeWayMerge {
      * 通用的按键三路合并。
      *
      * `onBothChanged` 在「两边都改了这个键」时被调用，返回合并结果；
-     * 返回 `null` 表示没法自动合（真冲突），此时记一条冲突并用我方的值。
+     * 返回 `null` 表示没法自动合（真冲突），此时记一条冲突、按裁决取一边。
      */
     private fun <V> mergeMap(
         base: Map<String, V>,
@@ -141,6 +161,12 @@ object ThreeWayMerge {
         theirs: Map<String, V>,
         field: String,
         conflicts: MutableList<MergeConflict>,
+        preferTheirs: (MergeConflict) -> Boolean,
+        /**
+         * 冲突要给人看的那段文字。**不能用默认的 `toString()`**：`Statement(text=…,
+         * footnoteId=…)` 这种是调试信息，界面上照抄出来人根本读不懂「哪一版是我想留的」。
+         */
+        render: (V) -> String,
         onBothChanged: (mine: V, theirs: V) -> V?,
     ): Map<String, V> {
         val out = LinkedHashMap<String, V>()
@@ -159,18 +185,20 @@ object ThreeWayMerge {
                 m == b -> if (t != null) out[k] = t // 只有对方改
                 t == b -> if (m != null) out[k] = m // 只有我改
                 m == null || t == null -> {
-                    // 一边删、一边改：删掉会丢对方的改动，留着会无视我的删除。
-                    // 只能问人。
-                    conflicts += MergeConflict.Item(field, k, m?.toString(), t?.toString())
-                    if (m != null) out[k] = m
+                    // 一边删、一边改：删掉会丢对方的改动，留着会无视我的删除。只能问人。
+                    val c = MergeConflict.Item(field, k, m?.let(render), t?.let(render))
+                    conflicts += c
+                    val pick = if (preferTheirs(c)) t else m
+                    if (pick != null) out[k] = pick
                 }
                 else -> {
                     val merged = onBothChanged(m, t)
                     if (merged != null) {
                         out[k] = merged
                     } else {
-                        conflicts += MergeConflict.Item(field, k, m.toString(), t.toString())
-                        out[k] = m
+                        val c = MergeConflict.Item(field, k, render(m), render(t))
+                        conflicts += c
+                        out[k] = if (preferTheirs(c)) t else m
                     }
                 }
             }
@@ -238,13 +266,29 @@ object ThreeWayMerge {
 sealed interface MergeConflict {
     val field: String
 
+    /**
+     * 这处冲突的稳定标识（`scalar:标题` / `item:陈述:s1`）。
+     *
+     * 界面靠它记住「这一处选了用对方的」，然后回传给 [ThreeWayMerge.merge] 的
+     * `preferTheirs`。**不能用下标**：列表顺序会随合并过程变，用下标记选择会错位——
+     * 人点的是「第二条用对方」，结果作用到第三条上。
+     *
+     * 做成函数而不是 `val id get()`：**在属性的 getter 里 `field` 是 Kotlin 的隐式
+     * backing field 关键字**，写 `"scalar:$field"` 会被解析成「引用一个不存在的
+     * backing field」而不是本类的 `field` 属性，编译器报的是 "Property must be
+     * initialized"。普通方法里没有这个歧义。
+     */
+    fun id(): String
+
     /** 标量字段（标题这种）两边都改了且不同。 */
     data class Scalar(
         override val field: String,
         val base: String,
         val mine: String,
         val theirs: String,
-    ) : MergeConflict
+    ) : MergeConflict {
+        override fun id(): String = "scalar:$field"
+    }
 
     /** 条目级（一条陈述 / 一条边 / 一张卡的排期）。null 表示那一侧把它删了。 */
     data class Item(
@@ -252,7 +296,9 @@ sealed interface MergeConflict {
         val key: String,
         val mine: String?,
         val theirs: String?,
-    ) : MergeConflict
+    ) : MergeConflict {
+        override fun id(): String = "item:$field:$key"
+    }
 }
 
 /**

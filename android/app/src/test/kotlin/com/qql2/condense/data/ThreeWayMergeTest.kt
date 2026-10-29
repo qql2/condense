@@ -199,6 +199,24 @@ class ThreeWayMergeTest {
         assertEquals("历史只能累加，丢一条就是丢一段来路", 2, hist.size)
     }
 
+    @Test
+    fun `冲突里给人看的是人话不是toString`() {
+        // 第一版直接把 V.toString() 塞进冲突里，界面上显示的是
+        // `Statement(text=…, footnoteId=…)` —— 那是调试信息，人读不懂
+        // 「哪一版是我要留的」。测试只断言 key 的话，这个错一整个版本都发现不了。
+        val base = node()
+        val mine = node(line1 = "我这版。")
+        val theirs = node(line1 = "他那版。")
+
+        val r = ThreeWayMerge.merge(base, mine, theirs)
+        val c = r.conflicts.single() as MergeConflict.Item
+
+        assertEquals("我这版。", c.mine)
+        assertEquals("他那版。", c.theirs)
+        assertFalse("不该出现调试信息: ${c.mine}", c.mine!!.contains("Statement("))
+        assertFalse("不该出现调试信息: ${c.theirs}", c.theirs!!.contains("footnoteId="))
+    }
+
     /* ────────────────── 落盘往返（最关键） ────────────────── */
 
     @Test

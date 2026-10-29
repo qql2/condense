@@ -1,6 +1,7 @@
 package com.qql2.condense.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +68,8 @@ fun DataScreen(
     migrateMsg: String? = null,
     /** 刚从系统设置回来、刚拿到权限时回调：调用方负责搬运 + 重扫。 */
     onAccessGranted: () -> Unit = {},
+    /** 进入冲突收件箱 */
+    onOpenConflicts: () -> Unit = {},
 ) {
     val s = snapshot
     Column(
@@ -109,7 +112,7 @@ fun DataScreen(
         // 冲突副本必须排在同步卡片**前面**：它是「有一份改动还没进来」，
         // 比「这轮改了什么」紧急，不能让人滚过一屏才看见。
         if (s.conflicts.isNotEmpty() || s.duplicateTitles.isNotEmpty()) {
-            ConflictCard(s)
+            ConflictCard(s, onOpenConflicts)
         }
 
         SyncCard()
@@ -404,7 +407,7 @@ private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
  * 不写「即将支持」——说了要做的功能没做，比不说更消耗信任。
  */
 @Composable
-private fun ConflictCard(s: KnowledgeSnapshot) {
+private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -430,9 +433,24 @@ private fun ConflictCard(s: KnowledgeSnapshot) {
                 if (s.conflicts.size > 5) {
                     Text("…还有 ${s.conflicts.size - 5} 份", style = MaterialTheme.typography.labelSmall)
                 }
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier
+                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(999.dp))
+                        // clickable 在 padding 之前：整块都是命中区
+                        .clickable { onOpen() }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        "逐份处理",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onError,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "现在只能在这里看见，还不能一键合并——去电脑上对比这两个文件，" +
-                        "把要保留的改动抄过去，再删掉副本。",
+                    "能自动合的直接合；同一处两边都改了，逐条选保留哪一版。副本会移进备份目录，合错了还能找回。",
                     style = MaterialTheme.typography.labelSmall,
                 )
             }

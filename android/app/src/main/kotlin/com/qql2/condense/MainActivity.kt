@@ -31,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.data.Baseline
+import com.qql2.condense.data.ConflictResolver
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.LibraryRoot
@@ -38,6 +40,7 @@ import com.qql2.condense.data.NodeWrite
 import com.qql2.condense.data.ReviewItem
 import com.qql2.condense.data.migratePrivateToPublic
 import com.qql2.condense.ui.BrainScreen
+import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.HapticsLab
 import com.qql2.condense.ui.NodeSheetActions
@@ -88,12 +91,21 @@ private fun AppRoot() {
     fun reload() {
         scope.launch {
             loading = true
-            snapshot = KnowledgeStore.load(context)
+            val s = KnowledgeStore.load(context)
+            snapshot = s
             loading = false
+            // 刷新基线，但**跳过有未处理冲突副本的节点**：Syncthing 只在「两边都改过」
+            // 时造副本，所以没有副本的文件当前内容迟早两端一致，可以当新基线；
+            // 有副本的要保持旧基线不动，那正是合并要用的东西。
+            // 跳过而不是整个不刷：一个遗留副本会让整库基线永远建不起来（踩过）。
+            // texts 是 load 时已经读过的原文，不额外付 IO。
+            val conflicted = s.conflicts.map { ConflictResolver.baseNameOf(it) }.toSet()
+            withContext(Dispatchers.IO) { Baseline.refresh(context, s.texts, conflicted) }
         }
     }
 
     var migrateMsg by remember { mutableStateOf<String?>(null) }
+    var showConflicts by remember { mutableStateOf(false) }
 
     /**
      * 拿到「所有文件访问」权限后，把旧数据搬到公共目录（只复制不删除）。
@@ -151,7 +163,22 @@ private fun AppRoot() {
             }
         }
         Box(Modifier.weight(1f)) {
-            when (screen) {
+            if (showConflicts) {
+                ConflictScreen(
+                    conflicts = snapshot?.conflicts.orEmpty(),
+                    onResolve = { p, d ->
+                        // 合并会写盘，必须在 IO 线程
+                        withContext(Dispatchers.IO) {
+                            ConflictResolver.resolve(context, KnowledgeStore.nodesDir(context), p, d)
+                        }
+                    },
+                    onClose = { showConflicts = false },
+                    onDone = {
+                        showConflicts = false
+                        reload()
+                    },
+                )
+            } else when (screen) {
                 Screen.BRAIN -> {
                     val s = snapshot
                     if (s == null) Loading(migrateMsg) else if (s.nodes.isEmpty()) Empty() else {
@@ -248,6 +275,7 @@ private fun AppRoot() {
                             reload()
                         }
                     },
+                    onOpenConflicts = { showConflicts = true },
                 )
                 Screen.HAPTICS -> HapticsLab()
             }

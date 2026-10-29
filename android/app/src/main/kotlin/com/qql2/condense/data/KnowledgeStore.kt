@@ -61,6 +61,12 @@ data class KnowledgeSnapshot(
     val duplicateTitles: Map<String, List<String>> = emptyMap(),
     /** 学习目标（goals.json）。手机端只读；文件不存在就是空（不是错误）。 */
     val goals: GoalsFile = GoalsFile.EMPTY,
+    /**
+     * 文件名 → 原文。load 时**已经读过一遍**才能解析，所以顺手留下来，
+     * 给同步基线用（[Baseline.refresh]）。再读一遍等于白花 3 秒——公共目录上
+     * 537 个文件是 3.2 秒。
+     */
+    val texts: Map<String, String> = emptyMap(),
     private val files: List<File> = emptyList(),
 ) {
     /**
@@ -90,9 +96,13 @@ data class KnowledgeSnapshot(
             parseMs = 0,
             skippedJunk = 0,
             goals = GoalsFile.EMPTY,
+            texts = emptyMap(),
         )
     }
 }
+
+/** 一次解析的产物：文件名、原文、解析结果。原文留着给基线，不额外读一次。 */
+private data class ParsedFile(val name: String, val text: String, val node: CondenseNode)
 
 /**
  * 这个文件名是不是一个节点。
@@ -213,12 +223,13 @@ object KnowledgeStore {
         val results = coroutineScope {
             chunks.map { chunk ->
                 async(Dispatchers.Default) {
-                    val ok = ArrayList<Pair<String, CondenseNode>>(chunk.size)
+                    val ok = ArrayList<ParsedFile>(chunk.size)
                     val bad = ArrayList<LoadError>()
                     for (f in chunk) {
                         try {
-                            // 带上文件名：后面要用它做「同 title 不同文件」的检测
-                            ok.add(f.name to readNode(f.readText()))
+                            // 原文留下来给基线用（已经读了，不额外付 IO）
+                            val md = f.readText()
+                            ok.add(ParsedFile(f.name, md, readNode(md)))
                         } catch (e: NodeFileException) {
                             bad.add(LoadError(f.name, e.message.orEmpty()))
                         } catch (e: Exception) {
@@ -232,11 +243,11 @@ object KnowledgeStore {
             }.awaitAll()
         }
         val parsed = results.flatMap { it.first }
-        val nodes = parsed.map { it.second }.sortedBy { it.title }
+        val nodes = parsed.map { it.node }.sortedBy { it.title }
         val errors = results.flatMap { it.second }
         // title 重复：写操作靠 title 反推路径，同一个 title 两个文件时只能命中一个，
         // 另一个永远改不到。正常语料里这是 0（实测 537 个节点 0 组），所以非空即异常。
-        val dupTitles = groupDuplicateTitles(parsed)
+        val dupTitles = groupDuplicateTitles(parsed.map { it.name to it.node })
         val parseMs = System.currentTimeMillis() - parseStart
 
         KnowledgeSnapshot(
@@ -250,6 +261,7 @@ object KnowledgeStore {
             conflicts = conflicts,
             duplicateTitles = dupTitles,
             goals = goals,
+            texts = parsed.associate { it.name to it.text },
             files = files,
         )
     }

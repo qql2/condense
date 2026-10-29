@@ -52,6 +52,18 @@ object NodeWrite {
     fun nodeFile(nodesDir: File, title: String): File =
         File(nodesDir, titleToFilename(title) + ".md")
 
+    /**
+     * 在写锁里执行一段「读 → 改 → 写」的组合。
+     *
+     * 给冲突合并用：它要读主文件、读冲突副本、合并、写回、归档副本，中间任何一步
+     * 被别的写操作插进来都会得到一份自相矛盾的结果。锁是可重入的，块内再调
+     * [atomicWrite] 不会死锁。
+     */
+    fun <T> locked(block: () -> T): T = LOCK.withLock { block() }
+
+    /** 给外部（冲突合并）用的写前备份。语义同内部 [backup]。 */
+    fun backupFile(target: File) = backup(target)
+
     /** 备份目录（`nodes/` 的同级）。可视化排查时用户能直接找到。 */
     fun backupDir(nodesDir: File): File = File(nodesDir.parentFile ?: nodesDir, "backup")
 
