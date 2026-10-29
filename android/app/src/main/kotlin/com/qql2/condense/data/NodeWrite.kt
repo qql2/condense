@@ -515,6 +515,111 @@ fun editEdge(
     EdgeOutcome.Edited
 }
 
+/* ────────────────── 改名：唯一会动「很多个文件」的写操作 ────────────────── */
+
+/**
+ * 改节点名。三条纪律（与 Rust 同）：
+ *  1. **脚注 id 不动**——具名脚注是稳定标识，重排会把正文 `[^id]` 引用全打断；
+ *  2. **级联改边**——`edges[].to` 引用的是 title，不改就是悬空引用（脑图画不出线、
+ *     对账找不到节点）；
+ *  3. **撞名报错**——身份不能撞车，静默覆盖等于丢一个节点。
+ *
+ * 旧名自动进 `aliases`（D20 别名闭环）：别处对旧名的检索不断，改名越改越「全」。
+ *
+ * ### 与 PC 端的一处刻意差异
+ *
+ * Rust 的顺序是「写新文件 → 删旧文件 → 级联」，级联中途失败会留下「新文件在、
+ * 旧文件没了、一半的边还指着旧名」——**旧名已经无从查证**。
+ * 这里改成「写新文件 → 级联 → 最后删旧文件」，中途失败时旧文件还在，
+ * 信息没有丢，用户至少能看出发生了什么。
+ *
+ * ### 这是唯一「不在原子写保障范围内」的操作
+ *
+ * 单个文件写入还是原子的，但改名要改 N 个文件，**没有跨文件事务**。
+ * 所以动手前做两件事：① 所有要写的内容先全部序列化好（任一份失败就整体放弃，
+ * 一个字节都不动）；② 所有会被改动的文件先备份。手机没有 git，级联失败是
+ * 唯一不可逆的场景，备份是唯一退路。
+ */
+fun rename(nodesDir: File, old: String, newName: String, by: String = "你"): RenameOutcome =
+    LOCK.withLock {
+        val target = newName.trim()
+        if (target.isEmpty()) throw NodeFileException("新名字不能为空")
+        if (target.contains('\n')) throw NodeFileException("新名字不能含换行")
+        if (target == old) throw NodeFileException("新名字和现在一样")
+
+        val oldFile = nodeFile(nodesDir, old)
+        if (!oldFile.isFile) throw NodeFileException("没有节点「$old」")
+        val newFile = nodeFile(nodesDir, target)
+        if (newFile.exists()) throw NodeFileException("已经有一个节点叫「$target」了")
+
+        val node = readNode(oldFile.readText())
+        val renamed = node.copy(
+            title = target,
+            // 旧名进 aliases：别处对旧名的检索/引用不断
+            aliases = if (node.aliases.contains(old)) node.aliases else node.aliases + old,
+            built = node.built + BuiltEntry(
+                by = by,
+                model = null,
+                at = nowShanghai(),
+                via = "rename",
+                src = old,
+                targets = emptyList(),
+            ),
+        )
+        val newMd = writeNode(renamed)
+
+        // ── 阶段一：把要写的东西全部算好。任何一份序列化失败都在这里抛，
+        //    此时磁盘一个字节都没动 ──
+        val cascade = mutableListOf<Pair<File, String>>()
+        var edgesUpdated = 0
+        for (f in nodesDir.listFiles() ?: emptyArray()) {
+            if (!f.isFile || !f.name.endsWith(".md") || f == oldFile) continue
+            val other = try {
+                readNode(f.readText())
+            } catch (e: Exception) {
+                // 一个坏文件不该让改名整体失败——它本来就不在脑图里
+                continue
+            }
+            if (other.edges.none { it.to == old }) continue
+            var cnt = 0
+            val updated = other.copy(
+                edges = other.edges.map { e ->
+                    if (e.to == old) {
+                        cnt++
+                        e.copy(to = target)
+                    } else {
+                        e
+                    }
+                },
+            )
+            edgesUpdated += cnt
+            cascade.add(f to writeNode(updated))
+        }
+
+        // ── 阶段二：备份 + 落盘 ──
+        backup(oldFile)
+        cascade.forEach { (f, _) -> backup(f) }
+
+        atomicWrite(newFile, newMd)
+        val done = mutableListOf(newFile.name)
+        try {
+            for ((f, md) in cascade) {
+                atomicWrite(f, md)
+                done.add(f.name)
+            }
+            // 最后才删旧文件：中途失败时旧名还在，信息没丢
+            if (!oldFile.delete() && oldFile.exists()) {
+                throw NodeFileException("删不掉旧文件 ${oldFile.name}")
+            }
+        } catch (e: Exception) {
+            throw NodeFileException(
+                "改名中途失败（已写 ${done.size} 个文件，改动前的版本都在 backup/ 里）：" +
+                    "${e.message ?: e.javaClass.simpleName}",
+            )
+        }
+        RenameOutcome(edgesUpdated, done)
+    }
+
 /* ────────────────── 备份：列出来 + 恢复 ────────────────── */
 
 /**
@@ -596,6 +701,11 @@ sealed interface ReviewItem {
 
 /** 一份备份。`stamp` 从文件名里取（`<名>.<时间戳>.bak`，同秒的会带 `-2` 后缀）。 */
 data class Backup(val file: File, val stamp: String, val size: Long)
+
+/**
+ * 改名的结果。`changedFiles` 是**实际被写过的文件数**（含新文件本身）。
+ */
+data class RenameOutcome(val edgesUpdated: Int, val changedFiles: List<String>)
 
 /**
  * 边类型受控词表（D21a）。与 Rust `writeback::EDGE_TYPES` 同序同值。
