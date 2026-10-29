@@ -40,8 +40,13 @@ import androidx.compose.ui.unit.dp
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
+import com.qql2.condense.data.ChangeSet
 import com.qql2.condense.data.NodeStatus
+import com.qql2.condense.data.Sync
+import com.qql2.condense.data.SyncBaseline
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 数据页（S1）：证明「手机能独立把本地 md 读成知识库」。
@@ -91,6 +96,8 @@ fun DataScreen(
 
         StatsCard(s)
 
+        SyncCard()
+
         if (s.errors.isNotEmpty()) {
             ErrorCard(s)
         }
@@ -102,6 +109,156 @@ fun DataScreen(
             LazyColumn(Modifier.weight(1f)) {
                 items(s.nodes, key = { it.title }) { n -> NodeRow(n) }
             }
+        }
+    }
+}
+
+/**
+ * 同步卡片（回传的前半截）：相对「上次同步」改了什么，能不能导出成包。
+ *
+ * 手机没有 git，PC 也没法主动连手机（用户的硬约束是手机不依赖外部服务器）。
+ * 所以回传只能这样：**手机上攒改动 → 导出成包 → 人拿到 PC → PC 端 git status 看一眼再提交**。
+ * 这一页只负责「攒」和「导出」，合并留给 PC 上的人——文件级冲突机械覆盖会丢东西。
+ *
+ * 为什么不自动同步：同步要 PC 在线，那就违反了「手机独立可用」；而且自动合并 md
+ * 一旦合出非法结构，代价是打不开节点。
+ */
+@Composable
+private fun SyncCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val nodesDir = remember(context) { KnowledgeStore.nodesDir(context) }
+    var baseline by remember { mutableStateOf<SyncBaseline?>(null) }
+    var changes by remember { mutableStateOf<ChangeSet?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var isErr by remember { mutableStateOf(false) }
+
+    fun refresh() {
+        scope.launch {
+            busy = true
+            val r = withContext(Dispatchers.IO) {
+                val b = Sync.readBaseline(context)
+                b to Sync.diff(b, Sync.fingerprint(nodesDir))
+            }
+            baseline = r.first
+            changes = r.second
+            busy = false
+        }
+    }
+
+    LaunchedEffect(nodesDir) { refresh() }
+
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text("回传到电脑", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+
+            val b = baseline
+            val c = changes
+            if (b == null || c == null) {
+                Text("读取中…", style = MaterialTheme.typography.bodySmall)
+            } else if (b.files.isEmpty()) {
+                Text(
+                    "还没建立过同步基线。先点「标记已同步」——它把现在这份当成「和电脑一致」的起点，" +
+                        "之后改了哪些才数得清。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    if (c.isEmpty) "和上次同步一致（基线 ${b.at}）"
+                    else "相对上次同步（${b.at}）：新增 ${c.added.size} · 修改 ${c.modified.size} · 删除 ${c.deleted.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (c.isEmpty) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.primary,
+                )
+                if (!c.isEmpty) {
+                    Spacer(Modifier.height(6.dp))
+                    // 只列前 6 个：手机屏小，剩下的是「还有 N 个」
+                    val preview = (c.added.map { "＋ $it" } + c.modified.map { "～ $it" } + c.deleted.map { "－ $it" })
+                    preview.take(6).forEach {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (preview.size > 6) {
+                        Text(
+                            "…还有 ${preview.size - 6} 个",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            msg?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            val r = withContext(Dispatchers.IO) {
+                                runCatching { Sync.writeBaseline(context, nodesDir) }
+                            }
+                            // 失败必须看得见：静默等于「点了没反应」
+                            r.onSuccess {
+                                isErr = false
+                                msg = "已把当前状态记为同步基线（${it.at}）"
+                            }.onFailure {
+                                isErr = true
+                                msg = "标记失败：${it.message ?: it.javaClass.simpleName}"
+                            }
+                            refresh()
+                        }
+                    },
+                    enabled = !busy,
+                ) { Text("标记已同步") }
+
+                val c2 = changes
+                val canExport = !busy && c2 != null && !c2.isEmpty
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            isErr = false
+                            val r = withContext(Dispatchers.IO) {
+                                runCatching { Sync.exportChanges(context, nodesDir, c2!!) }
+                            }
+                            r.onSuccess { msg = "已导出：${it.absolutePath}" }
+                                .onFailure {
+                                    isErr = true
+                                    msg = "导出失败：${it.message ?: it.javaClass.simpleName}"
+                                }
+                            busy = false
+                        }
+                    },
+                    enabled = canExport,
+                ) { Text(if (busy) "处理中…" else "导出改动包") }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "包里是 nodes/ 下改动过的文件 + 一份 CHANGES.md。拿到电脑后先 git status 看一眼，" +
+                    "再决定怎么合——同一个文件两边都改过的情况要人来判断，机械覆盖会丢东西。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

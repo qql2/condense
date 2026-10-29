@@ -29,8 +29,10 @@ echo "→ 推送到设备"
 
 echo "→ 解压到 App 私有目录"
 "$ADB" shell run-as "$PKG" mkdir -p files/knowledge/nodes
-# 先清空：否则删掉的节点会留在手机里（单向同步的语义是「以 PC 为准」）
-"$ADB" shell run-as "$PKG" sh -c 'rm -rf files/knowledge/nodes/* files/knowledge/nodes/.[!.]* 2>/dev/null || true'
+# 先清空：否则删掉的节点会留在手机里（单向同步的语义是「以 PC 为准」）。
+# **删目录本身再重建**，不用 `nodes/*` 通配：通配漏掉的（中文名、无扩展名、隐藏文件）
+# 会变成「手机上有、PC 没有」的幽灵节点，基线对比时误报成「删除」。
+"$ADB" shell "run-as $PKG sh -c 'rm -rf files/knowledge/nodes && mkdir -p files/knowledge/nodes'"
 "$ADB" shell "run-as $PKG sh -c 'cd files/knowledge/nodes && tar xf /data/local/tmp/condense-nodes.tar'"
 
 # goals.json（学习目标）：与 nodes 同级。手机端只读它，用来做「只看目标」的复习收敛。
