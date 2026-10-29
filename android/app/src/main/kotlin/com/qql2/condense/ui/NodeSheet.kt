@@ -23,8 +23,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,13 +41,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.brain.Relation
 import com.qql2.condense.data.ApproveOutcome
+import com.qql2.condense.data.Backup
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.NodeStatus
+import com.qql2.condense.data.ReplaceOutcome
 import com.qql2.condense.data.SourceKind
 import com.qql2.condense.haptic.Haptics
 import com.qql2.condense.sheet.SheetHeights
@@ -59,6 +64,22 @@ private val KIND_LABEL = mapOf(
     SourceKind.AI_INFERRED to "AI 推断",
     SourceKind.USER to "已认可",
     SourceKind.FUSED to "融合",
+)
+
+/**
+ * 抽屉里能做的写操作。传一个对象而不是四个 lambda：
+ * NodeSheet 的参数表已经够长了，再加三个回调没人读得懂哪个是哪个。
+ *
+ * 全部是挂起函数——它们真的会写盘，调用方负责切到 IO 线程。
+ */
+data class NodeSheetActions(
+    val approve: suspend (CondenseNode) -> ApproveOutcome = { ApproveOutcome.AlreadyFormal },
+    /** (节点, 脚注 id, 新文本) */
+    val replace: suspend (CondenseNode, String, String) -> ReplaceOutcome =
+        { _, _, _ -> ReplaceOutcome.AlreadyYours },
+    /** 这个节点的备份列表（最新在前） */
+    val listBackups: suspend (CondenseNode) -> List<Backup> = { emptyList() },
+    val restore: suspend (CondenseNode, Backup) -> Unit = { _, _ -> },
 )
 
 /**
@@ -81,11 +102,7 @@ fun NodeSheet(
     viewportHeightPx: Float,
     topbarHeightPx: Float,
     onClose: () -> Unit,
-    /**
-     * 认可。挂起函数是因为它真的会写盘——放到主线程上做文件 IO 会卡帧，
-     * 而「点了没反应」比「卡一下」更糟，所以调用方负责切到 IO 线程。
-     */
-    onApprove: suspend (CondenseNode) -> ApproveOutcome = { ApproveOutcome.AlreadyFormal },
+    actions: NodeSheetActions = NodeSheetActions(),
 ) {
     val density = LocalDensity.current.density
     val view = LocalView.current
@@ -209,14 +226,14 @@ fun NodeSheet(
 
             Spacer(Modifier.height(6.dp))
             HorizontalDivider()
-            ApproveBar(node, onApprove)
-            DetailBody(node, relations)
+            ApproveBar(node, actions)
+            DetailBody(node, relations, actions)
         }
     }
 }
 
 /**
- * 认可条（S5）：抽屉里唯一会**改用户文件**的地方。
+ * 认可条（S5）：抽屉里的写操作总入口——认可 + 历史版本。
  *
  * 三条与 Web 端对齐的口径：
  *  1. **重复认可不算错误**。写操作返回 `AlreadyFormal` / `AlreadyYours`，这里给一句
@@ -227,16 +244,30 @@ fun NodeSheet(
  *     看到结果之后」的加强——有人关掉触感，信息也不能丢。
  */
 @Composable
-private fun ApproveBar(node: CondenseNode, onApprove: suspend (CondenseNode) -> ApproveOutcome) {
+private fun ApproveBar(node: CondenseNode, actions: NodeSheetActions) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     // 本地状态：认可成功后立刻显示「正式」，不等快照重新加载。
     // 这不算乐观更新——写操作已经返回成功（文件已落盘），改成正式是事实。
     // key 用 title：换节点时重置，同一个节点重组时保留（否则快照一刷新就闪回「候选」）。
+    //
+    // `base` 是「上一次看到的磁盘状态」：**磁盘状态变了就以磁盘为准**。
+    // 没有这一步的话，改陈述把节点推成「你的」之后，标题行（读快照）说「你的」、
+    // 操作条（读本地）还说「正式」——同一屏两个答案，用户不知道该信哪个。
+    var base by remember(node.title) { mutableStateOf(node.status) }
     var status by remember(node.title) { mutableStateOf(node.status) }
+    LaunchedEffect(node.status) {
+        if (node.status != base) {
+            base = node.status
+            status = node.status
+        }
+    }
     var busy by remember(node.title) { mutableStateOf(false) }
     var msg by remember(node.title) { mutableStateOf<String?>(null) }
     var isError by remember(node.title) { mutableStateOf(false) }
+    // 备份面板：点「历史」才懒加载（每次进抽屉都列目录没必要）
+    var backups by remember(node.title) { mutableStateOf<List<Backup>?>(null) }
+    var showHistory by remember(node.title) { mutableStateOf(false) }
 
     // 成功提示自动消失；错误保留
     LaunchedEffect(msg, isError) {
@@ -251,8 +282,9 @@ private fun ApproveBar(node: CondenseNode, onApprove: suspend (CondenseNode) -> 
         busy = true
         scope.launch {
             try {
-                when (val r = onApprove(node)) {
+                when (val r = actions.approve(node)) {
                     is ApproveOutcome.Approved -> {
+                        base = NodeStatus.FORMAL
                         status = NodeStatus.FORMAL
                         Haptics.confirm(view)
                         isError = false
@@ -260,12 +292,14 @@ private fun ApproveBar(node: CondenseNode, onApprove: suspend (CondenseNode) -> 
                     }
 
                     ApproveOutcome.AlreadyFormal -> {
+                        base = NodeStatus.FORMAL
                         status = NodeStatus.FORMAL
                         isError = false
                         msg = "已经是「正式」了"
                     }
 
                     ApproveOutcome.AlreadyYours -> {
+                        base = NodeStatus.YOURS
                         status = NodeStatus.YOURS
                         isError = false
                         msg = "这是「你的」，不用再认可"
@@ -288,6 +322,21 @@ private fun ApproveBar(node: CondenseNode, onApprove: suspend (CondenseNode) -> 
             Spacer(Modifier.width(8.dp))
             Text(status.label, style = MaterialTheme.typography.labelMedium, color = statusColor(status))
             Spacer(Modifier.weight(1f))
+            // 历史版本：只在真的动过这个节点（有备份）之后才有意义，
+            // 但按钮常驻——第一次改之前点开是「还没有历史版本」，比按钮时隐时现好懂
+            Text(
+                "历史${backups?.let { if (it.isEmpty()) "" else " ${it.size}" } ?: ""}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clickable(enabled = !busy) {
+                        scope.launch {
+                            backups = runCatching { actions.listBackups(node) }.getOrDefault(emptyList())
+                            showHistory = true
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            )
             if (status == NodeStatus.CANDIDATE) {
                 Box(
                     Modifier
@@ -323,11 +372,144 @@ private fun ApproveBar(node: CondenseNode, onApprove: suspend (CondenseNode) -> 
         }
     }
     HorizontalDivider()
+
+    if (showHistory) {
+        HistoryDialog(
+            node = node,
+            backups = backups.orEmpty(),
+            onRestore = { b ->
+                busy = true
+                scope.launch {
+                    try {
+                        actions.restore(node, b)
+                        Haptics.confirm(view)
+                        isError = false
+                        msg = "已恢复到 ${prettyStamp(b.stamp)}"
+                        showHistory = false
+                        backups = runCatching { actions.listBackups(node) }.getOrDefault(emptyList())
+                    } catch (e: Exception) {
+                        Haptics.reject(view)
+                        isError = true
+                        msg = "恢复失败：${e.message ?: e.javaClass.simpleName}"
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            onDismiss = { showHistory = false },
+        )
+    }
+}
+
+/** `20261029-125000` → `10-29 12:50`。列表里要能一眼看出是什么时候的版本。 */
+private fun prettyStamp(stamp: String): String {
+    // 容忍同一秒的第二份：`20261029-125000-2`
+    val core = stamp.substringBefore('-', "") + "-" + stamp.substringAfter('-').take(6)
+    return if (core.length >= 13) {
+        "${core.substring(4, 6)}-${core.substring(6, 8)} ${core.substring(9, 11)}:${core.substring(11, 13)}"
+    } else {
+        stamp
+    }
+}
+
+/**
+ * 历史版本。
+ *
+ * 恢复是**有破坏性**的（覆盖当前内容），所以点一下不执行——先选中，再点「确认恢复」。
+ * 恢复前会先把当前版本也备一份（后端做的），所以「恢复错了」还能退回来。
+ */
+@Composable
+private fun HistoryDialog(
+    node: CondenseNode,
+    backups: List<Backup>,
+    onRestore: (Backup) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var picked by remember { mutableStateOf<Backup?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("历史版本") },
+        text = {
+            Column {
+                if (backups.isEmpty()) {
+                    Text(
+                        "还没有历史版本。\n\n每次改动（认可、改陈述、恢复）之前都会自动留一份，" +
+                            "最多留 5 份。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    Text(
+                        "${node.title} · ${backups.size} 份（最新在前）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    backups.forEach { b ->
+                        val on = picked?.file == b.file
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                    RoundedCornerShape(6.dp),
+                                )
+                                // clickable 在 padding 之前：内边距算命中区
+                                .clickable { picked = if (on) null else b }
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                prettyStamp(b.stamp) + if (b.stamp.length > 15) " (2)" else "",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                "${b.size} 字节",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    val p = picked
+                    if (p != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "恢复会用这一份覆盖当前内容（当前版本也会先备一份，能退回来）。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val p = picked
+            if (p != null) {
+                Text(
+                    "确认恢复",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clickable { onRestore(p) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            } else {
+                Text(
+                    "关闭",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        },
+    )
 }
 
 @Composable
-private fun DetailBody(node: CondenseNode, relations: List<Relation>) {
-    // 三屏：陈述 / 关系 / 对话。复习卡（S5）之后接在这里。
+private fun DetailBody(node: CondenseNode, relations: List<Relation>, actions: NodeSheetActions) {
+    // 三屏：陈述 / 关系 / 对话。
     var tab by remember { mutableStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -349,7 +531,7 @@ private fun DetailBody(node: CondenseNode, relations: List<Relation>) {
         }
         HorizontalDivider()
         when (tab) {
-            0 -> StatementList(node)
+            0 -> StatementList(node, actions.replace)
             1 -> EdgeList(relations)
             else -> ChatPane(node)
         }
@@ -357,12 +539,75 @@ private fun DetailBody(node: CondenseNode, relations: List<Relation>) {
 }
 
 @Composable
-private fun StatementList(node: CondenseNode) {
+private fun StatementList(
+    node: CondenseNode,
+    onReplace: suspend (CondenseNode, String, String) -> ReplaceOutcome,
+) {
     val fn = node.statementFootnotes
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    // 展开 / 编辑都按**脚注 id**记，不按序号：改完一条，序号会因重排而对不上
+    var openId by remember(node.title) { mutableStateOf<String?>(null) }
+    var editingId by remember(node.title) { mutableStateOf<String?>(null) }
+    var draft by remember(node.title) { mutableStateOf("") }
+    var busy by remember(node.title) { mutableStateOf(false) }
+    var msg by remember(node.title) { mutableStateOf<String?>(null) }
+    var isError by remember(node.title) { mutableStateOf(false) }
+    // 改完的条目在快照刷新前先用本地文本显示（写盘已经成功，这是事实不是乐观更新）
+    var replaced by remember(node.title) { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    LaunchedEffect(msg, isError) {
+        if (msg != null && !isError) {
+            delay(2200)
+            msg = null
+        }
+    }
+
+    fun save(footnoteId: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                when (val r = onReplace(node, footnoteId, draft)) {
+                    is ReplaceOutcome.Replaced -> {
+                        Haptics.confirm(view)
+                        isError = false
+                        msg = "改好了 · 旧版（${KIND_LABEL[r.oldKind] ?: "AI"}）进了历史"
+                        replaced = replaced + (footnoteId to draft.trim())
+                        editingId = null
+                    }
+
+                    ReplaceOutcome.AlreadyYours -> {
+                        isError = false
+                        msg = "和现在这句一样，没有改动"
+                        editingId = null
+                    }
+                }
+            } catch (e: Exception) {
+                Haptics.reject(view)
+                isError = true
+                msg = "改失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     LazyColumn(Modifier.fillMaxSize()) {
         itemsIndexed(node.statements) { i, st ->
             val f = fn[st.footnoteId]
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)) {
+            val shown = replaced[st.footnoteId] ?: st.text
+            val open = openId == st.footnoteId
+            val editing = editingId == st.footnoteId
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !editing) {
+                        openId = if (open) null else st.footnoteId
+                        msg = null
+                    }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "${i + 1}",
@@ -380,12 +625,18 @@ private fun StatementList(node: CondenseNode) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (open) "收起" else "展开",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(st.text, style = MaterialTheme.typography.bodyMedium)
+                Text(shown, style = MaterialTheme.typography.bodyMedium)
                 val cites = f?.citations?.size ?: 0
-                if (cites > 0) {
+                if (cites > 0 && !open) {
                     Spacer(Modifier.height(3.dp))
                     Text(
                         "依据 $cites 处 · ${f?.by.orEmpty()}",
@@ -393,8 +644,118 @@ private fun StatementList(node: CondenseNode) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+
+                // 展开：依据 + 改这条
+                if (open && !editing) {
+                    f?.citations?.forEach { c ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "依据《${c.file}:${c.line}》",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (c.quote.isNotBlank()) {
+                            Text(
+                                c.quote,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(top = 3.dp)
+                                    .fillMaxWidth()
+                                    .background(
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .padding(10.dp),
+                            )
+                        }
+                    }
+                    if (f?.history?.isNotEmpty() == true) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "历史 ${f.history.size} 条（改过 ${f.history.count { it.depth == 0 }} 次）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "改成我的话",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable {
+                                editingId = st.footnoteId
+                                draft = shown
+                                msg = null
+                            }
+                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                    )
+                }
+
+                // 编辑态
+                if (editing) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        // 一段一句：换行会被 writer 切成两半，后端也会拒
+                        singleLine = false,
+                        maxLines = 4,
+                        textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                        placeholder = {
+                            Text("用你自己的话说这一条…", style = MaterialTheme.typography.bodySmall)
+                        },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "旧版会自动进历史（含原引文），可退回",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "取消",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clickable { editingId = null }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                        Box(
+                            Modifier
+                                .background(
+                                    if (draft.isNotBlank() && !busy) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceVariant,
+                                    RoundedCornerShape(999.dp),
+                                )
+                                .clickable(enabled = draft.isNotBlank() && !busy) { save(st.footnoteId) }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                if (busy) "保存中…" else "保存",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (draft.isNotBlank() && !busy) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        }
+        val m = msg
+        if (m != null) {
+            item {
+                Text(
+                    m,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                )
+            }
         }
     }
 }

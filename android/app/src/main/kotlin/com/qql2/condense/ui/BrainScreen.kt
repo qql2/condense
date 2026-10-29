@@ -74,7 +74,7 @@ import kotlinx.coroutines.launch
 fun BrainScreen(
     nodes: List<CondenseNode>,
     startCenter: String? = null,
-    onApprove: suspend (CondenseNode) -> ApproveOutcome = { ApproveOutcome.AlreadyFormal },
+    actions: NodeSheetActions = NodeSheetActions(),
 ) {
     val view = LocalView.current
     val measurer = rememberTextMeasurer()
@@ -369,7 +369,7 @@ fun BrainScreen(
                     viewportHeightPx = size.height.toFloat(),
                     topbarHeightPx = 0f,
                     onClose = { sheetNode = null },
-                    onApprove = onApprove,
+                    actions = actions,
                 )
             }
         }

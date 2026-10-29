@@ -38,6 +38,7 @@ import com.qql2.condense.data.ReviewItem
 import com.qql2.condense.ui.BrainScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.HapticsLab
+import com.qql2.condense.ui.NodeSheetActions
 import com.qql2.condense.ui.ReviewScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -125,21 +126,39 @@ private fun AppRoot() {
             when (screen) {
                 Screen.BRAIN -> {
                     val s = snapshot
-                    if (s == null) Loading() else if (s.nodes.isEmpty()) Empty() else BrainScreen(
-                        nodes = s.nodes,
-                        onApprove = { node ->
-                            // 写盘切到 IO：主线程做文件 IO 会卡帧，而抽屉正开着动画
-                            val dir = KnowledgeStore.nodesDir(context)
-                            val outcome = withContext(Dispatchers.IO) {
-                                NodeWrite.approve(dir, node.title)
-                            }
-                            // 写完重读一遍。只更新内存里那一个节点会引入
-                            // 「内存和磁盘不一致」这个额外故障面，而 537 个文件的
-                            // 全量解析在手机上只有几百毫秒——不值。
-                            reload()
-                            outcome
-                        },
-                    )
+                    if (s == null) Loading() else if (s.nodes.isEmpty()) Empty() else {
+                        val dir = KnowledgeStore.nodesDir(context)
+                        BrainScreen(
+                            nodes = s.nodes,
+                            // 写盘一律切到 IO：主线程做文件 IO 会卡帧，而抽屉正开着动画。
+                            // actions 每次重组都重建，代价是几个 lambda 对象——可以忽略。
+                            actions = NodeSheetActions(
+                                approve = { node ->
+                                    val outcome = withContext(Dispatchers.IO) {
+                                        NodeWrite.approve(dir, node.title)
+                                    }
+                                    reload()
+                                    outcome
+                                },
+                                replace = { node, footnoteId, text ->
+                                    val outcome = withContext(Dispatchers.IO) {
+                                        NodeWrite.replace(dir, node.title, footnoteId, text)
+                                    }
+                                    // 改陈述会动 status（→「你的」）和历史，必须刷新快照，
+                                    // 否则脑图上这个节点还是旧颜色
+                                    reload()
+                                    outcome
+                                },
+                                listBackups = { node ->
+                                    withContext(Dispatchers.IO) { NodeWrite.listBackups(dir, node.title) }
+                                },
+                                restore = { node, b ->
+                                    withContext(Dispatchers.IO) { NodeWrite.restoreBackup(dir, node.title, b) }
+                                    reload()
+                                },
+                            ),
+                        )
+                    }
                 }
                 Screen.REVIEW -> {
                     val s = snapshot
