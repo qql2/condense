@@ -370,6 +370,7 @@ fun BrainScreen(
                     topbarHeightPx = 0f,
                     onClose = { sheetNode = null },
                     actions = actions,
+                    allNodes = nodes,
                 )
             }
         }

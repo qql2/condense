@@ -156,6 +156,28 @@ private fun AppRoot() {
                                     withContext(Dispatchers.IO) { NodeWrite.restoreBackup(dir, node.title, b) }
                                     reload()
                                 },
+                                addEdge = { node, to, type, note ->
+                                    val r = withContext(Dispatchers.IO) {
+                                        NodeWrite.addEdge(dir, node.title, to, type, note)
+                                    }
+                                    // 加边会改变脑图的连线 → 必须刷新
+                                    reload()
+                                    r
+                                },
+                                removeEdge = { node, noteId ->
+                                    val r = withContext(Dispatchers.IO) {
+                                        NodeWrite.removeEdge(dir, node.title, noteId)
+                                    }
+                                    reload()
+                                    r
+                                },
+                                editEdge = { node, noteId, type, note ->
+                                    val r = withContext(Dispatchers.IO) {
+                                        NodeWrite.editEdge(dir, node.title, noteId, type, note)
+                                    }
+                                    reload()
+                                    r
+                                },
                             ),
                         )
                     }

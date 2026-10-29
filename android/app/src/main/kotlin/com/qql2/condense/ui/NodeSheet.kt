@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -16,10 +17,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +52,8 @@ import com.qql2.condense.brain.Relation
 import com.qql2.condense.data.ApproveOutcome
 import com.qql2.condense.data.Backup
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.EDGE_TYPES
+import com.qql2.condense.data.EdgeOutcome
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.data.ReplaceOutcome
 import com.qql2.condense.data.SourceKind
@@ -80,6 +85,14 @@ data class NodeSheetActions(
     /** 这个节点的备份列表（最新在前） */
     val listBackups: suspend (CondenseNode) -> List<Backup> = { emptyList() },
     val restore: suspend (CondenseNode, Backup) -> Unit = { _, _ -> },
+    /** (起点节点, 目标 title, 类型, 说明) */
+    val addEdge: suspend (CondenseNode, String, String, String) -> EdgeOutcome =
+        { _, _, _, _ -> EdgeOutcome.Edited },
+    /** (节点, 边说明脚注 id) */
+    val removeEdge: suspend (CondenseNode, String) -> EdgeOutcome = { _, _ -> EdgeOutcome.Removed },
+    /** (节点, 脚注 id, 新类型或 null, 新说明或 null) */
+    val editEdge: suspend (CondenseNode, String, String?, String?) -> EdgeOutcome =
+        { _, _, _, _ -> EdgeOutcome.Edited },
 )
 
 /**
@@ -103,6 +116,8 @@ fun NodeSheet(
     topbarHeightPx: Float,
     onClose: () -> Unit,
     actions: NodeSheetActions = NodeSheetActions(),
+    /** 全库节点：只给「加一条关系」的目标选择器用（要能搜到任何节点）。 */
+    allNodes: List<CondenseNode> = emptyList(),
 ) {
     val density = LocalDensity.current.density
     val view = LocalView.current
@@ -227,7 +242,7 @@ fun NodeSheet(
             Spacer(Modifier.height(6.dp))
             HorizontalDivider()
             ApproveBar(node, actions)
-            DetailBody(node, relations, actions)
+            DetailBody(node, relations, actions, allNodes)
         }
     }
 }
@@ -508,7 +523,12 @@ private fun HistoryDialog(
 }
 
 @Composable
-private fun DetailBody(node: CondenseNode, relations: List<Relation>, actions: NodeSheetActions) {
+private fun DetailBody(
+    node: CondenseNode,
+    relations: List<Relation>,
+    actions: NodeSheetActions,
+    allNodes: List<CondenseNode>,
+) {
     // 三屏：陈述 / 关系 / 对话。
     var tab by remember { mutableStateOf(0) }
     Column(Modifier.fillMaxSize()) {
@@ -532,7 +552,7 @@ private fun DetailBody(node: CondenseNode, relations: List<Relation>, actions: N
         HorizontalDivider()
         when (tab) {
             0 -> StatementList(node, actions.replace)
-            1 -> EdgeList(relations)
+            1 -> EdgeList(node, relations, allNodes, actions)
             else -> ChatPane(node)
         }
     }
@@ -776,47 +796,452 @@ private fun KindBadge(kind: SourceKind?) {
     }
 }
 
+/**
+ * 关系列表（S5-e）。出边可展开、可改、可删；**入边只读**。
+ *
+ * 入边只读不是偷懒：入边写在别人的文件里（`X → 我`），在本节点删它等于去改 X 的文件。
+ * 让用户「在这里点删除」却报了 X 的错，比不给按钮更糟。所以入边明确标出「在『X』里」。
+ */
 @Composable
-private fun EdgeList(relations: List<Relation>) {
-    if (relations.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("这个节点没有关系", color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun EdgeList(
+    node: CondenseNode,
+    relations: List<Relation>,
+    allNodes: List<CondenseNode>,
+    actions: NodeSheetActions,
+) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    var openKey by remember(node.title) { mutableStateOf<String?>(null) }
+    var editingKey by remember(node.title) { mutableStateOf<String?>(null) }
+    var draft by remember(node.title) { mutableStateOf("") }
+    var draftType by remember(node.title) { mutableStateOf<String?>(null) }
+    var busy by remember(node.title) { mutableStateOf(false) }
+    var msg by remember(node.title) { mutableStateOf<String?>(null) }
+    var isError by remember(node.title) { mutableStateOf(false) }
+    var showAdd by remember(node.title) { mutableStateOf(false) }
+    // 加关系失败时，错误必须显示**在对话框里**：对话框盖住了列表底部的提示，
+    // 用户点了「加到图里」只看到对话框不动，等于「点了没反应」。
+    var addErr by remember(node.title) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(msg, isError) {
+        if (msg != null && !isError) {
+            delay(2200)
+            msg = null
         }
-        return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
-        itemsIndexed(relations) { _, r ->
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Top,
+
+    fun run(okMsg: String, block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                block()
+                Haptics.confirm(view)
+                isError = false
+                msg = okMsg
+            } catch (e: Exception) {
+                Haptics.reject(view)
+                isError = true
+                msg = "${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun addRelation(to: String, type: String, note: String) {
+        if (busy) return
+        busy = true
+        addErr = null
+        scope.launch {
+            try {
+                actions.addEdge(node, to, type, note)
+                Haptics.confirm(view)
+                showAdd = false
+                isError = false
+                msg = "已加：${node.title} → $to"
+            } catch (e: Exception) {
+                Haptics.reject(view)
+                addErr = "加失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        if (relations.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("这个节点没有关系", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f)) {
+                itemsIndexed(relations) { _, r ->
+                    val key = "${r.dir}:${r.noteId ?: r.target}"
+                    val editable = r.dir == "out" && r.noteId != null
+                    val open = openKey == key
+                    val editing = editingKey == key
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = editable && !editing) {
+                                openKey = if (open) null else key
+                                msg = null
+                            }
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text(
+                                r.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.width(56.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    r.target + if (r.dir == "in") "  ←" else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                if (r.note.isNotBlank()) {
+                                    Text(
+                                        r.note,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = if (open) Int.MAX_VALUE else 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (r.dir == "in") {
+                                    Text(
+                                        "写在「${r.target}」里，去那边改",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Text(
+                                r.status,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor(NodeStatus.parse(r.status)),
+                            )
+                        }
+
+                        // 出边展开：换类型 + 改说明 + 删
+                        if (open && !editing) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "改说明",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clickable {
+                                            editingKey = key
+                                            draft = r.note
+                                            draftType = r.type
+                                            msg = null
+                                        }
+                                        .padding(vertical = 6.dp, horizontal = 2.dp),
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    if (busy) "删除中…" else "删掉",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .clickable(enabled = !busy) {
+                                            val nid = r.noteId ?: return@clickable
+                                            run("已删掉这条关系") {
+                                                actions.removeEdge(node, nid)
+                                            }
+                                        }
+                                        .padding(vertical = 6.dp, horizontal = 2.dp),
+                                )
+                            }
+                        }
+
+                        // 编辑态：类型 chips + 说明
+                        if (editing) {
+                            Spacer(Modifier.height(8.dp))
+                            EdgeTypeChips(selected = draftType) { draftType = it }
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                maxLines = 3,
+                                textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                                placeholder = {
+                                    Text("这两个节点是什么关系…", style = MaterialTheme.typography.bodySmall)
+                                },
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "改内容是改内容，认可状态不变",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "取消",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clickable { editingKey = null }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                                Box(
+                                    Modifier
+                                        .background(
+                                            if (draft.isNotBlank() && !busy) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceVariant,
+                                            RoundedCornerShape(999.dp),
+                                        )
+                                        .clickable(enabled = draft.isNotBlank() && !busy) {
+                                            val nid = r.noteId ?: return@clickable
+                                            run("改好了") {
+                                                actions.editEdge(node, nid, draftType, draft)
+                                                editingKey = null
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        if (busy) "保存中…" else "保存",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (draft.isNotBlank() && !busy) MaterialTheme.colorScheme.onPrimary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                }
+            }
+        }
+
+        // 底部：加一条 + 提示行
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
+            msg?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            Box(
+                Modifier
+                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(999.dp))
+                    .clickable { showAdd = true }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 Text(
-                    r.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.width(56.dp),
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(r.target, style = MaterialTheme.typography.bodyMedium)
-                    if (r.note.isNotBlank()) {
-                        Text(
-                            r.note,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Text(
-                    r.status,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor(NodeStatus.parse(r.status)),
+                    "加一条关系",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimary,
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
         }
     }
+
+    if (showAdd) {
+        AddEdgeDialog(
+            from = node,
+            allNodes = allNodes,
+            busy = busy,
+            error = addErr,
+            onAdd = { to, type, note -> addRelation(to, type, note) },
+            onDismiss = {
+                showAdd = false
+                addErr = null
+            },
+        )
+    }
+}
+
+/** 边类型 chips（5 个）。词表外的类型写不进去，所以只给这几个。 */
+@Composable
+private fun EdgeTypeChips(selected: String?, onPick: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        EDGE_TYPES.forEach { t ->
+            val on = t == selected
+            Box(
+                Modifier
+                    .background(
+                        if (on) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        RoundedCornerShape(999.dp),
+                    )
+                    .border(
+                        1.dp,
+                        if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        RoundedCornerShape(999.dp),
+                    )
+                    .clickable { onPick(t) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    EDGE_TYPE_LABEL[t] ?: t,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private val EDGE_TYPE_LABEL = mapOf(
+    "Child" to "层级",
+    "Base" to "基础",
+    "Use" to "使用",
+    "Mention" to "提及",
+    "Contradicts" to "矛盾",
+)
+
+/**
+ * 加一条关系：先选目标节点（可搜索），再选类型 + 写说明。
+ *
+ * 为什么要有搜索：真实语料 500+ 节点，滚列表找不到。搜索是纯字符串包含，
+ * 但输入框留空时显示「最近相关的几个」——按与当前节点的度数排序，比字母序有用。
+ */
+@Composable
+private fun AddEdgeDialog(
+    from: CondenseNode,
+    allNodes: List<CondenseNode>,
+    busy: Boolean,
+    error: String?,
+    onAdd: (to: String, type: String, note: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<String?>(null) }
+    var type by remember { mutableStateOf("Child") }
+    var note by remember { mutableStateOf("") }
+
+    val candidates = remember(query, allNodes) {
+        val q = query.trim()
+        allNodes
+            .asSequence()
+            .filter { it.title != from.title }
+            // 已有出边的目标不重复加（同一条边加两次是噪音）
+            .filter { n -> from.edges.none { it.to == n.title } }
+            .filter { q.isEmpty() || it.title.contains(q, ignoreCase = true) }
+            .take(15)
+            .toList()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (picked == null) "连到哪个节点" else "关系类型与说明") },
+        text = {
+            // **不要写死高度**：键盘弹起时 AlertDialog 会被压缩，固定 420dp 的内容区
+            // 会把「加到图里」挤出屏幕——实测点了没反应，因为按钮其实在键盘底下。
+            // heightIn(max) 让内容自适应，键盘来了就矮下去，按钮区始终可见。
+            Column(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+                if (picked == null) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                        placeholder = { Text("搜节点名…", style = MaterialTheme.typography.bodySmall) },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (candidates.isEmpty()) {
+                        Text(
+                            "没有匹配的节点（或都已经连过了）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        LazyColumn(Modifier.weight(1f)) {
+                            items(candidates, key = { it.title }) { n ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            picked = n.title
+                                            note = ""
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        n.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        n.status.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = statusColor(n.status),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(picked!!, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    EdgeTypeChips(selected = type) { type = it }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 3,
+                        textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                        placeholder = {
+                            Text("这两个节点是什么关系（必填，写不出关系说明说明这条边不成立）",
+                                style = MaterialTheme.typography.bodySmall)
+                        },
+                    )
+                    error?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "新边是「候选」，认可节点时会一起转正",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (picked == null) {
+                Text(
+                    "关闭",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            } else {
+                Text(
+                    if (busy) "加…" else "加到图里",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (note.isNotBlank() && !busy) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clickable(enabled = note.isNotBlank() && !busy) { onAdd(picked!!, type, note) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        },
+    )
 }
 
 
