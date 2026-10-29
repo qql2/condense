@@ -101,9 +101,16 @@ object NodeWrite {
         if (!dir.isDirectory && !dir.mkdirs()) return
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val prefix = "${target.name}."
-        val dst = File(dir, "$prefix$stamp.bak")
         runCatching {
-            target.copyTo(dst, overwrite = true)
+            // 同一秒内可能备份两次（比如「改一次 → 立刻恢复」，恢复前也要备一份）。
+            // 时间戳精确到秒，直接覆盖会把上一次的备份弄丢——加序号错开。
+            var dst = File(dir, "$prefix$stamp.bak")
+            var n = 2
+            while (dst.exists()) {
+                dst = File(dir, "$prefix$stamp-$n.bak")
+                n++
+            }
+            target.copyTo(dst, overwrite = false)
             // 只留最近 N 份（名字带时间戳，字典序即时间序）
             val all = dir.listFiles { f -> f.name.startsWith(prefix) }?.sortedBy { it.name }
             if (all != null && all.size > BACKUP_KEEP) {
@@ -242,6 +249,144 @@ fun snoozeItem(nodesDir: File, title: String, item: ReviewItem): String = LOCK.w
     atomicWrite(p, out)
     until
     }
+
+/**
+ * 替换：把节点里**某一条**陈述换成用户自己的话，旧段连旧引文一起进历史
+ * （core-design §3.3「对话修订」）。逐行对照 Rust `writeback::replace`。
+ *
+ * 与 speak（追加）的差别：replace 是**原位覆盖**——脚注 id 不变，只换内容。
+ * 用 footnote_id 指认而不是序号：陈述在文件里的身份就是它的脚注 id，序号会漂它不会。
+ *
+ * 旧脚注的处置（「旧段进历史」的落地形状）：
+ *  - 旧陈述文本 → 历史项 content，旧 kind/at 原样留痕；
+ *  - 旧引文 → 挂在对应历史项上（`依据《file:line》` + 逐字 quote 一字不动）；
+ *  - **旧脚注有几条引文就生成几条历史项**（内容相同）：格式层一个历史项只挂一条引文，
+ *    丢依据不可接受，宁可内容重复；
+ *  - 旧脚注自带的历史 → 原样保留，新项追加在后面。
+ *
+ * 幂等：已经是 user/fused 且文本没变 → `AlreadyYours`，**不写文件**。
+ * 重复提交（双击、重发）不该报错，也不该扰动文件——与 approve 的 AlreadyFormal 同门。
+ */
+fun replace(
+    nodesDir: File,
+    title: String,
+    footnoteId: String,
+    text: String,
+    by: String = "你",
+): ReplaceOutcome = LOCK.withLock {
+    // 三条校验不是洁癖：换行会把陈述行切成两半（reader 下次就把下半句当孤儿行），
+    // `[^` 会跟脚注标记混，读者会拆错
+    val t = text.trim()
+    if (t.isEmpty()) throw NodeFileException("陈述不能为空")
+    if (t.contains('\n')) throw NodeFileException("陈述不能含换行（一段一句；想分多条就分多次说）")
+    if (t.contains("[^")) throw NodeFileException("陈述不能含 [^ （会跟脚注标记混，读者会拆错）")
+
+    val p = nodeFile(nodesDir, title)
+    if (!p.isFile) throw NodeFileException("找不到节点文件（title=$title）: ${p.absolutePath}")
+    val node = readNode(p.readText())
+
+    val stIdx = node.statements.indexOfFirst { it.footnoteId == footnoteId }
+    if (stIdx < 0) throw NodeFileException("节点「$title」里没有脚注为 [^$footnoteId] 的陈述")
+    val fIdx = node.footnotes.indexOfFirst { it.id == footnoteId }
+    if (fIdx < 0) throw NodeFileException("脚注 [^$footnoteId] 不存在（文件不完整）")
+
+    val old = node.footnotes[fIdx]
+    val oldKind = old.kind
+        ?: throw NodeFileException("脚注 [^$footnoteId] 没有 kind 首行（不是陈述脚注，不能替换）")
+    if ((oldKind == SourceKind.USER || oldKind == SourceKind.FUSED) && node.statements[stIdx].text == t) {
+        return@withLock ReplaceOutcome.AlreadyYours
+    }
+
+    val at = nowShanghai()
+    val oldAt = old.at ?: at
+    val oldText = node.statements[stIdx].text
+    val history = old.history.toMutableList()
+    if (old.citations.isEmpty()) {
+        // ai_inferred 这类无引文的：一条无引文历史项，旧版不丢
+        history.add(HistoryEntry(oldKind, oldAt, oldText, null, 0))
+    } else {
+        for (c in old.citations) {
+            history.add(HistoryEntry(oldKind, oldAt, oldText, c, 0))
+        }
+    }
+
+    // 新脚注：与 speak 同形（user · now · by + 原话），无引文
+    val newFootnotes = node.footnotes.toMutableList()
+    newFootnotes[fIdx] = Footnote(
+        id = footnoteId,
+        kind = SourceKind.USER,
+        at = at,
+        by = by,
+        text = "原话「$t」",
+        citations = emptyList(),
+        history = history,
+    )
+    // 陈述原位替换，id 不变
+    val newStatements = node.statements.toMutableList()
+    newStatements[stIdx] = Statement(t, footnoteId)
+
+    val updated = node.copy(
+        statements = newStatements,
+        footnotes = newFootnotes,
+        built = node.built + BuiltEntry(
+            by = "user",
+            model = null,
+            at = at,
+            via = "replace",
+            src = null,
+            targets = listOf(footnoteId),
+        ),
+        // 普通替换过就是终态「你的」——这句话从「AI 说的」变成「我说的」
+        status = NodeStatus.YOURS,
+    )
+
+    val out = writeNode(updated)
+    backup(p)
+    atomicWrite(p, out)
+    ReplaceOutcome.Replaced(oldKind)
+}
+
+/* ────────────────── 备份：列出来 + 恢复 ────────────────── */
+
+/**
+ * 列出某个节点的备份，**最新在前**（文件名里的时间戳是 `yyyyMMdd-HHmmss`，字典序即时间序）。
+ * `tag` 用来区分同一秒的多份（几乎不会发生，但撞名会覆盖）。
+ */
+fun listBackups(nodesDir: File, title: String): List<Backup> {
+    val dir = backupDir(nodesDir)
+    if (!dir.isDirectory) return emptyList()
+    val prefix = titleToFilename(title) + ".md."
+    return (dir.listFiles() ?: emptyArray())
+        .filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".bak") }
+        .sortedByDescending { it.name }
+        .map {
+            Backup(it, it.name.removePrefix(prefix).removeSuffix(".bak"), it.length())
+        }
+}
+
+/**
+ * 用一份备份覆盖当前节点。
+ *
+ * 三条纪律：
+ *  1. **备份必须能被解析**——恢复一个坏文件等于把节点弄坏两次，宁可拒绝；
+ *  2. **标题必须对得上**——拿 A 的备份盖 B 的文件是静默的数据错乱；
+ *  3. **恢复前先把当前版本也备份**——「恢复」本身也要可回滚（恢复错了还能回去）。
+ *
+ * 写回是**逐字节还原备份原文**，不是解析后重新序列化：备份就是当时的真实文件，
+ * 原样回去才叫恢复。
+ */
+fun restoreBackup(nodesDir: File, title: String, snapshot: Backup): Unit = LOCK.withLock {
+    val md = snapshot.file.readText()
+    val node = readNode(md) // 解析失败会在这里抛，不会写坏
+    if (node.title != title) {
+        throw NodeFileException(
+            "备份里的标题是「${node.title}」，与当前节点「$title」不一致（文件名可能被改过）",
+        )
+    }
+    val p = nodeFile(nodesDir, title)
+    if (p.isFile) backup(p)
+    atomicWrite(p, md)
+    }
 }
 
 /**
@@ -261,6 +406,17 @@ sealed interface ApproveOutcome {
 }
 
 /**
+ * 替换陈述的结果。`AlreadyYours` 是**无操作，不是错误**：
+ * 这条已经是你的原话、文本也没变——重复提交 / 双击不该报错，也不该扰动文件。
+ */
+sealed interface ReplaceOutcome {
+    /** 换掉了；`oldKind` 是旧脚注的来源，UI 提示「旧版进了历史」时可说明它原来是什么 */
+    data class Replaced(val oldKind: SourceKind) : ReplaceOutcome
+
+    data object AlreadyYours : ReplaceOutcome
+}
+
+/**
  * 复习目标：一条陈述（脚注 id）或一条边的人话说明（note 脚注 id）。
  * 调度分别记在 `srs_stmt.<id>` / `srs_edge.<id>`，与节点级 srs 互不干扰（D19）。
  */
@@ -268,3 +424,6 @@ sealed interface ReviewItem {
     data class Statement(val id: String) : ReviewItem
     data class Edge(val id: String) : ReviewItem
 }
+
+/** 一份备份。`stamp` 从文件名里取（`<名>.<时间戳>.bak`，同秒的会带 `-2` 后缀）。 */
+data class Backup(val file: File, val stamp: String, val size: Long)

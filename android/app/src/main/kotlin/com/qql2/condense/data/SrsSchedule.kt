@@ -38,6 +38,11 @@ private val SHANGHAI = ZoneId.of("Asia/Shanghai")
 /** 今天（上海日期，YYYY-MM-DD）。 */
 fun todayShanghai(): String = LocalDate.now(SHANGHAI).toString()
 
+/** 完整时间戳（上海，YYYY-MM-DDTHH:MM）——与 Rust `now_shanghai` 同格式。
+ *  写进脚注的 `at` 和 built 的 `at`，格式差一个字符就是无意义的 diff。 */
+fun nowShanghai(): String =
+    LocalDateTime.now(SHANGHAI).format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"))
+
 /** 上海时间 + hours 小时（埋卡 snooze 用），格式与 Rust 一致：YYYY-MM-DDTHH:MM。 */
 fun shanghaiInHours(hours: Long): String =
     LocalDateTime.now(SHANGHAI).plusHours(hours).format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"))
