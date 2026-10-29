@@ -346,6 +346,175 @@ fun replace(
     ReplaceOutcome.Replaced(oldKind)
 }
 
+/* ────────────────── 边：加 / 删 / 改 ────────────────── */
+
+/** 下一条边说明的脚注 id：找现有 `e-N` 的最大 N 再 +1。 */
+private fun nextEdgeNoteId(node: CondenseNode): String {
+    var max = 0
+    for (e in node.edges) {
+        val rest = e.noteId.removePrefix("e-")
+        if (rest == e.noteId) continue // 不是 e-N 形状（手改过的），不参与编号
+        rest.toIntOrNull()?.let { if (it > max) max = it }
+    }
+    return "e-${max + 1}"
+}
+
+private fun checkEdgeNote(note: String): String {
+    val n = note.trim()
+    if (n.isEmpty()) throw NodeFileException("关系说明不能为空")
+    if (n.contains('\n') || n.contains("[^")) {
+        throw NodeFileException("关系说明不能含换行或脚注标记 [^")
+    }
+    return n
+}
+
+/**
+ * 加一条边（本节点 → to）。关系说明存成具名脚注 `e-N`（边脚注无来源标记）。
+ *
+ * **目标节点必须已存在**：`to` 引用的是 title，指向一个不存在的节点会变成悬空引用——
+ * 脑图上画不出线，PC 端对账时也找不到它。手机不做「顺手建新节点」（那是另一件事，
+ * 还要处理重名和净化）。
+ *
+ * 新边一律 `候选`：AI 提的关系和用户手加的关系都还没被「认可」过，
+ * 这个口径与 approve（认可时连带把候选边转正）配套。
+ */
+fun addEdge(
+    nodesDir: File,
+    from: String,
+    to: String,
+    type: String,
+    note: String,
+    by: String = "你",
+): EdgeOutcome = LOCK.withLock {
+    val n = checkEdgeNote(note)
+    if (type !in EDGE_TYPES) {
+        throw NodeFileException("边类型只能是 ${EDGE_TYPES.joinToString(" / ")} 之一")
+    }
+    if (from == to) throw NodeFileException("不能连到自己")
+    if (!nodeFile(nodesDir, to).isFile) {
+        throw NodeFileException("目标节点「$to」不存在——先建它，或换个目标")
+    }
+
+    val p = nodeFile(nodesDir, from)
+    if (!p.isFile) throw NodeFileException("找不到节点文件（title=$from）: ${p.absolutePath}")
+    val node = readNode(p.readText())
+    val noteId = nextEdgeNoteId(node)
+
+    val updated = node.copy(
+        edges = node.edges + Edge(
+            type = type,
+            to = to,
+            status = NodeStatus.CANDIDATE.wire,
+            noteId = noteId,
+            noteText = n,
+        ),
+        footnotes = node.footnotes + Footnote(
+            id = noteId,
+            kind = null, // 边说明脚注没有来源标记（node-file 的约定）
+            at = null,
+            by = null,
+            text = n,
+            citations = emptyList(),
+            history = emptyList(),
+        ),
+        built = node.built + BuiltEntry(
+            by = by,
+            model = null,
+            at = nowShanghai(),
+            via = "add_edge",
+            src = to,
+            targets = listOf(noteId),
+        ),
+    )
+    val out = writeNode(updated)
+    backup(p)
+    atomicWrite(p, out)
+    EdgeOutcome.Added(noteId)
+}
+
+/**
+ * 删一条边，**连带删它的说明脚注**——留着就是孤儿脚注，reader 直接报错读不出文件。
+ */
+fun removeEdge(nodesDir: File, from: String, noteId: String, by: String = "你"): EdgeOutcome =
+    LOCK.withLock {
+        val p = nodeFile(nodesDir, from)
+        if (!p.isFile) throw NodeFileException("找不到节点文件（title=$from）: ${p.absolutePath}")
+        val node = readNode(p.readText())
+        if (node.edges.none { it.noteId == noteId }) {
+            throw NodeFileException("这个节点没有脚注为 $noteId 的边")
+        }
+        val updated = node.copy(
+            edges = node.edges.filterNot { it.noteId == noteId },
+            footnotes = node.footnotes.filterNot { it.id == noteId },
+            built = node.built + BuiltEntry(
+                by = by,
+                model = null,
+                at = nowShanghai(),
+                via = "remove_edge",
+                src = noteId,
+                targets = listOf(noteId),
+            ),
+        )
+        val out = writeNode(updated)
+        backup(p)
+        atomicWrite(p, out)
+        EdgeOutcome.Removed
+    }
+
+/**
+ * 改一条边的类型 / 关系说明（可只改其一）。
+ *
+ * **不动 status**——改内容是改内容，认可是认可，两码事（与 Rust 同一条）。
+ * 边说明实际存在脚注里，所以边和脚注必须**一起改**：只改边会让脑图画的是新说明、
+ * 抽屉里显示的是旧说明。
+ */
+fun editEdge(
+    nodesDir: File,
+    from: String,
+    noteId: String,
+    newType: String? = null,
+    newNote: String? = null,
+    by: String = "你",
+): EdgeOutcome = LOCK.withLock {
+    if (newType == null && newNote == null) throw NodeFileException("没有要改的内容")
+    if (newType != null && newType !in EDGE_TYPES) {
+        throw NodeFileException("边类型只能是 ${EDGE_TYPES.joinToString(" / ")} 之一")
+    }
+    val note = newNote?.let { checkEdgeNote(it) }
+
+    val p = nodeFile(nodesDir, from)
+    if (!p.isFile) throw NodeFileException("找不到节点文件（title=$from）: ${p.absolutePath}")
+    val node = readNode(p.readText())
+    if (node.edges.none { it.noteId == noteId }) {
+        throw NodeFileException("这个节点没有脚注为 $noteId 的边")
+    }
+
+    val updated = node.copy(
+        edges = node.edges.map { e ->
+            if (e.noteId != noteId) e
+            else e.copy(
+                type = newType ?: e.type,
+                noteText = note ?: e.noteText,
+            )
+        },
+        footnotes = if (note == null) node.footnotes else node.footnotes.map { f ->
+            if (f.id == noteId) f.copy(text = note) else f
+        },
+        built = node.built + BuiltEntry(
+            by = by,
+            model = null,
+            at = nowShanghai(),
+            via = "edit_edge",
+            src = noteId,
+            targets = listOf(noteId),
+        ),
+    )
+    val out = writeNode(updated)
+    backup(p)
+    atomicWrite(p, out)
+    EdgeOutcome.Edited
+}
+
 /* ────────────────── 备份：列出来 + 恢复 ────────────────── */
 
 /**
@@ -427,3 +596,19 @@ sealed interface ReviewItem {
 
 /** 一份备份。`stamp` 从文件名里取（`<名>.<时间戳>.bak`，同秒的会带 `-2` 后缀）。 */
 data class Backup(val file: File, val stamp: String, val size: Long)
+
+/**
+ * 边类型受控词表（D21a）。与 Rust `writeback::EDGE_TYPES` 同序同值。
+ *
+ * **词表是硬闸**：手写一个 `Related` 进 md，reader 不报错，但 PC 端的提取流程和
+ * 质检台都不认它——「数据能读」和「数据能被系统理解」是两件事。所以手机上也不放行。
+ * （PC 端有质检台提名新类型，那条路要联网、要人工批准，手机上不做。）
+ */
+val EDGE_TYPES = listOf("Base", "Child", "Use", "Mention", "Contradicts")
+
+/** 边操作的结果。`Added` 带新的脚注 id，UI 要拿它定位。 */
+sealed interface EdgeOutcome {
+    data class Added(val noteId: String) : EdgeOutcome
+    data object Removed : EdgeOutcome
+    data object Edited : EdgeOutcome
+}

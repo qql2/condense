@@ -21,6 +21,13 @@ data class Relation(
     val status: String,
     /** "out" = 我指向它；"in" = 它指向我。 */
     val dir: String,
+    /**
+     * 边说明的脚注 id（`e-N`）。**入边为 null**：入边写在别人的文件里，
+     * 在这个节点上改/删是不成立的（要改得去对面那个节点）。UI 靠这个判只读。
+     */
+    val noteId: String? = null,
+    /** 原始类型（Child/Base/…）。label 是给人看的词，type 才是写回磁盘的值。 */
+    val type: String? = null,
 )
 
 private val LABEL_OUT = mapOf(
@@ -41,13 +48,14 @@ private val LABEL_IN = mapOf(
 
 fun relationsOf(node: CondenseNode, all: List<CondenseNode>): List<Relation> {
     val out = node.edges.map { e ->
-        Relation(LABEL_OUT[e.type] ?: e.type, e.to, e.noteText, e.status, "out")
+        Relation(LABEL_OUT[e.type] ?: e.type, e.to, e.noteText, e.status, "out", e.noteId, e.type)
     }
     val inEdges = all.asSequence()
         .filter { it.title != node.title }
         .flatMap { other -> other.edges.asSequence().map { other to it } }
         .filter { (_, e) -> e.to == node.title }
         .map { (other, e) ->
+            // 入边不带 noteId：它写在别人的文件里，在这个节点上改不了
             Relation(LABEL_IN[e.type] ?: e.type, other.title, e.noteText, e.status, "in")
         }
         .toList()
