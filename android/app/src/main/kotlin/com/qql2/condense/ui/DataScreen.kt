@@ -182,14 +182,14 @@ private fun SyncCard() {
                 Text("读取中…", style = MaterialTheme.typography.bodySmall)
             } else if (b.files.isEmpty()) {
                 Text(
-                    "还没建立过同步基线。先点「标记已同步」——它把现在这份当成「和电脑一致」的起点，" +
-                        "之后改了哪些才数得清。",
+                    "还没标记过同步起点。先点「标记已同步」——它把现在这份当成「和电脑一致」的起点，" +
+                        "之后导出改动包才说得清改了哪些。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 Text(
-                    if (c.isEmpty) "和上次同步一致（基线 ${b.at}）"
+                    if (c.isEmpty) "和上次同步一致（起点 ${b.at}）"
                     else "相对上次同步（${b.at}）：新增 ${c.added.size} · 修改 ${c.modified.size} · 删除 ${c.deleted.size}",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (c.isEmpty) MaterialTheme.colorScheme.onSurfaceVariant
@@ -239,7 +239,7 @@ private fun SyncCard() {
                             // 失败必须看得见：静默等于「点了没反应」
                             r.onSuccess {
                                 isErr = false
-                                msg = "已把当前状态记为同步基线（${it.at}）"
+                                msg = "已把当前状态记为同步起点（${it.at}）"
                             }.onFailure {
                                 isErr = true
                                 msg = "标记失败：${it.message ?: it.javaClass.simpleName}"

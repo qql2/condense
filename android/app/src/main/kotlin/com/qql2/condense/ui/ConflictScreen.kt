@@ -223,7 +223,12 @@ private fun ConflictList(
                     Text(
                         // 没有基线时要说清楚：合并会退化成「两边的并集」，
                         // 可能把我删掉的内容加回来（但不丢东西）
-                        if (p.hasBase) "有基线 · 三方合并" else "没有基线 · 退化成两边并集（不会丢内容）",
+                        //
+                        // **这里说的是「合并基线」**（三方合并的 base，自动跟着刷新），
+                        // 和数据页那个「同步起点」（点「标记已同步」才有的那枚指纹）**不是一回事**。
+                        // 两处以前都叫「基线」，同一屏上就会出现「有基线」和「还没建立过同步基线」
+                        // 并存——用户不知道该信谁，而它们其实都对。
+                        if (p.hasBase) "有合并基线 · 三方合并" else "没有合并基线 · 退化成两边并集（不会丢内容）",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
