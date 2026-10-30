@@ -1321,3 +1321,35 @@ atomicWrite sync-baseline/.index: 4ms [baseline-index]
 
 电脑端 Web 数据页没有暴露基线条目，所以没这个问题（顺带记一笔：也正因为没暴露，
 网页上看不出「这次合并是三方的还是退化成并集」）。
+
+### 五、耗时数字不能只活在 logcat 里（`diag.log`）
+
+vivo V2408A 上 `adb logcat` 里**我们这个 pid 一行都没有**（缓冲区只剩网易云音乐），
+而 realme 上 `CondenseIO` 一切正常。也就是说「有没有耗时数字」取决于手机品牌，
+而这正是最需要证据的地方。
+
+补一份自己的账：`files/diag.log`（App 私有目录）。
+
+```
+adb shell run-as com.qql2.condense cat files/diag.log
+```
+
+```
+10-30 19:30:20.834 reload(silent=false) 扫描 33ms · 解析 283ms · 537 节点 · 0 副本
+10-30 19:29:53.038 atomicWrite nodes/…26 关节手部追踪.md: 63ms [approve]
+10-30 19:29:53.574 atomicWrite sync-baseline/.index: 4ms [baseline-index]
+10-30 19:29:53.575 reload(silent=false) 扫描 198ms · 解析 181ms · 537 节点 · 0 副本
+```
+
+三条纪律：**绝不影响主流程**（`runCatching` 包住）、**有上限**（64KB → 只留最后 120 行）、
+**时间戳到毫秒**。放私有目录而不是 `nodes/` 同级：公共目录会被微力整个传走，
+一台手机的流水账没有理由同步给另一台。
+
+**顺手逮到一个浪费**：启动时扫了两遍。流水账里清清楚楚两条 `reload`
+（`silent=true` 在前、`silent=false` 在后）——`ON_RESUME` 抢在首页加载完成之前插队。
+改法：`reloadIfStale()` 在 `snapshot == null` 时直接返回（首次加载归 `LaunchedEffect` 管），
+且 `lastReloadAt` 改为**开扫时就记**（记在末尾的话，慢扫描期间来的触发会绕过节流）。
+改完启动只有一条：`扫描 33ms · 解析 283ms`。
+
+顺带记两个观测值：扫描 **33~373ms**、解析 **179~379ms**（冷热差一个数量级），
+所以「进去要等多久」不是一个固定数字，别拿一次测量当结论。
