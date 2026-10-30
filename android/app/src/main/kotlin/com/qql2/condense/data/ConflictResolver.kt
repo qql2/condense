@@ -175,7 +175,7 @@ object ConflictResolver {
 
             val text = writeNode(result.merged) // 先序列化：写坏了在落盘前抛
             if (mineFile.isFile) NodeWrite.backupFile(mineFile)
-            NodeWrite.atomicWrite(mineFile, text)
+            NodeWrite.atomicWrite(mineFile, text, "conflict-merge")
             // 基线跟着走到新内容——否则下次冲突会拿一个过期的基线去合
             Baseline.put(baselineDir, pending.nodeName, text)
 

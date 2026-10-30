@@ -78,10 +78,13 @@ object NodeWrite {
      * 临时文件带 `.` 前缀且扩展名不是 md（`.X.md.tmp.<tag>.<n>`），节点扫描不会把它当节点。
      * 失败时一定把临时文件收走：留在 `nodes/` 里的半截文件会被当成节点读进去。
      */
-    fun atomicWrite(target: File, content: String) {
+    fun atomicWrite(target: File, content: String, reason: String = "unknown") {
         // 写一次日志：知识库搬到 /sdcard 之后，一次写入要走 FUSE（模拟器上实测
         // 单文件 0.5 秒，私有目录是同量级操作的 1/25）。这条日志是回答
         // 「为什么点认可要等一下」的唯一依据——没有它只能猜。
+        //
+        // [reason] 是「谁动的这个文件」。同一秒里同一个文件被写了两遍时，
+        // 只有这一栏能分清是同一个动作重复执行、还是两个动作撞在了一起。
         val t0 = System.currentTimeMillis()
         val dir = target.parentFile ?: throw NodeFileException("目标文件没有父目录: $target")
         if (!dir.isDirectory && !dir.mkdirs()) throw NodeFileException("建不了目录: $dir")
@@ -99,12 +102,40 @@ object NodeWrite {
             throw NodeFileException("写 ${target.name} 失败: ${e.javaClass.simpleName}: ${e.message}")
         }
         syncDir(dir)
-        // runCatching：JVM 单测里没有 android.util.Log（会抛 not mocked），
-        // 而这段逻辑本身不该因为日志失败而失败
+        val took = System.currentTimeMillis() - t0
+
+        // **写完 mtime 必须是「现在」**，这一点不能指望文件系统。
+        //
+        // 真机实测（vivo V2408A / Android 15、realme RMX3357 / Android 13 都有）：
+        // 内容只换同样长度的字（`候选` → `正式`，都是 6 字节）时，写完之后
+        // **size 不变、mtime 也不变**，只有 ctime 变。而 mtime 是「这个文件变过」
+        // 的唯一判据——微力同步靠 size+mtime 决定传不传，App 自己的
+        // [KnowledgeStore.Fingerprint] 也靠它让缓存失效。两者都会把这种改动当没发生。
+        //
+        // 第一次的修法是「读回 mtime，发现停在旧值才修」。真机回来打脸：
+        // **写这个文件的那个进程读到的 mtime 是新的，别的进程 stat 到的还是旧的**
+        // （日志里一条「mtime修正」都没有，`stat` 却仍停在几天前）。所以这里不做
+        // 检测——**无条件设一次**，最少保证我们真的把 setattr 推下去了。
+        val now = System.currentTimeMillis()
+        val before = target.lastModified()
+        val pushed = runCatching { target.setLastModified(now) }.getOrDefault(false)
         runCatching {
-            android.util.Log.d("CondenseIO", "atomicWrite ${target.name}: ${System.currentTimeMillis() - t0}ms")
+            // 带上目录名：基线目录里有**和节点同名**的文件（`sync-baseline/节点名.md`），
+            // 只打文件名的话，「写节点」和「写它的基线」在日志里长得一模一样——
+            // 我第一次看就误判成「一次认可写了两遍节点」。
+            val shown = "${target.parentFile?.name ?: "?"}/${target.name}"
+            val extra = if (before > 0 && kotlin.math.abs(now - before) > MTIME_TOLERANCE_MS) {
+                " mtime=%s→now(set=%s)".format(java.util.Date(before), pushed)
+            } else ""
+            android.util.Log.d("CondenseIO", "atomicWrite $shown: ${took}ms [$reason]$extra")
         }
     }
+
+    /**
+     * mtime 容差。FUSE 落盘时间戳有几十毫秒的抖动，拿「完全相等」比会天天误报；
+     * 而真正要抓的是「停在几天前」那种，差得远。1.5 秒两头都够用。
+     */
+    private const val MTIME_TOLERANCE_MS = 1500L
 
     /** 让 rename 这个动作本身也落盘。做不到就算了——不能因为目录 fsync 不支持就不写文件。 */
     private fun syncDir(dir: File) {
@@ -177,7 +208,7 @@ object NodeWrite {
         // 先序列化：写坏了在落盘前就抛，不留一份错文件 + 一份没用的备份
         val out = writeNode(next)
         backup(p)
-        atomicWrite(p, out)
+        atomicWrite(p, out, "approve")
         ApproveOutcome.Approved(edges)
     }
 
@@ -225,7 +256,7 @@ fun reviewItem(nodesDir: File, title: String, item: ReviewItem, rating: Rating):
     }
     val out = writeNode(updated)
     backup(p)
-    atomicWrite(p, out)
+    atomicWrite(p, out, "review")
     next
 }
 
@@ -267,7 +298,7 @@ fun snoozeItem(nodesDir: File, title: String, item: ReviewItem): String = LOCK.w
     }
     val out = writeNode(updated)
     backup(p)
-    atomicWrite(p, out)
+    atomicWrite(p, out, "snooze")
     until
     }
 
@@ -363,7 +394,7 @@ fun replace(
 
     val out = writeNode(updated)
     backup(p)
-    atomicWrite(p, out)
+    atomicWrite(p, out, "replace")
     ReplaceOutcome.Replaced(oldKind)
 }
 
@@ -449,7 +480,7 @@ fun addEdge(
     )
     val out = writeNode(updated)
     backup(p)
-    atomicWrite(p, out)
+    atomicWrite(p, out, "addEdge")
     EdgeOutcome.Added(noteId)
 }
 
@@ -478,7 +509,7 @@ fun removeEdge(nodesDir: File, from: String, noteId: String, by: String = "你")
         )
         val out = writeNode(updated)
         backup(p)
-        atomicWrite(p, out)
+        atomicWrite(p, out, "removeEdge")
         EdgeOutcome.Removed
     }
 
@@ -532,7 +563,7 @@ fun editEdge(
     )
     val out = writeNode(updated)
     backup(p)
-    atomicWrite(p, out)
+    atomicWrite(p, out, "editEdge")
     EdgeOutcome.Edited
 }
 
@@ -621,11 +652,11 @@ fun rename(nodesDir: File, old: String, newName: String, by: String = "你"): Re
         backup(oldFile)
         cascade.forEach { (f, _) -> backup(f) }
 
-        atomicWrite(newFile, newMd)
+        atomicWrite(newFile, newMd, "rename")
         val done = mutableListOf(newFile.name)
         try {
             for ((f, md) in cascade) {
-                atomicWrite(f, md)
+                atomicWrite(f, md, "rename-cascade")
                 done.add(f.name)
             }
             // 最后才删旧文件：中途失败时旧名还在，信息没丢
@@ -680,7 +711,7 @@ fun restoreBackup(nodesDir: File, title: String, snapshot: Backup): Unit = LOCK.
     }
     val p = nodeFile(nodesDir, title)
     if (p.isFile) backup(p)
-    atomicWrite(p, md)
+    atomicWrite(p, md, "restore")
     }
 }
 
