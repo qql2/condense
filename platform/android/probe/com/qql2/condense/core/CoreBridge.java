@@ -17,6 +17,12 @@ public final class CoreBridge {
 
     public static native String nativeRoundtrip(String md);
 
+    /** title → 文件名（含 .md）。文件名规则只有内核这一份。 */
+    public static native String nativeFilenameForTitle(String title);
+
+    /** 认可一个节点（候选 → 正式）。返回 JSON。 */
+    public static native String nativeApprove(String nodesDir, String title);
+
     /** 整库快照：返回 JSON 字符串。 */
     public static native String nativeSnapshot(String nodesDir);
 

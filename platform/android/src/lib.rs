@@ -30,6 +30,40 @@ pub fn snapshot(dir: &str) -> Result<String, String> {
     Ok(condense::snapshot::snapshot_json(d).0)
 }
 
+/// title → 文件名（`.md`）。文件名规则属于格式的一部分，**必须只有一份**：
+/// 前端自己拼一遍等于又开了一条会分叉的路径（全角冒号、控制字符、Windows 保留名都在规则里）。
+pub fn filename_for_title(title: &str) -> String {
+    format!("{}.md", condense::node_file::title_to_filename(title))
+}
+
+/// 写操作（S12-5 第一步）：先只开「认可」一个口子。
+///
+/// **不一次把所有写操作放出来**：写是改用户数据的路径，每个 op 都要先有对账，
+/// 否则「两个实现都改了文件」时根本分不清是谁改的。认可最简单（无参数、幂等），
+/// 拿它把「写路径能通」这件事验掉，再逐个加。
+///
+/// 返回 `{"ok":true,"kind":"approved","edges":3}` 这种形状：
+/// 前端不该去猜 enum 的顺序，也不该靠字符串包含判断。
+pub fn approve(dir: &str, title: &str) -> Result<String, String> {
+    use condense::writeback::ApproveOutcome;
+    let d = std::path::Path::new(dir);
+    if !d.is_dir() {
+        return Err(format!("目录不存在：{dir}"));
+    }
+    match condense::writeback::approve_node(d, title) {
+        Ok(ApproveOutcome::Approved { edges }) => {
+            Ok(format!("{{\"ok\":true,\"kind\":\"approved\",\"edges\":{edges}}}"))
+        }
+        Ok(ApproveOutcome::AlreadyFormal) => {
+            Ok("{\"ok\":true,\"kind\":\"already_formal\",\"edges\":0}".to_string())
+        }
+        Ok(ApproveOutcome::AlreadyYours) => {
+            Ok("{\"ok\":true,\"kind\":\"already_yours\",\"edges\":0}".to_string())
+        }
+        Err(e) => Err(e.0),
+    }
+}
+
 /// 所有 JNI 入口都从这里过：**panic 跨 JNI = 进程直接死**，没有任何 Kotlin 侧 catch 能救。
 fn guarded<F: FnOnce() -> Result<String, String>>(f: F) -> String {
     match catch_unwind(AssertUnwindSafe(f)) {
@@ -72,6 +106,37 @@ mod jni_bridge {
     }
 
     // Rust 2024：导出符号要写成 unsafe(no_mangle)
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeFilenameForTitle(
+        mut env: JNIEnv,
+        _class: JClass,
+        title: JString,
+    ) -> jstring {
+        let t: String = match env.get_string(&title) {
+            Ok(v) => v.into(),
+            Err(_) => return to_jstring(&mut env, "ERR:标题不是合法 UTF-8".to_string()),
+        };
+        to_jstring(&mut env, filename_for_title(&t))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeApprove(
+        mut env: JNIEnv,
+        _class: JClass,
+        dir: JString,
+        title: JString,
+    ) -> jstring {
+        let d: String = match env.get_string(&dir) {
+            Ok(v) => v.into(),
+            Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".to_string()),
+        };
+        let t: String = match env.get_string(&title) {
+            Ok(v) => v.into(),
+            Err(_) => return to_jstring(&mut env, "ERR:标题不是合法 UTF-8".to_string()),
+        };
+        to_jstring(&mut env, guarded(|| approve(&d, &t)))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeSnapshot(
         mut env: JNIEnv,
