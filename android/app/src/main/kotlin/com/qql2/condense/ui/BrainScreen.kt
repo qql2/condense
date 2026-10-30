@@ -1,6 +1,8 @@
 package com.qql2.condense.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -42,6 +44,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qql2.condense.brain.BrainConst
+import com.qql2.condense.brain.BrainLayout
 import com.qql2.condense.brain.Bucket
 import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.TextWidth
@@ -126,7 +129,6 @@ fun BrainScreen(
         if (center.isNotEmpty()) onCenterChange(center)
     }
     var from by remember { mutableStateOf<String?>(null) }
-    var trailOn by remember { mutableStateOf(false) }
     // 外部要求聚焦某节点：飞过去，然后通知调用方「用掉了」。
     // 用掉之后置 null，下次再点同一节点还能再触发（否则第二次点没反应）。
     LaunchedEffect(focus) {
@@ -134,7 +136,6 @@ fun BrainScreen(
         if (nodes.any { it.title == t }) {
             if (t != center) {
                 from = center
-                trailOn = true
             }
             center = t
         }
@@ -211,33 +212,69 @@ fun BrainScreen(
         }
     }
 
-    // 位移动画：所有节点一起滑（Web 是 CSS transition，这里是同一个曲线的插值）
-    var prevPositions by remember { mutableStateOf(emptyMap<String, Pt>()) }
+    // 动效（S10-4）：**spring 不是 tween**。
+    // tween 是「匀速走完再停」，眼睛读得出「机器在插值」；spring 有加速与收尾的微回弹，
+    // 那是原生控件的体感。FLIP_MS 只作为「大概多久」的锚，真时长交给弹簧。
+    var prevLayout by remember { mutableStateOf<BrainLayout?>(null) }
     val prog = remember { Animatable(1f) }
-    val ease = remember { CubicBezierEasing(0.22f, 0.9f, 0.34f, 1f) }
+    // 新中心「落定」的一下：一圈光扩出去，比缩放整张图安静，也比什么都不做明确
+    val pulse = remember { Animatable(1f) }
+    // 来路的淡出要连续：之前是 3.6s 后硬切 null，视觉上「啪」地消失
+    val trailAlpha = remember { Animatable(0f) }
 
     LaunchedEffect(layout) {
         val l = layout ?: return@LaunchedEffect
-        if (prevPositions.isEmpty()) {
-            prevPositions = l.positions
+        val prev = prevLayout
+        if (prev == null) {
+            prevLayout = l
             return@LaunchedEffect
         }
         prog.snapTo(0f)
-        prog.animateTo(1f, tween(BrainConst.FLIP_MS, easing = ease))
-        prevPositions = l.positions
+        prog.animateTo(
+            1f,
+            spring(
+                dampingRatio = 0.86f,
+                stiffness = 300f,
+                visibilityThreshold = 0.0005f,
+            ),
+        )
+        prevLayout = l
     }
 
-    // 来路寿命
+    // 中心变了才放光晕；首帧不放（不然一进页面就闪一下）
+    var pulseReady by remember { mutableStateOf(false) }
+    LaunchedEffect(center) {
+        if (!pulseReady) {
+            pulseReady = true
+            return@LaunchedEffect
+        }
+        pulse.snapTo(0f)
+        pulse.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
+    }
+
+    // 来路寿命：亮起 → 停 2.8s → 淡出 0.9s。常驻标记是噪音（v0.9.35 用户否过），
+    // 但「亮着然后突然消失」也难看，所以寿命必须是一条曲线而不是一个开关。
     LaunchedEffect(from) {
-        if (from == null) return@LaunchedEffect
-        trailOn = true
-        delay(3600)
-        trailOn = false
+        if (from == null) {
+            trailAlpha.snapTo(0f)
+            return@LaunchedEffect
+        }
+        trailAlpha.snapTo(1f)
+        delay(2800)
+        trailAlpha.animateTo(0f, tween(900, easing = FastOutSlowInEasing))
     }
 
     val lineLayouts = remember(layout) {
         val out = HashMap<String, List<TextLayoutResult>>()
         layout?.boxes?.forEach { (t, b) ->
+            out[t] = b.lines.map { measurer.measure(AnnotatedString(it), style = nodeStyle) }
+        }
+        out
+    }
+    // 离场节点要用**旧布局**的文字排版（它们已经不在新布局里了）
+    val prevLineLayouts = remember(prevLayout) {
+        val out = HashMap<String, List<TextLayoutResult>>()
+        prevLayout?.boxes?.forEach { (t, b) ->
             out[t] = b.lines.map { measurer.measure(AnnotatedString(it), style = nodeStyle) }
         }
         out
@@ -324,15 +361,48 @@ fun BrainScreen(
             val l = layout ?: return@Canvas
             // 布局是 dp，绘制是物理像素——只在这一层换算
             fun px(v: Float) = v * density
+            val pl = prevLayout
             val p = prog.value
             fun at(t: String): Offset {
                 val to = l.positions[t] ?: return Offset.Zero
-                val f = prevPositions[t] ?: return Offset(px(to.x), px(to.y))
+                val f = pl?.positions?.get(t) ?: return Offset(px(to.x), px(to.y))
                 return Offset(px(f.x + (to.x - f.x) * p), px(f.y + (to.y - f.y) * p))
             }
 
             val lineAlpha = if (prog.isRunning) 0.12f else 1f
             val centerPt = Offset(px(l.cx), px(l.cy))
+
+            // 0) 离场的邻居：淡出 + 微缩。**不许瞬间消失**——那一下最像网页。
+            //    画在最底层，所以新邻居会盖在它们上面。
+            if (pl != null && p < 1f) {
+                val fade = 1f - p
+                for ((t, pp) in pl.positions) {
+                    if (l.positions.containsKey(t) || t == center) continue
+                    val b = pl.boxes[t] ?: continue
+                    val sc = 0.94f + 0.06f * fade
+                    val c = Offset(px(pp.x), px(pp.y))
+                    drawLine(
+                        color = bc.jump.copy(alpha = fade * 0.45f),
+                        start = centerPt,
+                        end = c,
+                        strokeWidth = 1.2f.dp.toPx(),
+                    )
+                    drawNode(
+                        bc = bc,
+                        center = c,
+                        w = px(b.w) * sc,
+                        h = px(b.h) * sc,
+                        status = nodes.firstOrNull { it.title == t }?.status ?: NodeStatus.UNKNOWN,
+                        alpha = fade,
+                    )
+                    drawLines(
+                        prevLineLayouts[t].orEmpty(),
+                        c,
+                        px(b.lineHeight) * sc,
+                        bc.text.copy(alpha = fade),
+                    )
+                }
+            }
 
             // 1) 连线
             for (n in neighbors) {
@@ -357,66 +427,83 @@ fun BrainScreen(
                 )
             }
 
-            // 2) 来路灯（环 + 虚线）。淡出用 alpha，不删元素——删会闪
+            // 2) 来路：**柔光，不是描边框**（S10-5）。
+            //    原来是 2dp 紫描边 + 一条虚线连到中心，读起来像「多了一个选中态」外加一根辐条；
+            //    现在改成三层同心柔光，没有描边、没有虚线——它只负责说「你从这儿过来的」。
             val fromTitle = from
-            if (fromTitle != null && trailOn && l.positions.containsKey(fromTitle)) {
+            val ta = trailAlpha.value
+            if (fromTitle != null && ta > 0.01f && l.positions.containsKey(fromTitle)) {
                 val fp = at(fromTitle)
                 val b = l.boxes.getValue(fromTitle)
-                val pad = 6.dp.toPx()
-                val hw = px(b.w) / 2 + pad
-                val hh = px(b.h) / 2 + pad
-                drawRoundRect(
-                    color = bc.trail,
-                    topLeft = Offset(fp.x - hw, fp.y - hh),
-                    size = Size(hw * 2, hh * 2),
-                    cornerRadius = CornerRadius(hh),
-                    style = Stroke(width = 2.dp.toPx()),
-                )
-                val dx = centerPt.x - fp.x
-                val dy = centerPt.y - fp.y
-                val len = hypot(dx, dy).coerceAtLeast(1f)
-                val startGap = hh + 6.dp.toPx()
-                val endGap = px(l.centerBox.h) / 2 + 8.dp.toPx()
-                drawLine(
-                    color = bc.trail,
-                    start = Offset(fp.x + dx / len * startGap, fp.y + dy / len * startGap),
-                    end = Offset(centerPt.x - dx / len * endGap, centerPt.y - dy / len * endGap),
-                    strokeWidth = 1.6f.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
-                )
+                val hw = px(b.w) / 2
+                val hh = px(b.h) / 2
+                // 外层最大最淡，内层贴着节点——叠起来才有「光」的层次
+                val layers = listOf(13f to 0.09f, 7f to 0.13f, 2f to 0.20f)
+                for ((padDp, a) in layers) {
+                    val pad = padDp.dp.toPx()
+                    drawRoundRect(
+                        color = bc.trail.copy(alpha = a * ta),
+                        topLeft = Offset(fp.x - hw - pad, fp.y - hh - pad),
+                        size = Size((hw + pad) * 2, (hh + pad) * 2),
+                        cornerRadius = CornerRadius(hh + pad),
+                    )
+                }
             }
 
-            // 3) 邻居节点
+            // 3) 邻居节点（新冒出来的放大淡入，不是「啪」地出现）
             for (n in neighbors) {
                 if (!l.positions.containsKey(n.title)) continue
                 val c = at(n.title)
                 val b = l.boxes.getValue(n.title)
                 val node = nodes.firstOrNull { it.title == n.title }
-                // 动画中新冒出来的从 0 淡入，否则会「啪」地出现
-                val appear = if (prevPositions.containsKey(n.title)) 1f else p
+                val known = pl?.positions?.containsKey(n.title) == true
+                // 新邻居晚 15% 出场：先让老邻居开始动，视线才跟得上落点
+                val t = if (known) 1f else (((p - 0.15f) / 0.85f).coerceIn(0f, 1f))
+                val sc = 0.90f + 0.10f * t
                 drawNode(
                     bc = bc,
                     center = c,
-                    w = px(b.w),
-                    h = px(b.h),
+                    w = px(b.w) * sc,
+                    h = px(b.h) * sc,
                     status = node?.status ?: NodeStatus.UNKNOWN,
-                    alpha = appear,
+                    alpha = t,
                 )
-                drawLines(lineLayouts[n.title].orEmpty(), c, px(b.lineHeight), bc.text.copy(alpha = appear))
+                drawLines(
+                    lineLayouts[n.title].orEmpty(),
+                    c,
+                    px(b.lineHeight) * sc,
+                    bc.text.copy(alpha = t),
+                )
             }
 
             // 4) 中心（最后画，压在最上层）
             val cb = l.centerBox
-            val cw = px(cb.w)
-            val ch = px(cb.h)
+            // 落定光晕：一圈从中心扩出去、同时淡掉的光。切换中心时「像换了个地方」的
+            // 突兀感主要来自「没有任何过渡证据」，这一圈就是那个证据。
+            val pv = pulse.value
+            if (pv < 1f) {
+                val grow = 1f + pv * 0.20f
+                val a = (1f - pv) * 0.28f
+                drawRoundRect(
+                    color = bc.accent.copy(alpha = a),
+                    topLeft = Offset(centerPt.x - px(cb.w) * grow / 2, centerPt.y - px(cb.h) * grow / 2),
+                    size = Size(px(cb.w) * grow, px(cb.h) * grow),
+                    cornerRadius = CornerRadius(17.dp.toPx()),
+                    style = Stroke(width = 3.dp.toPx()),
+                )
+            }
+            // 中心自己也从 0.97 回弹到 1：和光晕同一个节拍，才像「落定」而不是「换了一张图」
+            val cs = 1f - 0.03f * (1f - pv)
+            val cw = px(cb.w) * cs
+            val ch = px(cb.h) * cs
             val tl = Offset(centerPt.x - cw / 2, centerPt.y - ch / 2)
             val sz = Size(cw, ch)
-            drawRoundRect(bc.centerBg, tl, sz, CornerRadius(15.dp.toPx()))
+            drawRoundRect(bc.centerBg, tl, sz, CornerRadius(15.dp.toPx() * cs))
             drawRoundRect(
-                bc.accent, tl, sz, CornerRadius(15.dp.toPx()),
+                bc.accent, tl, sz, CornerRadius(15.dp.toPx() * cs),
                 style = Stroke(width = 2.5f.dp.toPx()),
             )
-            drawLines(centerLines, centerPt, px(cb.lineHeight), bc.textStrong)
+            drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.textStrong)
         }
 
         val hidden = layout?.hidden ?: 0
