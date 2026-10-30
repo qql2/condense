@@ -1,0 +1,14 @@
+[package]
+name = "condense-android"
+version = "0.1.0"
+edition = "2024"
+description = "凝结 · 安卓封装：JNI 桥（内核在 core/，这里只做边界转换）"
+
+[lib]
+# cdylib 给 Android 用；lib 让这个 crate 能在宿主上跑单测（不必等模拟器）。
+name = "condense_android"
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+condense-core = { path = "../../core" }
+jni = "0.21"

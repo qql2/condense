@@ -2,8 +2,8 @@
 #
 # 依赖方向是单向的，这是这次拆分的**唯一硬约束**：
 #
-#   desktop/  (CLI + HTTP)  ─┐
-#   android/  (JNI .so)     ─┼─→  core/  （平台无关：md 格式、写回、提取、合并、调度）
+#   desktop/         (CLI + HTTP) ─┐
+#   platform/android (JNI .so)     ─┼─→  core/  （平台无关：md 格式、写回、提取、合并、调度）
 #   （以后 web/ 也用 core）  ─┘
 #
 # core **不许**认识任何前端：不读环境变量、不起 HTTP、不知道 Kotlin 存在。
@@ -12,5 +12,5 @@
 
 [workspace]
 resolver = "3"
-members = ["core", "desktop"]
+members = ["core", "desktop", "platform/android"]
 default-members = ["desktop"]
