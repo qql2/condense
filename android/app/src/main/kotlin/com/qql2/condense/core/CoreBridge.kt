@@ -27,6 +27,14 @@ object CoreBridge {
     fun roundtrip(md: String): String? =
         if (loadError != null) null else runCatching { nativeRoundtrip(md) }.getOrNull()
 
+    /** 认可一个节点，返回 JSON。失败返回 null。 */
+    fun approve(nodesDir: String, title: String): String? =
+        if (loadError != null) null else runCatching { nativeApprove(nodesDir, title) }.getOrNull()
+
+    /** title → 文件名（含 .md）。文件名规则只有内核这一份。 */
+    fun filenameForTitle(title: String): String? =
+        if (loadError != null) null else runCatching { nativeFilenameForTitle(title) }.getOrNull()
+
     /** 整库快照（JSON）。失败返回 null。 */
     fun snapshot(nodesDir: String): String? =
         if (loadError != null) null else runCatching { nativeSnapshot(nodesDir) }.getOrNull()
@@ -34,6 +42,10 @@ object CoreBridge {
     private external fun nativeVersion(): String
 
     private external fun nativeSnapshot(nodesDir: String): String
+
+    private external fun nativeApprove(nodesDir: String, title: String): String
+
+    private external fun nativeFilenameForTitle(title: String): String
 
     private external fun nativeRoundtrip(md: String): String
 }

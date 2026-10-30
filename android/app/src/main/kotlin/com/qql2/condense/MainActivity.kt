@@ -54,6 +54,7 @@ import com.qql2.condense.data.Baseline
 import com.qql2.condense.data.ConflictResolver
 import com.qql2.condense.data.Diagnostics
 import com.qql2.condense.data.KnowledgeSnapshot
+import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.LibraryRoot
 import com.qql2.condense.data.NodeWrite
@@ -375,8 +376,10 @@ private fun AppRoot(
                             // actions 每次重组都重建，代价是几个 lambda 对象——可以忽略。
                             actions = NodeSheetActions(
                                 approve = { node ->
+                                    // 走 CoreOps：引擎是 rust 就走内核，否则回落 Kotlin。
+                                    // 判断只在 CoreOps 里一处，UI 不需要知道有两条路。
                                     val outcome = withContext(Dispatchers.IO) {
-                                        NodeWrite.approve(dir, node.title)
+                                        CoreOps.approve(context, dir, node.title)
                                     }
                                     reload()
                                     outcome
