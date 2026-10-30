@@ -127,7 +127,8 @@ coreVersion()                     -> String
 | **S12-3b** ✅ | **装机**：NDK 30.0.16248370 + `cargo-ndk` 产 `arm64-v8a`(957K)/`x86_64`(902K)，App 里 `System.loadLibrary` 调通 | 手感页显示「内核：condense-core 0.1.0（Rust）」；APK 12.7→14MB（+1.3MB） | 丢弃产物（`.so` 不入库） |
 | **S12-3c** ✅ | **对账**：真实 537 节点 `read → write` 逐字节 | 536/537 一致 + 1 处已知行尾空白（见 §八） | 同上 |
 | **S12-4a** ✅ | 整库快照 `coreSnapshot` + Kotlin `CoreSnapshot` + 手感页「内核对账」 | 同设备对比：内核 1383ms / 现有 1602ms，**545 节点 / 1556 陈述 / 649 边三项一致** | 删卡片即可 |
-| **S12-4b** | 补齐 `KnowledgeSnapshot` 缺的字段（冲突副本 / 重复 title / 原文缓存），再做开关切换 | 打开开关后：冲突卡、同步基线、复习队列全部照常 | 开关回退 |
+| **S12-4b** ✅ | 补齐冲突副本 / 重复 title / 元数据计数 / 文件列表；同步基线改为读盘；**默认引擎切到 rust** | 545/1556/649 与 Kotlin 完全一致；冲突卡、目标、复习、基线均正常 | 手感页一键切回 kotlin |
+| **S12-5** ✅ | 写路径：认可 / 替换 / 评分 / 埋卡 / 改名 / 增删改边，全部经 `op()` 走内核 | 宿主探针 OPS PASS 5/5 + 真机写盘验证（评分、认可） | 同上开关回退 |
 | **S12-5** | 逐模块切换：`node_file` → `writeback` → `merge` → `srs` → `extract`；每切一个就删掉对应 Kotlin 实现 | 每切一个，单测 + 真机全过 | 每个模块一个 commit |
 | **S12-6** | 收尾：删净 Kotlin 内核；CI 加 grep 守卫；文档改成「一份内核」 | 手机端非 UI 代码 < 1000 行 | 依 S12-5 各 commit |
 
@@ -230,3 +231,42 @@ Kotlin 路径先 scan 再 parse（两趟），内核一趟读完顺手序列化�
 **为什么不直接切**：`KnowledgeSnapshot` 还要冲突副本、重复 title、原文缓存（同步基线用），
 内核快照暂时不产。切过去等于把「冲突卡不显示」「同步基线失效」悄悄埋起来。
 顺序是：先补字段 → 再开关切换（S12-4b）。
+
+
+---
+
+## 十、S12-5 的落地形状
+
+### 一个入口，多个 op
+
+```text
+coreOp(dir, "approve",  {title})
+coreOp(dir, "replace",  {title, noteId, text})
+coreOp(dir, "review",   {title, itemId, itemKind, rating})
+coreOp(dir, "snooze",   {title})
+coreOp(dir, "rename",   {title, newTitle})
+coreOp(dir, "edge_add"|"edge_edit"|"edge_remove", {…})
+```
+
+不是「每个 op 一个 JNI 方法」：加操作只改一个 match 分支，Kotlin 侧一个 `runCatching` 就够，
+符号表不会越堆越长。参数走 JSON——参数本来就是数据，不是签名。
+
+### 回落规则（写路径的安全边界）
+
+**内核没回 `ok` 就当它没写过。** `writeback` 是「读-改-写」，出错发生在写之前，
+所以回落 Kotlin 重做一次是安全的，不会写两遍。这条规则让「迁移期两条路径并存」不至于
+变成「一次操作写两次」。
+
+### 现状（用户能触发的写操作）
+
+| 操作 | 走哪 |
+|---|---|
+| 认可 / 替换陈述 / 评分 / 埋卡 / 改名 / 增删改边 | **内核**（Kotlin 实现仅作回落） |
+| 导入节点文件 / 导入材料 / 提取 | 仍 Kotlin（文件级操作，不经 md 语义） |
+| 冲突合并（逐份处理） | 仍 Kotlin（三路合并，S12-6 再迁） |
+
+### 验证
+
+- 宿主探针：`OpsProbe` OPS PASS 5/5、`ReplaceProbe` REPLACE PASS、`WriteProbe` WRITE PASS；
+- 模拟器：认可（候选→正式）、评分（写入 `srs_stmt` 且只动一条）、冷启动 545 节点；
+- 两侧测试：Rust 14 个套件全绿（177 条），Android 202 条全绿。
