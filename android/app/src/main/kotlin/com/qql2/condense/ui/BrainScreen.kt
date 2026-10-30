@@ -4,7 +4,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -21,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Offset.Companion.Zero as _ZeroUnused
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -236,7 +238,27 @@ fun BrainScreen(
             Modifier
                 .fillMaxSize()
                 .pointerInput(entries, center, nodes) {
-                    detectTapGestures { off ->
+                    // **不用 `detectTapGestures`**：它在「没有任何组件消费这次拖动」时
+                    // 不会取消，抬手就照发一次点击。脑图是整块 Canvas，手指滑过去没有任何
+                    // 东西消费，于是「随便滑一下、抬手正好压在某个节点上」= 跳过去了。
+                    // 用户实测踩到，而且很容易误触——滑动的落点完全不由人控制。
+                    //
+                    // 判据回到手指本身：按下到抬起，**位移不超过 touchSlop（8dp）**才算点击。
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var last = down
+                        var moved = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) break // 被别的组件（如外层横滑）接管
+                            if ((change.position - down.position).getDistance() > slop) moved = true
+                            last = change
+                            if (!change.pressed) break
+                        }
+                        if (moved || last.pressed || last.isConsumed) return@awaitEachGesture
+                        val off = last.position
                         // 倒序（后画的在上层）。命中用目标位置：动画中点到的概率极低，
                         // 而按目标位置判断更「跟手」——手指落点与心里想的那块更一致。
                         val hit = entries.lastOrNull { (_, p, b) ->
@@ -245,13 +267,13 @@ fun BrainScreen(
                             val w = (b.w * density).toFloat() / 2
                             val h = (b.h * density).toFloat() / 2
                             off.x >= x - w && off.x <= x + w && off.y >= y - h && off.y <= y + h
-                        } ?: return@detectTapGestures
+                        } ?: return@awaitEachGesture
                         val title = hit.first
                         if (title == center) {
                             // 中心已被点中：它是「当前在读的那个」，点它看详情
                             Haptics.confirm(view)
                             sheetNode = nodes.firstOrNull { it.title == center }
-                            return@detectTapGestures
+                            return@awaitEachGesture
                         }
                         Haptics.segmentTick(view)
                         from = center
