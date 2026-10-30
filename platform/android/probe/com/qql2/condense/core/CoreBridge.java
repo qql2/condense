@@ -20,6 +20,9 @@ public final class CoreBridge {
     /** title → 文件名（含 .md）。文件名规则只有内核这一份。 */
     public static native String nativeFilenameForTitle(String title);
 
+    /** 通用写操作：op(dir, name, argsJson) → JSON。 */
+    public static native String nativeOp(String nodesDir, String op, String argsJson);
+
     /** 认可一个节点（候选 → 正式）。返回 JSON。 */
     public static native String nativeApprove(String nodesDir, String title);
 

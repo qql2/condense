@@ -64,6 +64,78 @@ pub fn approve(dir: &str, title: &str) -> Result<String, String> {
     }
 }
 
+/// 写操作总入口（S12-5）：`op(dir, name, argsJson) -> JSON`。
+///
+/// **一个函数多个 op**，而不是每个 op 一个 JNI 方法：
+/// 加操作时只改这里，Kotlin 侧一个 `runCatching` 就够；符号表也不会越堆越长。
+/// 代价是参数要走 JSON——但参数本来就该是数据，不是签名。
+pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
+    use condense::json_mini::parse_json;
+    use condense::writeback::{self, Rating, ReplaceOutcome, ReviewItem};
+
+    let d = std::path::Path::new(dir);
+    if !d.is_dir() {
+        return Err(format!("目录不存在：{dir}"));
+    }
+    let a = parse_json(args).map_err(|e| format!("参数不是 JSON：{}", e.0))?;
+    let str_arg = |k: &str| -> Result<String, String> {
+        a.get(k)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| format!("缺少参数 {k}"))
+    };
+
+    match name {
+        "approve" => approve(dir, &str_arg("title")?),
+        "replace" => {
+            let title = str_arg("title")?;
+            let note = str_arg("noteId")?;
+            let text = str_arg("text")?;
+            match writeback::replace(d, &title, &note, &text, "你", None) {
+                Ok(ReplaceOutcome::Replaced { old_kind }) => Ok(format!(
+                    "{{\"ok\":true,\"kind\":\"replaced\",\"oldKind\":\"{}\"}}",
+                    old_kind.as_str()
+                )),
+                Ok(ReplaceOutcome::AlreadyYours) => {
+                    Ok("{\"ok\":true,\"kind\":\"already_yours\"}".to_string())
+                }
+                Err(e) => Err(e.0),
+            }
+        }
+        "review" => {
+            let title = str_arg("title")?;
+            let id = str_arg("itemId")?;
+            let item = match str_arg("itemKind")?.as_str() {
+                "edge" => ReviewItem::Edge(id),
+                _ => ReviewItem::Statement(id),
+            };
+            let rating = match str_arg("rating")?.as_str() {
+                "forgot" => Rating::Forgot,
+                "hard" => Rating::Hard,
+                "easy" => Rating::Easy,
+                _ => Rating::Good,
+            };
+            match writeback::review_item(d, &title, &item, rating) {
+                // 回**完整** srs：只回 due 的话，前端拿到的 Srs 其余字段是默认值，
+                // 显示「明天 · 记得」时会把 interval/ease 显示成 0/2.5，一眼假。
+                Ok((srs, status)) => Ok(format!(
+                    "{{\"ok\":true,\"kind\":\"reviewed\",\"due\":{},\"interval\":{},\"ease\":{},\"reps\":{},\"status\":\"{}\"}}",
+                    match &srs.due {
+                        Some(v) => format!("\"{v}\""),
+                        None => "null".to_string(),
+                    },
+                    srs.interval,
+                    srs.ease,
+                    srs.reps,
+                    status
+                )),
+                Err(e) => Err(e.0),
+            }
+        }
+        other => Err(format!("未知 op：{other}")),
+    }
+}
+
 /// 所有 JNI 入口都从这里过：**panic 跨 JNI = 进程直接死**，没有任何 Kotlin 侧 catch 能救。
 fn guarded<F: FnOnce() -> Result<String, String>>(f: F) -> String {
     match catch_unwind(AssertUnwindSafe(f)) {
@@ -106,6 +178,29 @@ mod jni_bridge {
     }
 
     // Rust 2024：导出符号要写成 unsafe(no_mangle)
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeOp(
+        mut env: JNIEnv,
+        _class: JClass,
+        dir: JString,
+        name: JString,
+        args: JString,
+    ) -> jstring {
+        let d: String = match env.get_string(&dir) {
+            Ok(v) => v.into(),
+            Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".to_string()),
+        };
+        let n: String = match env.get_string(&name) {
+            Ok(v) => v.into(),
+            Err(_) => return to_jstring(&mut env, "ERR:op 名不是合法 UTF-8".to_string()),
+        };
+        let a: String = match env.get_string(&args) {
+            Ok(v) => v.into(),
+            Err(_) => return to_jstring(&mut env, "ERR:参数不是合法 UTF-8".to_string()),
+        };
+        to_jstring(&mut env, guarded(|| op(&d, &n, &a)))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeFilenameForTitle(
         mut env: JNIEnv,
