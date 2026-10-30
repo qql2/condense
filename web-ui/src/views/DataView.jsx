@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { GoalsPanel } from '../components/GoalsPanel.jsx'
+import { SyncConflicts } from '../components/SyncConflicts.jsx'
 
 // P2-3（D11）数据自助管理：导入 source → 提取建图 → 归档式清空，全在界面上自助完成。
 // 与后端同一套纪律：清空=归档不删除；同名原材料跳过不覆盖；提取是后台单任务，这里 3s 轮询。
@@ -272,6 +273,8 @@ export default function DataView({ graph, onReload }) {
           </div>
         )}
       </div>
+
+      <SyncConflicts onMerged={onReload} />
 
       <div className="stats-row">
         <div className="stat">
