@@ -132,6 +132,57 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 Err(e) => Err(e.0),
             }
         }
+        "rename" => {
+            let old_title = str_arg("title")?;
+            let new_title = str_arg("newTitle")?;
+            match writeback::rename(d, &old_title, &new_title, "你") {
+                Ok(o) => Ok(format!(
+                    "{{\"ok\":true,\"kind\":\"renamed\",\"edgesUpdated\":{}}}",
+                    o.edges_updated
+                )),
+                Err(e) => Err(e.0),
+            }
+        }
+        "edge_add" => {
+            let from = str_arg("title")?;
+            let to = str_arg("to")?;
+            let t = str_arg("type")?;
+            let note = str_arg("note")?;
+            match writeback::add_edge(d, &from, &to, &t, &note, "你") {
+                Ok(writeback::EdgeOutcome::Added { note_id }) => Ok(format!(
+                    "{{\"ok\":true,\"kind\":\"edge_added\",\"noteId\":\"{note_id}\"}}"
+                )),
+                Ok(_) => Ok("{\"ok\":true,\"kind\":\"edge_added\",\"noteId\":\"\"}".to_string()),
+                Err(e) => Err(e.0),
+            }
+        }
+        "edge_remove" => {
+            let from = str_arg("title")?;
+            let note = str_arg("noteId")?;
+            match writeback::remove_edge(d, &from, &note, "你") {
+                Ok(_) => Ok("{\"ok\":true,\"kind\":\"edge_removed\"}".to_string()),
+                Err(e) => Err(e.0),
+            }
+        }
+        "edge_edit" => {
+            let from = str_arg("title")?;
+            let note = str_arg("noteId")?;
+            let new_type = a.get("type").and_then(|v| v.as_str());
+            let new_note = a.get("note").and_then(|v| v.as_str());
+            match writeback::edit_edge(d, &from, &note, new_type, new_note, "你", None) {
+                Ok(_) => Ok("{\"ok\":true,\"kind\":\"edge_edited\"}".to_string()),
+                Err(e) => Err(e.0),
+            }
+        }
+        "snooze" => {
+            let title = str_arg("title")?;
+            match writeback::snooze(d, &title) {
+                Ok(until) => Ok(format!(
+                    "{{\"ok\":true,\"kind\":\"snoozed\",\"until\":\"{until}\"}}"
+                )),
+                Err(e) => Err(e.0),
+            }
+        }
         other => Err(format!("未知 op：{other}")),
     }
 }
