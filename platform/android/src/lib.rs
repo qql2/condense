@@ -20,6 +20,16 @@ pub fn node_roundtrip(md: &str) -> Result<String, String> {
     condense::node_file::write_node(&node).map_err(|e| e.0)
 }
 
+/// 整库快照：一次调用把 `nodes/` 全读成 JSON（见 core/src/snapshot.rs）。
+/// 这是**第一个业务接口**，形状定成「一次整库」——按节点调用会把 10ms 变成 100ms。
+pub fn snapshot(dir: &str) -> Result<String, String> {
+    let d = std::path::Path::new(dir);
+    if !d.is_dir() {
+        return Err(format!("目录不存在：{dir}"));
+    }
+    Ok(condense::snapshot::snapshot_json(d).0)
+}
+
 /// 所有 JNI 入口都从这里过：**panic 跨 JNI = 进程直接死**，没有任何 Kotlin 侧 catch 能救。
 fn guarded<F: FnOnce() -> Result<String, String>>(f: F) -> String {
     match catch_unwind(AssertUnwindSafe(f)) {
@@ -62,6 +72,19 @@ mod jni_bridge {
     }
 
     // Rust 2024：导出符号要写成 unsafe(no_mangle)
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeSnapshot(
+        mut env: JNIEnv,
+        _class: JClass,
+        dir: JString,
+    ) -> jstring {
+        let input: String = match env.get_string(&dir) {
+            Ok(v) => v.into(),
+            Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".to_string()),
+        };
+        to_jstring(&mut env, guarded(|| snapshot(&input)))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeEcho(
         mut env: JNIEnv,

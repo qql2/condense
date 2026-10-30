@@ -17,6 +17,9 @@ public final class CoreBridge {
 
     public static native String nativeRoundtrip(String md);
 
+    /** 整库快照：返回 JSON 字符串。 */
+    public static native String nativeSnapshot(String nodesDir);
+
     /** 原样返回：基准用，单独量跨语言拷贝的成本。 */
     public static native String nativeEcho(String s);
 }

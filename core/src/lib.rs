@@ -34,6 +34,7 @@ pub mod json_mini;
 pub mod merge;
 pub mod node_file;
 pub mod obslog;
+pub mod snapshot;
 pub mod sync_merge;
 pub mod writeback;
 pub mod yaml_mini;
