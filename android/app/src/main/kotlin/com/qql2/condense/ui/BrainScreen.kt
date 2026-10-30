@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -587,6 +588,8 @@ fun BrainScreen(
         Column(
             Modifier
                 .align(Alignment.BottomStart)
+                // 手势导航条会压住最后一行文字（模拟器上「还有 10 个未展开」正被压着）
+                .navigationBarsPadding()
                 .padding(start = 12.dp, bottom = 10.dp),
         ) {
         // 图例（S11）：五种颜色不配图例就只是五种颜色。

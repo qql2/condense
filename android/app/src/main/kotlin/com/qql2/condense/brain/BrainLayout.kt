@@ -68,6 +68,45 @@ data class BrainLayout(
     val hidden: Int,
 )
 
+
+/* ────────────────────────── CJK 禁则（S11-6） ────────────────────────── */
+
+/**
+ * 行首禁则字符：这些不该出现在一行开头（中文排版惯例，也是「看起来像换行错了」的主因）。
+ * 只列常见的一批——收尾标点、闭括号、单位符号。
+ */
+private const val NO_LINE_START = "）】」』》〉〕｝、，。；：！？…·%℃″’”,.;:!?)]}"
+
+/** 行尾禁则字符：开括号不该留在行尾（下一行开头才是它该在的位置）。 */
+private const val NO_LINE_END = "（【「『《〈〔｛([{"
+
+/**
+ * 把硬折出来的行按禁则挪一个字。**只挪一个字符**，不做重排：
+ * 挪完这一行可能超宽 1 个字，但比「标点孤零零挂在下一行开头」好看得多，
+ * 而且不会改变行数（行数是布局的输入，改了会连带动位置）。
+ */
+fun applyCjkBreaks(lines: List<String>): List<String> {
+    if (lines.size < 2) return lines
+    val out = lines.toMutableList()
+    for (i in 1 until out.size) {
+        val prev = out[i - 1]
+        val cur = out[i]
+        if (cur.isEmpty() || prev.isEmpty()) continue
+        // ① 行首是收尾标点 → 挪到上一行末尾
+        if (cur[0] in NO_LINE_START) {
+            out[i - 1] = prev + cur[0]
+            out[i] = cur.substring(1)
+            continue
+        }
+        // ② 上一行末尾是开括号 → 挪到本行开头
+        if (prev.last() in NO_LINE_END) {
+            out[i - 1] = prev.dropLast(1)
+            out[i] = prev.last() + cur
+        }
+    }
+    return out.filter { it.isNotEmpty() }.ifEmpty { lines }
+}
+
 object BrainConst {
     const val FLIP_MS = 460
 
@@ -147,6 +186,11 @@ object BrainConst {
             i++
         }
         if (cur.isNotEmpty()) lines.add(cur)
+        // CJK 禁则：上面是按宽度硬折，会把「）」这类收尾标点顶到下一行开头，
+        // 或者让「（」留在行尾。真机上看到的「Hand Tracking（手部追踪 / ）」就是这么来的。
+        val fixed = applyCjkBreaks(lines)
+        lines.clear()
+        lines.addAll(fixed)
         val lw = lines.maxOfOrNull { measure.width(it, center) } ?: 0f
 
         // 单行截断版（飞行中的淡影 / 命中测试的近似框用）

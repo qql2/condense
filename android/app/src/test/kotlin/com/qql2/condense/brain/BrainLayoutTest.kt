@@ -170,3 +170,45 @@ class BrainLayoutTest {
         assertTrue("单节点没有贴中心带上沿，实际底边 $bottom", abs(bottom - (422f - BrainConst.BAND)) < 1f)
     }
 }
+
+/* ────────────────────────── CJK 禁则（S11-6） ────────────────────────── */
+
+/**
+ * 折行禁则：中文排版里「）」不该出现在行首、「（」不该留在行尾。
+ *
+ * 这条没有任何报错，只有肉眼可见的丑——真机上看到
+ * 「XREAL SDK 的 Hand Tracking（手部追踪」+ 下一行一个「）」，就是这么来的。
+ */
+class CjkBreakTest {
+
+    @Test
+    fun `行首收尾标点挪回上一行`() {
+        val out = applyCjkBreaks(listOf("XREAL SDK 的 Hand Tracking（手部追踪", "）"))
+        assertEquals(listOf("XREAL SDK 的 Hand Tracking（手部追踪）"), out)
+    }
+
+    @Test
+    fun `行尾开括号挪到下一行`() {
+        val out = applyCjkBreaks(listOf("手部追踪（", "Hand Tracking）"))
+        assertEquals(listOf("手部追踪", "（Hand Tracking）"), out)
+    }
+
+    @Test
+    fun `单行不受影响`() {
+        assertEquals(listOf("一句话"), applyCjkBreaks(listOf("一句话")))
+    }
+
+    @Test
+    fun `挪完不留下空行`() {
+        // 「）「整行只有一个标点：挪走后这行空了，必须过滤掉，否则布局里多一个空框
+        val out = applyCjkBreaks(listOf("前一行", "）"))
+        assertEquals(listOf("前一行）"), out)
+        assertTrue(out.none { it.isEmpty() })
+    }
+
+    @Test
+    fun `逗号顿号也不能在行首`() {
+        val out = applyCjkBreaks(listOf("这是前半句", "，后半句"))
+        assertEquals(listOf("这是前半句，", "后半句"), out)
+    }
+}
