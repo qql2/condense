@@ -689,17 +689,17 @@ private fun EmptyHint(s: KnowledgeSnapshot) {
     }
 }
 
-private val CANDIDATE = Color(0xFF7C5CFF)
-private val FORMAL = Color(0xFF2E9E5B)
-private val YOURS = Color(0xFF1F7AE0)
-private val UNKNOWN = Color(0xFF8A8A94)
-
-private fun statusColor(s: NodeStatus): Color = when (s) {
-    NodeStatus.CANDIDATE -> CANDIDATE
-    NodeStatus.FORMAL -> FORMAL
-    NodeStatus.YOURS -> YOURS
-    // NodeStatus 是「包着原文的值类」，不认识的状态会走到这里（灰点），不会炸
-    else -> UNKNOWN
+@Composable
+private fun statusColor(s: NodeStatus): Color {
+    // 和抽屉、脑图读同一份调色板：同一个节点在三处必须同一个颜色
+    val bc = LocalBrainColors.current
+    return when (s) {
+        NodeStatus.CANDIDATE -> bc.parent
+        NodeStatus.FORMAL -> bc.child
+        NodeStatus.YOURS -> bc.yoursColor
+        // NodeStatus 是「包着原文的值类」，不认识的状态会走到这里（灰点），不会炸
+        else -> bc.jump
+    }
 }
 
 @Composable

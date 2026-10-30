@@ -918,11 +918,13 @@ private fun StatementList(
 @Composable
 private fun KindBadge(kind: SourceKind?) {
     if (kind == null) return
+    val chip = LocalChipColors.current
+    // 深色下必须反过来（深底浅字）：浅色的淡底标签糊在深色卡片上就是一块白斑
     val (bg, fg) = when (kind) {
-        SourceKind.AI_WRITTEN -> Color(0xFFEFEBFF) to Color(0xFF6A4BE0)
-        SourceKind.AI_INFERRED -> Color(0xFFFFF3E0) to Color(0xFFB26A00)
-        SourceKind.USER -> Color(0xFFE6F6EC) to Color(0xFF1F7A46)
-        SourceKind.FUSED -> Color(0xFFE8F0FE) to Color(0xFF1F5FC0)
+        SourceKind.AI_WRITTEN -> chip.aiWrittenBg to chip.aiWrittenFg
+        SourceKind.AI_INFERRED -> chip.inferredBg to chip.inferredFg
+        SourceKind.USER -> chip.userBg to chip.userFg
+        SourceKind.FUSED -> chip.fusedBg to chip.fusedFg
     }
     Box(
         Modifier.background(bg, RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1380,15 +1382,24 @@ private fun AddEdgeDialog(
 }
 
 
-private fun statusColor(s: NodeStatus): Color = when (s) {
-    NodeStatus.CANDIDATE -> Color(0xFF7C5CFF)
-    NodeStatus.FORMAL -> Color(0xFF2E9E5B)
-    NodeStatus.YOURS -> Color(0xFF1F7AE0)
-    else -> Color(0xFF8A8A94)
+/**
+ * 状态 → 颜色。**必须走主题调色板**：脑图和抽屉是同一个节点的两个视图，
+ * 颜色不一致的话用户会当成两个东西；深色下那几颗紫/绿/蓝也得重新提亮，
+ * 直接写死浅色值在深背景上要么刺眼、要么分不出。
+ *
+ * 之前这里有一份 `statusColorOf` 想给外部复用，实际没有调用方（脑图自己读
+ * `LocalBrainColors`），一并删掉——留着只会有第三个颜色来源。
+ */
+@Composable
+private fun statusColor(s: NodeStatus): Color {
+    val bc = LocalBrainColors.current
+    return when (s) {
+        NodeStatus.CANDIDATE -> bc.parent
+        NodeStatus.FORMAL -> bc.child
+        NodeStatus.YOURS -> bc.yoursColor
+        else -> bc.jump
+    }
 }
-
-/** 供外部复用：状态 → 颜色（脑图与抽屉必须同一套，否则同一个节点两处颜色不同）。 */
-internal fun statusColorOf(s: NodeStatus): Color = statusColor(s)
 
 @Suppress("unused")
 private fun unusedHeightsGuard(h: SheetHeights) = h.peek

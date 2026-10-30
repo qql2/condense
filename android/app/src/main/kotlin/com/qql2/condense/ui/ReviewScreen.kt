@@ -67,12 +67,28 @@ import kotlinx.coroutines.launch
  *  - 评分期间不刷新快照（会话开始/结束各刷一次），状态记在本地。中途杀掉 App
  *    也不会丢一致性：磁盘是真相源，下次进队列自然反映。
  */
-private val RATING_COLOR = mapOf(
+/**
+ * 四档评分的颜色：**语义固定**（忘/难/好/易 = 红/橙/绿/蓝），只调明度不换色相。
+ * 深色下必须提亮——`0xFFD64545` 那种深红放在 `0xFF121016` 上像块污渍，
+ * 而不是「你又忘了」这个信号。
+ */
+private val RATING_LIGHT = mapOf(
     Rating.FORGOT to Color(0xFFD64545),
     Rating.HARD to Color(0xFFD98A1F),
     Rating.GOOD to Color(0xFF2E9E5B),
     Rating.EASY to Color(0xFF1F7AE0),
 )
+
+private val RATING_DARK = mapOf(
+    Rating.FORGOT to Color(0xFFFF9A93),
+    Rating.HARD to Color(0xFFE8B364),
+    Rating.GOOD to Color(0xFF6FD39A),
+    Rating.EASY to Color(0xFF6DB3FF),
+)
+
+@Composable
+private fun ratingColor(r: Rating): Color =
+    (if (LocalIsDark.current) RATING_DARK else RATING_LIGHT)[r] ?: MaterialTheme.colorScheme.primary
 
 @Composable
 fun ReviewScreen(
@@ -522,7 +538,7 @@ private fun ReviewItemCard(
                 Text(
                     "${rating.label} · ${srs.due ?: "已排"}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = RATING_COLOR[rating] ?: MaterialTheme.colorScheme.primary,
+                    color = ratingColor(rating),
                 )
             } else {
                 Text(
@@ -569,7 +585,7 @@ private fun ReviewItemCard(
             // 四档评分：忘了 / 有点难 / 记得 / 太简单
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Rating.entries.forEach { r ->
-                    val c = RATING_COLOR[r] ?: MaterialTheme.colorScheme.primary
+                    val c = ratingColor(r)
                     Box(
                         Modifier
                             .border(1.dp, c, RoundedCornerShape(999.dp))
