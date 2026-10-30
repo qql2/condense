@@ -152,7 +152,20 @@ fun NodeSheet(
         height.snapTo(hs[snap])
     }
 
+    /**
+     * 拖动期间**不动 height，只动 dragDy**，高度按它现算。
+     *
+     * 第一版是每帧 `height.snapTo(...)`：一次下拉会拉起几十个协程，而协程之间没有顺序，
+     * 后发的可能先执行——抽屉就在几个高度之间来回跳，用户看到的正是「不停抖动」。
+     * 改成纯状态派生之后，一帧只有一个确定值，抖动在原理上不可能发生。
+     */
+    fun shownHeight(): Float =
+        if (dragDy != 0f) SheetMath.dragHeight(hs[snap], dragDy, hs) else height.value
+
     fun settle(target: Snap?) {
+        // 从「手指此刻拉到的位置」接着动画，而不是从上一个档位跳一下
+        val from = shownHeight()
+        dragDy = 0f
         if (target == null) {
             onClose()
             return
@@ -160,6 +173,7 @@ fun NodeSheet(
         if (target != snap) Haptics.segmentTick(view)
         snap = target
         scope.launch {
+            height.snapTo(from)
             height.animateTo(
                 hs[target],
                 spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
@@ -179,16 +193,14 @@ fun NodeSheet(
     val contentNested = remember(hs, snap) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // 反向（手指往上推）：把抽屉弹回原档并清零累积，
-                // 否则「先拉下 200 再上推 300」会按净下拉 200 判档，松手莫名其妙收起。
+                // 手指往回（上推）且抽屉已经被拉下来过：**先抵消这次下拉**，别再让列表跟着滚。
+                // 第一版是「清零 + 弹回原档」，于是每帧都可能触发一次回弹动画——
+                // 这就是用户说的「滑一段抽屉又往上弹一截，非常割裂」。
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
                 if (available.y < 0f && dragDy != 0f) {
-                    dragDy = 0f
-                    scope.launch {
-                        height.animateTo(
-                            hs[snap],
-                            spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
-                        )
-                    }
+                    val back = minOf(-available.y, -dragDy) // 两个都是正数：可抵消量
+                    dragDy += back
+                    return Offset(0f, -back) // 消费掉，列表不动
                 }
                 return Offset.Zero
             }
@@ -198,26 +210,30 @@ fun NodeSheet(
                 val left = available.y - consumed.y // >0 = 手指往下拖，而列表吞不掉
                 if (left <= 0f) return Offset.Zero
                 dragDy -= left
-                val next = SheetMath.dragHeight(hs[snap], dragDy, hs)
-                scope.launch { height.snapTo(next) }
+                // 不夹到「不能比 peek 更低」：允许拉过头，由松手判据决定收不收（拖动中不提前消失）
                 return Offset(0f, left) // 吞掉，不让列表出现回弹阴影
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (dragDy == 0f) return Velocity.Zero
                 val dy = dragDy
-                dragDy = 0f
-                settle(SheetMath.resolveDrag(snap, dy, -available.y / 1000f, height.value, hs))
-                return available // 惯性也吞掉：这一次手势已经用于收抽屉
+                // 内容区的行程比把手长：这里十次里有八次是想滚列表（见 SheetMath.CONTENT_*）
+                settle(
+                    SheetMath.resolveDrag(
+                        snap, dy, -available.y / 1000f, shownHeight(), hs,
+                        stepBase = SheetMath.CONTENT_STEP_BASE,
+                        closeBase = SheetMath.CONTENT_CLOSE_BASE,
+                    ),
+                )
+                return available // 惯性也吞掉：这一次手势已经用于抽屉
             }
         }
     }
 
-
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height((height.value / density).dp),
+            .height((shownHeight() / density).dp),
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp,
@@ -234,16 +250,13 @@ fun NodeSheet(
                         state = rememberDraggableState { delta ->
                             // Compose 的 delta 向下为正；判据里向上为正，所以取负
                             dragDy += -delta
-                            scope.launch {
-                                height.snapTo(SheetMath.dragHeight(hs[snap], dragDy, hs))
-                            }
                         },
                         onDragStopped = { velocityPxPerSec ->
                             val dy = dragDy
                             dragDy = 0f
                             // Compose 的 VelocityTracker 口径与 Web 版一致（100ms 窗口），
                             // 只是单位是 px/s。除以 1000 变成 px/ms，并翻转方向口径。
-                            settle(SheetMath.resolveDrag(snap, dy, -velocityPxPerSec / 1000f, height.value, hs))
+                            settle(SheetMath.resolveDrag(snap, dy, -velocityPxPerSec / 1000f, hs[snap] + dy, hs))
                         },
                     ),
                 contentAlignment = Alignment.Center,
@@ -264,14 +277,11 @@ fun NodeSheet(
                         orientation = Orientation.Vertical,
                         state = rememberDraggableState { delta ->
                             dragDy += -delta
-                            scope.launch {
-                                height.snapTo(SheetMath.dragHeight(hs[snap], dragDy, hs))
-                            }
                         },
                         onDragStopped = { v ->
                             val dy = dragDy
                             dragDy = 0f
-                            settle(SheetMath.resolveDrag(snap, dy, -v / 1000f, height.value, hs))
+                            settle(SheetMath.resolveDrag(snap, dy, -v / 1000f, hs[snap] + dy, hs))
                         },
                     )
                     .padding(horizontal = 18.dp),

@@ -106,7 +106,25 @@ object SheetMath {
      * 要回答的问题只有一个——**这次位移够不够一格**。
      * 够就动一格，不够就回弹。
      */
-    fun resolveDrag(snap: Snap, dy: Float, vy: Float, h: Float?, hs: SheetHeights): Snap? {
+    /**
+     * 内容区下拉的两种行程**比把手长**（S11）。
+     *
+     * 理由不是手感偏好，是误触概率：把手只有 28dp，手指落在那里本身就是一个「我要动抽屉」
+     * 的声明；而内容区占了整块屏幕，用户十次里有八次是想滚列表，只是恰好划到头。
+     * 用同一个阈值，等于让「滚到顶继续划」和「我想收起抽屉」共用判据——前者必然误伤。
+     */
+    const val CONTENT_STEP_BASE = 150f
+    const val CONTENT_CLOSE_BASE = 220f
+
+    fun resolveDrag(
+        snap: Snap,
+        dy: Float,
+        vy: Float,
+        h: Float?,
+        hs: SheetHeights,
+        stepBase: Float = STEP_BASE,
+        closeBase: Float = CLOSE_BASE,
+    ): Snap? {
         val i = snap.ordinal
         val mag = abs(dy)
 
@@ -121,15 +139,15 @@ object SheetMath {
         if (up) {
             // 往上：focus 再往上什么都不做（上滑的语义是「还想看更大」，不是「想关掉」）
             if (snap == Snap.FOCUS) return snap
-            return if (mag >= needTravel(STEP_BASE, speed)) Snap.entries[i + 1] else snap
+            return if (mag >= needTravel(stepBase, speed)) Snap.entries[i + 1] else snap
         }
 
         // 往下：先判「是不是已经越过 peek 很深了」。这一条既是 peek 的收起判据，
         // 也兜住「从 browse 一路拖到最底」。
         val droop = if (snap == Snap.PEEK) mag else if (h != null) hs.peek - h else 0f
-        if (droop >= needTravel(CLOSE_BASE, speed)) return null
+        if (droop >= needTravel(closeBase, speed)) return null
         if (snap == Snap.PEEK) return snap // 再往下但不够 → 回弹
 
-        return if (mag >= needTravel(STEP_BASE, speed)) Snap.entries[i - 1] else snap
+        return if (mag >= needTravel(stepBase, speed)) Snap.entries[i - 1] else snap
     }
 }
