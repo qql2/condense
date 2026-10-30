@@ -127,7 +127,11 @@ object NodeWrite {
             val extra = if (before > 0 && kotlin.math.abs(now - before) > MTIME_TOLERANCE_MS) {
                 " mtime=%s→now(set=%s)".format(java.util.Date(before), pushed)
             } else ""
-            android.util.Log.d("CondenseIO", "atomicWrite $shown: ${took}ms [$reason]$extra")
+            val msg = "atomicWrite $shown: ${took}ms [$reason]$extra"
+            android.util.Log.d("CondenseIO", msg)
+            // logcat 是**看牌子**的（vivo 屏蔽第三方日志），diag.log 才是保底的账。
+            // 放在 took 之后算：这条自身的 IO 不算进被测量的耗时里。
+            Diagnostics.append(msg)
         }
     }
 

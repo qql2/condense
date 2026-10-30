@@ -39,6 +39,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.qql2.condense.data.Baseline
 import com.qql2.condense.data.ConflictResolver
+import com.qql2.condense.data.Diagnostics
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.LibraryRoot
@@ -68,6 +69,9 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 诊断流水账落在私有目录：vivo 那类 ROM 会把第三方应用的 logcat 全部吞掉，
+        // 没有它就只能靠「感觉慢不慢」。放在 setContent 之前，越早开始记越好。
+        Diagnostics.init(filesDir)
         enableEdgeToEdge()
         setContent {
             MaterialTheme {
@@ -109,11 +113,14 @@ private fun AppRoot() {
      */
     fun reload(silent: Boolean = false) {
         if (!silent) loading = true
+        // **在开扫时就把时刻记下来**，不是扫完才记：记在末尾的话，一个还没扫完的
+        // 慢扫描期间来的触发会绕过节流再起一轮。启动时实测过一次：ON_RESUME 抢在
+        // 首页加载完成之前插队，537 个节点白白扫了两遍（35+379ms 和 79+363ms）。
+        lastReloadAt = System.currentTimeMillis()
         scope.launch {
             val s = KnowledgeStore.load(context)
             snapshot = s
             loading = false
-            lastReloadAt = System.currentTimeMillis()
             // 刷新基线，但**跳过有未处理冲突副本的节点**：Syncthing 只在「两边都改过」
             // 时造副本，所以没有副本的文件当前内容迟早两端一致，可以当新基线；
             // 有副本的要保持旧基线不动，那正是合并要用的东西。
@@ -121,6 +128,12 @@ private fun AppRoot() {
             // texts 是 load 时已经读过的原文，不额外付 IO。
             val conflicted = s.conflicts.map { ConflictResolver.baseNameOf(it) }.toSet()
             withContext(Dispatchers.IO) { Baseline.refresh(context, s.texts, conflicted) }
+            // 扫描/解析耗时也进流水账：vivo 那类 ROM 看不到 logcat，但不代表不想知道
+            // 「进去要等多久」。这两个数字就是数据页上那行小字。
+            Diagnostics.append(
+                "reload(silent=$silent) 扫描 ${s.scanMs}ms · 解析 ${s.parseMs}ms · " +
+                    "${s.nodes.size} 节点 · ${s.conflicts.size} 副本",
+            )
         }
     }
 
@@ -135,6 +148,9 @@ private fun AppRoot() {
      * 且是后台静默的。1.5 秒节流挡住「进页面」与「回前台」同时触发的那一次重复。
      */
     fun reloadIfStale() {
+        // 首次加载还没完成（`snapshot` 为 null）就别插队——首页那一次会把它填上。
+        // 否则启动时会扫两遍，同一份 537 个节点付两次解析。
+        if (snapshot == null) return
         if (System.currentTimeMillis() - lastReloadAt < RELOAD_THROTTLE_MS) return
         reload(silent = true)
     }
