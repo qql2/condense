@@ -99,6 +99,19 @@ public final class OpsProbe {
         pass += ok ? 1 : 0; fail += ok ? 0 : 1;
         System.out.println("rename: " + r);
 
+        // ⑥ 导入：合法节点写进去；同一份再导一次必须被拒（同名跳过，不是另存一份）
+        String node = "---\ntitle: 导入探针节点\nstatus: 候选\nsrs: {due: null, interval: 0, ease: 2.5, reps: 0}\nedges:\nbuilt:\n---\n\n# 导入探针节点\n\n一句话。[^导入探针节点-s1]\n\n[^导入探针节点-s1]: ai_inferred · 2026-10-31T07:00 · m\n";
+        String imp = "{\"text\":\"" + esc(node) + "\"}";
+        r = CoreBridge.nativeOp(tmp.toString(), "import_node", imp);
+        ok = r.contains("\"ok\":true") && Files.exists(tmp.resolve("导入探针节点.md"));
+        pass += ok ? 1 : 0; fail += ok ? 0 : 1;
+        System.out.println("import_node: " + r);
+
+        String againImp = CoreBridge.nativeOp(tmp.toString(), "import_node", imp);
+        ok = againImp.contains("已有同名节点");
+        pass += ok ? 1 : 0; fail += ok ? 0 : 1;
+        System.out.println("import_node(重复): " + againImp);
+
         System.out.println("通过 " + pass + " / 失败 " + fail);
         System.out.println(fail == 0 ? "OPS PASS" : "OPS FAIL");
         if (fail != 0) System.exit(1);

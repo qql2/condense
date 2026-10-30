@@ -174,6 +174,25 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 Err(e) => Err(e.0),
             }
         }
+        "import_node" => {
+            // 只收「凝结认识的节点文件」：解析不了就不写。
+            // 半信半疑地写进去，库里会多一条打不开的脏数据，比拒绝导入更糟。
+            let text = str_arg("text")?;
+            let node = condense::node_file::read_node(&text).map_err(|e| e.0)?;
+            if node.title.trim().is_empty() {
+                return Err("没有 title".into());
+            }
+            let target = d.join(format!("{}.md", condense::node_file::title_to_filename(&node.title)));
+            if target.exists() {
+                return Err(format!("已有同名节点「{}」", node.title));
+            }
+            condense::fsutil::atomic_write(&target, text.as_bytes())
+                .map_err(|e| format!("写 {} 失败：{e}", target.display()))?;
+            Ok(format!(
+                "{{\"ok\":true,\"kind\":\"imported\",\"title\":\"{}\"}}",
+                node.title.replace('\\', "\\\\").replace('"', "\\\"")
+            ))
+        }
         "snooze" => {
             let title = str_arg("title")?;
             match writeback::snooze(d, &title) {
