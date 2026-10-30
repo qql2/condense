@@ -79,6 +79,10 @@ object NodeWrite {
      * 失败时一定把临时文件收走：留在 `nodes/` 里的半截文件会被当成节点读进去。
      */
     fun atomicWrite(target: File, content: String) {
+        // 写一次日志：知识库搬到 /sdcard 之后，一次写入要走 FUSE（模拟器上实测
+        // 单文件 0.5 秒，私有目录是同量级操作的 1/25）。这条日志是回答
+        // 「为什么点认可要等一下」的唯一依据——没有它只能猜。
+        val t0 = System.currentTimeMillis()
         val dir = target.parentFile ?: throw NodeFileException("目标文件没有父目录: $target")
         if (!dir.isDirectory && !dir.mkdirs()) throw NodeFileException("建不了目录: $dir")
         val tmp = File(dir, ".${target.name}.tmp.$TMP_TAG.${SEQ.incrementAndGet()}")
@@ -95,6 +99,11 @@ object NodeWrite {
             throw NodeFileException("写 ${target.name} 失败: ${e.javaClass.simpleName}: ${e.message}")
         }
         syncDir(dir)
+        // runCatching：JVM 单测里没有 android.util.Log（会抛 not mocked），
+        // 而这段逻辑本身不该因为日志失败而失败
+        runCatching {
+            android.util.Log.d("CondenseIO", "atomicWrite ${target.name}: ${System.currentTimeMillis() - t0}ms")
+        }
     }
 
     /** 让 rename 这个动作本身也落盘。做不到就算了——不能因为目录 fsync 不支持就不写文件。 */

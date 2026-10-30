@@ -164,9 +164,14 @@ fun ConflictScreen(
                                         msg = "已合并「${c.title}」" +
                                             (out.archived?.let { " · 副本已归档" } ?: "") +
                                             (if (out.remaining > 0) " · 还剩 ${out.remaining} 份同节点副本" else "")
+                                        // 同一节点还有别的副本就直接进下一份：不然要回列表再找一遍，
+                                        // 而「同一个节点反复冲突」正是副本多于一份的场景
+                                        val next = pendings.firstOrNull {
+                                            it.conflictName != c.conflictName && it.nodeName == c.nodeName
+                                        }
                                         pendings = pendings.filterNot { it.conflictName == c.conflictName }
                                         handled += 1
-                                        current = null
+                                        current = next
                                     } catch (e: Exception) {
                                         Haptics.reject(view)
                                         isErr = true

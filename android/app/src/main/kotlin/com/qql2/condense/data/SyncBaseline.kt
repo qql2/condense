@@ -119,7 +119,11 @@ object Baseline {
     private fun writeIndex(baseDir: File, index: Map<String, String>) {
         runCatching {
             val body = index.entries.sortedBy { it.key }.joinToString("") { "${it.key}\t${it.value}\n" }
-            NodeWrite.atomicWrite(File(baseDir, INDEX), body)
+            val f = File(baseDir, INDEX)
+            // **内容没变就不写**。这个索引 537 行 / 60KB，而 refresh 每次打开知识库都会跑；
+            // 实测在模拟器上写它要 700ms（FUSE + fsync），纯属白付。
+            if (f.isFile && runCatching { f.readText() }.getOrNull() == body) return
+            NodeWrite.atomicWrite(f, body)
         }
     }
 
