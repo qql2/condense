@@ -16,4 +16,7 @@ public final class CoreBridge {
     public static native String nativeVersion();
 
     public static native String nativeRoundtrip(String md);
+
+    /** 原样返回：基准用，单独量跨语言拷贝的成本。 */
+    public static native String nativeEcho(String s);
 }

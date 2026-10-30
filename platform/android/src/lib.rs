@@ -29,6 +29,12 @@ fn guarded<F: FnOnce() -> Result<String, String>>(f: F) -> String {
     }
 }
 
+/// 原样返回。**只用于基准**：把「跨语言拷贝」的成本从「解析计算」里剥出来，
+/// 否则量出来的是 read + write 的耗时，很容易被误当成边界开销。
+pub fn echo(s: &str) -> String {
+    s.to_string()
+}
+
 // **故意不加 `#[cfg(target_os = "android")]`**：加了之后宿主编出来的 .dylib 里
 // 一个 JNI 符号都没有，于是「边界通不通」这条判据只能等 NDK 就位才能验。
 // 而 JNI 符号表在链接期不依赖 libjvm（运行时才通过 JNIEnv 拿到函数表），
@@ -56,6 +62,19 @@ mod jni_bridge {
     }
 
     // Rust 2024：导出符号要写成 unsafe(no_mangle)
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeEcho(
+        mut env: JNIEnv,
+        _class: JClass,
+        s: JString,
+    ) -> jstring {
+        let input: String = match env.get_string(&s) {
+            Ok(v) => v.into(),
+            Err(_) => return to_jstring(&mut env, "ERR:入参不是合法 UTF-8".to_string()),
+        };
+        to_jstring(&mut env, echo(&input))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeRoundtrip(
         mut env: JNIEnv,
