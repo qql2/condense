@@ -385,8 +385,9 @@ private fun AppRoot(
                                     outcome
                                 },
                                 replace = { node, footnoteId, text ->
+                                    // 与认可同一条门面：引擎是 rust 走内核，否则回落 Kotlin
                                     val outcome = withContext(Dispatchers.IO) {
-                                        NodeWrite.replace(dir, node.title, footnoteId, text)
+                                        CoreOps.replace(context, dir, node.title, footnoteId, text)
                                     }
                                     // 改陈述会动 status（→「你的」）和历史，必须刷新快照，
                                     // 否则脑图上这个节点还是旧颜色
@@ -440,7 +441,7 @@ private fun AppRoot(
                         nodes = s.nodes,
                         onReview = { title, item, rating ->
                             val dir = KnowledgeStore.nodesDir(context)
-                            withContext(Dispatchers.IO) { NodeWrite.reviewItem(dir, title, item, rating) }
+                            withContext(Dispatchers.IO) { CoreOps.reviewItem(context, dir, title, item, rating) }
                         },
                         onSnooze = { title, item ->
                             val dir = KnowledgeStore.nodesDir(context)

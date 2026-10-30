@@ -27,6 +27,10 @@ object CoreBridge {
     fun roundtrip(md: String): String? =
         if (loadError != null) null else runCatching { nativeRoundtrip(md) }.getOrNull()
 
+    /** 通用写操作（op + JSON 参数）。失败返回 null。 */
+    fun op(nodesDir: String, op: String, argsJson: String): String? =
+        if (loadError != null) null else runCatching { nativeOp(nodesDir, op, argsJson) }.getOrNull()
+
     /** 认可一个节点，返回 JSON。失败返回 null。 */
     fun approve(nodesDir: String, title: String): String? =
         if (loadError != null) null else runCatching { nativeApprove(nodesDir, title) }.getOrNull()
@@ -44,6 +48,8 @@ object CoreBridge {
     private external fun nativeSnapshot(nodesDir: String): String
 
     private external fun nativeApprove(nodesDir: String, title: String): String
+
+    private external fun nativeOp(nodesDir: String, op: String, argsJson: String): String
 
     private external fun nativeFilenameForTitle(title: String): String
 

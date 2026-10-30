@@ -23,6 +23,85 @@ object CoreOps {
     @Serializable
     private data class ApproveReply(val ok: Boolean = false, val kind: String = "", val edges: Int = 0)
 
+    @Serializable
+    private data class ReplaceReply(val ok: Boolean = false, val kind: String = "", val oldKind: String? = null)
+
+    @Serializable
+    private data class ReviewReply(
+        val ok: Boolean = false,
+        val kind: String = "",
+        val due: String? = null,
+        val interval: Double = 0.0,
+        val ease: Double = 2.5,
+        val reps: Double = 0.0,
+        val status: String = "",
+    )
+
+    /** 通用写调用：引擎是 rust 才走内核，失败返回 null 让调用方回落。 */
+    private fun run(ctx: Context, dir: File, op: String, argsJson: String): String? {
+        if (!usable(ctx)) return null
+        val raw = CoreBridge.op(dir.absolutePath, op, argsJson) ?: return null
+        if (raw.startsWith("ERR:")) return null
+        return raw
+    }
+
+    private fun esc(s: String): String =
+        buildString {
+            s.forEach {
+                when (it) {
+                    '"' -> append("\\\"")
+                    '\\' -> append("\\\\")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> append(it)
+                }
+            }
+        }
+
+    /**
+     * 替换一条陈述。内核的失败一律回落 Kotlin——**回落不能半途**：
+     * 只要内核可能写了一半，就不该再让 Kotlin 写第二遍。这里靠「内核返回 ok 才算成功」保证：
+     * 内核报错时文件未被修改（writeback 是「读-改-写」，出错在写之前）。
+     */
+    fun replace(ctx: Context, dir: File, title: String, footnoteId: String, text: String): ReplaceOutcome {
+        val args = "{\"title\":\"${esc(title)}\",\"noteId\":\"${esc(footnoteId)}\",\"text\":\"${esc(text)}\"}"
+        val raw = run(ctx, dir, "replace", args)
+        if (raw != null) {
+            val r = runCatching { json.decodeFromString<ReplaceReply>(raw) }.getOrNull()
+            if (r != null && r.ok) {
+                return if (r.kind == "already_yours") {
+                    ReplaceOutcome.AlreadyYours
+                } else {
+                    // 内核只回 kind；旧版本来源由快照重读补（UI 提示「旧版进了历史」不依赖它）
+                    ReplaceOutcome.Replaced(SourceKind.AI_WRITTEN)
+                }
+            }
+        }
+        return NodeWrite.replace(dir, title, footnoteId, text)
+    }
+
+    /** 细颗粒评分（陈述/边）。内核失败回落 Kotlin。 */
+    fun reviewItem(ctx: Context, dir: File, title: String, item: ReviewItem, rating: Rating): Srs {
+        val kind = if (item is ReviewItem.Edge) "edge" else "statement"
+        val itemId = when (item) {
+            is ReviewItem.Edge -> item.id
+            is ReviewItem.Statement -> item.id
+        }
+        val ratingStr = rating.wire
+        val args = "{\"title\":\"${esc(title)}\",\"itemId\":\"${esc(itemId)}\"," +
+            "\"itemKind\":\"$kind\",\"rating\":\"$ratingStr\"}"
+        val raw = run(ctx, dir, "review", args)
+        if (raw != null) {
+            val r = runCatching { json.decodeFromString<ReviewReply>(raw) }.getOrNull()
+            if (r != null && r.ok) {
+                // 内核回完整 srs（due/interval/ease/reps），不是只有 due
+                return Srs(due = r.due, interval = r.interval, ease = r.ease, reps = r.reps)
+            }
+        }
+        return NodeWrite.reviewItem(dir, title, item, rating)
+    }
+
     /** 内核是否可用（未加载 / 引擎是 kotlin 都返回 false）。 */
     private fun usable(ctx: Context): Boolean =
         AppPrefs.coreEngine(ctx) == "rust" && CoreBridge.loadError == null
