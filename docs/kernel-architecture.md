@@ -123,7 +123,9 @@ coreVersion()                     -> String
 | **S12-0** | 建分支 + worktree + 本文档 | 文档过一遍，方向认可 | 删分支 |
 | **S12-1** ✅ | 拆 Cargo workspace：`core/` + `desktop/`，行为零变化 | `cargo test --workspace` 全绿（172 条） | 一个 commit `git revert` |
 | **S12-2** ✅ | 内核去环境依赖：端点改封装层注入、去掉 `std::env::var`；规则变成 5 条会红的测试（`core/tests/architecture.rs`） | `cargo test --workspace` 177 passed | 同上 |
-| **S12-3** | **探针**：NDK + `cargo-ndk` 产 `arm64-v8a`/`x86_64` 的 `.so`，一个 JNI 函数跑通 5 个共享 fixture 的 `read → write` 逐字节 | 能编、能调、逐字节一致、APK 增量 < 4MB | 丢弃产物，不动业务 |
+| **S12-3a** ✅ | **边界**：宿主 `.dylib` + 真 JVM 加载（不需要 NDK）。`platform/android/probe/run.sh` | 5 fixture 逐字节一致；非法输入返回 `ERR:`；崩溃被拦 | 删 `platform/android/` |
+| **S12-3b** | **装机**：NDK + `cargo-ndk` 产 `arm64-v8a`/`x86_64` 的 `.so`，模拟器里加载 | 能编、能调、APK 增量 < 4MB、`coreSnapshot` 537 节点 ≤ 400ms | 丢弃产物 |
+| **S12-3c** ✅ | **对账**：真实 537 节点 `read → write` 逐字节 | 536/537 一致 + 1 处已知行尾空白（见 §八） | 同上 |
 | **S12-4** | Kotlin 适配层：`CondenseCore` 接口 + JNI 实现；**与现有 Kotlin 实现并存**，按模块开关 | 同一份操作，两条路径输出一致（对账测试） | 关开关即回退 |
 | **S12-5** | 逐模块切换：`node_file` → `writeback` → `merge` → `srs` → `extract`；每切一个就删掉对应 Kotlin 实现 | 每切一个，单测 + 真机全过 | 每个模块一个 commit |
 | **S12-6** | 收尾：删净 Kotlin 内核；CI 加 grep 守卫；文档改成「一份内核」 | 手机端非 UI 代码 < 1000 行 | 依 S12-5 各 commit |
@@ -163,3 +165,15 @@ coreVersion()                     -> String
 - 不把 Compose UI 迁成 KMP（UI 就是平台专用的，这是本架构的前提）；
 - 不做 iOS（没有需求；但 core 天然可用，真要时只需再写一个封装）；
 - 不在这一轮动 `desktop/` 的行为（命令、接口、端口全不变）。
+
+
+---
+
+## 八、已发现的分歧（对账的产出）
+
+| 分歧 | 表现 | 处理 |
+|---|---|---|
+| 脚注行尾空白 | `XREAL NRSDK 的 Access RGB Camera 示例场景组.md` 的 `[^e-1]` 行末尾有一个空格；Rust 解析时 trim 掉，Kotlin 保留 → 写回差 1 字节 | 未裁决。选项：(a) 内核改成保留（字节诚实，但动解析规则）；(b) 接受规范化并在写回时留痕。测试把上限卡在 1，变多即报 |
+
+这一类分歧是**迁移的收益本身**：不拆内核，它永远不会被发现，只会在某次「手机写完电脑读」时
+表现为一个看不懂的 diff。
