@@ -117,6 +117,14 @@ export function SyncConflicts({ onMerged }) {
               两边的改动落在不同地方，合并后两边的都会保留。副本会移进 backup/，合错了还能找回。
             </div>
           )}
+          {/* 有没有基线决定了这次是「三方合并」还是「两边取并集」——
+              不说清楚，用户看到「删掉的内容又回来了」会以为是 bug。
+              手机端冲突页有这行，两处措辞保持一致（合并基线，区别于数据页的「同步起点」）。 */}
+          <div className="dm-hint" style={{ marginLeft: 0 }}>
+            {current.has_base
+              ? '有合并基线 · 三方合并（能分清哪边改的）'
+              : '没有合并基线 · 退化成两边并集（可能把你删掉的内容加回来，但不会丢内容）'}
+          </div>
           {current.conflicts.map((c) => (
             <div key={c.id} style={{ marginTop: 10 }}>
               <div style={{ fontSize: 12, color: 'var(--text-dim)', marginBottom: 4 }}>
@@ -207,7 +215,7 @@ export function SyncConflicts({ onMerged }) {
               </span>
             </div>
             <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 2 }}>
-              {p.has_base ? '有基线 · 三方合并' : '没有基线 · 退化成两边并集（不会丢内容）'}
+              {p.has_base ? '有合并基线 · 三方合并' : '没有合并基线 · 退化成两边并集（不会丢内容）'}
             </div>
           </div>
         ))}
