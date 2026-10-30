@@ -261,13 +261,15 @@ fn cmd_extract(args: &[String]) {
 /**
  * 扫 `nodes/` 下的冲突副本，能自动合的直接合，剩下的列出来。
  *
- * 与手机端的收件箱同口径（同一套三方合并规则）。区别是这里没有逐条裁决：
- * CLI 的定位是「批量自动合 + 报告」，真要逐条选去手机（或以后的 Web 端）。
+ * 分析与写回都走 `sync_merge`（和 `/api/sync/conflict*` 同一套）——CLI 和 Web 各写一份
+ * 一定会有一条先改另一条忘，然后「命令行说能合、网页说不能合」，那种不一致比功能缺失更难查。
  *
  * 基线放 `nodes/` 的**同级** `.sync/`（不在 nodes 里面，否则会被同步工具传出去）；
  * 手机端放在 App 私有目录，两边各记各的「上次一致」。
  */
 fn cmd_merge(args: &[String]) {
+    use condense::sync_merge::{analyze_all, apply, list_conflicts};
+
     let nodes = arg_value(args, "--nodes").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("data/nodes"));
     let dry = args.iter().any(|a| a == "--dry");
     let prefer_theirs = args.iter().any(|a| a == "--theirs");
@@ -284,76 +286,36 @@ fn cmd_merge(args: &[String]) {
         exit(1);
     }
 
-    let base_dir = nodes.parent().unwrap_or(&nodes).join(".sync");
-    let backup_dir = nodes.parent().unwrap_or(&nodes).join("backup");
+    let parent = nodes.parent().unwrap_or(&nodes);
+    let base_dir = parent.join(".sync");
+    let backup_dir = parent.join("backup");
 
-    let names: Vec<String> = std::fs::read_dir(&nodes)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| condense::node_file::is_conflict_copy(n))
-                .collect()
-        })
-        .unwrap_or_default();
-
+    let names = list_conflicts(&nodes);
     if names.is_empty() {
         println!("没有冲突副本（{}）", nodes.display());
         return;
     }
     println!("发现 {} 份冲突副本（{}）\n", names.len(), nodes.display());
 
+    let (ok, bad) = analyze_all(&nodes, &base_dir, &names);
     let mut merged_ok = 0usize;
     let mut pending = 0usize;
-    let mut broken = 0usize;
+    let mut failed = 0usize;
 
-    for name in &names {
-        let node_name = condense::merge::base_name_of(name);
-        let theirs_md = match std::fs::read_to_string(nodes.join(name)) {
-            Ok(s) => s,
-            Err(e) => {
-                broken += 1;
-                println!("✗ {node_name}\n   读不了副本：{e}\n");
-                continue;
-            }
-        };
-        let theirs = match condense::node_file::read_node(&theirs_md) {
-            Ok(n) => n,
-            Err(e) => {
-                broken += 1;
-                println!("✗ {node_name}\n   副本本身不是合法节点：{e}\n");
-                continue;
-            }
-        };
-        let mine_path = nodes.join(&node_name);
-        let (mine, mine_missing) = if mine_path.is_file() {
-            match std::fs::read_to_string(&mine_path).ok().and_then(|s| condense::node_file::read_node(&s).ok()) {
-                Some(n) => (n, false),
-                None => {
-                    broken += 1;
-                    println!("✗ {node_name}\n   主文件读不了（副本先留着，别删）\n");
-                    continue;
-                }
-            }
-        } else {
-            (theirs.clone(), true)
-        };
+    for (name, err) in &bad {
+        failed += 1;
+        println!("✗ {name}\n   {err}（副本先留着，别删）\n");
+    }
 
-        // 没基线就退化成两路（拿主文件当基线）——宁可多留不丢
-        let base = std::fs::read_to_string(base_dir.join(&node_name))
-            .ok()
-            .and_then(|s| condense::node_file::read_node(&s).ok())
-            .unwrap_or_else(|| mine.clone());
-
-        let r = condense::merge::merge(&base, &mine, &theirs, prefer_theirs);
-
-        if !r.clean() && !force {
+    for p in &ok {
+        if !p.clean() && !force {
             pending += 1;
-            println!("✗ {node_name}");
-            if mine_missing {
+            println!("✗ {}", p.node_name);
+            if p.mine_missing {
                 println!("   （主文件不存在，这是对方新增的）");
             }
-            println!("   {} 处需要你定：", r.conflicts.len());
-            for c in &r.conflicts {
+            println!("   {} 处需要你定：", p.conflicts.len());
+            for c in &p.conflicts {
                 match c {
                     condense::merge::Conflict::Scalar { field, base, mine, theirs } => {
                         println!("   · {field}");
@@ -368,118 +330,58 @@ fn cmd_merge(args: &[String]) {
                     }
                 }
             }
-            println!("   未改动。用 --theirs / --mine 统一取一边，或去手机收件箱逐条选。\n");
+            println!("   未改动。用 --theirs / --mine 统一取一边，或去手机/网页上的收件箱逐条选。\n");
             continue;
         }
 
         if dry {
             merged_ok += 1;
-            println!("✓ {node_name}");
+            println!("✓ {}", p.node_name);
             println!("   能自动合并（--dry，没写盘）");
-            for n in &r.notes {
+            for n in &p.notes {
                 println!("   · {n}");
             }
             println!();
             continue;
         }
 
-        // 先序列化，再写——写坏了在落盘前抛，不留半截文件
-        let out = match condense::node_file::write_node(&r.merged) {
-            Ok(s) => s,
-            Err(e) => {
-                broken += 1;
-                println!("✗ {node_name}\n   序列化失败（没动文件）：{e}\n");
-                continue;
-            }
-        };
-        if let Err(e) = condense::fsutil::atomic_write(&mine_path, &out) {
-            broken += 1;
-            println!("✗ {node_name}\n   写回失败（副本还在）：{e}\n");
-            continue;
-        }
-        // 归档副本：合并是有损的，被丢掉的那一版只存在于副本里
-        let archived = archive_conflict(&nodes, &backup_dir, name);
-        // 基线跟上新内容，否则下次冲突拿过期基线去合
-        let _ = condense::fsutil::atomic_write(base_dir.join(&node_name), &out);
+        // 能自动合时 decisions 为空（没有要裁决的）；强制模式给每处冲突都指定方向
+        let decisions: std::collections::BTreeMap<String, bool> = p
+            .conflicts
+            .iter()
+            .map(|c| (c.id(), prefer_theirs))
+            .collect();
 
-        merged_ok += 1;
-        println!("✓ {node_name}");
-        println!("   已写回{}", if mine_missing { "（主文件是新建的）" } else { "" });
-        if !r.clean() {
-            println!(
-                "   ⚠ 按 --{} 强制写入了 {} 处冲突（另一方的内容只留在归档副本里）",
-                if prefer_theirs { "theirs" } else { "mine" },
-                r.conflicts.len()
-            );
+        match apply(&nodes, &base_dir, &backup_dir, &p.conflict_name, &decisions) {
+            Ok(a) => {
+                merged_ok += 1;
+                println!("✓ {}", a.node_name);
+                println!("   已写回{}", if p.mine_missing { "（主文件是新建的）" } else { "" });
+                for n in &p.notes {
+                    println!("   · {n}");
+                }
+                if a.conflicts > 0 {
+                    println!(
+                        "   ⚠ 按 --{} 强制写入了 {} 处冲突（另一方的内容只留在归档副本里）",
+                        if prefer_theirs { "theirs" } else { "mine" },
+                        a.conflicts
+                    );
+                }
+                match a.archived {
+                    Some(path) => println!("   副本归档 → {}", path.display()),
+                    None => println!("   副本归档失败（副本还留在 nodes/ 里）"),
+                }
+                println!();
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {}\n   {e}\n", p.node_name);
+            }
         }
-        for n in &r.notes {
-            println!("   · {n}");
-        }
-        match archived {
-            Some(p) => println!("   副本归档 → {}", p.display()),
-            None => println!("   副本归档失败（副本还留在 nodes/ 里）"),
-        }
-        println!();
     }
 
-    println!(
-        "合计：{} 份已合并 · {} 份待处理 · {} 份读不了",
-        merged_ok, pending, broken
-    );
+    println!("合计：{merged_ok} 份已合并 · {pending} 份待处理 · {failed} 份读不了/失败");
     if merged_ok > 0 && !dry {
         println!("提示：快照还是旧的，跑一次 `condense export` 或重启 serve。");
     }
-}
-
-/** 把冲突副本移进 `backup/`，不删——被丢掉的那一版只在这里。 */
-fn archive_conflict(nodes: &std::path::Path, backup: &std::path::Path, name: &str) -> Option<PathBuf> {
-    let src = nodes.join(name);
-    if !src.is_file() {
-        return None;
-    }
-    if !backup.is_dir() && std::fs::create_dir_all(backup).is_err() {
-        return None;
-    }
-    let stamp = chrono_like_stamp();
-    let mut dst = backup.join(format!("{name}.{stamp}.conflict"));
-    let mut n = 2;
-    while dst.exists() {
-        dst = backup.join(format!("{name}.{stamp}-{n}.conflict"));
-        n += 1;
-    }
-    if std::fs::rename(&src, &dst).is_ok() {
-        return Some(dst);
-    }
-    // 跨分区时 rename 会失败，退回复制 + 删
-    if std::fs::copy(&src, &dst).is_ok() && std::fs::remove_file(&src).is_ok() {
-        return Some(dst);
-    }
-    None
-}
-
-/** `YYYYmmdd-HHMMSS`（本地时间，粗到秒——归档件不参与排序，够用） */
-fn chrono_like_stamp() -> String {
-    // 零依赖：用 SystemTime 反推本地时间要写一堆，直接复用 export 里的日期函数
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let days = (now / 86_400) as i64;
-    let secs = now % 86_400;
-    let (y, m, d) = civil_from_days(days);
-    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
-}
-
-/** 天数（1970-01-01 起）→ 公历年月日。Hinnant 算法。 */
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
 }

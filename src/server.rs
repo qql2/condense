@@ -346,6 +346,14 @@ fn extract_state_json(repo: &Repo) -> String {
     )
 }
 
+/// `Option<String>` → JSON 字符串或 null。冲突里 null 表示「那一侧删掉了」。
+fn opt_json(v: &Option<String>) -> String {
+    match v {
+        Some(x) => format!("\"{}\"", json_escape(x)),
+        None => "null".into(),
+    }
+}
+
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -2050,6 +2058,147 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 "OK",
                 &format!(r#"{{"ok":true,"vocab_size":{}}}"#, vocab.len()),
             );
+        }
+        ("GET", "/api/sync/conflicts") => {
+            // 同步冲突副本清单。与 CLI 的 `condense merge`、手机收件箱同一套分析逻辑
+            // （`sync_merge::analyze`），三处结论必须一致。
+            let repo = cfg.repos.current();
+            let nodes = repo.nodes.clone();
+            let base_dir = nodes.parent().unwrap_or(&nodes).join(".sync");
+            let names = crate::sync_merge::list_conflicts(&nodes);
+            let (ok, bad) = crate::sync_merge::analyze_all(&nodes, &base_dir, &names);
+
+            let items: Vec<String> = ok
+                .iter()
+                .map(|p| {
+                    let cs: Vec<String> = p
+                        .conflicts
+                        .iter()
+                        .map(|c| match c {
+                            crate::merge::Conflict::Scalar { field, base, mine, theirs } => format!(
+                                r#"{{"kind":"scalar","id":"{}","field":"{}","key":"{}","base":"{}","mine":"{}","theirs":"{}"}}"#,
+                                json_escape(&c.id()),
+                                json_escape(field),
+                                json_escape(field),
+                                json_escape(base),
+                                json_escape(mine),
+                                json_escape(theirs)
+                            ),
+                            crate::merge::Conflict::Item { field, key, mine, theirs } => format!(
+                                r#"{{"kind":"item","id":"{}","field":"{}","key":"{}","base":null,"mine":{},"theirs":{}}}"#,
+                                json_escape(&c.id()),
+                                json_escape(field),
+                                json_escape(key),
+                                opt_json(mine),
+                                opt_json(theirs)
+                            ),
+                        })
+                        .collect();
+                    let notes: Vec<String> =
+                        p.notes.iter().map(|n| format!("\"{}\"", json_escape(n))).collect();
+                    format!(
+                        r#"{{"conflict_file":"{}","node":"{}","title":"{}","clean":{},"has_base":{},"mine_missing":{},"conflicts":[{}],"notes":[{}]}}"#,
+                        json_escape(&p.conflict_name),
+                        json_escape(&p.node_name),
+                        json_escape(&p.title),
+                        p.clean(),
+                        p.has_base,
+                        p.mine_missing,
+                        cs.join(","),
+                        notes.join(",")
+                    )
+                })
+                .collect();
+            let bad_json: Vec<String> = bad
+                .iter()
+                .map(|(n, e)| {
+                    format!(r#"{{"conflict_file":"{}","error":"{}"}}"#, json_escape(n), json_escape(e))
+                })
+                .collect();
+
+            respond_json(
+                &mut stream,
+                200,
+                "OK",
+                &format!(
+                    r#"{{"ok":true,"repo":"{}","conflicts":[{}],"broken":[{}]}}"#,
+                    json_escape(&repo.name),
+                    items.join(","),
+                    bad_json.join(",")
+                ),
+            );
+        }
+        ("POST", "/api/sync/merge") => {
+            // 按裁决合并一份冲突副本。decisions: {冲突 id: 是否用对方那版}
+            let j = match parse_json(&body) {
+                Ok(j) => j,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(
+                            r#"{{"ok":false,"error":"请求体不是合法 JSON: {}"}}"#,
+                            json_escape(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let Some(conflict_file) = j.get("conflict_file").and_then(|v| v.as_str()) else {
+                respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"ok":false,"error":"缺 conflict_file"}"#,
+                );
+                return;
+            };
+            let mut decisions: std::collections::BTreeMap<String, bool> =
+                std::collections::BTreeMap::new();
+            if let Some(JsonValue::Obj(m)) = j.get("decisions") {
+                for (k, v) in m {
+                    if let JsonValue::Bool(b) = v {
+                        decisions.insert(k.clone(), *b);
+                    }
+                }
+            }
+
+            let repo = cfg.repos.current();
+            let nodes = repo.nodes.clone();
+            let parent = nodes.parent().unwrap_or(&nodes);
+            let base_dir = parent.join(".sync");
+            let backup_dir = parent.join("backup");
+
+            match crate::sync_merge::apply(&nodes, &base_dir, &backup_dir, conflict_file, &decisions) {
+                Ok(a) => {
+                    // 合并会改节点内容 → 快照必须重建，否则前端看到的还是旧的
+                    if let Err(e) = refresh_snapshot(&repo) {
+                        eprintln!("[serve] 合并后刷新快照失败: {e}");
+                    }
+                    note(format!("sync_merge title=\"{}\" conflicts={}", a.node_name, a.conflicts));
+                    respond_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!(
+                            r#"{{"ok":true,"node":"{}","conflicts":{},"archived":{}}}"#,
+                            json_escape(&a.node_name),
+                            a.conflicts,
+                            match &a.archived {
+                                Some(p) => format!("\"{}\"", json_escape(&p.to_string_lossy())),
+                                None => "null".into(),
+                            }
+                        ),
+                    );
+                }
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
+            }
         }
         ("GET", "/api/repos") => {
             // P2-4（D14）：仓库列表 + 当前仓库；数据 tab 的仓库区一次拉全

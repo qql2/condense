@@ -73,10 +73,24 @@ pub fn merge(
     theirs: &CondenseNode,
     prefer_theirs: bool,
 ) -> MergeResult {
+    merge_with(base, mine, theirs, &|_| prefer_theirs)
+}
+
+/// 同上，但**逐条裁决**：`decide` 返回 true 表示这一处用对方那版。
+///
+/// 为什么做成回调而不是「事后在 merged 上改值」：合并的每一步（标量 / 增删 / 改值）
+/// 都有「取哪边」的分岔，事后改还要重新处理「一边删了」的情形，比在这里一次判清更绕。
+/// 手机收件箱和 Web 收件箱都走这条路。
+pub fn merge_with(
+    base: &CondenseNode,
+    mine: &CondenseNode,
+    theirs: &CondenseNode,
+    decide: &dyn Fn(&Conflict) -> bool,
+) -> MergeResult {
     let mut conflicts: Vec<Conflict> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
 
-    let title = merge_scalar("标题", &base.title, &mine.title, &theirs.title, prefer_theirs, &mut conflicts);
+    let title = merge_scalar("标题", &base.title, &mine.title, &theirs.title, decide, &mut conflicts);
 
     // 认可程度是**有序**的（候选 < 正式 < 你的），所以「一边正式一边你的」不该算冲突：
     // 取更高的那个就是正确答案，问人只会让人烦。这是唯一一条业务规则压过严格三路的地方。
@@ -93,13 +107,15 @@ pub fn merge(
     } else if theirs.srs == base.srs {
         mine.srs.clone()
     } else {
-        conflicts.push(Conflict::Item {
+        let c = Conflict::Item {
             field: "节点级复习排期".into(),
             key: "srs".into(),
             mine: Some(srs_text(&mine.srs)),
             theirs: Some(srs_text(&theirs.srs)),
-        });
-        if prefer_theirs { theirs.srs.clone() } else { mine.srs.clone() }
+        };
+        let use_theirs = decide(&c);
+        conflicts.push(c);
+        if use_theirs { theirs.srs.clone() } else { mine.srs.clone() }
     };
 
     // 复习排期：两边都给同一张卡评过分时取**进度更靠前**的那次（reps 大的）。
@@ -107,12 +123,12 @@ pub fn merge(
     let srs_stmt = merge_map(
         &base.srs_stmt, &mine.srs_stmt, &theirs.srs_stmt, "复习排期",
         srs_text, |m, t| Some(if m.reps >= t.reps { m.clone() } else { t.clone() }),
-        prefer_theirs, &mut conflicts,
+        decide, &mut conflicts,
     );
     let srs_edge = merge_map(
         &base.srs_edge, &mine.srs_edge, &theirs.srs_edge, "边复习排期",
         srs_text, |m, t| Some(if m.reps >= t.reps { m.clone() } else { t.clone() }),
-        prefer_theirs, &mut conflicts,
+        decide, &mut conflicts,
     );
 
     // 边：键是 (type, to) —— 同一个类型指向同一个节点，业务上就是同一条边。
@@ -136,7 +152,7 @@ pub fn merge(
                 note_text,
             })
         },
-        prefer_theirs, &mut conflicts,
+        decide, &mut conflicts,
     );
     let edges: Vec<Edge> = merged_edges.values().cloned().collect();
 
@@ -148,7 +164,7 @@ pub fn merge(
     let (_, merged_st) = merge_ordered(
         &st(base), &st(mine), &st(theirs), "陈述", |s| s.text.clone(),
         |m, t| if m.text == t.text { Some(m.clone()) } else { None },
-        prefer_theirs, &mut conflicts,
+        decide, &mut conflicts,
     );
     let statements: Vec<Statement> = merged_st.values().cloned().collect();
 
@@ -207,7 +223,7 @@ fn merge_scalar(
     base: &str,
     mine: &str,
     theirs: &str,
-    prefer_theirs: bool,
+    decide: &dyn Fn(&Conflict) -> bool,
     conflicts: &mut Vec<Conflict>,
 ) -> String {
     if mine == theirs {
@@ -217,13 +233,15 @@ fn merge_scalar(
     } else if theirs == base {
         mine.to_string()
     } else {
-        conflicts.push(Conflict::Scalar {
+        let c = Conflict::Scalar {
             field: field.into(),
             base: base.into(),
             mine: mine.into(),
             theirs: theirs.into(),
-        });
-        if prefer_theirs { theirs.to_string() } else { mine.to_string() }
+        };
+        let use_theirs = decide(&c);
+        conflicts.push(c);
+        if use_theirs { theirs.to_string() } else { mine.to_string() }
     }
 }
 
@@ -247,14 +265,14 @@ fn merge_map<V: Clone + PartialEq>(
     field: &str,
     render: impl Fn(&V) -> String,
     on_both: impl Fn(&V, &V) -> Option<V>,
-    prefer_theirs: bool,
+    decide: &dyn Fn(&Conflict) -> bool,
     conflicts: &mut Vec<Conflict>,
 ) -> BTreeMap<String, V> {
     let mine_pairs: Vec<(String, V)> = mine.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let theirs_pairs: Vec<(String, V)> = theirs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let base_pairs: Vec<(String, V)> = base.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let (order, out) = merge_ordered(
-        &base_pairs, &mine_pairs, &theirs_pairs, field, render, on_both, prefer_theirs, conflicts,
+        &base_pairs, &mine_pairs, &theirs_pairs, field, render, on_both, decide, conflicts,
     );
     // BTreeMap 的调用方不在意顺序（srs 是 map），这里只把值交出去
     let _ = order;
@@ -269,7 +287,7 @@ fn merge_ordered<V: Clone + PartialEq>(
     field: &str,
     render: impl Fn(&V) -> String,
     on_both: impl Fn(&V, &V) -> Option<V>,
-    prefer_theirs: bool,
+    decide: &dyn Fn(&Conflict) -> bool,
     conflicts: &mut Vec<Conflict>,
 ) -> OrderedMap<V> {
     let bmap: BTreeMap<&str, &V> = base.iter().map(|(k, v)| (k.as_str(), v)).collect();
@@ -313,26 +331,30 @@ fn merge_ordered<V: Clone + PartialEq>(
                         out.insert(k.clone(), v);
                     }
                     None => {
-                        conflicts.push(Conflict::Item {
+                        let c = Conflict::Item {
                             field: field.into(),
                             key: k.clone(),
                             mine: Some(render(mv)),
                             theirs: Some(render(tv)),
-                        });
-                        let pick = if prefer_theirs { tv } else { mv };
+                        };
+                        let use_theirs = decide(&c);
+                        conflicts.push(c);
+                        let pick = if use_theirs { tv } else { mv };
                         out.insert(k.clone(), (*pick).clone());
                     }
                 }
             }
             // 一边删一边改：删掉会丢对方改动，留着会无视我的删除，只能问人
             (mv, tv) => {
-                conflicts.push(Conflict::Item {
+                let c = Conflict::Item {
                     field: field.into(),
                     key: k.clone(),
                     mine: mv.map(|v| render(*v)),
                     theirs: tv.map(|v| render(*v)),
-                });
-                let pick = if prefer_theirs { tv } else { mv };
+                };
+                let use_theirs = decide(&c);
+                conflicts.push(c);
+                let pick = if use_theirs { tv } else { mv };
                 if let Some(v) = pick {
                     out.insert(k.clone(), (*v).clone());
                 }

@@ -291,3 +291,118 @@ fn 强制取对方那一版时写入的是对方内容() {
     assert!(!r.clean());
     assert_eq!(st(&r.merged, "s1"), "他改成 B。");
 }
+
+/* ────────────────── sync_merge：分析与写回 ────────────────── */
+
+use condense::sync_merge;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+fn tmpdir(tag: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("condense-merge-test-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(p.join("nodes")).unwrap();
+    std::fs::create_dir_all(p.join(".sync")).unwrap();
+    p
+}
+
+const CONFLICT: &str = "测试节点.md.sync-conflict-20261029-201500-ABCDEFG.md";
+
+fn write_fixture(root: &PathBuf, mine: CondenseNode, theirs: CondenseNode, base: CondenseNode) {
+    use condense::node_file::write_node;
+    std::fs::write(root.join("nodes/测试节点.md"), write_node(&mine).unwrap()).unwrap();
+    std::fs::write(root.join("nodes").join(CONFLICT), write_node(&theirs).unwrap()).unwrap();
+    std::fs::write(root.join(".sync/测试节点.md"), write_node(&base).unwrap()).unwrap();
+}
+
+#[test]
+fn 分析能看出能不能自动合() {
+    let root = tmpdir("analyze");
+    write_fixture(
+        &root,
+        node(Spec { status: "正式", ..Default::default() }),
+        node(Spec { line2: "对方改的第二句。", ..Default::default() }),
+        node(Spec::default()),
+    );
+    let p = sync_merge::analyze(&root.join("nodes"), &root.join(".sync"), CONFLICT).unwrap();
+    assert!(p.clean(), "不同字段的改动不该算冲突");
+    assert!(p.has_base);
+    assert_eq!(p.node_name, "测试节点.md");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 没裁决完就不许写() {
+    let root = tmpdir("reject");
+    write_fixture(
+        &root,
+        node(Spec { line1: "我改成 A。", ..Default::default() }),
+        node(Spec { line1: "他改成 B。", ..Default::default() }),
+        node(Spec::default()),
+    );
+    let p = sync_merge::analyze(&root.join("nodes"), &root.join(".sync"), CONFLICT).unwrap();
+    assert!(!p.clean());
+
+    let e = sync_merge::apply(
+        &root.join("nodes"), &root.join(".sync"), &root.join("backup"), CONFLICT,
+        &BTreeMap::new(),
+    )
+    .unwrap_err();
+    assert!(e.contains("没选"), "错误要说清差几处：{e}");
+
+    // 主文件原封不动
+    let md = std::fs::read_to_string(root.join("nodes/测试节点.md")).unwrap();
+    assert!(md.contains("我改成 A。"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 裁决后写回并归档副本() {
+    let root = tmpdir("apply");
+    write_fixture(
+        &root,
+        node(Spec { line1: "我改成 A。", ..Default::default() }),
+        node(Spec { line1: "他改成 B。", ..Default::default() }),
+        node(Spec::default()),
+    );
+    let p = sync_merge::analyze(&root.join("nodes"), &root.join(".sync"), CONFLICT).unwrap();
+    let mut d = BTreeMap::new();
+    for c in &p.conflicts {
+        d.insert(c.id(), true); // 全部用对方那版
+    }
+    let a = sync_merge::apply(&root.join("nodes"), &root.join(".sync"), &root.join("backup"), CONFLICT, &d).unwrap();
+
+    assert_eq!(st(&a.written, "s1"), "他改成 B。");
+    // 副本从 nodes/ 消失，进 backup/
+    assert!(!root.join("nodes").join(CONFLICT).exists(), "副本要离开 nodes/，否则一直报冲突");
+    let archived = a.archived.expect("必须归档");
+    assert!(archived.is_file(), "归档的那份要还在（合错了能找回）");
+    // 基线跟上新内容
+    let base_md = std::fs::read_to_string(root.join(".sync/测试节点.md")).unwrap();
+    assert!(base_md.contains("他改成 B。"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 坏副本不拖垮其他副本() {
+    let root = tmpdir("broken");
+    write_fixture(
+        &root,
+        node(Spec::default()),
+        node(Spec { line2: "对方的。", ..Default::default() }),
+        node(Spec::default()),
+    );
+    std::fs::write(
+        root.join("nodes/测试节点.md.sync-conflict-20261029-201501-BADBAD1.md"),
+        "这不是一个节点文件",
+    )
+    .unwrap();
+
+    let names = sync_merge::list_conflicts(&root.join("nodes"));
+    assert_eq!(names.len(), 2);
+    let (ok, bad) = sync_merge::analyze_all(&root.join("nodes"), &root.join(".sync"), &names);
+    assert_eq!(ok.len(), 1);
+    assert_eq!(bad.len(), 1);
+    assert!(bad[0].1.contains("不是合法节点") || bad[0].1.contains("副本"));
+    let _ = std::fs::remove_dir_all(&root);
+}
