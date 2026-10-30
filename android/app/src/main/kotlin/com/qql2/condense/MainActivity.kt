@@ -403,7 +403,7 @@ private fun AppRoot(
                                 },
                                 addEdge = { node, to, type, note ->
                                     val r = withContext(Dispatchers.IO) {
-                                        NodeWrite.addEdge(dir, node.title, to, type, note)
+                                        CoreOps.addEdge(context, dir, node.title, to, type, note)
                                     }
                                     // 加边会改变脑图的连线 → 必须刷新
                                     reload()
@@ -411,21 +411,21 @@ private fun AppRoot(
                                 },
                                 removeEdge = { node, noteId ->
                                     val r = withContext(Dispatchers.IO) {
-                                        NodeWrite.removeEdge(dir, node.title, noteId)
+                                        CoreOps.removeEdge(context, dir, node.title, noteId)
                                     }
                                     reload()
                                     r
                                 },
                                 editEdge = { node, noteId, type, note ->
                                     val r = withContext(Dispatchers.IO) {
-                                        NodeWrite.editEdge(dir, node.title, noteId, type, note)
+                                        CoreOps.editEdge(context, dir, node.title, noteId, type, note)
                                     }
                                     reload()
                                     r
                                 },
                                 rename = { node, newName ->
                                     val r = withContext(Dispatchers.IO) {
-                                        NodeWrite.rename(dir, node.title, newName)
+                                        CoreOps.rename(context, dir, node.title, newName)
                                     }
                                     // 改名会动很多文件（新文件 + 所有指向它的节点），必须重读
                                     reload()
@@ -445,7 +445,7 @@ private fun AppRoot(
                         },
                         onSnooze = { title, item ->
                             val dir = KnowledgeStore.nodesDir(context)
-                            withContext(Dispatchers.IO) { NodeWrite.snoozeItem(dir, title, item) }
+                            withContext(Dispatchers.IO) { CoreOps.snooze(context, dir, title, item) }
                         },
                         // 会话结束（完成/中途退出）刷一次：评分写的 srs 要反映到快照。
                         // 会话中途不刷——逐条评分记在本地，磁盘是真相源，中途杀掉也不丢一致性。

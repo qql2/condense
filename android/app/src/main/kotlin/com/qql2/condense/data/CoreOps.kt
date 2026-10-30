@@ -81,6 +81,74 @@ object CoreOps {
         return NodeWrite.replace(dir, title, footnoteId, text)
     }
 
+    @Serializable
+    private data class RenameReply(val ok: Boolean = false, val edgesUpdated: Int = 0)
+
+    @Serializable
+    private data class EdgeReply(val ok: Boolean = false, val kind: String = "", val noteId: String = "")
+
+    @Serializable
+    private data class SnoozeReply(val ok: Boolean = false, val until: String = "")
+
+    /** 改名：会动很多文件，是写操作里最危险的一个。内核失败回落 Kotlin。 */
+    fun rename(ctx: Context, dir: File, old: String, newName: String): RenameOutcome {
+        val raw = run(ctx, dir, "rename", "{\"title\":\"${esc(old)}\",\"newTitle\":\"${esc(newName)}\"}")
+        if (raw != null) {
+            val r = runCatching { json.decodeFromString<RenameReply>(raw) }.getOrNull()
+            if (r != null && r.ok) return RenameOutcome(r.edgesUpdated, emptyList())
+        }
+        return NodeWrite.rename(dir, old, newName)
+    }
+
+    fun addEdge(ctx: Context, dir: File, from: String, to: String, type: String, note: String): EdgeOutcome {
+        val args = "{\"title\":\"${esc(from)}\",\"to\":\"${esc(to)}\"," +
+            "\"type\":\"$type\",\"note\":\"${esc(note)}\"}"
+        val raw = run(ctx, dir, "edge_add", args)
+        if (raw != null) {
+            val r = runCatching { json.decodeFromString<EdgeReply>(raw) }.getOrNull()
+            if (r != null && r.ok) return EdgeOutcome.Added(r.noteId)
+        }
+        return NodeWrite.addEdge(dir, from, to, type, note)
+    }
+
+    fun removeEdge(ctx: Context, dir: File, from: String, noteId: String): EdgeOutcome {
+        val raw = run(ctx, dir, "edge_remove", "{\"title\":\"${esc(from)}\",\"noteId\":\"${esc(noteId)}\"}")
+        if (raw != null) {
+            val r = runCatching { json.decodeFromString<EdgeReply>(raw) }.getOrNull()
+            if (r != null && r.ok) return EdgeOutcome.Removed
+        }
+        return NodeWrite.removeEdge(dir, from, noteId)
+    }
+
+    fun editEdge(
+        ctx: Context,
+        dir: File,
+        from: String,
+        noteId: String,
+        type: String?,
+        note: String?,
+    ): EdgeOutcome {
+        val t = if (type == null) "" else ",\"type\":\"$type\""
+        val n = if (note == null) "" else ",\"note\":\"${esc(note)}\""
+        val args = "{\"title\":\"${esc(from)}\",\"noteId\":\"${esc(noteId)}\"$t$n}"
+        val raw = run(ctx, dir, "edge_edit", args)
+        if (raw != null) {
+            val r = runCatching { json.decodeFromString<EdgeReply>(raw) }.getOrNull()
+            if (r != null && r.ok) return EdgeOutcome.Edited
+        }
+        return NodeWrite.editEdge(dir, from, noteId, type, note)
+    }
+
+    /** 埋卡：返回「到什么时候」。内核失败回落 Kotlin。 */
+    fun snooze(ctx: Context, dir: File, title: String, item: ReviewItem): String {
+        val raw = run(ctx, dir, "snooze", "{\"title\":\"${esc(title)}\"}")
+        if (raw != null) {
+            val r = runCatching { json.decodeFromString<SnoozeReply>(raw) }.getOrNull()
+            if (r != null && r.ok) return r.until
+        }
+        return NodeWrite.snoozeItem(dir, title, item)
+    }
+
     /** 细颗粒评分（陈述/边）。内核失败回落 Kotlin。 */
     fun reviewItem(ctx: Context, dir: File, title: String, item: ReviewItem, rating: Rating): Srs {
         val kind = if (item is ReviewItem.Edge) "edge" else "statement"
