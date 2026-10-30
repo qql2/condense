@@ -1,0 +1,12 @@
+[package]
+name = "condense-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "凝结 · 桌面端封装（CLI + 最小 HTTP 服务）"
+
+[[bin]]
+name = "condense"
+path = "src/main.rs"
+
+[dependencies]
+condense-core = { path = "../core" }

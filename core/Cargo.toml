@@ -1,0 +1,15 @@
+[package]
+name = "condense-core"
+version = "0.1.0"
+edition = "2024"
+description = "凝结内核：节点文件格式、写回、提取、合并、复习调度（平台无关）"
+
+[lib]
+# 包名带 -core，但 lib 名保持 condense：现有测试与桌面端都 `use condense::…`，
+# 改名纯属噪音，还会让 500+ 行测试无谓地跟着改。
+name = "condense"
+path = "src/lib.rs"
+
+[dependencies]
+# HTTP 客户端（提取/对话调 LLM）。唯一一个外部 crate。
+ureq = { version = "2", default-features = false, features = ["tls"] }

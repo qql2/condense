@@ -9,6 +9,9 @@
  * key 只从环境变量读，永不落盘。
  */
 
+// HTTP 服务是桌面端的封装，与 CLI 同 crate（内核不认识前端）
+mod server;
+
 use std::path::PathBuf;
 use std::process::exit;
 
@@ -103,7 +106,7 @@ fn cmd_serve(args: &[String]) {
             arg_value(args, "--repo"),
         )
     };
-    let cfg = condense::server::ServeConfig {
+    let cfg = crate::server::ServeConfig {
         dist,
         repos,
         api_key,
@@ -111,7 +114,7 @@ fn cmd_serve(args: &[String]) {
     };
     let host = arg_value(args, "--host").unwrap_or_else(|| "0.0.0.0".to_string());
     let port: u16 = arg_value(args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8080);
-    if let Err(e) = condense::server::serve(&host, port, cfg) {
+    if let Err(e) = crate::server::serve(&host, port, cfg) {
         eprintln!("[serve] 失败: {e}");
         exit(1);
     }

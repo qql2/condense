@@ -24,18 +24,18 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::data_mgmt::{archive_data, import_files, remove_raw, summarize};
-use crate::compare;
-use crate::edge_types;
-use crate::dialogue;
-use crate::repos::{lock_recover, ExtractProgressState, JobOutcome, Repo, RepoRegistry};
-use crate::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
-use crate::goals::{self, GoalLog};
-use crate::json_mini::{parse_json, JsonValue};
-use crate::node_file::{read_node, title_to_filename, CondenseNode};
-use crate::node_file::NodeFileError;
-use crate::fsutil::atomic_write;
-use crate::writeback::{
+use condense::data_mgmt::{archive_data, import_files, remove_raw, summarize};
+use condense::compare;
+use condense::edge_types;
+use condense::dialogue;
+use condense::repos::{lock_recover, ExtractProgressState, JobOutcome, Repo, RepoRegistry};
+use condense::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
+use condense::goals::{self, GoalLog};
+use condense::json_mini::{parse_json, JsonValue};
+use condense::node_file::{read_node, title_to_filename, CondenseNode};
+use condense::node_file::NodeFileError;
+use condense::fsutil::atomic_write;
+use condense::writeback::{
     absorb, add_edge, approve_node, edit_edge, find_edge_note_id, remove_edge, rename, replace,
     review, review_item, speak, snooze, snooze_item, AbsorbOutcome, ApproveOutcome, EdgeOutcome,
     Rating, ReplaceOutcome, ReviewItem, create_node, delete_node, delete_stmt, move_stmt,
@@ -525,7 +525,7 @@ fn field_str_arr(j: &JsonValue, key: &str) -> Vec<String> {
 /// D20 融合历史（qql2 2026-10-20 拍板）：解析可选 merged_from 数组
 /// [{node, footnote_id}]——/api/replace 与 /api/edge(edit) 共用。
 /// Err(说明) = 格式坏（400 用）；Ok(None) = 没带（普通替换/改边）。
-fn parse_merged_from(j: &JsonValue) -> Result<Option<Vec<crate::writeback::MergeRef>>, String> {
+fn parse_merged_from(j: &JsonValue) -> Result<Option<Vec<condense::writeback::MergeRef>>, String> {
     match j.get("merged_from") {
         None | Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::Arr(arr)) => {
@@ -534,7 +534,7 @@ fn parse_merged_from(j: &JsonValue) -> Result<Option<Vec<crate::writeback::Merge
                 let (Some(node), Some(fid)) = (field_str(item, "node"), field_str(item, "footnote_id")) else {
                     return Err("merged_from 数组项缺 node 或 footnote_id".into());
                 };
-                refs.push(crate::writeback::MergeRef { node, footnote_id: fid, text: None });
+                refs.push(condense::writeback::MergeRef { node, footnote_id: fid, text: None });
             }
             Ok(Some(refs))
         }
@@ -671,7 +671,7 @@ fn save_chat_session(repo: &Repo, id: &str, node: &str, msgs: &[String]) -> Resu
         // 已存在：保留 created
         fs::read_to_string(dir.join(format!("{id}.json")))
             .ok()
-            .and_then(|s| crate::json_mini::parse_json(&s).ok())
+            .and_then(|s| condense::json_mini::parse_json(&s).ok())
             .and_then(|j| j.get("created").and_then(|v| v.as_str()).map(String::from))
             .unwrap_or_else(now_shanghai)
     } else {
@@ -688,7 +688,7 @@ fn save_chat_session(repo: &Repo, id: &str, node: &str, msgs: &[String]) -> Resu
     }
     out.push_str(r#"]}"#);
     // 写盘自校验（同 goals 的教训：手拼 JSON 必须先 parse 再落盘）
-    crate::json_mini::parse_json(&out).map_err(|e| format!("会话序列化非法，拒绝写盘: {e}"))?;
+    condense::json_mini::parse_json(&out).map_err(|e| format!("会话序列化非法，拒绝写盘: {e}"))?;
     atomic_write(dir.join(format!("{id}.json")), out).map_err(|e| format!("写会话: {e}"))
 }
 
@@ -735,7 +735,7 @@ fn save_chat_pending(repo: &Repo, id: &str, actions: &[String], goals: &[String]
     // 落盘前逐行校验：手拼 JSON 必须先 parse（同 save_chat_session 的教训）
     for line in out.lines() {
         let body = line.split_once(' ').map(|(_, b)| b).unwrap_or("");
-        crate::json_mini::parse_json(body).map_err(|e| format!("待确认提案序列化非法，拒绝写盘: {e}"))?;
+        condense::json_mini::parse_json(body).map_err(|e| format!("待确认提案序列化非法，拒绝写盘: {e}"))?;
     }
     atomic_write(pending_file(repo, id), out).map_err(|e| format!("写待确认提案: {e}"))
 }
@@ -751,7 +751,7 @@ fn load_chat_pending(repo: &Repo, id: &str) -> Option<String> {
     let mut goals: Vec<&str> = Vec::new();
     for line in raw.lines() {
         let Some((kind, body)) = line.split_once(' ') else { continue };
-        if crate::json_mini::parse_json(body).is_err() {
+        if condense::json_mini::parse_json(body).is_err() {
             continue; // 坏行跳过，不要让一条脏数据把整张卡片搞没
         }
         match kind {
@@ -795,7 +795,7 @@ fn clear_chat_pending(repo: &Repo, id: &str, kind: Option<&str>) -> Result<(), S
 /// 会话列表/搜索：遍历 sessions/*.json，q 命中节点名或任一消息内容；node 参数按节点过滤
 fn list_chat_sessions(repo: &Repo, q: &str, node_filter: &str, limit: usize) -> Result<Vec<String>, String> {
     let dir = sessions_dir(repo);
-    let mut items: Vec<(String, crate::json_mini::JsonValue)> = Vec::new();
+    let mut items: Vec<(String, condense::json_mini::JsonValue)> = Vec::new();
     if let Ok(entries) = fs::read_dir(&dir) {
         for ent in entries.flatten() {
             let p = ent.path();
@@ -803,7 +803,7 @@ fn list_chat_sessions(repo: &Repo, q: &str, node_filter: &str, limit: usize) -> 
                 continue;
             }
             let Ok(raw) = fs::read_to_string(&p) else { continue };
-            let Ok(j) = crate::json_mini::parse_json(&raw) else { continue };
+            let Ok(j) = condense::json_mini::parse_json(&raw) else { continue };
             let node = j.get("node").and_then(|v| v.as_str()).unwrap_or("");
             if !node_filter.is_empty() && node != node_filter {
                 continue;
@@ -828,7 +828,7 @@ fn list_chat_sessions(repo: &Repo, q: &str, node_filter: &str, limit: usize) -> 
         .into_iter()
         .take(limit)
         .map(|(_, j)| {
-            let empty: Vec<crate::json_mini::JsonValue> = Vec::new();
+            let empty: Vec<condense::json_mini::JsonValue> = Vec::new();
             let msgs = j.get("msgs").and_then(|v| v.as_arr()).unwrap_or(&empty);
             let first_user = msgs
                 .iter()
@@ -869,7 +869,7 @@ fn list_chat_sessions(repo: &Repo, q: &str, node_filter: &str, limit: usize) -> 
 fn agent_exec<'a>(
     cfg: &'a ServeConfig,
     prop_store: &'a std::sync::Mutex<Vec<GoalProp>>,
-) -> impl Fn(&str, &crate::json_mini::JsonValue) -> Result<String, String> + 'a {
+) -> impl Fn(&str, &condense::json_mini::JsonValue) -> Result<String, String> + 'a {
     move |name, args| match name {
         "peek_node" => {
             let title = args
@@ -1027,7 +1027,7 @@ impl Drop for ReqLog {
     fn drop(&mut self) {
         let status = LAST_STATUS.with(|c| c.get());
         let extra = LAST_NOTE.with(|c| c.borrow().clone()).unwrap_or_default();
-        crate::obslog::http_extra(
+        condense::obslog::http_extra(
             &self.method,
             &self.path,
             status,
@@ -2065,8 +2065,8 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             let repo = cfg.repos.current();
             let nodes = repo.nodes.clone();
             let base_dir = nodes.parent().unwrap_or(&nodes).join(".sync");
-            let names = crate::sync_merge::list_conflicts(&nodes);
-            let (ok, bad) = crate::sync_merge::analyze_all(&nodes, &base_dir, &names);
+            let names = condense::sync_merge::list_conflicts(&nodes);
+            let (ok, bad) = condense::sync_merge::analyze_all(&nodes, &base_dir, &names);
 
             let items: Vec<String> = ok
                 .iter()
@@ -2075,7 +2075,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         .conflicts
                         .iter()
                         .map(|c| match c {
-                            crate::merge::Conflict::Scalar { field, base, mine, theirs } => format!(
+                            condense::merge::Conflict::Scalar { field, base, mine, theirs } => format!(
                                 r#"{{"kind":"scalar","id":"{}","field":"{}","key":"{}","base":"{}","mine":"{}","theirs":"{}"}}"#,
                                 json_escape(&c.id()),
                                 json_escape(field),
@@ -2084,7 +2084,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                                 json_escape(mine),
                                 json_escape(theirs)
                             ),
-                            crate::merge::Conflict::Item { field, key, mine, theirs } => format!(
+                            condense::merge::Conflict::Item { field, key, mine, theirs } => format!(
                                 r#"{{"kind":"item","id":"{}","field":"{}","key":"{}","base":null,"mine":{},"theirs":{}}}"#,
                                 json_escape(&c.id()),
                                 json_escape(field),
@@ -2170,7 +2170,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             let base_dir = parent.join(".sync");
             let backup_dir = parent.join("backup");
 
-            match crate::sync_merge::apply(&nodes, &base_dir, &backup_dir, conflict_file, &decisions) {
+            match condense::sync_merge::apply(&nodes, &base_dir, &backup_dir, conflict_file, &decisions) {
                 Ok(a) => {
                     // 合并会改节点内容 → 快照必须重建，否则前端看到的还是旧的
                     if let Err(e) = refresh_snapshot(&repo) {
@@ -2326,15 +2326,15 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
         ("GET", "/api/logs") => {
             // 可观测：返回当天日志尾部（前端「诊断」面板读它）。?tail=200
             let n: usize = query_param("tail").parse().unwrap_or(200);
-            let text = crate::obslog::tail(n.clamp(1, 2000));
+            let text = condense::obslog::tail(n.clamp(1, 2000));
             respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"log":"{}"}}"#, json_escape(&text)));
         }
         ("POST", "/api/log/client") => {
             // 前端上报：未捕获异常 / fetch 失败 —— 带上当时视图、节点、UA 才好还原现场
-            match crate::json_mini::parse_json(&body) {
+            match condense::json_mini::parse_json(&body) {
                 Ok(j) => {
                     let g = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    crate::obslog::client(&g("kind"), &g("detail"), &g("view"), &g("node"), &g("ua"), &g("ver"));
+                    condense::obslog::client(&g("kind"), &g("detail"), &g("view"), &g("node"), &g("ua"), &g("ver"));
                     respond_json(&mut stream, 200, "OK", r#"{"ok":true}"#);
                 }
                 Err(e) => respond_json(
@@ -2366,7 +2366,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             }
             let p = sessions_dir(&repo).join(format!("{id}.json"));
             match fs::read_to_string(&p).map_err(|e| format!("读会话失败: {e}")) {
-                Ok(raw) => match crate::json_mini::parse_json(&raw) {
+                Ok(raw) => match condense::json_mini::parse_json(&raw) {
                     Ok(_) => {
                         // 待确认提案一起带回去（2026-10-25）：前端恢复这段对话时，
                         // 那张「确认这么改」的卡片也要跟着回来，否则用户切个页就白问一轮。
@@ -3266,7 +3266,7 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
 /// 阻塞运行。host 传 0.0.0.0 即对局域网开放（域名 server.qql2.top 就是这么用的）。
 pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     // 可观测先装钩子：之后任何线程 panic 都会落进 logs/（以前只进 stderr，进程还不死）
-    crate::obslog::install_panic_hook();
+    condense::obslog::install_panic_hook();
     let start_repo = cfg.repos.current();
     start_repo.ensure_dirs();
     match refresh_snapshot(&start_repo) {
@@ -3278,7 +3278,7 @@ pub fn serve(host: &str, port: u16, cfg: ServeConfig) -> Result<(), String> {
     let cfg = Arc::new(cfg);
     println!("[serve] Condense 已启动: http://{addr}  （dist={}）", cfg.dist.display());
     println!("[serve] 当前仓库: {}（多仓库管理在「数据」页）", cfg.repos.current().name);
-    crate::obslog::line(
+    condense::obslog::line(
         "serve",
         &format!("启动 http://{addr} 仓库={} dist={}", cfg.repos.current().name, cfg.dist.display()),
     );

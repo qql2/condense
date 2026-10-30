@@ -11,7 +11,9 @@
  *   goals      —— D27 学习目标：目标 × 节点 → 记忆权重（3 核心 / 2 相关 / 1 了解）
  *   edge_types —— D21a 边类型受控词表（词表是数据，词表外类型进质检台提名）
  *   data_mgmt  —— 数据自助管理：归档式清空 / 导入原材料 / 概况盘点（P2-3，D11）
- *   server     —— 最小 HTTP 服务（手写，零依赖）：静态托管 dist + /api/approve + 对话三接口
+ *
+ * **不在这个 crate 里的**：HTTP 服务（`desktop/src/server.rs`）、CLI（`desktop/src/main.rs`）。
+ * 内核不认识前端——这是 S12 拆分立的规矩。
  *   yaml_mini  —— frontmatter 的 YAML 子集解析器（手写，零依赖）
  *   json_mini  —— 极简 JSON 解析器（手写，零依赖；读 P0-1 探针输出用）
  *   fsutil     —— 落盘的唯一入口：原子写（临时文件 + fsync + rename）
@@ -32,7 +34,6 @@ pub mod json_mini;
 pub mod merge;
 pub mod node_file;
 pub mod obslog;
-pub mod server;
 pub mod sync_merge;
 pub mod writeback;
 pub mod yaml_mini;

@@ -20,7 +20,12 @@ use condense::node_file::{
 };
 
 fn root() -> PathBuf {
+    // S12 拆 workspace 后 CARGO_MANIFEST_DIR 是 core/，而语料在仓库根（scripts/）。
+    // 上跳一级而不是写死绝对路径：换机器、换 worktree 都还能跑。
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("core/ 的上一级就是仓库根")
+        .to_path_buf()
 }
 /// 引文校验的原材料根目录。
 ///
