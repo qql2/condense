@@ -20,6 +20,9 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
 }
 
 fn main() {
+    // 环境变量只在**封装层**读：内核拿到的是已经决定好的端点（见 docs/kernel-architecture.md）
+    condense::extract::set_api_base(std::env::var("CONDENSE_API_BASE").ok());
+
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
         Some("extract") => cmd_extract(&args[2..]),

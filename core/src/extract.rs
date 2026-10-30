@@ -35,10 +35,28 @@ pub const MAX_TOKENS: i64 = 65536; // P0-1 实测渠道上限（16384 会截断�
 /// 180s 会把「正在正常生成」的大文档掐死（23:40 全量重跑实测：10/25 反复栽在同一类文档）。
 pub const TIMEOUT_SECS: u64 = 900;
 
-/// 端点默认走官方；`CONDENSE_API_BASE` 可覆盖（接代理/镜像，或测试时指向本地 mock）。
-/// key 仍只从环境变量读，永不落盘。
+/// 端点：默认官方，**由封装层注入**（S12-2）。
+///
+/// 内核不读环境变量——这是分层的第一条硬律。桌面端在启动时读 `CONDENSE_API_BASE`
+/// 再调 [set_api_base]；手机端从「对话设置」里读用户填的地址。两边都不需要内核知道
+/// 「环境变量」或「SharedPreferences」是什么东西。
+///
+/// 为什么用全局开关而不是把它塞进每个函数参数：端点是一个**进程级**的部署选择
+/// （官方 / 镜像 / 本地 mock），它不随一次调用变化。给它加参数会把 20 多个
+/// `call_model(api_key, model, …)` 变成 `call_model(cfg, …)`，收益只是好看一点。
+static API_BASE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// 设置端点。传 `None` 回到官方地址（测试与「恢复默认」都用它）。
+pub fn set_api_base(base: Option<String>) {
+    *API_BASE.write().expect("端点锁被毒化") = base.filter(|s| !s.trim().is_empty());
+}
+
 fn api_base() -> String {
-    std::env::var("CONDENSE_API_BASE").unwrap_or_else(|_| BASE_URL.to_string())
+    API_BASE
+        .read()
+        .expect("端点锁被毒化")
+        .clone()
+        .unwrap_or_else(|| BASE_URL.to_string())
 }
 
 /* ── Cortex §3.1 检索参数（原值移植） ── */
