@@ -148,15 +148,30 @@ private fun AppRoot(
     }
     // 左右滑动切 Tab：和顶部胶囊是**同一份状态**的两个入口。
     // 用 Pager 而不是自己写手势：跟手位移、边缘阻尼、快速滑动翻页这些都是它替我们做的。
-    val pager = rememberPagerState(pageCount = { visibleScreens.size })
+    //
+    // **初值必须是恢复出来的那一页**。第一版是「先开在第 0 页，再 animateScrollToPage 过去」，
+    // 真机上冷启动永远回到脑图：反向同步那一刻读到 currentPage=0，把 screen 改回 BRAIN，
+    // 于是「跳过去」和「改回来」互相打架，最后停在 0。
+    val pager = rememberPagerState(
+        initialPage = visibleScreens.indexOf(screen).coerceAtLeast(0),
+        pageCount = { visibleScreens.size },
+    )
+    // 程序滚动期间不许反向回写：点胶囊触发的动画会逐帧经过中间页，
+    // 每一帧都回写的话，屏幕会被钉在路过的那一页上。
+    var scrollingByCode by remember { mutableStateOf(false) }
     // 点胶囊（或代码里改 screen）→ 滚到对应页
     LaunchedEffect(screen, visibleScreens.size) {
         val idx = visibleScreens.indexOf(screen)
-        if (idx >= 0 && pager.currentPage != idx) pager.animateScrollToPage(idx)
+        if (idx >= 0 && pager.currentPage != idx) {
+            scrollingByCode = true
+            pager.animateScrollToPage(idx)
+            scrollingByCode = false
+        }
     }
     // 手指滑到某页 → 更新 screen（否则顶部胶囊不会跟着亮）
     LaunchedEffect(pager, visibleScreens) {
         snapshotFlow { pager.currentPage }.collect { i ->
+            if (scrollingByCode) return@collect
             visibleScreens.getOrNull(i)?.let { if (it != screen) screen = it }
         }
     }
