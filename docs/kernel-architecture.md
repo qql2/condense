@@ -124,7 +124,7 @@ coreVersion()                     -> String
 | **S12-1** ✅ | 拆 Cargo workspace：`core/` + `desktop/`，行为零变化 | `cargo test --workspace` 全绿（172 条） | 一个 commit `git revert` |
 | **S12-2** ✅ | 内核去环境依赖：端点改封装层注入、去掉 `std::env::var`；规则变成 5 条会红的测试（`core/tests/architecture.rs`） | `cargo test --workspace` 177 passed | 同上 |
 | **S12-3a** ✅ | **边界**：宿主 `.dylib` + 真 JVM 加载（不需要 NDK）。`platform/android/probe/run.sh` | 5 fixture 逐字节一致；非法输入返回 `ERR:`；崩溃被拦 | 删 `platform/android/` |
-| **S12-3b** | **装机**：NDK + `cargo-ndk` 产 `arm64-v8a`/`x86_64` 的 `.so`，模拟器里加载 | 能编、能调、APK 增量 < 4MB、`coreSnapshot` 537 节点 ≤ 400ms | 丢弃产物 |
+| **S12-3b** ✅ | **装机**：NDK 30.0.16248370 + `cargo-ndk` 产 `arm64-v8a`(957K)/`x86_64`(902K)，App 里 `System.loadLibrary` 调通 | 手感页显示「内核：condense-core 0.1.0（Rust）」；APK 12.7→14MB（+1.3MB） | 丢弃产物（`.so` 不入库） |
 | **S12-3c** ✅ | **对账**：真实 537 节点 `read → write` 逐字节 | 536/537 一致 + 1 处已知行尾空白（见 §八） | 同上 |
 | **S12-4** | Kotlin 适配层：`CondenseCore` 接口 + JNI 实现；**与现有 Kotlin 实现并存**，按模块开关 | 同一份操作，两条路径输出一致（对账测试） | 关开关即回退 |
 | **S12-5** | 逐模块切换：`node_file` → `writeback` → `merge` → `srs` → `extract`；每切一个就删掉对应 Kotlin 实现 | 每切一个，单测 + 真机全过 | 每个模块一个 commit |

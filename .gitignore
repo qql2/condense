@@ -42,3 +42,6 @@ web-ui/public/graph.json
 data/repos/*/.sync/
 # 冲突副本的归档（合并是有损的，被丢掉的那一版只在这里）
 data/repos/*/backup/
+
+# cargo ndk 的产物（探针用，不入库）
+/android/app/src/main/jniLibs/
