@@ -30,6 +30,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +51,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.chat.ChatApi
+import com.qql2.condense.chat.ChatResult
+import com.qql2.condense.chat.ChatSettings
+import com.qql2.condense.data.Materials
+import com.qql2.condense.extract.Extractor
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
@@ -134,10 +142,26 @@ fun DataScreen(
             if (r.added.isNotEmpty()) onReload()
         }
     }
+    // 搜索：537 个节点铺成一张常驻长表，在手机上只是噪音（用户原话「有什么意义吗」）。
+    // 列表唯一的用途是「找到某个节点」，所以它必须由**输入**触发。
+    var query by remember { mutableStateOf("") }
+    val hits = remember(s?.nodes, query) {
+        val q = query.trim()
+        val all = s?.nodes.orEmpty()
+        if (q.isEmpty()) emptyList() else all.filter { n ->
+            n.title.contains(q, ignoreCase = true) ||
+                n.statements.any { it.text.contains(q, ignoreCase = true) }
+        }.take(60)
+    }
+
+    // 整页可滚。之前是「一堆固定卡片 + LazyColumn(weight(1f))」：卡片总高一旦超过屏高，
+    // weight 会被压成 0，列表就整块不可滚——开调试模式多两张卡正好越过这条线。
+    // 现在卡片和结果都在同一个滚动容器里，多高都能滚。
     Column(
         Modifier
             .fillMaxSize()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState()),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
@@ -158,6 +182,57 @@ fun DataScreen(
             }
         }
 
+        // 搜索框常驻在顶部：它是这一页最常用的动作（找节点），不该藏在卡片下面
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            placeholder = { Text("搜节点：标题或陈述里的字", style = MaterialTheme.typography.bodySmall) },
+            singleLine = true,
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    Text(
+                        "清除",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { query = "" }.padding(horizontal = 10.dp),
+                    )
+                }
+            },
+        )
+
+        // 有输入才出结果：不输入时这一页只有「状态与设置」，没有长列表。
+        if (query.isNotBlank() && s != null) {
+            val q = query.trim()
+            HorizontalDivider(Modifier.padding(top = 6.dp))
+            if (hits.isEmpty()) {
+                Text(
+                    "没有匹配「$q」的节点",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                )
+            } else {
+                Text(
+                    "${hits.size} 个匹配",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                )
+                hits.forEach { n -> NodeRow(n, onOpenNode) }
+                if (hits.size >= 60) {
+                    Text(
+                        "只显示前 60 个，把条件写具体些",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+
+        // 搜索时不显示设置与状态卡：它们会把结果往下推，而搜索时人只关心结果。
+        if (query.isBlank()) {
         // ── 工具与外观 ──
         // 导入、外观、调试模式放在一起：它们都是「这台机器的设置」，不是知识库内容。
         Card(
@@ -240,6 +315,10 @@ fun DataScreen(
             return@Column
         }
 
+        // 材料 → 图谱：手机端自己跑提取（S10-6）。
+        // 放在设置卡下面、统计卡上面：它是「往库里加东西」的动作，属于最常用的一类。
+        MaterialsCard(s, onChanged = onReload)
+
         StatsCard(s, debug = debug)
 
         // 位置卡片放在最上面一屏能看见的地方：没权限就同步不了，
@@ -262,11 +341,7 @@ fun DataScreen(
 
         if (s.nodes.isEmpty()) {
             EmptyHint(s, debug = debug)
-        } else {
-            HorizontalDivider()
-            LazyColumn(Modifier.weight(1f)) {
-                items(s.nodes, key = { it.title }) { n -> NodeRow(n, onOpenNode) }
-            }
+        }
         }
     }
 }
@@ -782,3 +857,225 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
         }
     }
 }
+
+/**
+ * 材料 → 图谱（S10-6）。
+ *
+ * Web 端这条路是「导入原材料 → 点提取 → 后台逐篇调模型」。手机端要能独立完成同一件事，
+ * 否则「独立可用」只做到「读和改」，加不了新知识。
+ *
+ * 三条与 Web 端对齐的纪律：
+ *  1. **文件名是材料的身份**，同名不覆盖；提取过的用标记文件记住（原文一个字节都不改）；
+ *  2. 提取是**逐篇串行**：一篇失败不拖累整批，进度必须看得见（模型一篇要几十秒）；
+ *  3. 出来的节点一律「候选」，且每条陈述带引文或明确标成推断——「可核对」是底线。
+ */
+@Composable
+private fun MaterialsCard(s: KnowledgeSnapshot?, onChanged: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var list by remember { mutableStateOf(Materials.list(ctx)) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<String?>(null) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var isErr by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+
+    fun refresh() {
+        list = Materials.list(ctx)
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        importing = true
+        msg = null
+        scope.launch {
+            val (ok, bad) = withContext(Dispatchers.IO) {
+                var added = 0
+                val problems = mutableListOf<String>()
+                for (u in uris) {
+                    val name = u.lastPathSegment?.substringAfterLast('/') ?: "material.md"
+                    if (!name.endsWith(".md") && !name.endsWith(".txt")) {
+                        problems += "$name 不是 .md/.txt"
+                        continue
+                    }
+                    val text = runCatching {
+                        ctx.contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    }.getOrNull()
+                    if (text == null) {
+                        problems += "$name 读不出来"
+                        continue
+                    }
+                    val err = Materials.put(ctx, name, text)
+                    if (err == null) added++ else problems += "$name：$err"
+                }
+                added to problems
+            }
+            importing = false
+            refresh()
+            isErr = ok == 0 && bad.isNotEmpty()
+            msg = buildString {
+                if (ok > 0) append("已收 $ok 篇材料")
+                if (bad.isNotEmpty()) {
+                    if (isNotEmpty()) append("；")
+                    append(bad.take(2).joinToString("；"))
+                    if (bad.size > 2) append("…（共 ${bad.size} 个没收进来）")
+                }
+            }
+        }
+    }
+
+    /** 逐篇提取。串行是刻意的：并发打网关既容易撞限流，也看不出「卡在哪一篇」。 */
+    fun runExtract(targets: List<Materials.Material>) {
+        if (targets.isEmpty()) return
+        val cfg = ChatSettings.load(ctx)
+        if (!cfg.configured) {
+            isErr = true
+            msg = "还没有配模型：先在脑图里打开一个节点的「对话」，填一次 Key（存在本机，不上传）"
+            return
+        }
+        busy = true
+        isErr = false
+        msg = null
+        scope.launch {
+            val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+            var nodesNew = 0
+            var nodesMerged = 0
+            var statements = 0
+            var inferred = 0
+            var citeDropped = 0
+            val failed = mutableListOf<String>()
+            val nodesDir = KnowledgeStore.nodesDir(ctx)
+            for ((i, m) in targets.withIndex()) {
+                progress = "第 ${i + 1}/${targets.size} 篇 · ${m.name}"
+                val r = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val text = Materials.file(ctx, m.name).readText()
+                        // 已有标题投喂进去：源头归一，避免同一个概念被切成两个名字
+                        val known = s?.nodes?.map { it.title }.orEmpty()
+                        val user = Extractor.userPrompt(m.name, text, known)
+                        when (val res = api.complete(Extractor.SYSTEM_PROMPT, user)) {
+                            is ChatResult.Fail -> throw IllegalStateException(res.reason)
+                            is ChatResult.Ok -> {
+                                val parsed = Extractor.parse(res.reply)
+                                    ?: throw IllegalStateException("模型没给出可解析的 JSON")
+                                val batch = Extractor.build(parsed, m.name, text, cfg.model)
+                                if (batch.nodes.isEmpty()) throw IllegalStateException("这篇没切出任何节点")
+                                val (n, mg) = Extractor.write(nodesDir, batch)
+                                Materials.markExtracted(ctx, m.name)
+                                Quad(n, mg, batch.stats)
+                            }
+                        }
+                    }
+                }
+                r.onSuccess { q ->
+                    nodesNew += q.a
+                    nodesMerged += q.b
+                    statements += q.stats.statements
+                    inferred += q.stats.inferred
+                    citeDropped += q.stats.citationsDropped
+                }.onFailure { e ->
+                    failed += "${m.name}：${e.message ?: e.javaClass.simpleName}"
+                }
+                refresh()
+            }
+            busy = false
+            progress = null
+            onChanged()
+            isErr = failed.isNotEmpty()
+            msg = buildString {
+                append("新增 $nodesNew 个节点")
+                if (nodesMerged > 0) append("、合并进已有 $nodesMerged 个")
+                append("，共 $statements 条陈述")
+                if (inferred > 0) append("；其中 $inferred 条无引文（进待审）")
+                // 引文丢了必须说出来：那是「本来有依据，但对不上原文」，静默等于把依据抹掉
+                if (citeDropped > 0) append("；$citeDropped 条引文对不上原文已丢弃")
+                if (failed.isNotEmpty()) append("。失败 ${failed.size} 篇：${failed.first()}")
+            }
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+    ) {
+        Column(Modifier.clip(RoundedCornerShape(12.dp))) {
+            Row(
+                Modifier.fillMaxWidth().clickable(enabled = !busy && !importing) {
+                    picker.launch(arrayOf("*/*"))
+                }.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (importing) "收取中…" else "导入材料（原文 .md / .txt）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("选择文件", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            Text(
+                "提取在手机上跑（逐篇调模型，一篇几十秒）；同名不覆盖，已提取的会跳过",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+            )
+
+            if (list.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                list.take(8).forEach { m ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(m.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (m.extracted) "已提取" else "未提取",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (m.extracted) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+                if (list.size > 8) {
+                    Text(
+                        "…还有 ${list.size - 8} 篇",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                    )
+                }
+                val pending = list.filter { !it.extracted }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(onClick = { runExtract(pending) }, enabled = !busy && pending.isNotEmpty()) {
+                        Text(if (busy) "提取中…" else "提取未提取的（${pending.size}）")
+                    }
+                }
+            }
+
+            progress?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                )
+            }
+            msg?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 提取一篇的返回值：新增 / 合并 / 统计。用 data class 会被 lint 说「可以更简单」，这里只要元组语义。 */
+private data class Quad(val a: Int, val b: Int, val stats: Extractor.BuildStats)

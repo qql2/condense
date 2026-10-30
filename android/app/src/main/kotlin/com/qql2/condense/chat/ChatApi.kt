@@ -57,12 +57,42 @@ class ChatApi(
             append("],\"temperature\":0.3,\"max_tokens\":4000}")
         }
 
+        return post(body, readTimeoutMs)
+    }
+
+    /**
+     * 一次性补全（提取用，S10-6）：只要 system + user，token 预算与超时都比对话大得多。
+     *
+     * 为什么不给 [chat] 加参数：提取和对话是两条预算完全不同的路——对话 4000 token / 180s
+     * 就够，提取要 65536 / 900s（单篇 15~20 个节点的 JSON）。共用一套默认值必然有一边被掐死。
+     * **模型调用参数按用途配，不是全局常数**（core-design §6.1）。
+     */
+    fun complete(
+        system: String,
+        user: String,
+        maxTokens: Int = 65536,
+        timeoutMs: Int = 900_000,
+    ): ChatResult {
+        if (apiKey.isBlank()) return ChatResult.Fail("还没有填 API Key")
+        if (endpoint.isBlank()) return ChatResult.Fail("还没有填接口地址")
+        val body = buildString {
+            append("{\"model\":").append(quote(model))
+            append(",\"messages\":[")
+            append("{\"role\":\"system\",\"content\":").append(quote(system)).append('}')
+            append(",{\"role\":\"user\",\"content\":").append(quote(user)).append('}')
+            append("],\"temperature\":0.2,\"max_tokens\":").append(maxTokens).append('}')
+        }
+        return post(body, timeoutMs)
+    }
+
+    /** 真正的 HTTP。chat 与 complete 只在这里汇合，免得两份超时/错误处理各错一次。 */
+    private fun post(body: String, timeoutMs: Int): ChatResult {
         val conn = try {
             (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = connectTimeoutMs
-                readTimeout = readTimeoutMs
+                readTimeout = timeoutMs
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Authorization", "Bearer $apiKey")
             }
@@ -80,6 +110,10 @@ class ChatApi(
             } else {
                 ChatResult.Ok(extractContent(text))
             }
+        } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
+            // 真机实测踩到：某些网络下网关出示的证书 SAN 只有 IP，域名对不上。
+            // 原文「Hostname www.packyapi.ai not verified」对用户毫无意义，说清是什么事。
+            ChatResult.Fail("网关证书和域名对不上（当前网络可能有代理/劫持）：换网络或换接口地址")
         } catch (e: IOException) {
             // 超时不等于失败：请求可能已经在模型那侧跑完了。文案要说清"没有回复"，
             // 而不是"发送失败"，否则用户会重发一次，两次都扣钱。
