@@ -158,3 +158,70 @@ cargo run --release -- merge --nodes ... --mine
 背后是 `GET /api/sync/conflicts` + `POST /api/sync/merge`，与手机收件箱、CLI
 **同一套** `sync_merge::analyze`——三处结论必须一致，否则「网页说能合、命令行说不能合」
 会让人不知道该信谁。
+
+## 八、实际配好的样子（2026-10-30，realme RMX3357 ↔ MacBook）
+
+按上面写的方案落地了，把踩到的坑和实测数字补在这里。
+
+### 目录与权限
+
+| 端 | 路径 | 权限 |
+|---|---|---|
+| Mac | `~/code/condense/data/repos/xreal-dev/nodes` | **读写** |
+| 手机 | `/sdcard/Documents/Condense/nodes` | **读写** |
+
+**两边都必须是「读写」**。微力两端默认都是**只读**（Mac 建目录时默认只读，手机「编辑文件夹 → 共享 → 权限」也默认只读）。
+只读那一端只能收不能发，表现是「电脑改了手机有、手机改了电脑没有」——这种半瘫比完全不同步更难发现。
+
+两端「共享设备」都要显示 1/1、状态 ✓ 已同步。
+
+### `.stignore` 只放 `nodes/` 里
+
+`nodes/.stignore`（两端内容一致）就够了：
+
+```
+*.tmp.*
+._*
+*.sync-conflict-*
+```
+
+`backup/` 天然不同步——它在 `Condense/` 下、不在 `nodes/` 里。**不要**顺手把父目录也加进去：
+那样 `backup/`（每改一次留 5 份）、`graph.json`（每次刷新重写）都会跟着传，
+变成两台机器互相覆盖产物。
+
+### 实测延迟（537 节点 / 2.2MB）
+
+| 方向 | 感知延迟 |
+|---|---|
+| 手机改 → 电脑 | **约 3 秒** |
+| 电脑改 → 手机 | **约 6~15 秒** |
+
+电脑端有文件监听所以快；手机端受电池优化限制，慢一些但不影响「改完不用去点同步」。
+
+### 同长度改动真的会传（依赖 mtime）
+
+`候选` → `正式` 都是 6 字节，文件大小完全不变（都是 1046 字节）。微力按 size+mtime 判断变更，
+所以**这条链路成立的前提是写的进程把 mtime 改成新的**——这正是 `atomicWrite` 那条修复
+（见 `android-plan.md` 第二十四章第一节）护住的东西。实测传过去了，两端 mtime 都更新。
+
+### 手机端选目录的真实限制（realme / ColorOS）
+
+微力的「选择目录」用的是系统 SAF（`com.android.documentsui`），这台机器的选择器**隐藏
+`Documents`、`Download`、`DCIM`**——逐屏翻完整个根目录，`d` 组只有 `drawphoto / dripPush / Dumpster`，
+没有 `Documents`。所以手机端第一次建目录时**看不到我们的库路径**。
+
+本次是用户手动选成功的（说明有可行入口），但自动化脚本走这条路会卡住。
+如果换新手机遇到同样问题，两个绕法：把库改到根级目录（如 `/sdcard/Condense`，和 `obsidian微力` 一致），
+或者用「添加密钥或链接」让微力自己带出保存位置。
+
+### 验收方式（可复制）
+
+```
+# 两端 537 个文件逐字节对账，应为 0 差异
+adb shell "cd /sdcard/Documents/Condense/nodes && md5sum *.md | sort" > /tmp/phone.txt
+cd ~/code/condense/data/repos/xreal-dev/nodes && md5 -r *.md | sort > /tmp/pc.txt
+diff <(sed 's/  */ /' /tmp/phone.txt) <(sed 's/  */ /' /tmp/pc.txt)
+```
+
+改动的验证：手机上认可一个候选节点 → 电脑上 `grep '^status:'` 该文件应变成 `正式`；
+反向用 `condense approve <title>` 改电脑 → 手机文件跟着变。
