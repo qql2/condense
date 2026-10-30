@@ -100,6 +100,20 @@ fun HapticsLab() {
                 Text("马达：${if (hasVibrator) "有" else "没有（触感会静默失效）"}", style = MaterialTheme.typography.bodySmall)
                 Text("振幅控制：${if (hasAmplitude) "支持（能表达强弱）" else "不支持（强度会被拉满）"}", style = MaterialTheme.typography.bodySmall)
                 Text("波形包络 envelope：${if (hasEnvelope) "支持（API 36+）" else "不支持，阻尼会降级成单次 tick"}", style = MaterialTheme.typography.bodySmall)
+                // 内核自检（S12-3b）：这一行能显示出 Rust 的版本串，就说明 .so 加载 + JNI 调用通了。
+                // 失败也要显示原因——「内核没生效」不该是靠猜的。
+                val coreVersion = com.qql2.condense.core.CoreBridge.version()
+                val coreError = com.qql2.condense.core.CoreBridge.loadError
+                Text(
+                    "内核：" + when {
+                        coreVersion != null -> "$coreVersion（Rust）"
+                        coreError != null -> "未加载 · $coreError"
+                        else -> "未加载"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (coreVersion != null) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.error,
+                )
             }
         }
 

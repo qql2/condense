@@ -25,6 +25,8 @@ object AppPrefs {
     private const val K_CENTER = "last_center"
     private const val K_THEME = "theme_mode"
     private const val K_DEBUG = "debug_mode"
+    private const val K_REVIEW_GOAL = "review_goal"
+    private const val K_LIBRARY = "library_path"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -50,6 +52,28 @@ object AppPrefs {
 
     fun setThemeName(ctx: Context, name: String) {
         p(ctx).edit().putString(K_THEME, name).apply()
+    }
+
+    /* ── 选中的知识库（多库切换） ── */
+
+    /** 存**绝对路径**而不是名字：同名目录可能出现在不同父目录下，路径是唯一身份。 */
+    fun libraryPath(ctx: Context): String? = p(ctx).getString(K_LIBRARY, null)
+
+    fun setLibraryPath(ctx: Context, path: String?) {
+        p(ctx).edit().apply {
+            if (path == null) remove(K_LIBRARY) else putString(K_LIBRARY, path)
+        }.apply()
+    }
+
+    /* ── 复习页选中的目标 ── */
+
+    /** null = 「全部」（不按目标过滤）。存 id 而不是标题：标题会改，id 不会。 */
+    fun reviewGoal(ctx: Context): String? = p(ctx).getString(K_REVIEW_GOAL, null)
+
+    fun setReviewGoal(ctx: Context, id: String?) {
+        p(ctx).edit().apply {
+            if (id == null) remove(K_REVIEW_GOAL) else putString(K_REVIEW_GOAL, id)
+        }.apply()
     }
 
     /* ── 调试模式 ── */

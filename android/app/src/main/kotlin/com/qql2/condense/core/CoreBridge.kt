@@ -1,0 +1,33 @@
+package com.qql2.condense.core
+
+/**
+ * 内核（Rust）在手机端的入口（S12-3b）。
+ *
+ * 现在只接了**两个探针函数**：版本号与 md 往返。真正的业务接口（快照/认可/替换/合并/提取）
+ * 在 S12-4 逐个接——那一步之前，这个类不该有业务逻辑。
+ *
+ * 加载用 runCatching：`.so` 没打进某些 ABI 时，**不能一进页面就崩**。
+ * 失败信息要能显示出来（手感页会显示它），否则「为什么内核没生效」无从查起。
+ */
+object CoreBridge {
+
+    /** 加载结果：null = 成功，否则是失败原因。 */
+    val loadError: String? = runCatching {
+        System.loadLibrary("condense_android")
+    }.exceptionOrNull()?.let { it.javaClass.simpleName + ": " + (it.message ?: "") }
+
+    /** 内核标识，例如 `condense-core 0.1.0`。没加载成功时返回 null。 */
+    fun version(): String? =
+        if (loadError != null) null else runCatching { nativeVersion() }.getOrNull()
+
+    /**
+     * md 读 → 写往返（逐字节应当相同）。返回 `ERR:…` 表示内核侧报错或崩溃被拦。
+     * 这是「边界通不通」的自检，不参与业务。
+     */
+    fun roundtrip(md: String): String? =
+        if (loadError != null) null else runCatching { nativeRoundtrip(md) }.getOrNull()
+
+    private external fun nativeVersion(): String
+
+    private external fun nativeRoundtrip(md: String): String
+}

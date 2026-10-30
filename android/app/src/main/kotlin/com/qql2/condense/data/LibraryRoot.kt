@@ -47,9 +47,37 @@ object LibraryRoot {
     fun hasAccess(context: Context): Boolean =
         supported() && Environment.isExternalStorageManager()
 
-    /** 当前的根目录。有权限用公共的，否则用私有的。 */
-    fun root(context: Context): File =
-        if (hasAccess(context)) publicRoot() else privateRoot(context)
+    /**
+     * 当前的根目录。有权限用公共的，否则用私有的；**再叠一层用户选的库**。
+     *
+     * 多库的布局：`Coronense 根/repos/<库名>/nodes`。和 PC 端 `data/repos/<repo>` 同构——
+     * 手机和电脑看到的是同一套约定，不是为了手机另发明一套。
+     *
+     * 选的库失效（被删、同步还没下来）时**静默回落到根**：宁可让人看到默认库，
+     * 也不能因为一个坏路径把整个知识库打开成空白（与 Tab 恢复同一条纪律）。
+     */
+    fun root(context: Context): File {
+        val base = if (hasAccess(context)) publicRoot() else privateRoot(context)
+        val picked = AppPrefs.libraryPath(context)?.let { File(it) }
+        return if (picked != null && picked.isDirectory && File(picked, "nodes").isDirectory) picked else base
+    }
+
+    /** 一个可切换的知识库。 */
+    data class Library(val label: String, val root: File)
+
+    /**
+     * 可切换的库 = 根本身（标签「默认」）+ `repos/<name>` 下带 `nodes/` 的目录。
+     * 只认带 `nodes/` 的：一个空目录不是知识库，列出来只会让人点进去看到空白。
+     */
+    fun libraries(context: Context): List<Library> {
+        val base = if (hasAccess(context)) publicRoot() else privateRoot(context)
+        val out = mutableListOf(Library("默认", base))
+        File(base, "repos").listFiles()
+            ?.filter { it.isDirectory && File(it, "nodes").isDirectory }
+            ?.sortedBy { it.name }
+            ?.forEach { out += Library(it.name, it) }
+        return out
+    }
 
     /**
      * 私有目录里还有多少个节点 —— 迁移前给用户一句准确的数，而不是「正在处理」。

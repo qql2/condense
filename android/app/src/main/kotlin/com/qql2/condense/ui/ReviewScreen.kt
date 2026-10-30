@@ -3,6 +3,9 @@ package com.qql2.condense.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.qql2.condense.data.AppPrefs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -118,11 +121,12 @@ fun ReviewScreen(
 
     val today = todayShanghai()
     val now = remember(today) { LocalDateTime.now() }
-    val activeGoal = goals.activeGoal
-    // 只在有目标时才给这个开关——没目标却给一个「只看目标」的开关是纯噪音
-    var onlyGoal by remember(activeGoal?.id) { mutableStateOf(false) }
-    val dueQueue = remember(nodes, today, onlyGoal, activeGoal?.id) {
-        buildQueue(nodes, today, now, if (onlyGoal) activeGoal?.nodes else null)
+    // 目标切换（S11-4）：原来只能用 goals.json 里标着 active 的那一个，有两个目标时另一个等于看不见。
+    // 现在可切换，选择记在本机——不改 goals.json，那是 PC 端质检台的文件，手机端只读。
+    var goalId by remember { mutableStateOf(AppPrefs.reviewGoal(context)) }
+    val activeGoal = remember(goalId, goals) { goals.goals.firstOrNull { it.id == goalId } }
+    val dueQueue = remember(nodes, today, goalId, goals) {
+        buildQueue(nodes, today, now, activeGoal?.nodes)
     }
 
     fun loadCard() {
@@ -192,9 +196,12 @@ fun ReviewScreen(
         "queue" -> QueuePage(
             queue = dueQueue,
             today = today,
-            goal = activeGoal,
-            onlyGoal = onlyGoal,
-            onToggleGoal = { onlyGoal = it },
+            goals = goals.goals,
+            activeGoal = activeGoal,
+            onSelectGoal = { id ->
+                goalId = id
+                AppPrefs.setReviewGoal(context, id)
+            },
             onStart = ::start,
         )
         "card" -> {
@@ -258,67 +265,66 @@ private fun PendingItem.toReviewItem(): ReviewItem =
 
 /* ────────────────── 队列页 ────────────────── */
 
+
+/** 目标胶囊。选中用 primary 实底，未选中用浅底——和顶部 Tab 同一套视觉语言。 */
+@Composable
+private fun GoalChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .pillSurface(
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @Composable
 private fun QueuePage(
     queue: List<CondenseNode>,
     today: String,
-    goal: Goal?,
-    onlyGoal: Boolean,
-    onToggleGoal: (Boolean) -> Unit,
+    goals: List<Goal>,
+    activeGoal: Goal?,
+    onSelectGoal: (String?) -> Unit,
     onStart: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("复习", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-        // 学习目标：只读展示 + 一个「只看目标」开关。
-        // 目标是从 goals.json 读的（PC 端建、手机端只读），没目标就整块不出现。
-        goal?.let { g ->
+        // 学习目标：一行胶囊选择器。**选中就按它过滤**，不需要再配一个开关。
+        // 原来是「展示 active 目标 + 只看目标/全部」——两个控件说的是同一件事，
+        // 而且只能看到 goals.json 里标着 active 的那一个。
+        if (goals.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        RoundedCornerShape(10.dp),
-                    )
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "目标 · ${g.title}",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "${g.nodes.size} 个节点 · " +
-                            g.nodes.entries.sortedByDescending { it.value }
-                                .take(3)
-                                .joinToString("、") { "${it.key}(${levelLabel(it.value)})" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                GoalChip("全部", selected = activeGoal == null) { onSelectGoal(null) }
+                goals.forEach { g ->
+                    // 标题长，胶囊只给到 12 个字；完整标题在下面那行说明里
+                    val label = if (g.title.length > 12) g.title.take(12) + "…" else g.title
+                    GoalChip(label, selected = g.id == activeGoal?.id) { onSelectGoal(g.id) }
                 }
-                Spacer(Modifier.width(8.dp))
-                // 开关：clickable 在 padding 之前，整个胶囊都是命中区
-                Box(
-                    Modifier
-                        .pillSurface(
-                            if (onlyGoal) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surface,
-                        )
-                        .clickable { onToggleGoal(!onlyGoal) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        if (onlyGoal) "只看目标" else "全部",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (onlyGoal) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            }
+            activeGoal?.let { g ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "${g.title} · ${g.nodes.size} 个节点 · " +
+                        g.nodes.entries.sortedByDescending { it.value }
+                            .take(3)
+                            .joinToString("、") { "${it.key}(${levelLabel(it.value)})" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -330,7 +336,7 @@ private fun QueuePage(
         Spacer(Modifier.height(24.dp))
         if (queue.isEmpty()) {
             Text(
-                if (onlyGoal && goal != null) {
+                if (activeGoal != null) {
                     "这个目标里没有要复习的内容。\n\n" +
                         "目标只包含 goals.json 里显式列出的节点，而且它们还得是「正式/你的」" +
                         "并且有到期的条目。切回「全部」看整个库。"
