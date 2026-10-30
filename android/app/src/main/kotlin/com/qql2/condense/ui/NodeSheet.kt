@@ -4,8 +4,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -39,12 +42,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -637,11 +643,18 @@ private fun DetailBody(
     actions: NodeSheetActions,
     allNodes: List<CondenseNode>,
 ) {
-    // 三屏：陈述 / 关系 / 对话。
+    // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
+    // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
+    val labels = listOf("陈述", "关系", "对话")
     var tab by remember { mutableStateOf(0) }
+    val pager = rememberPagerState(pageCount = { labels.size })
+    LaunchedEffect(tab) { if (pager.currentPage != tab) pager.animateScrollToPage(tab) }
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.currentPage }.collect { if (it != tab) tab = it }
+    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("陈述", "关系", "对话").forEachIndexed { i, label ->
+            labels.forEachIndexed { i, label ->
                 val on = tab == i
                 Text(
                     label,
@@ -658,10 +671,12 @@ private fun DetailBody(
             }
         }
         HorizontalDivider()
-        when (tab) {
-            0 -> StatementList(node, actions.replace)
-            1 -> EdgeList(node, relations, allNodes, actions)
-            else -> ChatPane(node)
+        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { p ->
+            when (p) {
+                0 -> StatementList(node, actions.replace)
+                1 -> EdgeList(node, relations, allNodes, actions)
+                else -> ChatPane(node)
+            }
         }
     }
 }
@@ -673,6 +688,7 @@ private fun StatementList(
 ) {
     val fn = node.statementFootnotes
     val view = LocalView.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     // 展开 / 编辑都按**脚注 id**记，不按序号：改完一条，序号会因重排而对不上
     var openId by remember(node.title) { mutableStateOf<String?>(null) }
@@ -730,10 +746,21 @@ private fun StatementList(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !editing) {
-                        openId = if (open) null else st.footnoteId
-                        msg = null
-                    }
+                    // 长按复制原文：手机上看知识库最常见的下一步就是「把这句话拿走」
+                    // （发给别人、贴到别处）。不给这个动作的话只能先进编辑态、全选手抄。
+                    .combinedClickable(
+                        enabled = !editing,
+                        onClick = {
+                            openId = if (open) null else st.footnoteId
+                            msg = null
+                        },
+                        onLongClick = {
+                            clipboard.setText(AnnotatedString(shown))
+                            Haptics.confirm(view)
+                            msg = "已复制这句陈述"
+                            isError = false
+                        },
+                    )
                     .padding(horizontal = 18.dp, vertical = 10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

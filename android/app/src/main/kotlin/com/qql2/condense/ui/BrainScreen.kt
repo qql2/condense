@@ -76,8 +76,11 @@ import kotlinx.coroutines.launch
 fun BrainScreen(
     nodes: List<CondenseNode>,
     startCenter: String? = null,
+    onCenterChange: (String) -> Unit = {},
     actions: NodeSheetActions = NodeSheetActions(),
 ) {
+    // 主题调色板：脑图的颜色是「关系的语义」，深浅两套都要能分清（见 Theme.kt）
+    val bc = LocalBrainColors.current
     val view = LocalView.current
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current.density
@@ -90,9 +93,9 @@ fun BrainScreen(
     // 那是 165 物理像素 ≈ 63dp，13sp 的字根本装不下，于是字溢出框、节点互相压。
     // 所以：measure 除以 density、视口除以 density，绘制时再乘回来。
 
-    val nodeStyle = remember { TextStyle(fontSize = 13.sp, color = Color(0xFF4A4A55)) }
+    val nodeStyle = remember(bc) { TextStyle(fontSize = 13.sp, color = bc.text) }
     val centerStyle = remember {
-        TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF14131A))
+        TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = bc.textStrong)
     }
 
     // 文字宽度缓存：一次布局要量几百次（逐 token 试折行），而标题在同一个中心下不变。
@@ -110,6 +113,11 @@ fun BrainScreen(
     // 默认中心：度数最高的枢纽（与 Web 同一规则），没有边就取第一个节点
     val defaultCenter = remember(nodes) { nodes.maxByOrNull { it.edges.size }?.title }
     var center by remember { mutableStateOf(startCenter ?: defaultCenter ?: "") }
+    // 记住「上次看到哪个节点」：关掉 App 再打开应该回到同一张图，
+    // 而不是回到度数最高的那个枢纽（用户会以为自己的浏览被清空了）。
+    LaunchedEffect(center) {
+        if (center.isNotEmpty()) onCenterChange(center)
+    }
     var from by remember { mutableStateOf<String?>(null) }
     var trailOn by remember { mutableStateOf(false) }
     // 详情抽屉：点**中心**打开。为什么不是点邻居——点邻居的语义已经是「飞过去」，
@@ -245,6 +253,9 @@ fun BrainScreen(
                     //
                     // 判据回到手指本身：按下到抬起，**位移不超过 touchSlop（8dp）**才算点击。
                     val slop = viewConfiguration.touchSlop
+                    // 长按阈值。比系统默认 500ms 略短：脑图上的长按只有一件事（开抽屉），
+                    // 不需要和「选择文字」那种精细操作对齐。
+                    val longMs = 450L
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var last = down
@@ -269,6 +280,15 @@ fun BrainScreen(
                             off.x >= x - w && off.x <= x + w && off.y >= y - h && off.y <= y + h
                         } ?: return@awaitEachGesture
                         val title = hit.first
+                        // 长按 = 直接看这个节点的详情，**不用先飞过去再点中心**。
+                        // 手势语义：点=导航（飞过去），长按=看内容（开抽屉）——
+                        // 两者不抢同一个动作，所以不会「分不清自己触发了哪个」。
+                        val held = last.uptimeMillis - down.uptimeMillis
+                        if (held >= longMs) {
+                            Haptics.confirm(view)
+                            sheetNode = nodes.firstOrNull { it.title == title }
+                            return@awaitEachGesture
+                        }
                         if (title == center) {
                             // 中心已被点中：它是「当前在读的那个」，点它看详情
                             Haptics.confirm(view)
@@ -298,10 +318,10 @@ fun BrainScreen(
             for (n in neighbors) {
                 if (!l.positions.containsKey(n.title)) continue
                 val color = when (n.kind) {
-                    "parent" -> COLOR_PARENT
-                    "child" -> COLOR_CHILD
-                    "contradicts" -> COLOR_WARN
-                    else -> COLOR_JUMP
+                    "parent" -> bc.parent
+                    "child" -> bc.child
+                    "contradicts" -> bc.warn
+                    else -> bc.jump
                 }
                 val jump = n.bucket == Bucket.JUMP
                 drawLine(
@@ -326,7 +346,7 @@ fun BrainScreen(
                 val hw = px(b.w) / 2 + pad
                 val hh = px(b.h) / 2 + pad
                 drawRoundRect(
-                    color = COLOR_TRAIL,
+                    color = bc.trail,
                     topLeft = Offset(fp.x - hw, fp.y - hh),
                     size = Size(hw * 2, hh * 2),
                     cornerRadius = CornerRadius(hh),
@@ -338,7 +358,7 @@ fun BrainScreen(
                 val startGap = hh + 6.dp.toPx()
                 val endGap = px(l.centerBox.h) / 2 + 8.dp.toPx()
                 drawLine(
-                    color = COLOR_TRAIL,
+                    color = bc.trail,
                     start = Offset(fp.x + dx / len * startGap, fp.y + dy / len * startGap),
                     end = Offset(centerPt.x - dx / len * endGap, centerPt.y - dy / len * endGap),
                     strokeWidth = 1.6f.dp.toPx(),
@@ -355,13 +375,14 @@ fun BrainScreen(
                 // 动画中新冒出来的从 0 淡入，否则会「啪」地出现
                 val appear = if (prevPositions.containsKey(n.title)) 1f else p
                 drawNode(
+                    bc = bc,
                     center = c,
                     w = px(b.w),
                     h = px(b.h),
                     status = node?.status ?: NodeStatus.UNKNOWN,
                     alpha = appear,
                 )
-                drawLines(lineLayouts[n.title].orEmpty(), c, px(b.lineHeight), COLOR_TEXT.copy(alpha = appear))
+                drawLines(lineLayouts[n.title].orEmpty(), c, px(b.lineHeight), bc.text.copy(alpha = appear))
             }
 
             // 4) 中心（最后画，压在最上层）
@@ -370,12 +391,12 @@ fun BrainScreen(
             val ch = px(cb.h)
             val tl = Offset(centerPt.x - cw / 2, centerPt.y - ch / 2)
             val sz = Size(cw, ch)
-            drawRoundRect(COLOR_CENTER_BG, tl, sz, CornerRadius(15.dp.toPx()))
+            drawRoundRect(bc.centerBg, tl, sz, CornerRadius(15.dp.toPx()))
             drawRoundRect(
-                COLOR_ACCENT, tl, sz, CornerRadius(15.dp.toPx()),
+                bc.accent, tl, sz, CornerRadius(15.dp.toPx()),
                 style = Stroke(width = 2.5f.dp.toPx()),
             )
-            drawLines(centerLines, centerPt, px(cb.lineHeight), COLOR_TEXT_H)
+            drawLines(centerLines, centerPt, px(cb.lineHeight), bc.textStrong)
         }
 
         val hidden = layout?.hidden ?: 0
@@ -417,15 +438,6 @@ fun BrainScreen(
     }
 }
 
-private val COLOR_ACCENT = Color(0xFF7C5CFF)
-private val COLOR_PARENT = Color(0xFF7C5CFF)
-private val COLOR_CHILD = Color(0xFF2E9E5B)
-private val COLOR_JUMP = Color(0xFF8A8A94)
-private val COLOR_WARN = Color(0xFFD98A1F)
-private val COLOR_TRAIL = Color(0xFF7C5CFF)
-private val COLOR_CENTER_BG = Color(0xFFEFEBFF)
-private val COLOR_TEXT = Color(0xFF4A4A55)
-private val COLOR_TEXT_H = Color(0xFF14131A)
 
 /**
  * 节点框：填充 + 描边。描边只讲**状态**，不讲别的——
@@ -433,6 +445,7 @@ private val COLOR_TEXT_H = Color(0xFF14131A)
  * 候选虚线 / 正式绿实线 / 你的双圈。
  */
 private fun DrawScope.drawNode(
+    bc: BrainColors,
     center: Offset,
     w: Float,
     h: Float,
@@ -443,14 +456,14 @@ private fun DrawScope.drawNode(
     val r = CornerRadius(if (capR > 18.dp.toPx()) 13.dp.toPx() else 17.dp.toPx())
     val topLeft = Offset(center.x - w / 2, center.y - h / 2)
     val size = Size(w, h)
-    drawRoundRect(Color(0xFFF7F7FA).copy(alpha = alpha), topLeft, size, r)
+    drawRoundRect(bc.nodeBg.copy(alpha = alpha), topLeft, size, r)
 
     val (stroke, dashed) = when (status) {
-        NodeStatus.FORMAL -> COLOR_CHILD to false
-        NodeStatus.YOURS -> Color(0xFF1F7AE0) to false
-        NodeStatus.CANDIDATE -> COLOR_JUMP to true
+        NodeStatus.FORMAL -> bc.child to false
+        NodeStatus.YOURS -> bc.yoursColor to false
+        NodeStatus.CANDIDATE -> bc.jump to true
         // 未知状态（手改的「草案」之类）画实线紫框：和「候选」（虚线，可升级）区分开
-        else -> COLOR_JUMP to false
+        else -> bc.jump to false
     }
     drawRoundRect(
         color = stroke.copy(alpha = alpha),
@@ -466,7 +479,7 @@ private fun DrawScope.drawNode(
         // 「你的」= 双圈：内缩一道淡一点的线
         val inset = 3.dp.toPx()
         drawRoundRect(
-            color = Color(0xFF1F7AE0).copy(alpha = alpha * 0.7f),
+            color = bc.yoursColor.copy(alpha = alpha * 0.7f),
             topLeft = Offset(topLeft.x + inset, topLeft.y + inset),
             size = Size(size.width - inset * 2, size.height - inset * 2),
             cornerRadius = r,

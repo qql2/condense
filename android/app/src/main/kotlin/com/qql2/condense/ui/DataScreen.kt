@@ -1,5 +1,7 @@
 package com.qql2.condense.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +25,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +47,7 @@ import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.ChangeSet
 import com.qql2.condense.data.LibraryRoot
+import com.qql2.condense.data.NodeImport
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.data.Sync
 import com.qql2.condense.data.SyncBaseline
@@ -70,8 +74,58 @@ fun DataScreen(
     onAccessGranted: () -> Unit = {},
     /** 进入冲突收件箱 */
     onOpenConflicts: () -> Unit = {},
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onCycleTheme: (ThemeMode) -> Unit = {},
+    /** 调试模式：决定「手感」这类开发者页面是否出现在顶部 Tab 里。 */
+    debug: Boolean = false,
+    onToggleDebug: (Boolean) -> Unit = {},
 ) {
     val s = snapshot
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var importMsg by remember { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
+
+    // 导入：系统文件选择器多选，逐个校验能不能解析成节点。
+    // 选完立刻读内容（ContentResolver 的临时授权只在这一刻有效）。
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        importing = true
+        importMsg = null
+        scope.launch {
+            val (files, unreadable) = withContext(Dispatchers.IO) {
+                val ok = mutableListOf<Pair<String, String>>()
+                var bad = 0
+                for (u in uris) {
+                    val name = u.lastPathSegment?.substringAfterLast('/') ?: "(未命名)"
+                    val text = runCatching {
+                        ctx.contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    }.getOrNull()
+                    if (text == null) bad++ else ok += name to text
+                }
+                ok to bad
+            }
+            val r = withContext(Dispatchers.IO) {
+                NodeImport.importAll(KnowledgeStore.nodesDir(ctx), files)
+            }
+            importing = false
+            importMsg = buildString {
+                if (r.added.isNotEmpty()) append("已导入 ${r.added.size} 个节点")
+                if (r.failed.isNotEmpty()) {
+                    if (isNotEmpty()) append("；")
+                    // 说清「为什么没进来」，而不是笼统一句「不是节点文件」——
+                    // 导入失败的原因至少三类：解析不了、已有同名、读不出来。
+                    append("跳过 ${r.failed.size} 个：${r.failed.first().second}")
+                }
+                if (unreadable > 0) {
+                    if (isNotEmpty()) append("；")
+                    append("$unreadable 个读不出来")
+                }
+                if (isEmpty()) append("没有可导入的文件")
+            }
+            if (r.added.isNotEmpty()) onReload()
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -93,6 +147,80 @@ fun DataScreen(
             }
             OutlinedButton(onClick = onReload, enabled = !loading) {
                 Text(if (loading) "读取中…" else "重新读取")
+            }
+        }
+
+        // ── 工具与外观 ──
+        // 导入、外观、调试模式放在一起：它们都是「这台机器的设置」，不是知识库内容。
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            ),
+        ) {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                // 导入：这是手机上「把外面的 md 拿进来」的唯一入口（另一个是电脑端提取）
+                Row(
+                    Modifier.fillMaxWidth().clickable(enabled = !importing) {
+                        picker.launch(arrayOf("*/*"))
+                    }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (importing) "导入中…" else "导入 .md 节点文件",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "选择文件",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (importMsg != null) {
+                    Text(
+                        importMsg!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                    )
+                }
+                Text(
+                    "只收凝结生成的节点文件（要有 title、陈述和脚注）；已有同名节点会跳过，不覆盖",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                )
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                // 外观：点一下循环 跟随系统 → 浅色 → 深色
+                Row(
+                    Modifier.fillMaxWidth().clickable { onCycleTheme(themeMode.next()) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("外观", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text(
+                        themeMode.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                // 调试模式：默认关。关着时顶部不出现「手感」这类开发者页面。
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("调试模式", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "打开后顶部会多出「手感」等开发者页面",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = debug, onCheckedChange = onToggleDebug)
+                }
             }
         }
 

@@ -5,6 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
+import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.Baseline
 import com.qql2.condense.data.ConflictResolver
 import com.qql2.condense.data.Diagnostics
@@ -47,11 +52,13 @@ import com.qql2.condense.data.NodeWrite
 import com.qql2.condense.data.ReviewItem
 import com.qql2.condense.data.migratePrivateToPublic
 import com.qql2.condense.ui.BrainScreen
+import com.qql2.condense.ui.CondenseTheme
 import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.HapticsLab
 import com.qql2.condense.ui.NodeSheetActions
 import com.qql2.condense.ui.ReviewScreen
+import com.qql2.condense.ui.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,9 +81,23 @@ class MainActivity : ComponentActivity() {
         Diagnostics.init(filesDir)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme {
+            // 外观在这里读一次：**首帧就要对**。放到 AppRoot 里异步读的话，
+            // 深色用户会先看到一帧白屏再跳黑，比不做还糟。
+            var mode by remember {
+                mutableStateOf(
+                    runCatching { ThemeMode.valueOf(AppPrefs.themeName(this)) }
+                        .getOrDefault(ThemeMode.SYSTEM),
+                )
+            }
+            CondenseTheme(mode) {
                 Surface(color = MaterialTheme.colorScheme.background) {
-                    AppRoot()
+                    AppRoot(
+                        themeMode = mode,
+                        onCycleTheme = { next ->
+                            mode = next
+                            AppPrefs.setThemeName(this, next.name)
+                        },
+                    )
                 }
             }
         }
@@ -97,10 +118,42 @@ private enum class Screen(val label: String) {
 private const val RELOAD_THROTTLE_MS = 1500L
 
 @Composable
-private fun AppRoot() {
+private fun AppRoot(
+    themeMode: ThemeMode,
+    onCycleTheme: (ThemeMode) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var screen by remember { mutableStateOf(Screen.BRAIN) }
+    // 恢复上次停留的 Tab。枚举名存的是字符串；万一是旧版本留下的、或者这个名字
+    // 已经不存在了，就回落到脑图——不要让一个坏值把 App 打开成空白。
+    var screen by remember {
+        mutableStateOf(
+            AppPrefs.lastScreen(context)
+                ?.let { n -> Screen.entries.firstOrNull { it.name == n } }
+                ?: Screen.BRAIN,
+        )
+    }
+    // 调试模式：控制「手感」这类开发者页面要不要出现在 Tab 里。
+    // 普通用户看到的应该只有三个正经入口。
+    var debug by remember { mutableStateOf(AppPrefs.debug(context)) }
+    val visibleScreens = remember(debug) {
+        Screen.entries.filter { it == Screen.BRAIN || it == Screen.REVIEW || it == Screen.DATA || debug }
+    }
+    // 左右滑动切 Tab：和顶部胶囊是**同一份状态**的两个入口。
+    // 用 Pager 而不是自己写手势：跟手位移、边缘阻尼、快速滑动翻页这些都是它替我们做的。
+    val pager = rememberPagerState(pageCount = { visibleScreens.size })
+    // 点胶囊（或代码里改 screen）→ 滚到对应页
+    LaunchedEffect(screen, visibleScreens.size) {
+        val idx = visibleScreens.indexOf(screen)
+        if (idx >= 0 && pager.currentPage != idx) pager.animateScrollToPage(idx)
+    }
+    // 手指滑到某页 → 更新 screen（否则顶部胶囊不会跟着亮）
+    LaunchedEffect(pager, visibleScreens) {
+        snapshotFlow { pager.currentPage }.collect { i ->
+            visibleScreens.getOrNull(i)?.let { if (it != screen) screen = it }
+        }
+    }
+
     var snapshot by remember { mutableStateOf<KnowledgeSnapshot?>(null) }
     var loading by remember { mutableStateOf(true) }
 
@@ -186,8 +239,15 @@ private fun AppRoot() {
 
     // 切到知识库页时自动重扫：微力是**在 App 之外**往 nodes/ 里塞文件的，
     // 不主动扫一次，用户看到的就是进页面那一刻的旧快照。
+    // 顺手把当前 Tab 记下来——下次打开接着看，不回到脑图。
     LaunchedEffect(screen) {
+        AppPrefs.setLastScreen(context, screen.name)
         if (screen == Screen.DATA) reloadIfStale()
+    }
+
+    // 关掉调试模式时如果正停在「手感」页，得退回脑图：那个 Tab 已经不存在了。
+    LaunchedEffect(debug) {
+        if (!debug && screen == Screen.HAPTICS) screen = Screen.BRAIN
     }
 
     // 回到前台也扫一次：切出去等同步跑完、再切回来，收件箱应该自己长出东西来。
@@ -211,15 +271,19 @@ private fun AppRoot() {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Screen.entries.forEach { s ->
+            visibleScreens.forEach { s ->
                 val on = s == screen
+                val shape = RoundedCornerShape(999.dp)
                 Box(
                     Modifier
+                        // **clip 必须在 background 和 clickable 之前**：
+                        // 点击涟漪是按「节点形状」画的，不裁的话那颗圆形药丸按下去
+                        // 会是一个方方正正的深色块，和胶囊完全不搭（用户一眼就看出来了）。
+                        .clip(shape)
                         .background(
                             if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            RoundedCornerShape(999.dp),
                         )
-                        .clickable { screen = s }
+                        .clickable { scope.launch { pager.animateScrollToPage(visibleScreens.indexOf(s)) } }
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 ) {
                     Text(
@@ -247,13 +311,18 @@ private fun AppRoot() {
                         reload()
                     },
                 )
-            } else when (screen) {
+            } else HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                when (visibleScreens[page]) {
                 Screen.BRAIN -> {
                     val s = snapshot
                     if (s == null) Loading(migrateMsg) else if (s.nodes.isEmpty()) Empty() else {
                         val dir = KnowledgeStore.nodesDir(context)
                         BrainScreen(
                             nodes = s.nodes,
+                            // 上次看到的那个节点：关掉再打开应该回到同一张图。
+                            // 只在进入时喂一次初值，之后由 BrainScreen 自己维护。
+                            startCenter = AppPrefs.lastCenter(context),
+                            onCenterChange = { title -> AppPrefs.setLastCenter(context, title) },
                             // 写盘一律切到 IO：主线程做文件 IO 会卡帧，而抽屉正开着动画。
                             // actions 每次重组都重建，代价是几个 lambda 对象——可以忽略。
                             actions = NodeSheetActions(
@@ -337,6 +406,13 @@ private fun AppRoot() {
                     loading = loading,
                     onReload = ::reload,
                     migrateMsg = migrateMsg,
+                    themeMode = themeMode,
+                    onCycleTheme = onCycleTheme,
+                    debug = debug,
+                    onToggleDebug = { on ->
+                        debug = on
+                        AppPrefs.setDebug(context, on)
+                    },
                     // 用户去系统设置开完权限切回来：搬一次再重扫，不然界面还停在旧路径
                     onAccessGranted = {
                         scope.launch {
@@ -347,6 +423,7 @@ private fun AppRoot() {
                     onOpenConflicts = { showConflicts = true },
                 )
                 Screen.HAPTICS -> HapticsLab()
+                }
             }
         }
     }
