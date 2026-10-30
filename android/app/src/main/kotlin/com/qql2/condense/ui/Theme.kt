@@ -1,5 +1,10 @@
 package com.qql2.condense.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -172,3 +177,17 @@ val DarkChipColors = ChipColors(
 )
 
 val LocalChipColors = staticCompositionLocalOf { LightChipColors }
+
+/* ────────────────── 圆角可点区域的底 ────────────────── */
+
+/**
+ * 「背景带形状 + 可点」的地方一律走这个：**先裁形状、再画背景、再挂 clickable**。
+ *
+ * 顺序是硬的。涟漪是 `clickable` 在**节点边界**内画的，不先裁的话一颗圆形药丸按下去
+ * 会出现一个方方正正的深色块——用户第一眼就指出来了：「圆按钮配了个黑方框」。
+ * 手写 `background(color, shape) → clickable` 永远会漏，所以收成一个函数。
+ */
+fun Modifier.pillSurface(
+    color: Color,
+    shape: Shape = RoundedCornerShape(percent = 50),
+): Modifier = this.clip(shape).background(color, shape)

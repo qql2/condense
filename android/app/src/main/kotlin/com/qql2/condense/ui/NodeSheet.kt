@@ -380,7 +380,7 @@ private fun ApproveBar(node: CondenseNode, actions: NodeSheetActions) {
             if (status == NodeStatus.CANDIDATE) {
                 Box(
                     Modifier
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(999.dp))
+                        .pillSurface(MaterialTheme.colorScheme.primary)
                         // clickable **在 padding 之前**：内边距算进命中区
                         .clickable(enabled = !busy) { fire() }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -578,7 +578,7 @@ private fun HistoryDialog(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .background(
+                                .pillSurface(
                                     if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                                     RoundedCornerShape(6.dp),
                                 )
@@ -1171,7 +1171,7 @@ private fun EdgeList(
             }
             Box(
                 Modifier
-                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(999.dp))
+                    .pillSurface(MaterialTheme.colorScheme.primary)
                     .clickable { showAdd = true }
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {

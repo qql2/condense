@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -304,10 +305,9 @@ private fun QueuePage(
                 // 开关：clickable 在 padding 之前，整个胶囊都是命中区
                 Box(
                     Modifier
-                        .background(
+                        .pillSurface(
                             if (onlyGoal) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.surface,
-                            RoundedCornerShape(999.dp),
                         )
                         .clickable { onToggleGoal(!onlyGoal) }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -345,7 +345,7 @@ private fun QueuePage(
         } else {
             Box(
                 Modifier
-                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(999.dp))
+                    .pillSurface(MaterialTheme.colorScheme.primary)
                     .clickable { onStart() }
                     .padding(horizontal = 28.dp, vertical = 12.dp),
             ) {
@@ -454,9 +454,8 @@ private fun CardPage(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .background(
+                    .pillSurface(
                         if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        RoundedCornerShape(999.dp),
                     )
                     .clickable(enabled = ready) { onNext() }
                     .padding(vertical = 12.dp),
@@ -588,6 +587,8 @@ private fun ReviewItemCard(
                     val c = ratingColor(r)
                     Box(
                         Modifier
+                            // 描边胶囊也要裁：不裁的话按下去是个方块的涟漪
+                            .clip(RoundedCornerShape(999.dp))
                             .border(1.dp, c, RoundedCornerShape(999.dp))
                             .clickable { onRate(r) }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -628,7 +629,7 @@ private fun DonePage(rated: Int, skipped: Int, onFinish: () -> Unit) {
         Spacer(Modifier.height(28.dp))
         Box(
             Modifier
-                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(999.dp))
+                .pillSurface(MaterialTheme.colorScheme.primary)
                 .clickable { onFinish() }
                 .padding(horizontal = 28.dp, vertical = 12.dp),
         ) {

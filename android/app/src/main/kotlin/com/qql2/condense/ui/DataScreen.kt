@@ -37,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -158,7 +159,8 @@ fun DataScreen(
                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
             ),
         ) {
-            Column(Modifier.padding(vertical = 4.dp)) {
+            // 卡是圆角、行是矩形：不裁的话上/下两行按下去，涟漪会盖到圆角外面去
+            Column(Modifier.clip(RoundedCornerShape(12.dp))) {
                 // 导入：这是手机上「把外面的 md 拿进来」的唯一入口（另一个是电脑端提取）
                 Row(
                     Modifier.fillMaxWidth().clickable(enabled = !importing) {
@@ -564,7 +566,7 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
                 Spacer(Modifier.height(6.dp))
                 Box(
                     Modifier
-                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(999.dp))
+                        .pillSurface(MaterialTheme.colorScheme.error)
                         // clickable 在 padding 之前：整块都是命中区
                         .clickable { onOpen() }
                         .padding(horizontal = 16.dp, vertical = 8.dp),

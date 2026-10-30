@@ -332,10 +332,9 @@ private fun ConflictDetail(
             val canGo = !busy && (pending.clean || allDecided)
             Box(
                 Modifier
-                    .background(
+                    .pillSurface(
                         if (canGo) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.surfaceVariant,
-                        RoundedCornerShape(999.dp),
                     )
                     .clickable(enabled = canGo) { onConfirm(decisions.toMap()) }
                     .padding(horizontal = 20.dp, vertical = 10.dp),
@@ -412,7 +411,7 @@ private fun OptionRow(tag: String, body: String, selected: Boolean, onClick: () 
     Row(
         Modifier
             .fillMaxWidth()
-            .background(
+            .pillSurface(
                 if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                 RoundedCornerShape(8.dp),
             )
