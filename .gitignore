@@ -37,5 +37,8 @@ web-ui/public/graph.json
 * (conflicted copy*)
 * (冲突副本)*
 
-# 同步基线（每台设备自己的「上次同步时的原文」），不跨设备共享
-data/repos/*/nodes/.sync/
+# 同步基线（每台设备自己的「上次一致时的原文」），不跨设备共享。
+# 放在 nodes/ 的**同级**——放 nodes 里面会被同步工具传出去
+data/repos/*/.sync/
+# 冲突副本的归档（合并是有损的，被丢掉的那一版只在这里）
+data/repos/*/backup/

@@ -29,6 +29,7 @@ pub mod extract;
 pub mod fsutil;
 pub mod goals;
 pub mod json_mini;
+pub mod merge;
 pub mod node_file;
 pub mod obslog;
 pub mod server;
