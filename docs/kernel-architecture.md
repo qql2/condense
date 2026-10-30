@@ -1,0 +1,161 @@
+# 跨平台内核：架构与迁移
+
+> 2026-10-31 立项（S12）。分支 `kernel-unify`，工作目录 `~/code/condense-kernel`。
+>
+> 一句话：**内核只有一份（Rust），平台只写封装，前端各写各的。**
+> 现在的手机端有一份 5761 行的 Kotlin 内核，与 Rust 的 12565 行一一对应地重复，
+> 这是本轮要消掉的东西。
+
+---
+
+## 一、为什么要拆
+
+| 逻辑 | Rust（PC） | Kotlin（手机） | 结果 |
+|---|---|---|---|
+| md 解析 | `node_file.rs` 1306 | `NodeFile.kt` 743 | 两套解析器 |
+| 写回 | `writeback.rs` 1668 | `NodeWrite.kt` 780 | 两套写盘规则 |
+| 提取 | `extract.rs` 1077 | `Extractor.kt` 348 | 两套提示词与判据 |
+| 三方合并 | `sync_merge.rs` 256 | `ThreeWayMerge.kt` 317 | 两套合并算法 |
+| 复习调度 | `writeback` 内 | `SrsSchedule.kt` | 两套间隔重复 |
+
+不是「多一点重复」，是**同一件事有两个事实源**：每改一处都要记得改两遍，忘一次就分叉，
+而分叉的表现是「同一批材料，电脑切出来的图和手机切出来的不一样」——最难查的那种 bug。
+
+已经在付的账：
+- 提取提示词写了两份，注释只能写「改动要两边一起改」；
+- 三方合并两份实现，S7-E 专门立了「一份算法，两份实现，第一优先是口径一致」；
+- 真机 mtime 契约那次，两边各修一遍。
+
+---
+
+## 二、分层与依赖方向（唯一硬约束）
+
+```
+       前端（各自独立）                平台封装                  内核（唯一）
+┌──────────────────────┐      ┌────────────────────┐      ┌────────────────────┐
+│ web-ui   (React)     │─────▶│ desktop/  CLI+HTTP │─────▶│                    │
+├──────────────────────┤      ├────────────────────┤      │      core/         │
+│ android  (Compose)   │─────▶│ android/  JNI .so  │─────▶│  平台无关，零前端概念 │
+└──────────────────────┘      └────────────────────┘      └────────────────────┘
+```
+
+**依赖单向：前端 → 封装 → 内核。** 反向依赖一次都不许有。
+
+内核的自我约束（可直接用 grep 检查，进 CI）：
+
+| 规则 | 检查 |
+|---|---|
+| 不读环境变量 | `core/src` 里不许出现 `std::env::var` |
+| 不碰网络监听 | 不许出现 `TcpListener` / `std::net` |
+| 不认识前端 | 不许出现 `jni`、`axum`、`kotlin`、`html` |
+| 不写死路径 | 所有目录都是参数传进来，不许 `data/` 字面量 |
+
+封装的自我约束：
+
+| 规则 | 检查 |
+|---|---|
+| 只调内核公开 API | `desktop/` 不许 `include!` 或复制内核实现 |
+| 平台概念只到这里为止 | 环境变量、端口、Android Context 全部停在封装层 |
+
+---
+
+## 三、模块归属
+
+| 模块 | 归属 | 理由 |
+|---|---|---|
+| `node_file` `yaml_mini` `json_mini` `fsutil` | **core** | md 格式与原子写是事实源，两端必须逐字节一致 |
+| `writeback` `merge` `sync_merge` `edge_types` | **core** | 写盘与合并规则，两端必须同口径 |
+| `extract` `dialogue` `compare` `goals` | **core** | 提示词与判据；模型调用参数（endpoint/key/model）改为**注入** |
+| `repos` `data_mgmt` `obslog` | **core** | 仓库约定与日志落盘，平台无关 |
+| `server` | **desktop** | HTTP 是桌面端的一种前端形态 |
+| `main` | **desktop** | CLI |
+| — | **android** | JNI 桥 + 少量平台封装（路径、Context） |
+| `NodeFile.kt` `NodeWrite.kt` `Extractor.kt` `ThreeWayMerge.kt` `SrsSchedule.kt` | **删除**（S15 之后） | 被 core 取代 |
+
+`core` 现在不再包含 `server`（本轮已迁出）。桌面端仍是一个可执行文件，命令与参数一个不变。
+
+---
+
+## 四、FFI 边界（android 封装的设计）
+
+### 形状：JNI + JSON 字符串，不用 UniFFI
+
+| 方案 | 优点 | 代价 |
+|---|---|---|
+| **UniFFI** | 类型安全、自动生成 Kotlin、天然支持 callback/async | 多一层构建依赖与生成代码；升级要跟着改；调试时栈里多一层看不懂的东西 |
+| **手写 JNI + JSON**（选它） | 零额外依赖；边界上只有可打印的字符串，出问题能直接 `adb logcat` 看到内容 | Kotlin 侧要自己解析（项目已有 `kotlinx.serialization`） |
+
+选后者的理由与项目一贯路线一致（MiniMd、YamlMini、json_mini 都是手写的）：
+**边界上的东西必须可读**。跨语言只有字符串，就没有「结构体布局/ABI 版本」这类隐形契约。
+
+### 接口清单（第一版只做这些）
+
+```text
+coreSnapshot(nodesDir)            -> JSON   {nodes:[...], errors:[...], ms:{scan,parse}}
+coreApprove(nodesDir, title)      -> JSON   {ok, message}
+coreReplace(nodesDir, title, fid, text) -> JSON
+coreRename(nodesDir, old, new)    -> JSON
+coreEdge(nodesDir, title, op, argJson)  -> JSON
+coreReview(nodesDir, title, fid, rating) -> JSON
+coreMergeConflicts(nodesDir, planJson)   -> JSON
+coreGoals(path)                   -> JSON
+coreExtractStart(rawDir, nodesDir, cfgJson, onlyFile?) -> JSON {jobId}
+coreExtractPoll(jobId)            -> JSON {running, done, total, failed:[...]}
+coreVersion()                     -> String
+```
+
+### 三条边界纪律
+
+1. **进度用拉模式，不用回调**。JNI 从 Rust 线程回调 Kotlin 要 `AttachCurrentThread`，
+   出错极难查。改成 `start` 拿 jobId、`poll` 查状态——和现有桌面端
+   `POST /api/extract/run` + `GET /api/extract/status` 完全同构，一套心智模型两种前端。
+2. **错误是结构化的**：`{ok:false, kind:"io|citation|parse|model", message:"人话"}`。
+   内核不决定「显示成红色还是弹窗」，只决定「这是哪一类错」。
+3. **线程**：所有 JNI 调用都从 Kotlin 的后台协程进（`Dispatchers.IO`），
+   内核不假设调用线程，也不自己起 UI 线程概念。
+
+---
+
+## 五、迁移顺序（每步可独立回滚）
+
+| 步 | 做什么 | 判据 | 回滚 |
+|---|---|---|---|
+| **S12-0** | 建分支 + worktree + 本文档 | 文档过一遍，方向认可 | 删分支 |
+| **S12-1** ✅ | 拆 Cargo workspace：`core/` + `desktop/`，行为零变化 | `cargo test --workspace` 全绿（172 条） | 一个 commit `git revert` |
+| **S12-2** | 内核去环境依赖：`LlmConfig` 注入、去掉 `std::env::var` | 上面四条 grep 规则全过 | 同上 |
+| **S12-3** | **探针**：NDK + `cargo-ndk` 产 `arm64-v8a`/`x86_64` 的 `.so`，一个 JNI 函数跑通 5 个共享 fixture 的 `read → write` 逐字节 | 能编、能调、逐字节一致、APK 增量 < 4MB | 丢弃产物，不动业务 |
+| **S12-4** | Kotlin 适配层：`CondenseCore` 接口 + JNI 实现；**与现有 Kotlin 实现并存**，按模块开关 | 同一份操作，两条路径输出一致（对账测试） | 关开关即回退 |
+| **S12-5** | 逐模块切换：`node_file` → `writeback` → `merge` → `srs` → `extract`；每切一个就删掉对应 Kotlin 实现 | 每切一个，单测 + 真机全过 | 每个模块一个 commit |
+| **S12-6** | 收尾：删净 Kotlin 内核；CI 加 grep 守卫；文档改成「一份内核」 | 手机端非 UI 代码 < 1000 行 | 依 S12-5 各 commit |
+
+**S12-3 是门槛**：探针不过（编不出 `.so`、体积或启动开销不可接受），就停在 S12-2，
+退回到「双份 + 对账」，不要硬上。
+
+---
+
+## 六、探针判据（S12-3 具体怎么算过）
+
+1. `cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release -p condense-android`
+   产出两个 `.so`；
+2. Kotlin 侧 `System.loadLibrary("condense")` 后，调用 `coreNodeFileRoundtrip(md)` 返回同样的 md；
+3. 用 `tests/fixtures/*.md` 5 个文件跑：Rust 侧 `read → write` 与 Kotlin 现有实现**逐字节**相同；
+4. 冷启：`coreSnapshot` 537 节点 ≤ 400ms（Kotlin 现在 217ms 解析 + 49ms 扫描，留一倍余量）；
+5. APK 体积增量 < 4MB。
+
+任何一条不过，记下数字再决定。
+
+---
+
+## 七、风险与不做什么
+
+| 风险 | 应对 |
+|---|---|
+| 交叉编译链在 AGP 里不好接 | 先出 `.so` 再谈 Gradle 集成；用 `jniLibs` 目录 + 手动 `build.rs` 兜底 |
+| Rust panic 跨 JNI = 进程直接死 | 所有对外函数包 `catch_unwind`，panic 转成 `{ok:false,kind:"panic"}` |
+| 手机端调试变难（断点进不到 Rust） | 日志与错误都从 JSON 边界出；关键路径保留 Kotlin 侧「同一操作的期望值」对账 |
+| 一次切太多，出问题定位不清 | S12-5 一个模块一个 commit，出问题只回滚那一个 |
+
+**明确不做**：
+- 不把 Compose UI 迁成 KMP（UI 就是平台专用的，这是本架构的前提）；
+- 不做 iOS（没有需求；但 core 天然可用，真要时只需再写一个封装）；
+- 不在这一轮动 `desktop/` 的行为（命令、接口、端口全不变）。
