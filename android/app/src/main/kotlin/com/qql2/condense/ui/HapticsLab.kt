@@ -4,6 +4,18 @@ import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.qql2.condense.data.CoreSnapshot
+import com.qql2.condense.data.KnowledgeStore
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -21,29 +33,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.haptic.Haptics
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -118,6 +120,68 @@ fun HapticsLab() {
         }
 
         // ── 四种触感 ──
+        // ── 内核对账（S12-4）──
+        // 同一批文件走两条路径：Rust 内核（整库 JSON）vs 现有 Kotlin 解析。
+        // 比的是「节点/陈述/边」三个数 + 各自耗时——数字相等才说明两个实现真的等价。
+        Spacer(Modifier.height(14.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            ),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("内核对账", fontWeight = FontWeight.Medium)
+                Text(
+                    "同一批文件：Rust 内核（一次整库 JSON）对比现有 Kotlin 解析。数字相等才算等价。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val ctx = LocalContext.current
+                val scope = rememberCoroutineScope()
+                var busy by remember { mutableStateOf(false) }
+                var report by remember { mutableStateOf<String?>(null) }
+                var ok by remember { mutableStateOf(true) }
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        report = null
+                        scope.launch {
+                            val dir = com.qql2.condense.data.KnowledgeStore.nodesDir(ctx)
+                            val a = com.qql2.condense.data.CoreSnapshot.load(dir)
+                            val b = com.qql2.condense.data.KnowledgeStore.load(ctx)
+                            val sb = StringBuilder()
+                            if (a == null) {
+                                ok = false
+                                sb.append("内核快照失败：${com.qql2.condense.core.CoreBridge.loadError ?: "返回空"}")
+                            } else {
+                                val sa = a.nodes.sumOf { it.statements.size }
+                                val ea = a.nodes.sumOf { it.edges.size }
+                                val sbN = b.nodes.sumOf { it.statements.size }
+                                val eb = b.nodes.sumOf { it.edges.size }
+                                val same = a.nodes.size == b.nodes.size && sa == sbN && ea == eb
+                                ok = same
+                                sb.append("内核：${a.nodes.size} 节点 / $sa 陈述 / $ea 边 · ${a.totalMs} ms\n")
+                                sb.append("现有：${b.nodes.size} 节点 / $sbN 陈述 / $eb 边 · ${b.scanMs + b.parseMs} ms\n")
+                                sb.append(if (same) "✓ 三项计数一致" else "✗ 计数不一致（绝不能切换）")
+                            }
+                            report = sb.toString()
+                            busy = false
+                        }
+                    },
+                ) { Text(if (busy) "对账中…" else "跑一次对账") }
+                report?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
         Text("触感", fontWeight = FontWeight.Medium)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             Button(onClick = { Haptics.confirm(view); lastAction = "确认（CONFIRM）" }) { Text("确认") }

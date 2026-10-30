@@ -27,7 +27,13 @@ object CoreBridge {
     fun roundtrip(md: String): String? =
         if (loadError != null) null else runCatching { nativeRoundtrip(md) }.getOrNull()
 
+    /** 整库快照（JSON）。失败返回 null。 */
+    fun snapshot(nodesDir: String): String? =
+        if (loadError != null) null else runCatching { nativeSnapshot(nodesDir) }.getOrNull()
+
     private external fun nativeVersion(): String
+
+    private external fun nativeSnapshot(nodesDir: String): String
 
     private external fun nativeRoundtrip(md: String): String
 }
