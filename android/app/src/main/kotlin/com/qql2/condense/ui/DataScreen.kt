@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -95,6 +96,11 @@ fun DataScreen(
     onToggleDebug: (Boolean) -> Unit = {},
     /** 点列表里的一行：跳到脑图并把这个节点放到中心。 */
     onOpenNode: (String) -> Unit = {},
+    /** 可切换的知识库（>1 才显示切换入口）。 */
+    libraries: List<com.qql2.condense.data.LibraryRoot.Library> = emptyList(),
+    /** 当前生效的库根目录，用来判断哪个是选中项。 */
+    currentLibrary: java.io.File? = null,
+    onSwitchLibrary: (java.io.File) -> Unit = {},
 ) {
     val s = snapshot
     val ctx = LocalContext.current
@@ -179,6 +185,63 @@ fun DataScreen(
             }
             OutlinedButton(onClick = onReload, enabled = !loading) {
                 Text(if (loading) "读取中…" else "重新读取")
+            }
+        }
+
+        // 多库切换（S11-5）：只在真的有第二个库时出现——一个库却给个切换器是纯噪音
+        if (libraries.size > 1) {
+            var pick by remember { mutableStateOf(false) }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { pick = true }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "知识库",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("切换", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            if (pick) {
+                AlertDialog(
+                    onDismissRequest = { pick = false },
+                    title = { Text("切换知识库") },
+                    text = {
+                        Column {
+                            libraries.forEach { lib ->
+                                val on = lib.root == currentLibrary
+                                Text(
+                                    (if (on) "✓ " else "   ") + lib.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (on) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            pick = false
+                                            if (!on) onSwitchLibrary(lib.root)
+                                        }
+                                        .padding(vertical = 10.dp),
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Text("关闭", modifier = Modifier.clickable { pick = false }.padding(8.dp))
+                    },
+                )
             }
         }
 
@@ -317,7 +380,7 @@ fun DataScreen(
 
         // 材料 → 图谱：手机端自己跑提取（S10-6）。
         // 放在设置卡下面、统计卡上面：它是「往库里加东西」的动作，属于最常用的一类。
-        MaterialsCard(s, onChanged = onReload)
+        MaterialsCard(s, libraryKey = currentLibrary?.absolutePath ?: "", onChanged = onReload)
 
         StatsCard(s, debug = debug)
 
@@ -870,10 +933,11 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
  *  3. 出来的节点一律「候选」，且每条陈述带引文或明确标成推断——「可核对」是底线。
  */
 @Composable
-private fun MaterialsCard(s: KnowledgeSnapshot?, onChanged: () -> Unit) {
+private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var list by remember { mutableStateOf(Materials.list(ctx)) }
+    // 用库路径做 key：切库之后材料列表必须重读，否则显示的是上一个库的原材料
+    var list by remember(libraryKey) { mutableStateOf(Materials.list(ctx)) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<String?>(null) }
     var msg by remember { mutableStateOf<String?>(null) }
@@ -883,6 +947,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, onChanged: () -> Unit) {
     fun refresh() {
         list = Materials.list(ctx)
     }
+
+    LaunchedEffect(libraryKey) { refresh() }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult

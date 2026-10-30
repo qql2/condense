@@ -461,6 +461,13 @@ private fun AppRoot(
                         }
                     },
                     onOpenConflicts = { showConflicts = true },
+                    // 多库切换：切完立刻重扫（快照、目标、冲突都跟着换库）
+                    libraries = LibraryRoot.libraries(context),
+                    currentLibrary = LibraryRoot.root(context),
+                    onSwitchLibrary = { dir ->
+                        AppPrefs.setLibraryPath(context, dir.absolutePath)
+                        reload()
+                    },
                     onOpenNode = { title ->
                         // 先记请求再切页：切过去那一刻 BrainScreen 可能还没重组，
                         // 反过来的话请求会在「还没有 BrainScreen」的时候被丢掉。
