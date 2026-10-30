@@ -769,7 +769,9 @@ private fun StatsCard(s: KnowledgeSnapshot, debug: Boolean) {
             // 普通用户看到 380ms 的解析时间只会怀疑「是不是卡」。
             if (debug) {
                 Text(
-                    "扫描 ${s.scanMs}ms · 解析 ${s.parseMs}ms · ${s.fileCount} 个文件" +
+                    // 内核引擎一趟读完（不区分扫/解），分开报「扫描 0ms」会让人以为省了时间
+            if (s.scanMs == 0L) "内核一次读取 ${s.parseMs}ms · ${s.fileCount} 个文件"
+            else "扫描 ${s.scanMs}ms · 解析 ${s.parseMs}ms · ${s.fileCount} 个文件" +
                         (if (s.skippedJunk > 0) " · 忽略 ${s.skippedJunk} 个系统元数据（._*）" else "") +
                         (if (s.errors.isEmpty()) "" else " · ${s.errors.size} 个失败"),
                     style = MaterialTheme.typography.bodySmall,

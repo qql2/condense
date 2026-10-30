@@ -1,6 +1,7 @@
 package com.qql2.condense
 
 import android.os.Bundle
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -205,7 +206,14 @@ private fun AppRoot(
             // 跳过而不是整个不刷：一个遗留副本会让整库基线永远建不起来（踩过）。
             // texts 是 load 时已经读过的原文，不额外付 IO。
             val conflicted = s.conflicts.map { ConflictResolver.baseNameOf(it) }.toSet()
-            withContext(Dispatchers.IO) { Baseline.refresh(context, s.texts, conflicted) }
+            withContext(Dispatchers.IO) {
+                    // texts 为空 = 走的内核引擎（它不返回原文），基线自己读盘
+                    if (s.texts.isEmpty()) {
+                        Baseline.refreshFromDir(context, File(s.root, "nodes"), conflicted)
+                    } else {
+                        Baseline.refresh(context, s.texts, conflicted)
+                    }
+                }
             // 扫描/解析耗时也进流水账：vivo 那类 ROM 看不到 logcat，但不代表不想知道
             // 「进去要等多久」。这两个数字就是数据页上那行小字。
             Diagnostics.append(
@@ -475,7 +483,7 @@ private fun AppRoot(
                         screen = Screen.BRAIN
                     },
                 )
-                Screen.HAPTICS -> HapticsLab()
+                Screen.HAPTICS -> HapticsLab(onReload = { reload() })
                 }
             }
         }

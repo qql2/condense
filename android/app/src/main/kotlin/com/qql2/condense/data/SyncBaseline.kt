@@ -45,6 +45,24 @@ object Baseline {
         refresh(dir(context), texts, skip)
 
     /**
+     * 从磁盘读原文再刷基线（S12-4）。
+     *
+     * 为什么需要这条：内核快照**不返回原文**——537 个节点的正文塞进 JSON 会让体积翻倍，
+     * 而基线要的只是「每个文件的当前内容」哈希。让它自己读盘，一次 IO 就够。
+     */
+    fun refreshFromDir(context: Context, nodesDir: File, skip: Set<String> = emptySet()): Int {
+        val texts = HashMap<String, String>()
+        nodesDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.endsWith(".md") &&
+                !f.name.startsWith("._") && !f.name.contains(".sync-conflict")
+            ) {
+                runCatching { texts[f.name] = f.readText() }
+            }
+        }
+        return refresh(context, texts, skip)
+    }
+
+    /**
      * [skip] 里的节点**既不更新也不删除**——它们是「有未处理冲突副本」的那些。
      *
      * 为什么必须跳而不是整个 refresh 都不做：一个遗留的冲突副本会让整库的基线

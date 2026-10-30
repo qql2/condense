@@ -26,6 +26,10 @@ object CoreSnapshot {
     data class Dto(
         val nodes: List<DtoNode> = emptyList(),
         val errors: List<DtoError> = emptyList(),
+        val files: List<String> = emptyList(),
+        val conflicts: List<String> = emptyList(),
+        val duplicates: Map<String, List<String>> = emptyMap(),
+        val skippedJunk: Int = 0,
         val stats: DtoStats = DtoStats(),
     )
 
@@ -111,6 +115,13 @@ object CoreSnapshot {
     data class Result(
         val nodes: List<CondenseNode>,
         val errors: List<LoadError>,
+        /** 参与解析的文件名（与 Kotlin 路径的 `files` 对齐）。 */
+        val files: List<String>,
+        /** 同步冲突副本的文件名，已排序。 */
+        val conflicts: List<String>,
+        /** title → 文件名列表（重复 title），正常为空。 */
+        val duplicates: Map<String, List<String>>,
+        val skippedJunk: Int,
         val stats: DtoStats,
         /** 端到端耗时（含 JNI 拷贝与 JSON 解析），对账时和 Kotlin 路径比的是这个。 */
         val totalMs: Long,
@@ -127,6 +138,10 @@ object CoreSnapshot {
         return Result(
             nodes = dto.nodes.map { toNode(it) },
             errors = dto.errors.map { LoadError(it.file, it.message) },
+            files = dto.files,
+            conflicts = dto.conflicts,
+            duplicates = dto.duplicates,
+            skippedJunk = dto.skippedJunk,
             stats = dto.stats,
             totalMs = ms,
         )

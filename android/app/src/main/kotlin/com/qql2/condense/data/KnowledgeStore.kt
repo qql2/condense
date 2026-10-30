@@ -180,8 +180,41 @@ object KnowledgeStore {
     fun goalsFile(context: Context): File = File(LibraryRoot.root(context), "goals.json")
 
     /** 扫描 + 解析 + 建索引。全部在 Default 线程，调用方（UI）只负责拿结果。 */
-    suspend fun load(context: Context): KnowledgeSnapshot = withContext(Dispatchers.Default) {
+    /** goals.json 是可选输入：文件不存在不是错误。两条引擎路径共用这一份读法。 */
+    private fun loadGoals(context: Context): GoalsFile = runCatching {
+        val gf = goalsFile(context)
+        if (gf.isFile) parseGoals(gf.readText()) else GoalsFile.EMPTY
+    }.getOrDefault(GoalsFile.EMPTY)
+
+    /**
+     * @param forceEngine 只为对账用：传 "kotlin" 就能在内核引擎开启时仍拿到 Kotlin 的结果。
+     *   **业务代码不要传**——两条路径并存正是迁移期要付的债，别让它扩散。
+     */
+    suspend fun load(context: Context, forceEngine: String? = null): KnowledgeSnapshot = withContext(Dispatchers.Default) {
         val dir = nodesDir(context)
+
+        // 引擎开关（S12-4）：rust = 走内核的整库快照；失败/未启用则落回 Kotlin。
+        // **落回是静默的但可观测**：手感页的「内核」那一行会显示失败原因。
+        val engine = forceEngine ?: AppPrefs.coreEngine(context)
+        if (engine == "rust") {
+            CoreSnapshot.load(dir)?.let { r ->
+                return@withContext KnowledgeSnapshot(
+                    root = dir,
+                    nodes = r.nodes.sortedBy { it.title },
+                    errors = r.errors,
+                    fileCount = r.files.size,
+                    scanMs = 0,
+                    parseMs = r.totalMs,
+                    skippedJunk = r.skippedJunk,
+                    conflicts = r.conflicts,
+                    duplicateTitles = r.duplicates,
+                    goals = loadGoals(context),
+                    // 内核不返回原文（JSON 会翻倍）：同步基线改为直接读盘，见 Baseline.refreshFromDir
+                    texts = emptyMap(),
+                    files = r.files.map { File(dir, it) },
+                )
+            }
+        }
 
         val scanStart = System.currentTimeMillis()
         // 用 `list()` 只拿文件名，**不做任何 stat**。
@@ -201,10 +234,7 @@ object KnowledgeStore {
         val scanMs = System.currentTimeMillis() - scanStart
 
         // 目标是可选输入：没有这个文件不是错误（真机上用户可能就不建目标）
-        val goals = runCatching {
-            val gf = goalsFile(context)
-            if (gf.isFile) parseGoals(gf.readText()) else GoalsFile.EMPTY
-        }.getOrDefault(GoalsFile.EMPTY)
+        val goals = loadGoals(context)
 
         if (files.isEmpty()) {
             return@withContext KnowledgeSnapshot.EMPTY.copy(

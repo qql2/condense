@@ -59,7 +59,7 @@ import kotlin.math.roundToInt
  * 3. **120Hz 下不掉帧**：用 `Modifier.graphicsLayer` 而不是改 layout 的 `offset`。
  */
 @Composable
-fun HapticsLab() {
+fun HapticsLab(onReload: () -> Unit = {}) {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -171,6 +171,25 @@ fun HapticsLab() {
                         }
                     },
                 ) { Text(if (busy) "对账中…" else "跑一次对账") }
+                // 引擎切换（S12-4b）：对账通过之后才允许切。切完提示「重新读取」，
+                // 不自动刷——用户得看见切换前后的数字，而不是被悄悄换掉。
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val ctx2 = LocalContext.current
+                    val engine = com.qql2.condense.data.AppPrefs.coreEngine(ctx2)
+                    Text(
+                        "当前引擎：${if (engine == "rust") "Rust 内核" else "Kotlin"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (engine == "rust") MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        com.qql2.condense.data.AppPrefs.setCoreEngine(
+                            ctx2, if (engine == "rust") "kotlin" else "rust",
+                        )
+                        onReload()
+                    }) { Text(if (engine == "rust") "切回 Kotlin" else "切到内核") }
+                }
                 report?.let {
                     Text(
                         it,

@@ -27,6 +27,7 @@ object AppPrefs {
     private const val K_DEBUG = "debug_mode"
     private const val K_REVIEW_GOAL = "review_goal"
     private const val K_LIBRARY = "library_path"
+    private const val K_ENGINE = "core_engine"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -52,6 +53,22 @@ object AppPrefs {
 
     fun setThemeName(ctx: Context, name: String) {
         p(ctx).edit().putString(K_THEME, name).apply()
+    }
+
+    /* ── 读库引擎（S12-4）：kotlin | rust ── */
+
+    /**
+     * 默认走内核（S12-4b）。切换条件已经满足：
+     *  - 同设备对账 545 / 1556 / 649 三项一致；
+     *  - 冲突副本、目标、复习队列、同步基线都在内核引擎下验证过；
+     *  - 失败会静默回落到 Kotlin（手感页能看见原因），不是硬依赖。
+     *
+     * 留开关的理由：回退要能在手机上一条点击完成，不必等我发版。
+     */
+    fun coreEngine(ctx: Context): String = p(ctx).getString(K_ENGINE, "rust") ?: "rust"
+
+    fun setCoreEngine(ctx: Context, engine: String) {
+        p(ctx).edit().putString(K_ENGINE, engine).apply()
     }
 
     /* ── 选中的知识库（多库切换） ── */
