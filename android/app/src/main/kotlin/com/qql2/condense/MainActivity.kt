@@ -20,8 +20,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,8 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.qql2.condense.data.Baseline
 import com.qql2.condense.data.ConflictResolver
 import com.qql2.condense.data.KnowledgeSnapshot
@@ -80,6 +86,12 @@ private enum class Screen(val label: String) {
     HAPTICS("手感"),
 }
 
+/**
+ * 自动重扫的节流窗。真机一次全量扫 111ms + 解析 215ms，1.5 秒足够挡住
+ * 「进数据页」和「回前台」这对同时发生的触发，又不至于让人等。
+ */
+private const val RELOAD_THROTTLE_MS = 1500L
+
 @Composable
 private fun AppRoot() {
     val context = LocalContext.current
@@ -88,12 +100,20 @@ private fun AppRoot() {
     var snapshot by remember { mutableStateOf<KnowledgeSnapshot?>(null) }
     var loading by remember { mutableStateOf(true) }
 
-    fun reload() {
+    /** 上次扫描完成的时刻。自动重扫的节流用，见 [reloadIfStale]。 */
+    var lastReloadAt by remember { mutableLongStateOf(0L) }
+
+    /**
+     * [silent] = 后台重扫：不显示「读取中…」，扫完直接换画面。
+     * 手动点「重新读取」那种才需要遮罩——用户动手了，得看见有反应。
+     */
+    fun reload(silent: Boolean = false) {
+        if (!silent) loading = true
         scope.launch {
-            loading = true
             val s = KnowledgeStore.load(context)
             snapshot = s
             loading = false
+            lastReloadAt = System.currentTimeMillis()
             // 刷新基线，但**跳过有未处理冲突副本的节点**：Syncthing 只在「两边都改过」
             // 时造副本，所以没有副本的文件当前内容迟早两端一致，可以当新基线；
             // 有副本的要保持旧基线不动，那正是合并要用的东西。
@@ -102,6 +122,21 @@ private fun AppRoot() {
             val conflicted = s.conflicts.map { ConflictResolver.baseNameOf(it) }.toSet()
             withContext(Dispatchers.IO) { Baseline.refresh(context, s.texts, conflicted) }
         }
+    }
+
+    /**
+     * 自动重扫：进知识库页、以及 App 回到前台时各来一次。
+     *
+     * **为什么必须有**：微力同步是在 App 之外往 `nodes/` 里塞文件的，我们**没有文件监听**。
+     * 真机实测踩到——副本已经躺在磁盘上了，收件箱还是空的，必须手动点一次「重新读取」；
+     * 而用户从界面上看不出「该点一下」。同一个缺口在电脑端 Web 数据页也一样。
+     *
+     * 代价可控：真机 537 个节点一次全量扫是 **111ms 扫描 + 215ms 解析**，
+     * 且是后台静默的。1.5 秒节流挡住「进页面」与「回前台」同时触发的那一次重复。
+     */
+    fun reloadIfStale() {
+        if (System.currentTimeMillis() - lastReloadAt < RELOAD_THROTTLE_MS) return
+        reload(silent = true)
     }
 
     var migrateMsg by remember { mutableStateOf<String?>(null) }
@@ -131,6 +166,24 @@ private fun AppRoot() {
     LaunchedEffect(Unit) {
         migrateIfNeeded()
         reload()
+    }
+
+    // 切到知识库页时自动重扫：微力是**在 App 之外**往 nodes/ 里塞文件的，
+    // 不主动扫一次，用户看到的就是进页面那一刻的旧快照。
+    LaunchedEffect(screen) {
+        if (screen == Screen.DATA) reloadIfStale()
+    }
+
+    // 回到前台也扫一次：切出去等同步跑完、再切回来，收件箱应该自己长出东西来。
+    // 不写在 AppRoot 的 LaunchedEffect 里，是因为「回前台」不是重组事件。
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val owner = view.findViewTreeLifecycleOwner()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) reloadIfStale()
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
     }
 
     Column(Modifier.fillMaxSize()) {
