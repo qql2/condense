@@ -216,7 +216,7 @@ fun DataScreen(
                     Column(Modifier.weight(1f)) {
                         Text("调试模式", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "打开后顶部会多出「手感」等开发者页面",
+                            "打开后顶部多出「手感」页，这里也会显示解析耗时、回传与失败明细",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -233,7 +233,7 @@ fun DataScreen(
             return@Column
         }
 
-        StatsCard(s)
+        StatsCard(s, debug = debug)
 
         // 位置卡片放在最上面一屏能看见的地方：没权限就同步不了，
         // 而「开了权限」这件事用户得自己去系统设置做，界面不提醒就永远不会发生。
@@ -245,14 +245,16 @@ fun DataScreen(
             ConflictCard(s, onOpenConflicts)
         }
 
-        SyncCard()
+        // 「回传到电脑」整块收进调试模式：微力同步已经接管传输（S7），
+        // 这里剩下的只有「导出改动包给人手工合」，是开发期的退路，不是普通用户该看见的东西。
+        if (debug) SyncCard()
 
         if (s.errors.isNotEmpty()) {
             ErrorCard(s)
         }
 
         if (s.nodes.isEmpty()) {
-            EmptyHint(s)
+            EmptyHint(s, debug = debug)
         } else {
             HorizontalDivider()
             LazyColumn(Modifier.weight(1f)) {
@@ -606,7 +608,7 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
 }
 
 @Composable
-private fun StatsCard(s: KnowledgeSnapshot) {
+private fun StatsCard(s: KnowledgeSnapshot, debug: Boolean) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -618,13 +620,23 @@ private fun StatsCard(s: KnowledgeSnapshot) {
                 Stat("边", "${s.edgeCount}")
                 Stat("正式", "${s.formalCount}")
             }
-            Text(
-                "扫描 ${s.scanMs}ms · 解析 ${s.parseMs}ms · ${s.fileCount} 个文件" +
-                    (if (s.skippedJunk > 0) " · 忽略 ${s.skippedJunk} 个系统元数据（._*）" else "") +
-                    (if (s.errors.isEmpty()) "" else " · ${s.errors.size} 个失败"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // 耗时是「两份实现是否一致」的体温计，只有开发者要读。
+            // 普通用户看到 380ms 的解析时间只会怀疑「是不是卡」。
+            if (debug) {
+                Text(
+                    "扫描 ${s.scanMs}ms · 解析 ${s.parseMs}ms · ${s.fileCount} 个文件" +
+                        (if (s.skippedJunk > 0) " · 忽略 ${s.skippedJunk} 个系统元数据（._*）" else "") +
+                        (if (s.errors.isEmpty()) "" else " · ${s.errors.size} 个失败"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (s.errors.isNotEmpty()) {
+                Text(
+                    "${s.errors.size} 个文件读不出来，展开「调试模式」能看是哪些",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             // 失败率是「两份实现是否一致」的体温计：一个大于 0 就要查，不能当噪声
             if (s.errors.isNotEmpty()) {
                 Text(
@@ -666,27 +678,36 @@ private fun ErrorCard(s: KnowledgeSnapshot) {
 }
 
 @Composable
-private fun EmptyHint(s: KnowledgeSnapshot) {
+private fun EmptyHint(s: KnowledgeSnapshot, debug: Boolean) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("这个目录里还没有 md", fontWeight = FontWeight.Medium)
-            Text(
-                "把 PC 上的节点目录推进来就行（不需要转格式，md 本身就是真相源）：",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                "adb push <PC 的 nodes 目录>/. ${s.root.absolutePath}/",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-            )
-            Text(
-                "推完点右上角「重新读取」。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // 普通用户的解法是「导入」或等同步；adb push 是开发者才有的手段
+            if (debug) {
+                Text(
+                    "把 PC 上的节点目录推进来就行（不需要转格式，md 本身就是真相源）：",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "adb push <PC 的 nodes 目录>/. ${s.root.absolutePath}/",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                )
+                Text(
+                    "推完点右上角「重新读取」。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    "两个办法：上面「导入 .md 节点文件」把别处的节点拿进来；" +
+                        "或者配好微力同步，电脑上的知识库会自己同步过来。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
     }
 }
