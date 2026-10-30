@@ -45,6 +45,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -162,6 +167,53 @@ fun NodeSheet(
         }
     }
 
+    /**
+     * 内容区与抽屉之间的桥。
+     *
+     * 为什么要 `onPostScroll` 而不是 `onPreScroll`：**子列表先滚，滚不动才有剩余**。
+     * 用 pre 会连「列表还能滚」的那一段也抢过来，表现为「想翻列表结果抽屉在动」。
+     *
+     * 为什么松手判据仍然只有一条：抓握条、标题行、内容区三个入口全部走
+     * [SheetMath.resolveDrag]——同方向同位移必须得到同一个结果，这是 S3 就定下的纪律。
+     */
+    val contentNested = remember(hs, snap) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // 反向（手指往上推）：把抽屉弹回原档并清零累积，
+                // 否则「先拉下 200 再上推 300」会按净下拉 200 判档，松手莫名其妙收起。
+                if (available.y < 0f && dragDy != 0f) {
+                    dragDy = 0f
+                    scope.launch {
+                        height.animateTo(
+                            hs[snap],
+                            spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
+                        )
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val left = available.y - consumed.y // >0 = 手指往下拖，而列表吞不掉
+                if (left <= 0f) return Offset.Zero
+                dragDy -= left
+                val next = SheetMath.dragHeight(hs[snap], dragDy, hs)
+                scope.launch { height.snapTo(next) }
+                return Offset(0f, left) // 吞掉，不让列表出现回弹阴影
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragDy == 0f) return Velocity.Zero
+                val dy = dragDy
+                dragDy = 0f
+                settle(SheetMath.resolveDrag(snap, dy, -available.y / 1000f, height.value, hs))
+                return available // 惯性也吞掉：这一次手势已经用于收抽屉
+            }
+        }
+    }
+
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -254,7 +306,11 @@ fun NodeSheet(
             Spacer(Modifier.height(6.dp))
             HorizontalDivider()
             ApproveBar(node, actions)
-            DetailBody(node, relations, actions, allNodes)
+            // 内容区下拉收起（S10-3）：手指落在陈述区往下拖，也把抽屉收回去，
+            // 不必先精确抓到那根 4dp 的把手（真机上基本抓不住）。
+            Box(Modifier.weight(1f).nestedScroll(contentNested)) {
+                DetailBody(node, relations, actions, allNodes)
+            }
         }
     }
 }
