@@ -5,6 +5,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.draw.clip
@@ -154,6 +161,9 @@ private fun AppRoot(
         }
     }
 
+    // 「从知识库点了一行，要去脑图看它」。单独一个状态，不复用 screen：
+    // 它是**一次跳转请求**，用完置空——否则第二次点同一个节点就没有变化了。
+    var brainFocus by remember { mutableStateOf<String?>(null) }
     var snapshot by remember { mutableStateOf<KnowledgeSnapshot?>(null) }
     var loading by remember { mutableStateOf(true) }
 
@@ -273,17 +283,30 @@ private fun AppRoot(
         ) {
             visibleScreens.forEach { s ->
                 val on = s == screen
+                // 按下去缩 4%：Material 的涟漪只告诉你「按到了」，缩放告诉你「按的是这个」。
+                // 数值小、弹簧硬（stiffness 高），是为了像系统控件那样「贴手」而不是弹一下。
+                val press = remember { MutableInteractionSource() }
+                val pressed by press.collectIsPressedAsState()
+                val scale by animateFloatAsState(
+                    targetValue = if (pressed) 0.94f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 1200f),
+                    label = "pillPress",
+                )
+                // clip 必须在 background 和 clickable 之前：涟漪按**节点形状**画，
+                // 不裁就是一颗圆药丸配一个方黑块（用户一眼就看出来了）。
+                // 其余「圆角 + 可点」的地方统一走 Modifier.pillSurface。
                 val shape = RoundedCornerShape(999.dp)
                 Box(
                     Modifier
-                        // **clip 必须在 background 和 clickable 之前**：
-                        // 点击涟漪是按「节点形状」画的，不裁的话那颗圆形药丸按下去
-                        // 会是一个方方正正的深色块，和胶囊完全不搭（用户一眼就看出来了）。
+                        .graphicsLayer { scaleX = scale; scaleY = scale }
                         .clip(shape)
                         .background(
                             if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                         )
-                        .clickable { scope.launch { pager.animateScrollToPage(visibleScreens.indexOf(s)) } }
+                        .clickable(
+                            interactionSource = press,
+                            indication = LocalIndication.current,
+                        ) { scope.launch { pager.animateScrollToPage(visibleScreens.indexOf(s)) } }
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 ) {
                     Text(
@@ -323,6 +346,8 @@ private fun AppRoot(
                             // 只在进入时喂一次初值，之后由 BrainScreen 自己维护。
                             startCenter = AppPrefs.lastCenter(context),
                             onCenterChange = { title -> AppPrefs.setLastCenter(context, title) },
+                            focus = brainFocus,
+                            onFocusConsumed = { brainFocus = null },
                             // 写盘一律切到 IO：主线程做文件 IO 会卡帧，而抽屉正开着动画。
                             // actions 每次重组都重建，代价是几个 lambda 对象——可以忽略。
                             actions = NodeSheetActions(
@@ -421,6 +446,12 @@ private fun AppRoot(
                         }
                     },
                     onOpenConflicts = { showConflicts = true },
+                    onOpenNode = { title ->
+                        // 先记请求再切页：切过去那一刻 BrainScreen 可能还没重组，
+                        // 反过来的话请求会在「还没有 BrainScreen」的时候被丢掉。
+                        brainFocus = title
+                        screen = Screen.BRAIN
+                    },
                 )
                 Screen.HAPTICS -> HapticsLab()
                 }

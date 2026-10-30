@@ -77,6 +77,13 @@ fun BrainScreen(
     nodes: List<CondenseNode>,
     startCenter: String? = null,
     onCenterChange: (String) -> Unit = {},
+    /**
+     * 从别处「点某个节点」进来（知识库列表点一行）。**和 startCenter 分开**：
+     * startCenter 是初值（只认第一次），这个是「有人要求跳过去」的事件。
+     * 混成一个参数的话，跳过一次之后再点同一节点就没反应了（值没变）。
+     */
+    focus: String? = null,
+    onFocusConsumed: () -> Unit = {},
     actions: NodeSheetActions = NodeSheetActions(),
 ) {
     // 主题调色板：脑图的颜色是「关系的语义」，深浅两套都要能分清（见 Theme.kt）
@@ -120,6 +127,19 @@ fun BrainScreen(
     }
     var from by remember { mutableStateOf<String?>(null) }
     var trailOn by remember { mutableStateOf(false) }
+    // 外部要求聚焦某节点：飞过去，然后通知调用方「用掉了」。
+    // 用掉之后置 null，下次再点同一节点还能再触发（否则第二次点没反应）。
+    LaunchedEffect(focus) {
+        val t = focus ?: return@LaunchedEffect
+        if (nodes.any { it.title == t }) {
+            if (t != center) {
+                from = center
+                trailOn = true
+            }
+            center = t
+        }
+        onFocusConsumed()
+    }
     // 详情抽屉：点**中心**打开。为什么不是点邻居——点邻居的语义已经是「飞过去」，
     // 一个手势不能既飞又开抽屉（用户会分不清自己触发了哪个）。
     var sheetNode by remember { mutableStateOf<CondenseNode?>(null) }

@@ -4,6 +4,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import com.qql2.condense.haptic.Haptics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +85,8 @@ fun DataScreen(
     /** 调试模式：决定「手感」这类开发者页面是否出现在顶部 Tab 里。 */
     debug: Boolean = false,
     onToggleDebug: (Boolean) -> Unit = {},
+    /** 点列表里的一行：跳到脑图并把这个节点放到中心。 */
+    onOpenNode: (String) -> Unit = {},
 ) {
     val s = snapshot
     val ctx = LocalContext.current
@@ -258,7 +265,7 @@ fun DataScreen(
         } else {
             HorizontalDivider()
             LazyColumn(Modifier.weight(1f)) {
-                items(s.nodes, key = { it.title }) { n -> NodeRow(n) }
+                items(s.nodes, key = { it.title }) { n -> NodeRow(n, onOpenNode) }
             }
         }
     }
@@ -726,9 +733,25 @@ private fun statusColor(s: NodeStatus): Color {
 }
 
 @Composable
-private fun NodeRow(n: CondenseNode) {
+private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
+    val view = LocalView.current
+    val clipboard = LocalClipboardManager.current
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 11.dp),
+        Modifier
+            .fillMaxWidth()
+            // 点=去脑图看它（这一行的下一件事一定是「看内容」），长按=复制标题
+            // （手机上没有「复制节点名」的路子，而引用一个概念最先要的就是名字）
+            .combinedClickable(
+                onClick = {
+                    Haptics.confirm(view)
+                    onOpen(n.title)
+                },
+                onLongClick = {
+                    clipboard.setText(AnnotatedString(n.title))
+                    Haptics.confirm(view)
+                },
+            )
+            .padding(horizontal = 20.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(8.dp).background(statusColor(n.status), CircleShape))
