@@ -29,7 +29,10 @@ fn guarded<F: FnOnce() -> Result<String, String>>(f: F) -> String {
     }
 }
 
-#[cfg(target_os = "android")]
+// **故意不加 `#[cfg(target_os = "android")]`**：加了之后宿主编出来的 .dylib 里
+// 一个 JNI 符号都没有，于是「边界通不通」这条判据只能等 NDK 就位才能验。
+// 而 JNI 符号表在链接期不依赖 libjvm（运行时才通过 JNIEnv 拿到函数表），
+// 所以宿主也能编、也能被 JVM 加载——这让探针可以拆成两段：先验边界（本机），再验装机（模拟器）。
 mod jni_bridge {
     use super::*;
     use jni::objects::{JClass, JString};
@@ -43,7 +46,8 @@ mod jni_bridge {
         }
     }
 
-    #[no_mangle]
+    // Rust 2024：导出符号要写成 unsafe(no_mangle)
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeVersion(
         mut env: JNIEnv,
         _class: JClass,
@@ -51,7 +55,8 @@ mod jni_bridge {
         to_jstring(&mut env, guarded(|| Ok(version_string())))
     }
 
-    #[no_mangle]
+    // Rust 2024：导出符号要写成 unsafe(no_mangle)
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeRoundtrip(
         mut env: JNIEnv,
         _class: JClass,
