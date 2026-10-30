@@ -27,8 +27,9 @@ public final class SnapshotProbe {
         }
         int nodes = count(json, "\"title\":");
         int errors = json.contains(",\"errors\":[]") ? 0 : count(json, "\"message\":");
-        System.out.printf("目录 %s%n  JSON %d KB, 节点 %d, 错误 %d, 耗时 %d ms%n",
-                dir, json.length() / 1024, nodes, errors, ms);
+        int conflicts = count(json, ".sync-conflict-");
+        System.out.printf("目录 %s%n  JSON %d KB, 节点 %d, 错误 %d, 冲突副本 %d, 耗时 %d ms%n",
+                dir, json.length() / 1024, nodes, errors, conflicts, ms);
         boolean pass = json.startsWith("{\"nodes\":[") && json.endsWith("}") && nodes > 0;
         System.out.println(pass ? "SNAPSHOT PASS" : "SNAPSHOT FAIL");
         if (!pass) System.exit(1);

@@ -15,6 +15,12 @@ use crate::node_file::{read_node, Citation, CondenseNode, Footnote, HistoryEntry
 
 pub struct SnapshotStats {
     pub files: usize,
+    /// 同步冲突副本（`.sync-conflict-…`），已排序。不参与解析，但必须报出来。
+    pub conflicts: usize,
+    /// 被忽略的 macOS 元数据（`._X.md`）个数。
+    pub skipped_junk: usize,
+    /// title 重复的组数（两个文件声明同一个 title = 写操作只能命中其中一个）。
+    pub duplicate_titles: usize,
     pub nodes: usize,
     pub statements: usize,
     pub edges: usize,
@@ -25,15 +31,28 @@ pub struct SnapshotStats {
 /// 读整库。坏文件**不中断**：进 errors 数组，其余照常返回（一个坏节点不该让库打不开）。
 pub fn snapshot_json(dir: &Path) -> (String, SnapshotStats) {
     let t0 = Instant::now();
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| n.ends_with(".md") && !n.starts_with("._") && !n.contains(".sync-conflict"))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut names: Vec<String> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut skipped_junk = 0usize;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("._") {
+                skipped_junk += 1;
+                continue;
+            }
+            if !n.ends_with(".md") {
+                continue;
+            }
+            if n.contains(".sync-conflict") {
+                conflicts.push(n);
+                continue;
+            }
+            names.push(n);
+        }
+    }
     names.sort();
+    conflicts.sort();
 
     let mut nodes: Vec<CondenseNode> = Vec::with_capacity(names.len());
     let mut errors: Vec<(String, String)> = Vec::new();
@@ -49,8 +68,23 @@ pub fn snapshot_json(dir: &Path) -> (String, SnapshotStats) {
 
     let statements = nodes.iter().map(|n| n.statements.len()).sum::<usize>();
     let edges = nodes.iter().map(|n| n.edges.len()).sum::<usize>();
+
+    // title 重复：title → 文件名列表。正常情况下必须为空；
+    // 不为空说明两个文件声明了同一个 title，写操作只能命中其中一个（另一个永远改不到）。
+    let mut by_title: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (i, n) in nodes.iter().enumerate() {
+        by_title.entry(n.title.clone()).or_default().push(names[i].clone());
+    }
+    let duplicates: Vec<(String, Vec<String>)> = by_title
+        .into_iter()
+        .filter(|(_, fs)| fs.len() > 1)
+        .collect();
+
     let stats = SnapshotStats {
         files: names.len(),
+        conflicts: conflicts.len(),
+        skipped_junk,
+        duplicate_titles: duplicates.len(),
         nodes: nodes.len(),
         statements,
         edges,
@@ -77,10 +111,48 @@ pub fn snapshot_json(dir: &Path) -> (String, SnapshotStats) {
         str_json(&mut out, msg);
         out.push('}');
     }
-    out.push_str("],\"stats\":{");
+    out.push_str("],\"files\":[");
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        str_json(&mut out, n);
+    }
+    out.push_str("],\"conflicts\":[");
+    for (i, n) in conflicts.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        str_json(&mut out, n);
+    }
+    out.push_str("],\"duplicates\":{");
+    for (i, (title, fs)) in duplicates.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        str_json(&mut out, title);
+        out.push_str(":[");
+        for (j, f) in fs.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            str_json(&mut out, f);
+        }
+        out.push(']');
+    }
+    out.push_str("},\"skippedJunk\":");
+    out.push_str(&skipped_junk.to_string());
+    out.push_str(",\"stats\":{");
     out.push_str(&format!(
-        "\"files\":{},\"nodes\":{},\"statements\":{},\"edges\":{},\"errors\":{},\"ms\":{}",
-        stats.files, stats.nodes, stats.statements, stats.edges, stats.errors, stats.ms
+        "\"files\":{},\"nodes\":{},\"statements\":{},\"edges\":{},\"errors\":{},\"conflicts\":{},\"duplicateTitles\":{},\"ms\":{}",
+        stats.files,
+        stats.nodes,
+        stats.statements,
+        stats.edges,
+        stats.errors,
+        stats.conflicts,
+        stats.duplicate_titles,
+        stats.ms
     ));
     out.push_str("}}");
     (out, stats)
