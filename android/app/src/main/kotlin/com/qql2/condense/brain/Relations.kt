@@ -62,3 +62,19 @@ fun relationsOf(node: CondenseNode, all: List<CondenseNode>): List<Relation> {
     // 出边在前（这是节点文件里自己写的），入边在后
     return out + inEdges
 }
+
+/**
+ * 边类型 → 画在脑图连线中点的短标签（S11）。
+ *
+ * **方向决定用词**：`Child` 指向父，所以「中心 → 父」这条线上写「父话题」，
+ * 反过来（父 → 中心）写「子话题」。词说的是「对面那个节点是什么」，不是这条边叫什么。
+ * 与抽屉里的 [relationsOf] 同一套词表——同一个关系在两个地方不能叫两个名字。
+ */
+fun edgeLabel(type: String, dir: String): String = when (type) {
+    "Child" -> if (dir == "out") "父话题" else "子话题"
+    "Base" -> if (dir == "out") "基座" else "基于"
+    "Use" -> if (dir == "out") "被用到" else "用到"
+    "Mention" -> if (dir == "out") "被提及" else "提及"
+    "Contradicts" -> "矛盾"
+    else -> type
+}

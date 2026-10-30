@@ -10,6 +10,12 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,6 +55,7 @@ import com.qql2.condense.brain.Bucket
 import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.TextWidth
 import com.qql2.condense.brain.buildNeighbors
+import com.qql2.condense.brain.edgeLabel
 import com.qql2.condense.brain.relationsOf
 import com.qql2.condense.brain.layoutBrain
 import com.qql2.condense.data.ApproveOutcome
@@ -91,6 +98,8 @@ fun BrainScreen(
 ) {
     // 主题调色板：脑图的颜色是「关系的语义」，深浅两套都要能分清（见 Theme.kt）
     val bc = LocalBrainColors.current
+    // 标签药丸的底色：必须在组合期取，DrawScope 里不能读 MaterialTheme
+    val labelBg = MaterialTheme.colorScheme.surface
     val view = LocalView.current
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current.density
@@ -271,6 +280,53 @@ fun BrainScreen(
         }
         out
     }
+    // 关系标签（S11）：线中点标出**边类型**，并避让节点与已放置的标签。
+    //
+    // 三件事决定了它必须算在布局层而不是绘制层：
+    //  1. 位置要在 dp 空间避让（绘制层只有像素，碰撞判断会跟着屏幕密度飘）；
+    //  2. 文字宽度要真的量一次（「父话题」3 字和「被提及」3 字宽度不同，估常数必然压字）；
+    //  3. 放不下就不放——宁可没有标签，也不能压在节点文字上。
+    val labelStyle = remember { TextStyle(fontSize = 9.sp, color = bc.text) }
+    val labelLayouts = remember(layout, neighbors, bc) {
+        val l = layout ?: return@remember LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>()
+        data class Rect(val x0: Float, val y0: Float, val x1: Float, val y1: Float) {
+            fun hits(o: Rect) = !(x1 < o.x0 || x0 > o.x1 || y1 < o.y0 || y0 > o.y1)
+        }
+        val taken = mutableListOf<Rect>()
+        l.positions.forEach { (title, pt) ->
+            val b = l.boxes[title] ?: return@forEach
+            taken += Rect(pt.x - b.w / 2, pt.y - b.h / 2, pt.x + b.w / 2, pt.y + b.h / 2)
+        }
+        taken += Rect(
+            l.cx - l.centerBox.w / 2, l.cy - l.centerBox.h / 2,
+            l.cx + l.centerBox.w / 2, l.cy + l.centerBox.h / 2,
+        )
+        val out = LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>()
+        for (n in neighbors) {
+            val pt = l.positions[n.title] ?: continue
+            val text = edgeLabel(n.edgeType, n.dir)
+            val tl = measurer.measure(AnnotatedString(text), style = labelStyle)
+            val w = tl.size.width / density + 6f
+            val h = tl.size.height / density + 4f
+            // 从 58% 往中心退，直到不撞；退到 18% 还撞就不放（Web 同款策略）
+            var t = 0.58f
+            var placed: Pt? = null
+            while (t >= 0.18f) {
+                val lx = l.cx + (pt.x - l.cx) * t
+                val ly = l.cy + (pt.y - l.cy) * t - 9f
+                val r = Rect(lx - w / 2, ly - h / 2, lx + w / 2, ly + h / 2)
+                if (taken.none { it.hits(r) }) {
+                    taken += r
+                    placed = Pt(lx, ly)
+                    break
+                }
+                t -= 0.05f
+            }
+            if (placed != null) out[n.title] = Triple(placed, tl, w)
+        }
+        out
+    }
+
     // 离场节点要用**旧布局**的文字排版（它们已经不在新布局里了）
     val prevLineLayouts = remember(prevLayout) {
         val out = HashMap<String, List<TextLayoutResult>>()
@@ -404,22 +460,21 @@ fun BrainScreen(
                 }
             }
 
-            // 1) 连线
+            // 1) 连线：**按边类型着色**（S11）。以前只按「三桶」（父/子/跳）上色，
+            //    Base/Use/Mention 全被压成同一种灰——强类型系统在界面上等于不存在。
             for (n in neighbors) {
                 if (!l.positions.containsKey(n.title)) continue
-                val color = when (n.kind) {
-                    "parent" -> bc.parent
-                    "child" -> bc.child
-                    "contradicts" -> bc.warn
-                    else -> bc.jump
-                }
-                val jump = n.bucket == Bucket.JUMP
                 drawLine(
-                    color = color.copy(alpha = lineAlpha),
+                    color = edgeColor(bc, n.edgeType).copy(alpha = lineAlpha),
                     start = centerPt,
                     end = at(n.title),
-                    strokeWidth = (if (jump) 1.2f else 1.8f).dp.toPx(),
-                    pathEffect = if (jump) {
+                    // 矛盾最粗（要看得出冲突），Mention 最细且虚线（它是弱关系）
+                    strokeWidth = when (n.edgeType) {
+                        "Contradicts" -> 2.4f
+                        "Mention" -> 1.2f
+                        else -> 1.8f
+                    }.dp.toPx(),
+                    pathEffect = if (n.edgeType == "Mention") {
                         PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
                     } else {
                         null
@@ -476,6 +531,27 @@ fun BrainScreen(
                 )
             }
 
+            // 3.5) 关系标签：白色药丸 + 类型文字。压在节点之上、中心之下。
+            if (prog.value >= 0.35f) { // 动画前半段不画，避免标签在乱飞时闪
+                for ((title, lp) in labelLayouts) {
+                    val (pos, tl, w) = lp
+                    val c = Offset(px(pos.x), px(pos.y))
+                    val bw = px(w) / 2
+                    val bh = tl.size.height / 2 + px(2f)
+                    drawRoundRect(
+                        color = labelBg.copy(alpha = 0.82f),
+                        topLeft = Offset(c.x - bw, c.y - bh),
+                        size = Size(bw * 2, bh * 2),
+                        cornerRadius = CornerRadius(px(4f)),
+                    )
+                    drawText(
+                        textLayoutResult = tl,
+                        topLeft = Offset(c.x - tl.size.width / 2f, c.y - tl.size.height / 2f),
+                        color = edgeColor(bc, neighbors.firstOrNull { it.title == title }?.edgeType ?: ""),
+                    )
+                }
+            }
+
             // 4) 中心（最后画，压在最上层）
             val cb = l.centerBox
             // 落定光晕：一圈从中心扩出去、同时淡掉的光。切换中心时「像换了个地方」的
@@ -506,6 +582,38 @@ fun BrainScreen(
             drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.textStrong)
         }
 
+        // 底部信息区：图例 + 「还有 N 个未展开」，**竖着排**。
+        // 第一版图例在 BottomStart、未展开文字在 BottomCenter，两者在同一行上撞成一团。
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 12.dp, bottom = 10.dp),
+        ) {
+        // 图例（S11）：五种颜色不配图例就只是五种颜色。
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(
+                "Base" to "基础",
+                "Child" to "上下级",
+                "Use" to "使用",
+                "Mention" to "提及",
+                "Contradicts" to "矛盾",
+            ).forEach { (type, name) ->
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .background(edgeColor(bc, type), CircleShape),
+                )
+                Text(
+                    name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         val hidden = layout?.hidden ?: 0
         if (hidden > 0) {
             // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
@@ -513,8 +621,9 @@ fun BrainScreen(
                 "还有 $hidden 个未展开（空间不够，宁裁不压）",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                modifier = Modifier.padding(top = 3.dp),
             )
+        }
         }
 
         // 详情抽屉必须是 Box 的**最后一个**子节点。
@@ -551,6 +660,19 @@ fun BrainScreen(
  * v0.9.39 定下的纪律：一个视觉通道只承载一个维度。
  * 候选虚线 / 正式绿实线 / 你的双圈。
  */
+
+/**
+ * 边类型 → 颜色（S11）。**五类各自一个色**，不是「父/子/跳」三桶：
+ * 强类型词表（Base/Child/Use/Mention/Contradicts）不在视觉上分开，等于白建。
+ */
+private fun edgeColor(bc: BrainColors, type: String): Color = when (type) {
+    "Base" -> bc.edgeBase      // 蓝：基座
+    "Child" -> bc.parent       // 紫：上下级
+    "Use" -> bc.child          // 绿：使用
+    "Contradicts" -> bc.warn   // 橙：矛盾
+    else -> bc.jump            // 灰：提及 / 未知
+}
+
 private fun DrawScope.drawNode(
     bc: BrainColors,
     center: Offset,
