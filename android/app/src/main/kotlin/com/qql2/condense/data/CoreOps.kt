@@ -149,6 +149,19 @@ object CoreOps {
         return NodeWrite.snoozeItem(dir, title, item)
     }
 
+    @Serializable
+    private data class ImportReply(val ok: Boolean = false, val kind: String = "", val title: String = "")
+
+    /** 校验并落盘一份导入的节点。返回 (title, 错误)。内核失败回落 Kotlin 的实现由调用方决定。 */
+    fun importNode(ctx: Context, dir: File, text: String): Pair<String, String?> {
+        val raw = run(ctx, dir, "import_node", "{\"text\":\"${esc(text)}\"}")
+        if (raw != null) {
+            val r = runCatching { json.decodeFromString<ImportReply>(raw) }.getOrNull()
+            if (r != null && r.ok) return r.title to null
+        }
+        return NodeImport.validateAndWrite(dir, text)
+    }
+
     /** 细颗粒评分（陈述/边）。内核失败回落 Kotlin。 */
     fun reviewItem(ctx: Context, dir: File, title: String, item: ReviewItem, rating: Rating): Srs {
         val kind = if (item is ReviewItem.Edge) "edge" else "statement"

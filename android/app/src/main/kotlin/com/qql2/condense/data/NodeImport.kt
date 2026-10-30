@@ -23,6 +23,35 @@ object NodeImport {
     /**
      * @param files 文件名 → 内容。文件名只用于报错和兜底命名。
      */
+    /**
+     * 单份的「校验 + 落盘」，内核不可用时由 CoreOps 调用。
+     * 与内核实现同语义：解析不了不写、同名跳过、走原子写。
+     */
+    fun validateAndWrite(nodesDir: File, text: String): Pair<String, String?> = try {
+        val node = readNode(text)
+        if (node.title.isBlank()) throw NodeFileException("没有 title")
+        val target = NodeWrite.nodeFile(nodesDir, node.title)
+        if (target.exists()) throw NodeFileException("已有同名节点「${node.title}」")
+        NodeWrite.atomicWrite(target, text, "import")
+        node.title to null
+    } catch (e: Exception) {
+        "" to (e.message ?: e.javaClass.simpleName)
+    }
+
+    /**
+     * 走门面的导入（S12-5）：引擎是 rust 就用内核校验+落盘，否则用本地实现。
+     * 两者语义一致（同名跳过、解析不了不写），所以这里只挑一条路，不做双写。
+     */
+    fun importAll(ctx: android.content.Context, nodesDir: File, files: List<Pair<String, String>>): Result {
+        val added = mutableListOf<String>()
+        val failed = mutableListOf<Pair<String, String>>()
+        for ((name, text) in files) {
+            val (title, err) = CoreOps.importNode(ctx, nodesDir, text)
+            if (err == null) added += title else failed += name to err
+        }
+        return Result(added, failed)
+    }
+
     fun importAll(nodesDir: File, files: List<Pair<String, String>>): Result {
         val added = mutableListOf<String>()
         val failed = mutableListOf<Pair<String, String>>()

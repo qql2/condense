@@ -128,7 +128,7 @@ fun DataScreen(
                 ok to bad
             }
             val r = withContext(Dispatchers.IO) {
-                NodeImport.importAll(KnowledgeStore.nodesDir(ctx), files)
+                NodeImport.importAll(ctx, KnowledgeStore.nodesDir(ctx), files)
             }
             importing = false
             importMsg = buildString {
