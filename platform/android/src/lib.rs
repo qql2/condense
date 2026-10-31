@@ -312,6 +312,39 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
     };
 
     match name {
+        // 考试模式（D18）：AI 出题 / 判卷。提示词、上下文、缓存都在 core（condense::quiz），
+        // Web 端 /api/quiz/* 调的是同一份——手机端不另写一份 prompt。
+        "quiz_ask" => {
+            let root = session_root(dir);
+            let title = str_arg("title")?;
+            let key = str_arg("key")?;
+            let model = opt_str_arg("model").unwrap_or_else(|| "deepseek-chat".to_string());
+            let force = a.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            let out = condense::quiz::ask(root, &title, &key, &model, force)?;
+            Ok(format!(
+                "{{\"ok\":true,\"question\":{},\"cached\":{}}}",
+                jstr(&out.question),
+                out.cached
+            ))
+        }
+        "quiz_grade" => {
+            let root = session_root(dir);
+            let title = str_arg("title")?;
+            let key = str_arg("key")?;
+            let model = opt_str_arg("model").unwrap_or_else(|| "deepseek-chat".to_string());
+            let question = str_arg("question")?;
+            let answer = str_arg("answer")?;
+            let (fb, sug) = condense::quiz::grade(root, &title, &key, &model, &question, &answer)?;
+            let sug_json = match sug {
+                Some(s) => jstr(&s),
+                None => "null".to_string(),
+            };
+            Ok(format!(
+                "{{\"ok\":true,\"feedback\":{},\"suggested\":{}}}",
+                jstr(&fb),
+                sug_json
+            ))
+        }
         "approve" => approve(dir, &str_arg("title")?),
         "replace" => {
             let title = str_arg("title")?;

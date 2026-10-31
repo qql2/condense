@@ -35,6 +35,7 @@ pub mod merge;
 pub mod materials;
 pub mod node_file;
 pub mod obslog;
+pub mod quiz;
 pub mod session;
 pub mod snapshot;
 pub mod sync_merge;

@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,7 +39,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.chat.ChatSettings
+import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.Goal
 import com.qql2.condense.data.GoalsFile
 import com.qql2.condense.data.Rating
@@ -51,7 +55,9 @@ import com.qql2.condense.review.PendingItem
 import com.qql2.condense.review.buildQueue
 import com.qql2.condense.review.pendingItems
 import java.time.LocalDateTime
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 复习（S5-c）：逐条自测 + 四档评分，全离线。
@@ -121,6 +127,12 @@ fun ReviewScreen(
     var ratedCount by remember { mutableStateOf(0) }
     var skippedCount by remember { mutableStateOf(0) }
     var err by remember { mutableStateOf<String?>(null) }
+    /* ── 考试模式（D18）：出题/判卷都走内核（core::quiz），与 Web 端同一份提示词与缓存 ── */
+    var quiz by remember { mutableStateOf<QuizUi?>(null) }
+    var quizDraft by remember { mutableStateOf("") }
+    var quizBusy by remember { mutableStateOf(false) }
+    var quizErr by remember { mutableStateOf<String?>(null) }
+    val chatCfg = remember { ChatSettings.load(context) }
 
     val today = todayShanghai()
     val now = remember(today) { LocalDateTime.now() }
@@ -140,6 +152,9 @@ fun ReviewScreen(
         expanded = emptySet()
         results = emptyMap()
         err = null
+        quiz = null
+        quizDraft = ""
+        quizErr = null
     }
 
     fun start() {
@@ -191,6 +206,66 @@ fun ReviewScreen(
             } catch (e: Exception) {
                 Haptics.reject(view)
                 err = "跳过失败：${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+
+    /* 考试动作：状态在文件上方（loadCard 要清它），这里只放动作 */
+    fun askQuiz(force: Boolean) {
+        if (quizBusy) return
+        val title = queue.getOrNull(idx) ?: return
+        if (!chatCfg.configured) {
+            quizErr = "还没有填 API Key：对话页右上角的设置里填一次，考试和对话共用同一个"
+            return
+        }
+        quizBusy = true
+        quizErr = null
+        quiz = QuizUi.Asking
+        scope.launch {
+            try {
+                val dir = KnowledgeStore.nodesDir(context)
+                val q = withContext(Dispatchers.IO) {
+                    CoreOps.quizAsk(dir, title, chatCfg.apiKey, chatCfg.model, force)
+                }
+                quiz = QuizUi.Answer(q.question, q.cached)
+                quizDraft = ""
+            } catch (e: Exception) {
+                quiz = null
+                // 说清楚走的是哪个网关：出题/判卷在内核里（core::dialogue），
+                // 用的是内核固定的 BASE_URL（packyapi），**不受对话页里改过的地址影响**。
+                // 不说这一句的话，改过对话地址的人会以为是 key 失效。
+                val where = if (chatCfg.endpoint.trim() != ChatSettings.DEFAULT_ENDPOINT) {
+                    "（考试走内核固定的网关 ${ChatSettings.DEFAULT_ENDPOINT}，和你改过的对话地址无关）"
+                } else {
+                    ""
+                }
+                quizErr = "出题失败：${e.message ?: e.javaClass.simpleName}$where"
+            } finally {
+                quizBusy = false
+            }
+        }
+    }
+
+    fun gradeQuiz() {
+        val st = quiz as? QuizUi.Answer ?: return
+        if (quizBusy || quizDraft.isBlank()) return
+        val title = queue.getOrNull(idx) ?: return
+        quizBusy = true
+        quizErr = null
+        scope.launch {
+            try {
+                val dir = KnowledgeStore.nodesDir(context)
+                val v = withContext(Dispatchers.IO) {
+                    CoreOps.quizGrade(dir, title, chatCfg.apiKey, chatCfg.model, st.question, quizDraft.trim())
+                }
+                quiz = QuizUi.Graded(v.feedback, v.suggested)
+                Haptics.confirm(view)
+            } catch (e: Exception) {
+                quizErr = "判卷失败：${e.message ?: e.javaClass.simpleName}"
+                Haptics.reject(view)
+            } finally {
+                quizBusy = false
             }
         }
     }
@@ -249,6 +324,22 @@ fun ReviewScreen(
                     onSkip = ::skip,
                     allDone = handled.containsAll(cardTodo.map { it.id }) && cardTodo.isNotEmpty(),
                     onNext = ::nextCard,
+                    quizSlot = {
+                        QuizPanel(
+                            quiz = quiz,
+                            draft = quizDraft,
+                            busy = quizBusy,
+                            err = quizErr,
+                            onAsk = ::askQuiz,
+                            onDraft = { quizDraft = it },
+                            onGrade = ::gradeQuiz,
+                            onCancel = {
+                                quiz = null
+                                quizDraft = ""
+                                quizErr = null
+                            },
+                        )
+                    },
                 )
             }
         }
@@ -258,6 +349,26 @@ fun ReviewScreen(
             stage = "queue"
         }
     }
+}
+
+/**
+ * 卡片页里的考试状态（D18）：出题中 / 等作答 / 已判卷。
+ *
+ * 为什么状态放在这一层、不放进 CardPage：换卡、结束都要清空它，
+ * 而换卡的动作在 ReviewScreen 里（`loadCard`）。状态留在子组件就一定漏清一次——
+ * Web 端 D24 就踩过：退出时没清 quiz，下一张卡残留上一张的题，还锁着「AI 考我」。
+ */
+private sealed interface QuizUi {
+    data object Asking : QuizUi
+    data class Answer(val question: String, val cached: Boolean) : QuizUi
+    data class Graded(val feedback: String, val suggested: String?) : QuizUi
+}
+
+private fun suggestedLabel(s: String?): String = when (s) {
+    "good" -> "✓ 回答得不错"
+    "hard" -> "△ 部分对，有遗漏"
+    "forgot" -> "✗ 没答上"
+    else -> "未给出"
 }
 
 private fun PendingItem.toReviewItem(): ReviewItem =
@@ -416,6 +527,8 @@ private fun CardPage(
     onSkip: (PendingItem) -> Unit,
     allDone: Boolean,
     onNext: () -> Unit,
+    /** 考试面板（S19/D18）：由 ReviewScreen 提供，状态也留在那边，这里只给位置 */
+    quizSlot: @Composable () -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().padding(bottom = 76.dp)) {
@@ -432,6 +545,8 @@ private fun CardPage(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                // 考试面板放在条目之前：先自己回忆（或让 AI 出题考），再逐条核对
+                quizSlot()
                 HorizontalDivider()
             }
             itemsIndexed(todo) { _, item ->
@@ -489,6 +604,136 @@ private fun CardPage(
                     )
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
+        }
+    }
+}
+
+/**
+ * 考试面板（D18）。三态：没开始（只有一枚「AI 考我」）/ 出题中 / 作答 / 已判卷。
+ *
+ * 与 Web 端对齐的三条口径：
+ * 1. **出题和判卷都在内核**（`core::quiz`），题缓存写在 `<库根>/quiz/<title>.json`，
+ *    指纹 = 陈述文本 + 条数——内容变了旧题自动作废；同一张卡再点不重复花钱。
+ * 2. **判完自动翻面**（Web 端 `setRevealed(true)`）：不看陈述和依据，反馈就是空话。
+ * 3. **AI 只建议档位，不落分**（D23）：分数由学生点条目自己的四档，建议只作为文字。
+ */
+@Composable
+private fun QuizPanel(
+    quiz: QuizUi?,
+    draft: String,
+    busy: Boolean,
+    err: String?,
+    onAsk: (Boolean) -> Unit,
+    onDraft: (String) -> Unit,
+    onGrade: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
+        when (val q = quiz) {
+            null -> {
+                Box(
+                    Modifier
+                        .pillSurface(MaterialTheme.colorScheme.primary)
+                        .clickable(enabled = !busy) { onAsk(false) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        "AI 考我",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            }
+
+            QuizUi.Asking -> Text(
+                "AI 出题中…",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            is QuizUi.Answer -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (q.cached) "上次生成的题目（省一次调用）" else "刚出的新题",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "换一题",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable(enabled = !busy) { onAsk(true) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(q.question, style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = onDraft,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("用你自己的话回答", style = MaterialTheme.typography.labelSmall) },
+                    minLines = 3,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .pillSurface(MaterialTheme.colorScheme.primary)
+                            .clickable(enabled = !busy && draft.isNotBlank()) { onGrade() }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            if (busy) "判卷中…" else "交卷判卷",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clickable(enabled = !busy) { onCancel() }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            is QuizUi.Graded -> {
+                Text(
+                    "AI 判卷 · ${suggestedLabel(q.suggested)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(q.feedback, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "建议档位仅供参考——分数你自己点下面条目的四档，AI 的建议不算数。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "收起",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable { onCancel() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+        err?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
         }
     }
 }

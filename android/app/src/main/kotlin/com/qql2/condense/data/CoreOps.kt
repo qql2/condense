@@ -520,6 +520,62 @@ object CoreOps {
         return SpeakResult(r.kind, r.statements, r.absorbed)
     }
 
+    /* ────────────────── 考试模式（D18）────────────────── */
+
+    @Serializable
+    private data class QuizAskReply(
+        val ok: Boolean = false,
+        val question: String = "",
+        val cached: Boolean = false,
+    )
+
+    @Serializable
+    private data class QuizGradeReply(
+        val ok: Boolean = false,
+        val feedback: String = "",
+        val suggested: String? = null,
+    )
+
+    data class QuizQuestion(val question: String, val cached: Boolean)
+    data class QuizVerdict(val feedback: String, val suggested: String?)
+
+    /**
+     * 出一道复习题。与 Web 端 `/api/quiz/ask` **同一个内核实现**（`core::quiz::ask`）：
+     * 同一份提示词、同一套缓存指纹（陈述文本 + 条数），题存在 `<库根>/quiz/<title>.json`。
+     *
+     * `force = true` 跳过缓存（用户点「换一题」，会花一次模型调用）。
+     */
+    fun quizAsk(
+        dir: File,
+        title: String,
+        key: String,
+        model: String,
+        force: Boolean = false,
+    ): QuizQuestion {
+        val args = "{\"title\":\"${esc(title)}\",\"key\":\"${esc(key)}\"," +
+            "\"model\":\"${esc(model)}\",\"force\":$force}"
+        val r = decode<QuizAskReply>(call(dir, "quiz_ask", args, "出题"), "出题")
+        if (!r.ok || r.question.isBlank()) throw IllegalStateException("出题失败：模型没给题目")
+        return QuizQuestion(r.question, r.cached)
+    }
+
+    /** 判卷。返回（反馈, 建议档位?）。**建议只是建议**：落不落分由学生自己点条目评分。 */
+    fun quizGrade(
+        dir: File,
+        title: String,
+        key: String,
+        model: String,
+        question: String,
+        answer: String,
+    ): QuizVerdict {
+        val args = "{\"title\":\"${esc(title)}\",\"key\":\"${esc(key)}\"," +
+            "\"model\":\"${esc(model)}\",\"question\":\"${esc(question)}\"," +
+            "\"answer\":\"${esc(answer)}\"}"
+        val r = decode<QuizGradeReply>(call(dir, "quiz_grade", args, "判卷"), "判卷")
+        if (!r.ok) throw IllegalStateException("判卷失败")
+        return QuizVerdict(r.feedback, r.suggested)
+    }
+
     /** 认可一个节点。 */
     fun approve(dir: File, title: String): ApproveOutcome {
         val r = decode<ApproveReply>(call(dir, "approve", "{\"title\":\"${esc(title)}\"}", "认可"), "认可")

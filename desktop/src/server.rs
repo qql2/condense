@@ -2825,29 +2825,20 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 );
                 return;
             };
-            let node = match load_node(cfg, &title) {
-                Ok(n) => n,
-                Err(e) => {
-                    respond_json(
-                        &mut stream,
-                        400,
-                        "Bad Request",
-                        &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
-                    );
-                    return;
-                }
-            };
-            let ctx = dialogue::build_context(&node, None, &[]);
-            eprintln!("[serve] 考试请求: {} title={title}", if grade { "判卷" } else { "出题" });
+            let root = cfg
+                .repos
+                .current()
+                .snapshot
+                .parent()
+                .unwrap_or(Path::new("."))
+                .to_path_buf();
             let result: Result<String, String> = if grade {
                 let question = field_str(&j, "question").unwrap_or_default();
                 let answer = field_str(&j, "answer").unwrap_or_default();
-                if question.trim().is_empty() {
-                    Err("question 不能为空".into())
-                } else if answer.trim().is_empty() {
-                    Err("answer 不能为空（还没作答呢）".into())
-                } else {
-                    dialogue::quiz_grade(key, DEFAULT_MODEL, &ctx, &question, &answer).map(|(fb, sug)| {
+                // 判卷/出题与缓存都收在 core（condense::quiz）：
+                // Web 与手机端「AI 考我」用同一份提示词、同一套缓存指纹
+                condense::quiz::grade(&root, &title, key, DEFAULT_MODEL, &question, &answer).map(
+                    |(fb, sug)| {
                         let sug_json = match sug {
                             Some(s) => format!(r#""{}""#, json_escape(&s)),
                             None => "null".into(),
@@ -2857,67 +2848,17 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                             json_escape(&fb),
                             sug_json
                         )
-                    })
-                }
+                    },
+                )
             } else {
-                // D24 出题缓存：quiz/<title>.json。一次模型调用不便宜，题目复用到内容变化或手动换题。
-                // 指纹 = 陈述数 + 全部陈述文本 hash：节点内容变了缓存自动失效，宁可重花一次调用也不出旧题。
-                use std::hash::{Hash, Hasher};
                 let force = j.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-                let mut fp_hash = std::collections::hash_map::DefaultHasher::new();
-                node.statements.len().hash(&mut fp_hash);
-                for s in &node.statements {
-                    s.text.hash(&mut fp_hash);
-                }
-                let fp = format!("{:016x}", fp_hash.finish());
-                let cache = cfg
-                    .repos
-                    .current()
-                    .snapshot
-                    .parent()
-                    .unwrap_or(Path::new("."))
-                    .join("quiz")
-                    .join(format!("{}.json", title));
-                let mut hit: Option<String> = None;
-                if !force {
-                    if let Ok(txt) = fs::read_to_string(&cache) {
-                        if let Ok(c) = parse_json(&txt) {
-                            let q = c.get("question").and_then(|v| v.as_str()).unwrap_or("");
-                            if !q.trim().is_empty()
-                                && c.get("statements_fp").and_then(|v| v.as_str())
-                                    == Some(fp.as_str())
-                            {
-                                hit = Some(q.to_string());
-                            }
-                        }
-                    }
-                }
-                match hit {
-                    Some(q) => {
-                        eprintln!("[serve] 出题命中缓存: {title}");
-                        Ok(format!(
-                            r#"{{"ok":true,"question":"{}","cached":true}}"#,
-                            json_escape(&q)
-                        ))
-                    }
-                    None => dialogue::quiz_ask(key, DEFAULT_MODEL, &ctx).and_then(|q| {
-                        // 写缓存失败不挡返回：题目照常给，只是下次还得再花一次调用
-                        let _ = fs::create_dir_all(cache.parent().unwrap_or(Path::new(".")));
-                        let _ = atomic_write(
-                            &cache,
-                            format!(
-                                r#"{{"question":"{}","statements_fp":"{}","generated_at":"{}"}}"#,
-                                json_escape(&q),
-                                fp,
-                                now_shanghai()
-                            ),
-                        );
-                        Ok(format!(
-                            r#"{{"ok":true,"question":"{}","cached":false}}"#,
-                            json_escape(&q)
-                        ))
-                    }),
-                }
+                condense::quiz::ask(&root, &title, key, DEFAULT_MODEL, force).map(|out| {
+                    format!(
+                        r#"{{"ok":true,"question":"{}","cached":{}}}"#,
+                        json_escape(&out.question),
+                        out.cached
+                    )
+                })
             };
             match result {
                 Ok(body) => respond_json(&mut stream, 200, "OK", &body),
