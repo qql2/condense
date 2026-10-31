@@ -364,6 +364,16 @@ private sealed interface QuizUi {
     data class Graded(val feedback: String, val suggested: String?) : QuizUi
 }
 
+/** 关系类型 → 人话。与脑图连线标签同一套词表，避免同一种关系两个叫法。 */
+private fun edgeLabel(type: String): String = when (type) {
+    "Base" -> "基座"
+    "Child" -> "上下级"
+    "Use" -> "使用"
+    "Contradicts" -> "矛盾"
+    "Mention" -> "提及"
+    else -> type.ifBlank { "未分类" }
+}
+
 private fun suggestedLabel(s: String?): String = when (s) {
     "good" -> "✓ 回答得不错"
     "hard" -> "△ 部分对，有遗漏"
@@ -749,15 +759,20 @@ private fun ReviewItemCard(
     onRate: (Rating) -> Unit,
     onSkip: () -> Unit,
 ) {
-    // 折叠态露「问什么」：陈述用脚注的问题行（比陈述本身更像考题），
-    // 边说明只有人话说明，露边目标 + 说明
+    // 折叠态只露「考什么」，**不露答案**。
+    //
+    // 陈述：脚注里的问句（它本来就是照这句话出的题）。没有问句时给一句提示，
+    //       绝不拿陈述原文顶上去——原文就是答案。
+    // 关系：只露「→ 目标节点」，让人先自己答「这两个节点是什么关系（类型 + 说明）」；
+    //       类型和说明在展开态才出现。原来的写法是 `→ 目标 · 说明`，
+    //       等于把答案印在题目上，用户一眼就看到了（2026-10-31 反馈）。
     val stmt = if (item.isStatement) node.statements.firstOrNull { it.footnoteId == item.id } else null
     val edge = if (!item.isStatement) node.edges.firstOrNull { it.noteId == item.id } else null
     val fn = node.statementFootnotes[item.id]
     val question = fn?.text?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() }
     val face = when {
-        stmt != null -> question ?: stmt.text
-        edge != null -> "→ ${edge.to}" + if (edge.noteText.isNotBlank()) " · ${edge.noteText}" else ""
+        stmt != null -> question ?: "（这条没有问句，展开自己核对）"
+        edge != null -> "→ ${edge.to}"
         else -> item.id
     }
 
@@ -804,8 +819,25 @@ private fun ReviewItemCard(
             stmt?.let {
                 Text(it.text, style = MaterialTheme.typography.bodyLarge)
             }
-            edge?.noteText?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.bodyLarge)
+            // 展开态才是答案：关系类型 + 这条关系的说明
+            edge?.let { e ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "关系",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        edgeLabel(e.type),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (e.noteText.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(e.noteText, style = MaterialTheme.typography.bodyLarge)
+                }
             }
             val cites = fn?.citations.orEmpty()
             if (cites.isNotEmpty()) {
