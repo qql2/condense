@@ -282,6 +282,12 @@ fn opt_str(v: &Option<String>) -> String {
 /// **一个函数多个 op**，而不是每个 op 一个 JNI 方法：
 /// 加操作时只改这里，Kotlin 侧一个 `runCatching` 就够；符号表也不会越堆越长。
 /// 代价是参数要走 JSON——但参数本来就该是数据，不是签名。
+/// 会话目录的根：`nodesDir` 的父目录（`<库根>`），与 Web 端 `sessions_dir` 同一约定。
+fn session_root(dir: &str) -> &std::path::Path {
+    let p = std::path::Path::new(dir);
+    p.parent().unwrap_or(p)
+}
+
 pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
     use condense::json_mini::parse_json;
     use condense::writeback::{self, Rating, ReplaceOutcome, ReviewItem};
@@ -443,8 +449,9 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 .map(|_| "{\"ok\":true}".to_string())
         }
         "session_list" => {
-            // dir 是 nodesDir；会话目录是它的兄弟目录（与 Web 端同一约定）
-            let root = std::path::Path::new(dir);
+            // dir 传进来的是 nodesDir；会话目录是它的**兄弟**（`<库根>/sessions`）。
+            // 少了 parent() 就会去找 `nodes/sessions`——文件一直都在，只是永远读不到。
+            let root = session_root(dir);
             let filter = opt_str_arg("node");
             let items = condense::session::list(root, filter.as_deref());
             let mut out = String::from("{\"sessions\":[");
@@ -465,14 +472,14 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
         }
         "session_load" => {
             let id = str_arg("id")?;
-            condense::session::load(std::path::Path::new(dir), &id)
+            condense::session::load(session_root(dir), &id)
         }
         "session_save" => {
             let id = str_arg("id")?;
             let node = str_arg("node")?;
             // msgs 是「已序列化好的消息数组」原文：core 不认识消息结构，只负责拼外壳与落盘
             let msgs = str_arg("msgs")?;
-            match condense::session::save(std::path::Path::new(dir), &id, &node, &msgs) {
+            match condense::session::save(session_root(dir), &id, &node, &msgs) {
                 Ok(()) => Ok(format!("{{\"ok\":true,\"id\":{}}}", jstr(&id))),
                 Err(e) => Err(e),
             }
