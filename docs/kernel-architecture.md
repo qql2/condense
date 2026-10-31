@@ -386,3 +386,53 @@ S12-6 原本一行话：「删净 Kotlin 内核」。实际动手时发现还剩
 判据改成两条，都不是行数：
 1. **一件事只有一份实现**——`guardKernelOnly` 守着，搬走的东西不许在 Kotlin 里长回来；
 2. **删完之后功能不可用时，界面必须说清原因**——不能静默返回空列表。
+
+---
+
+## 十二、会话存档也进了内核（S13，2026-10-31）
+
+### 起因：手机端的对话重启即丢
+
+Web 端 2026-10 就做了 `sessions/<id>.json`（D27e），手机端 `ChatStore` 一直是内存
+`HashMap`。费曼教练的价值在「昨天我讲到哪、他追问了什么」，丢了等于每次重新开始。
+
+### 为什么放 core，而不是手机端自己写一份
+
+三条，第三条最关键：
+
+1. 格式已经在 Web 端定死（`{"id","node","created","updated","msgs":[…]}`），
+   手机另写一份 = 又出现「同一件事两份实现」——S12-6 刚清掉的那种。
+2. 纯文件读写，天然属于 core（与 `node_file` / `writeback` / `merge` 同类），
+   不违反「core 不认识平台」。
+3. **会话目录跟着知识库走**（`repos/<name>/sessions/`）。手机聊的电脑上能看见，
+   反之亦然——这是「双端共用一个内核」的实际收益，两份实现做不到。
+
+### 接口与三道闸
+
+```rust
+pub fn dir(root: &Path) -> PathBuf            // <库根>/sessions（nodes/ 的同级）
+pub fn save(root, id, node, msgs_json: &str)  // 全量覆盖写；msgs 由前端序列化好送来
+pub fn load(root, id) -> Result<String, String>  // 返回原文，core 不认识 msgs 的形状
+pub fn list(root, node: Option<&str>) -> Vec<SessionMeta>
+```
+
+- **id 白名单**（只字母数字、≤32）：id 会拼进文件名，允许 `.` 或 `/` 就能路径穿越。
+- **落盘前 parse 自校验**：手拼 JSON 写坏了丢的不是一条记录，是整段对话。
+  Web 端在 `goals.json` 上栽过一次。
+- **`created` 覆盖写时保留**：否则「这个会话从哪天开始」会一直往后漂。
+
+### 手机端的会话 id 由 title 稳定派生
+
+`"n" + title.hashCode().toUInt().toString(16)`。同一个节点永远同一个会话——
+手机要的是「接着上次聊」，不是「管理很多会话」（那是 Web 端的管理场景，手机不做）。
+`String.hashCode()` 由 Java 规范固定，跨进程跨版本稳定；hex 只产出 `0-9a-f`，
+天然符合 id 白名单。
+
+### 踩到的三个坑（都表现为「看起来没生效」）
+
+1. **会话目录算错一级**：op 收到的是 `nodesDir`，会话目录是它的**兄弟**。第一次直接
+   传给 core，于是永远去 `nodes/sessions` 找——文件一直都在，只是读不到。
+2. **普通 `ArrayList` 改了不会让 Compose 重组**：`session_load` 成功、数据也填进列表，
+   界面还是空状态。日志全对、界面不动，这类最难查。加一个自增 `tick` 触发重组。
+3. **读失败不能标记成「已加载」**：第一次读失败（内核还没就绪）之后 `loaded` 集合
+   一直记着，后面再也读不到。失败时把标记去掉。
