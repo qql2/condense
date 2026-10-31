@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,6 +125,38 @@ data class NodeSheetActions(
         { _, _, _ -> SpeakResult("noop", 0, 0) },
 )
 
+/** 抽屉里的三屏。标签行与标题行两处手势共用，下标上界只有一处定义。 */
+private val SHEET_TABS = listOf("陈述", "关系", "对话")
+
+/**
+ * 横滑切抽屉内三屏（标签行、标题行共用一份判据）。
+ *
+ * 为什么必须自己接：抽屉里只有内容区那个 `HorizontalPager` 收横滑，
+ * 标题行和标签行在它外面。不接的话横向位移会冒泡到最外层顶部 Pager——
+ * 用户看到的是「在抽屉里横滑，整个页面翻到复习/质检」（S16 修的正是这个）。
+ *
+ * 为什么抽成 Modifier 而不是各写一遍：同方向同位移必须得到同一个结果，
+ * 这条纪律在 SheetMath 里立过一次，这里同理。
+ */
+private fun Modifier.swipeTabs(tab: MutableState<Int>, count: Int): Modifier =
+    pointerInput(count) {
+        val threshold = 40.dp.toPx()
+        var total = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { total = 0f },
+            onDragEnd = {
+                if (abs(total) > threshold) {
+                    // 往左划 = 看下一屏（与 Pager 方向一致）
+                    tab.value = (tab.value + if (total < 0f) 1 else -1).coerceIn(0, count - 1)
+                }
+            },
+            onDragCancel = { total = 0f },
+        ) { change, dx ->
+            change.consume() // 吃掉，别再往上传
+            total += dx
+        }
+    }
+
 /**
  * 节点详情抽屉（S3）：peek / browse / focus 三档。
  *
@@ -165,6 +198,13 @@ fun NodeSheet(
     val height = remember { Animatable(hs.browse) }
     // 拖动累计位移（向上为正，与 SheetMath 的口径一致）
     var dragDy by remember { mutableStateOf(0f) }
+
+    /**
+     * 当前是抽屉里的哪一屏。**状态在这里持有、DetailBody 只负责画**：
+     * 标题行的横滑也要能切屏，而标题行在 DetailBody 外面。
+     * 状态留在子组件里就只能靠回调传出来，多一层以后必然出现「两处各有一份」。
+     */
+    val tab = remember { mutableStateOf(0) }
 
     LaunchedEffect(hs) {
         height.snapTo(hs[snap])
@@ -305,6 +345,9 @@ fun NodeSheet(
             Row(
                 Modifier
                     .fillMaxWidth()
+                    // 横滑切三屏。和下面那条竖拖共存：谁先过 touch slop 谁赢，
+                    // 方向不同的手势不会同时成立（横的走这里，竖的走 draggable）。
+                    .swipeTabs(tab, SHEET_TABS.size)
                     .draggable(
                         orientation = Orientation.Vertical,
                         state = rememberDraggableState { delta ->
@@ -366,7 +409,7 @@ fun NodeSheet(
             // 内容区下拉收起（S10-3）：手指落在陈述区往下拖，也把抽屉收回去，
             // 不必先精确抓到那根 4dp 的把手（真机上基本抓不住）。
             Box(Modifier.weight(1f).nestedScroll(contentNested)) {
-                DetailBody(node, relations, actions, allNodes)
+                DetailBody(node, relations, actions, allNodes, tab)
             }
         }
     }
@@ -755,15 +798,20 @@ private fun DetailBody(
     relations: List<Relation>,
     actions: NodeSheetActions,
     allNodes: List<CondenseNode>,
+    /**
+     * 当前屏（0 陈述 / 1 关系 / 2 对话）。**由 NodeSheet 持有**：
+     * 标题行也要能横滑切屏，而标题行在本函数外面。
+     */
+    tabState: MutableState<Int>,
 ) {
     // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
-    val labels = listOf("陈述", "关系", "对话")
-    var tab by remember { mutableStateOf(0) }
+    val labels = SHEET_TABS
+    val tab = tabState.value
     val pager = rememberPagerState(pageCount = { labels.size })
     LaunchedEffect(tab) { if (pager.currentPage != tab) pager.animateScrollToPage(tab) }
     LaunchedEffect(pager) {
-        snapshotFlow { pager.currentPage }.collect { if (it != tab) tab = it }
+        snapshotFlow { pager.currentPage }.collect { if (it != tab) tabState.value = it }
     }
     Column(Modifier.fillMaxSize()) {
         // 标签行自己收横滑。
@@ -777,23 +825,7 @@ private fun DetailBody(
                 // fillMaxWidth：不加的话这一行只有三个标签那么宽，
                 // 手指落在右边的空白处横滑就没人接（第一版就是这么漏的）
                 .fillMaxWidth()
-                .pointerInput(labels.size) {
-                    val threshold = 40.dp.toPx()
-                    var total = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { total = 0f },
-                        onDragEnd = {
-                            if (abs(total) > threshold) {
-                                // 往左划 = 看下一屏（和 Pager 的方向一致）
-                                tab = (tab + if (total < 0f) 1 else -1).coerceIn(0, labels.lastIndex)
-                            }
-                        },
-                        onDragCancel = { total = 0f },
-                    ) { change, dx ->
-                        change.consume() // 吃掉，别再往上传
-                        total += dx
-                    }
-                }
+                .swipeTabs(tabState, labels.size)
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -808,7 +840,7 @@ private fun DetailBody(
                     // 反过来写的话，命中的只有文字本身的十几个像素——14sp 的「关系」
                     // 大概 40×18px ≈ 15×7dp，手指根本点不中（一次性点不中会以为是 bug）。
                     modifier = Modifier
-                        .clickable { tab = i }
+                        .clickable { tabState.value = i }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
             }
