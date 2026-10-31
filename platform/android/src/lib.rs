@@ -480,6 +480,62 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 }
             }
         }
+        "goal_create" => {
+            // 手机端新建学习目标。不写 Repo（那要整个仓库上下文），
+            // 直接读-改-写 <库根>/goals.json，与 goals::save 同一套纪律：
+            // 序列化结果先 parse 再落盘（坏的 goals.json 会让整个 App 读不出目标）。
+            let root = session_root(dir);
+            let title = str_arg("title")?.trim().to_string();
+            if title.is_empty() {
+                return Err("目标名字不能为空".into());
+            }
+            let p = root.join("goals.json");
+            let mut gf = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| condense::goals::GoalsFile::parse(&s).ok())
+                .unwrap_or_default();
+            if gf.goals.iter().any(|g| g.title == title) {
+                return Err(format!("已经有叫「{title}」的目标了"));
+            }
+            gf.goals.push(condense::goals::Goal {
+                id: condense::goals::new_goal_id(),
+                title: title.clone(),
+                created: condense::extract::now_shanghai(),
+                note: None,
+                nodes: Vec::new(),
+                log: vec![condense::goals::stamp_log("手机端新建")],
+            });
+            let content = gf.to_json();
+            condense::json_mini::parse_json(&content)
+                .map_err(|e| format!("goals 序列化非法，拒绝写盘: {e}"))?;
+            condense::fsutil::atomic_write(&p, content.as_bytes())
+                .map_err(|e| format!("写 goals: {e}"))?;
+            Ok(format!("{{\"ok\":true,\"title\":{}}}", jstr(&title)))
+        }
+        "goal_delete" => {
+            let root = session_root(dir);
+            let id = str_arg("id")?;
+            let p = root.join("goals.json");
+            let mut gf = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| condense::goals::GoalsFile::parse(&s).ok())
+                .unwrap_or_default();
+            let before = gf.goals.len();
+            gf.goals.retain(|g| g.id != id);
+            if gf.goals.len() == before {
+                return Err("没有这个目标".into());
+            }
+            // 删掉的正好是 active：清空，不然前端会指向一个不存在的 id
+            if gf.active.as_deref() == Some(id.as_str()) {
+                gf.active = None;
+            }
+            let content = gf.to_json();
+            condense::json_mini::parse_json(&content)
+                .map_err(|e| format!("goals 序列化非法，拒绝写盘: {e}"))?;
+            condense::fsutil::atomic_write(&p, content.as_bytes())
+                .map_err(|e| format!("写 goals: {e}"))?;
+            Ok(format!("{{\"ok\":true,\"remaining\":{}}}", gf.goals.len()))
+        }
         "proposals_list" => {
             // 质检台：读 <库根>/proposals.json（AI 比对报告）。没有文件 = 空提案，不是错误。
             let root = session_root(dir);
