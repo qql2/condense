@@ -66,7 +66,13 @@ import kotlinx.coroutines.launch
  * 3. **没配 key 就引导配置**，而不是发出去再报错。
  */
 @Composable
-fun ChatPane(node: CondenseNode) {
+fun ChatPane(
+    node: CondenseNode,
+    /** 口述入正文：(这段话, 要覆盖的旧陈述 id)。返回结果给界面说人话。 */
+    onSpeak: suspend (String, List<String>) -> com.qql2.condense.data.SpeakResult = { _, _ ->
+        com.qql2.condense.data.SpeakResult("noop", 0, 0)
+    },
+) {
     val ctx = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -77,6 +83,8 @@ fun ChatPane(node: CondenseNode) {
     var draft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var lastError by remember { mutableStateOf<String?>(null) }
+    // 「入正文」的结果提示。与 lastError 分开：这不是错误，是一条告知（第几条陈述是你的话）
+    var speakNote by remember { mutableStateOf<String?>(null) }
     // tick 是「历史刚加载完」的重组触发器。`ChatStore.of()` 给的是普通 ArrayList，
     // 往里加元素**不会**让 Compose 重组——不清不楚地改了数据、界面没动，
     // 表现就是「存档读到了但不显示」。加一个自增版本号，最省事也最不容易误会。
@@ -97,6 +105,34 @@ fun ChatPane(node: CondenseNode) {
     val listState = rememberLazyListState()
     LaunchedEffect(msgs.size, busy) {
         if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.size - 1)
+    }
+
+    /**
+     * 把输入框这段话**直接入正文**（不经 AI）。
+     *
+     * Web 端是「AI 整理成陈述 → 用户确认」两步；手机端先做最短闭环：
+     * 你自己总结、自己入库。整理那一步等 organize 的提示词也下沉了再补。
+     */
+    fun speakDraft() {
+        val text = draft.trim()
+        if (text.isEmpty() || busy) return
+        busy = true
+        lastError = null
+        speakNote = null
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { onSpeak(text, emptyList()) } }
+                .onSuccess { r ->
+                    draft = ""
+                    speakNote = when {
+                        r.isNoop -> "这句话已经在正文里了（无操作）"
+                        r.absorbed > 0 -> "已入正文：并入 ${r.absorbed} 条旧陈述"
+                        else -> "已入正文：现在第 ${r.statements} 条陈述是你的话，节点 → 你的"
+                    }
+                    Haptics.confirm(view)
+                }
+                .onFailure { lastError = "入正文失败：${it.message ?: it.javaClass.simpleName}" }
+            busy = false
+        }
     }
 
     fun send() {
@@ -163,6 +199,7 @@ fun ChatPane(node: CondenseNode) {
 
         // 存档读/写失败必须说出来：对话还在屏幕上，用户以为存住了，下次打开却是空的。
         storeErr?.let { NoticeBar("对话存档有问题：$it") }
+        speakNote?.let { NoticeBar(it) }
 
         Box(Modifier.weight(1f)) {
             if (msgs.isEmpty()) {
@@ -217,7 +254,14 @@ fun ChatPane(node: CondenseNode) {
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { send() }),
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
+            // 次要动作：把这段话写成你的陈述（不经 AI）。放在发送左边，
+            // 因为它比发送少见，但比「切到设置再操作」近得多——口述是学习的主动作。
+            TextButton(
+                onClick = { speakDraft() },
+                enabled = !busy && draft.isNotBlank(),
+            ) { Text("入正文") }
+            Spacer(Modifier.width(4.dp))
             Button(onClick = { send() }, enabled = !busy && draft.isNotBlank()) { Text("发送") }
         }
     }

@@ -419,6 +419,34 @@ object CoreOps {
         return Srs(due = r.due, interval = r.interval, ease = r.ease, reps = r.reps)
     }
 
+    @Serializable
+    private data class SpeakReply(
+        val ok: Boolean = false,
+        val kind: String = "",
+        val footnoteId: String = "",
+        val statements: Int = 0,
+        val absorbed: Int = 0,
+    )
+
+    /**
+     * 口述入正文：把用户自己总结的一段话追加成 `user` 陈述，节点转「你的」。
+     *
+     * 与 Web 端 `/api/speak` 同一个内核实现（`writeback::speak` / `absorb`）。
+     * `absorbs` 为空 = 纯追加，不动任何旧陈述；非空 = 覆盖——旧陈述离场，
+     * 它们的来历与构建历史挂到新陈述下面。
+     */
+    fun speak(dir: File, title: String, text: String, absorbs: List<String> = emptyList()): SpeakResult {
+        val arr = if (absorbs.isEmpty()) {
+            ""
+        } else {
+            ",\"absorbs\":[" + absorbs.joinToString(",") { "\"${esc(it)}\"" } + "]"
+        }
+        val args = "{\"title\":\"${esc(title)}\",\"text\":\"${esc(text)}\"$arr}"
+        val r = decode<SpeakReply>(call(dir, "speak", args, "入正文"), "入正文")
+        if (!r.ok) throw IllegalStateException("入正文失败（${r.kind}）")
+        return SpeakResult(r.kind, r.statements, r.absorbed)
+    }
+
     /** 认可一个节点。 */
     fun approve(dir: File, title: String): ApproveOutcome {
         val r = decode<ApproveReply>(call(dir, "approve", "{\"title\":\"${esc(title)}\"}", "认可"), "认可")

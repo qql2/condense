@@ -424,6 +424,15 @@ private fun AppRoot(
                                     reload()
                                     r
                                 },
+                                speak = { node, text, absorbs ->
+                                    // 口述入正文：与 Web 端 /api/speak 同一个内核实现。
+                                    // 成功与否由 ChatPane 按返回的 kind 说人话，这里只管写。
+                                    val r = withContext(Dispatchers.IO) {
+                                        CoreOps.speak(dir, node.title, text, absorbs)
+                                    }
+                                    reload()
+                                    r
+                                },
                                 rename = { node, newName ->
                                     val r = withContext(Dispatchers.IO) {
                                         CoreOps.rename(dir, node.title, newName)

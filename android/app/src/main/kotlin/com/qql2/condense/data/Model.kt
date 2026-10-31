@@ -221,6 +221,22 @@ data class Backup(val file: File, val stamp: String, val size: Long)
 data class RenameOutcome(val edgesUpdated: Int, val changedFiles: List<String>)
 
 /**
+ * 口述入正文的结果。
+ *
+ * `noop` 不是失败：这几条旧陈述早就不在正文里、正文已经有同样的话——重复提交不该报错。
+ */
+data class SpeakResult(
+    /** `spoken`（纯追加）/ `absorbed`（覆盖了旧陈述）/ `noop`（无操作） */
+    val kind: String,
+    /** 写入后节点的陈述总数 */
+    val statements: Int,
+    /** 被并进来的旧陈述条数 */
+    val absorbed: Int,
+) {
+    val isNoop: Boolean get() = kind == "noop"
+}
+
+/**
  * 边操作的结果。`Added` 带新的脚注 id，UI 要拿它定位。
  */
 sealed interface EdgeOutcome {

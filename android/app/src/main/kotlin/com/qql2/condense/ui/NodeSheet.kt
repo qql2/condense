@@ -66,6 +66,7 @@ import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.EDGE_TYPES
 import com.qql2.condense.data.EdgeOutcome
 import com.qql2.condense.data.NodeStatus
+import com.qql2.condense.data.SpeakResult
 import com.qql2.condense.data.RenameOutcome
 import com.qql2.condense.data.ReplaceOutcome
 import com.qql2.condense.data.SourceKind
@@ -110,6 +111,9 @@ data class NodeSheetActions(
         { _, _ -> RenameOutcome(0, emptyList()) },
     /** 改名之后视图要跟着走：旧 title 已经不存在了，还留在旧名字上会看到空图。 */
     val onRenamed: (String) -> Unit = {},
+    /** (节点, 这段话, 要覆盖的旧陈述 id)。absorbs 为空 = 纯追加，不动任何旧陈述。 */
+    val speak: suspend (CondenseNode, String, List<String>) -> SpeakResult =
+        { _, _, _ -> SpeakResult("noop", 0, 0) },
 )
 
 /**
@@ -741,7 +745,10 @@ private fun DetailBody(
             when (p) {
                 0 -> StatementList(node, actions.replace)
                 1 -> EdgeList(node, relations, allNodes, actions)
-                else -> ChatPane(node)
+                else -> ChatPane(
+                    node = node,
+                    onSpeak = { text, absorbs -> actions.speak(node, text, absorbs) },
+                )
             }
         }
     }
