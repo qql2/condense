@@ -874,6 +874,7 @@ pub struct ApplyStats {
 pub fn apply_extraction(
     raw_dir: &Path,
     nodes_dir: &Path,
+    out_dir: Option<&Path>,
     name: &str,
     llm_content: &str,
     model: &str,
@@ -887,6 +888,18 @@ pub fn apply_extraction(
     let nodes = processed.nodes;
     let new_nodes = store.nodes.len().saturating_sub(before);
     let (written, renamed) = flush_store(&mut store, nodes_dir)?;
+
+    // 落提取缓存：**这就是「已提取」的物证**（不再另立标记文件）。
+    // 写失败不算提取失败——节点已经写进库里了，缓存缺一份的代价是多花一次模型调用。
+    if let Some(out) = out_dir {
+        let meta = format!(
+            "{{\"file\":\"{}\",\"model\":\"{}\",\"at\":\"{}\"}}",
+            json_escape(name),
+            json_escape(model),
+            at
+        );
+        let _ = crate::materials::write_cache(out, name, llm_content, &meta);
+    }
 
     // 统计只针对**本篇动过**的节点：全库统计会把历史告警算进这一次，
     // 界面报「1704 条引文对不上」，而本篇其实只有 12 条陈述。
@@ -934,7 +947,9 @@ pub fn run_extract(
     for (idx, path) in files.iter().enumerate() {
         let t_file = std::time::Instant::now();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let cache = out_dir.join(format!("{name}.json"));
+        // 缓存路径规则只有 `materials::cache_path` 一处：手机端列材料时靠它判「提取过没有」，
+        // 这里自己拼一次就会出现「写的和查的不是同一个文件」。
+        let cache = crate::materials::cache_path(out_dir, &name);
         let mut cached = cache.exists() && !force;
         let mut content = String::new();
         let progress = |store_len: usize, cached: bool, stmt: usize| {
@@ -999,7 +1014,7 @@ pub fn run_extract(
                 "{{\"file\":\"{name}\",\"finish_reason\":\"{}\",\"schema_path\":\"{}\",\"usage\":{{\"completion_tokens\":{},\"reasoning_tokens\":{} }} }}",
                 json_escape(&r.finish_reason), json_escape(&r.schema_path), r.completion_tokens, r.reasoning_tokens,
             );
-            atomic_write(&cache, format!("{{\"meta\":{record},\"content\":\"{}\"}}", json_escape(&r.content)))
+            crate::materials::write_cache(out_dir, &name, &r.content, &record)
                 .map_err(|e| format!("写 {cache:?}: {e}"))?;
             content = r.content;
         }

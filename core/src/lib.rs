@@ -32,6 +32,7 @@ pub mod fsutil;
 pub mod goals;
 pub mod json_mini;
 pub mod merge;
+pub mod materials;
 pub mod node_file;
 pub mod obslog;
 pub mod snapshot;

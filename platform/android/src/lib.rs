@@ -59,6 +59,7 @@ pub fn extract_prompt(raw_dir: &str, nodes_dir: &str, name: &str) -> Result<Stri
 pub fn extract_apply(
     raw_dir: &str,
     nodes_dir: &str,
+    out_dir: &str,
     name: &str,
     content: &str,
     model: &str,
@@ -66,6 +67,9 @@ pub fn extract_apply(
     let st = condense::extract::apply_extraction(
         std::path::Path::new(raw_dir),
         std::path::Path::new(nodes_dir),
+        // 空串 = 不写缓存（探针用）。正常调用一定给 out/：
+        // 「已提取」靠缓存判定，不写就等于每次都当作没提取过。
+        if out_dir.is_empty() { None } else { Some(std::path::Path::new(out_dir)) },
         name,
         content,
         model,
@@ -151,6 +155,23 @@ pub fn conflict_list(dir: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// 冲突副本 → 主文件名 的映射。前端要它来「跳过有副本的文件刷基线」。
+///
+/// 规则（三种同步工具的命名）只有 `merge::base_name_of` 一份，
+/// 前端不许自己再实现一遍——两处规则一旦分叉，就会出现「明明有副本却当它不存在」。
+pub fn conflict_map(dir: &str) -> Result<String, String> {
+    let names = condense::sync_merge::list_conflicts(std::path::Path::new(dir));
+    let mut out = String::from("{\"map\":{");
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&jstr(n));
+        out.push(':');
+        out.push_str(&jstr(&condense::merge::base_name_of(n)));
+    }
+    out.push_str("}}");
+    Ok(out)
+}
+
 /// 分析一个冲突副本：三方 + 合并结果 + 逐条冲突，全部给前端。
 pub fn conflict_analyze(dir: &str, base_dir: &str, name: &str) -> Result<String, String> {
     let d = std::path::Path::new(dir);
@@ -179,14 +200,17 @@ pub fn conflict_apply(
         .filter(|n| **n != name)
         .count();
     Ok(format!(
-        "{{\"ok\":true,\"nodeName\":{},\"conflicts\":{},\"archived\":{},\"remaining\":{}}}",
+        "{{\"ok\":true,\"nodeName\":{},\"conflicts\":{},\"archived\":{},\"remaining\":{},\"written\":{}}}",
         jstr(&a.node_name),
         a.conflicts,
         match &a.archived {
             Some(p) => jstr(&p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default()),
             None => "null".to_string(),
         },
-        remaining
+        remaining,
+        // 把写下去的节点一并带回：界面要立刻显示合并结果，而自己再读一遍文件
+        // 就是第二套读法（读出来的可能已经是下一次同步写过的内容）。
+        condense::snapshot::node_json(&a.written)
     ))
 }
 
@@ -382,7 +406,37 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 node.title.replace('\\', "\\\\").replace('"', "\\\"")
             ))
         }
+        "material_list" => {
+            let out = str_arg("outDir")?;
+            let items = condense::materials::list(
+                std::path::Path::new(dir),
+                std::path::Path::new(&out),
+            );
+            let mut out_json = String::from("{\"materials\":[");
+            for (i, m) in items.iter().enumerate() {
+                if i > 0 { out_json.push(','); }
+                out_json.push_str("{\"name\":");
+                out_json.push_str(&jstr(&m.name));
+                out_json.push_str(&format!(",\"bytes\":{},\"extracted\":{}}}", m.bytes, m.extracted));
+            }
+            out_json.push_str("]}");
+            Ok(out_json)
+        }
+        "material_put" => {
+            let name = str_arg("name")?;
+            let text = str_arg("text")?;
+            match condense::materials::put(std::path::Path::new(dir), &name, &text) {
+                Ok(saved) => Ok(format!("{{\"ok\":true,\"name\":{}}}", jstr(&saved))),
+                Err(e) => Err(e),
+            }
+        }
+        "material_archive" => {
+            let name = str_arg("name")?;
+            condense::materials::archive(std::path::Path::new(dir), &name)
+                .map(|_| "{\"ok\":true}".to_string())
+        }
         "conflict_list" => conflict_list(dir),
+        "conflict_map" => conflict_map(dir),
         "conflict_analyze" => {
             let base = str_arg("baseDir")?;
             conflict_analyze(dir, &base, &str_arg("name")?)
@@ -477,16 +531,18 @@ mod jni_bridge {
         _class: JClass,
         raw_dir: JString,
         nodes_dir: JString,
+        out_dir: JString,
         name: JString,
         content: JString,
         model: JString,
     ) -> jstring {
         let r: String = match env.get_string(&raw_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
         let n: String = match env.get_string(&nodes_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
+        let o: String = match env.get_string(&out_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
         let f: String = match env.get_string(&name) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:材料名不是合法 UTF-8".into()) };
         let c: String = match env.get_string(&content) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:模型返回不是合法 UTF-8".into()) };
         let m: String = match env.get_string(&model) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:模型名不是合法 UTF-8".into()) };
-        to_jstring(&mut env, guarded(|| extract_apply(&r, &n, &f, &c, &m)))
+        to_jstring(&mut env, guarded(|| extract_apply(&r, &n, &o, &f, &c, &m)))
     }
 
     #[unsafe(no_mangle)]
