@@ -275,3 +275,19 @@ data class Proposal(
             else -> kind
         }
 }
+
+/**
+ * 一条对话会话的摘要（存档列表用，不含消息体）。
+ *
+ * 与 Web 端 `sessions/<id>.json` 同一批文件（实现在 `core/src/session.rs`）。
+ * 手机端的会话 id 由节点 title 派生，所以这里主要是「哪些节点聊过、聊到什么时候」。
+ */
+@kotlinx.serialization.Serializable
+data class SessionMeta(
+    val id: String = "",
+    val node: String = "",
+    val created: String = "",
+    val updated: String = "",
+    /** 消息条数 */
+    val turns: Int = 0,
+)

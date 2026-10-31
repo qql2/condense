@@ -420,6 +420,16 @@ object CoreOps {
     }
 
     @Serializable
+    private data class SessionsReply(val sessions: List<SessionMeta> = emptyList())
+
+    /** 会话列表，最近更新的在前。`node` 非空时只列该节点的。 */
+    fun sessions(dir: File, node: String? = null): List<SessionMeta> {
+        val args = if (node.isNullOrBlank()) "{}" else "{\"node\":\"${esc(node)}\"}"
+        val raw = call(dir, "session_list", args, "读对话记录")
+        return decode<SessionsReply>(raw, "读对话记录").sessions
+    }
+
+    @Serializable
     private data class ProposalsReply(
         val generatedAt: String? = null,
         val proposals: List<Proposal> = emptyList(),

@@ -115,6 +115,15 @@ fun DataScreen(
     var newName by remember { mutableStateOf("") }
     var newErr by remember { mutableStateOf<String?>(null) }
     var pickGoal by remember { mutableStateOf(false) }
+    // 最近的对话：`sessions/<id>.json` 的摘要（与 Web 端同一批文件）。
+    // 换库要重读——不同库的 sessions 目录是分开的。
+    var sessions by remember(currentLibrary) { mutableStateOf<List<com.qql2.condense.data.SessionMeta>>(emptyList()) }
+    LaunchedEffect(currentLibrary) {
+        withContext(Dispatchers.IO) {
+            runCatching { CoreOps.sessions(KnowledgeStore.nodesDir(ctx)) }
+                .onSuccess { sessions = it }
+        }
+    }
     var importMsg by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
 
@@ -399,6 +408,53 @@ fun DataScreen(
                         Text("关闭", modifier = Modifier.clickable { pickGoal = false }.padding(8.dp))
                     },
                 )
+            }
+        }
+
+        // 最近的对话：Web 端有会话列表/搜索，手机端原来只有「打开某个节点才看得到」。
+        // 只列最近 5 条，按更新时间倒序——手机上一屏放不下更多，也没必要。
+        if (sessions.isNotEmpty()) {
+            Card(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                ),
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "对话记录",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "${sessions.size} 个",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    sessions.take(5).forEach { m ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = m.node.isNotBlank()) { onOpenNode(m.node) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                m.node.ifBlank { "（未命名）" },
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${m.turns} 条 · ${m.updated.take(16).replace('T', ' ')}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
         }
 
