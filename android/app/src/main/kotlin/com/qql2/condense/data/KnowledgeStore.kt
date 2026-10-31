@@ -1,6 +1,7 @@
 package com.qql2.condense.data
 
 import android.content.Context
+import com.qql2.condense.core.CoreBridge
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -103,8 +104,6 @@ data class KnowledgeSnapshot(
 }
 
 /** 一次解析的产物：文件名、原文、解析结果。原文留着给基线，不额外读一次。 */
-private data class ParsedFile(val name: String, val text: String, val node: CondenseNode)
-
 /**
  * 这个文件名是不是一个节点。
  *
@@ -188,112 +187,39 @@ object KnowledgeStore {
     }.getOrDefault(GoalsFile.EMPTY)
 
     /**
-     * @param forceEngine 只为对账用：传 "kotlin" 就能在内核引擎开启时仍拿到 Kotlin 的结果。
-     *   **业务代码不要传**——两条路径并存正是迁移期要付的债，别让它扩散。
+     * 读整库。**只有内核一条路**（S12-6 之后没有 Kotlin 解析器可回落）。
+     *
+     * 内核读不出来时返回一份空快照 + 一条 LoadError，界面必须把它显示出来：
+     * 白屏和「库里真的没有节点」长得一模一样，而这两件事的处置完全不同。
      */
-    suspend fun load(context: Context, forceEngine: String? = null): KnowledgeSnapshot = withContext(Dispatchers.Default) {
+    suspend fun load(context: Context): KnowledgeSnapshot = withContext(Dispatchers.Default) {
         val dir = nodesDir(context)
-
-        // 引擎开关（S12-4）：rust = 走内核的整库快照；失败/未启用则落回 Kotlin。
-        // **落回是静默的但可观测**：手感页的「内核」那一行会显示失败原因。
-        val engine = forceEngine ?: AppPrefs.coreEngine(context)
-        if (engine == "rust") {
-            CoreSnapshot.load(dir)?.let { r ->
-                return@withContext KnowledgeSnapshot(
-                    root = dir,
-                    nodes = r.nodes.sortedBy { it.title },
-                    errors = r.errors,
-                    fileCount = r.files.size,
-                    scanMs = 0,
-                    parseMs = r.totalMs,
-                    skippedJunk = r.skippedJunk,
-                    conflicts = r.conflicts,
-                    duplicateTitles = r.duplicates,
-                    goals = loadGoals(context),
-                    // 内核不返回原文（JSON 会翻倍）：同步基线改为直接读盘，见 Baseline.refreshFromDir
-                    texts = emptyMap(),
-                    files = r.files.map { File(dir, it) },
-                )
-            }
-        }
-
-        val scanStart = System.currentTimeMillis()
-        // 用 `list()` 只拿文件名，**不做任何 stat**。
-        // 一开始写的是 listFiles() + filter { it.isFile }，等于每个条目一次 stat；
-        // 又为了统计被忽略的数量再 stat 一遍 —— 537 个节点带 537 个元数据文件时
-        // 就是 ~2000 次 stat，实测光"扫描"就 371ms。名字判断是纯字符串，够用了：
-        // 真有人放一个叫 `x.md` 的目录，读它会在解析阶段报成一条可见的错误，不会静默。
-        val names = dir.list() ?: emptyArray()
-        val files = names.filter { isNodeFileName(it) }.sorted().map { File(dir, it) }
-        // 被跳过的「像 md 但不是节点」的条目：只为可见性，不参与解析
-        val skipped = names.count { it.endsWith(".md") && it.startsWith("._") }
-        // 冲突副本单独收集。它不是「垃圾」，是「等人合并的第二份版本」，
-        // 所以既不静默丢弃，也不当节点——在页面上单独报，进收件箱处理。
-        val conflicts = names
-            .filter { it.endsWith(".md") && isConflictCopyName(it) }
-            .sorted()
-        val scanMs = System.currentTimeMillis() - scanStart
-
-        // 目标是可选输入：没有这个文件不是错误（真机上用户可能就不建目标）
-        val goals = loadGoals(context)
-
-        if (files.isEmpty()) {
-            return@withContext KnowledgeSnapshot.EMPTY.copy(
+        val r = CoreSnapshot.load(dir)
+            ?: return@withContext KnowledgeSnapshot.EMPTY.copy(
                 root = dir,
-                scanMs = scanMs,
-                skippedJunk = skipped,
-                conflicts = conflicts,
-                goals = goals,
+                goals = loadGoals(context),
+                errors = listOf(
+                    LoadError(
+                        file = "",
+                        message = CoreBridge.loadError?.let { "内核未加载：$it" }
+                            ?: "内核读不出这个库（目录：${dir.absolutePath}）",
+                    ),
+                ),
             )
-        }
-
-        val parseStart = System.currentTimeMillis()
-        // 分块并行：单文件解析是纯 CPU + 小字符串，512KB 级别的总量。
-        // 8 块足够吃满中核，又不会因为线程太多反而在低端机上抢不到 CPU。
-        val chunks = files.chunked((files.size + 7) / 8)
-        val results = coroutineScope {
-            chunks.map { chunk ->
-                async(Dispatchers.Default) {
-                    val ok = ArrayList<ParsedFile>(chunk.size)
-                    val bad = ArrayList<LoadError>()
-                    for (f in chunk) {
-                        try {
-                            // 原文留下来给基线用（已经读了，不额外付 IO）
-                            val md = f.readText()
-                            ok.add(ParsedFile(f.name, md, readNode(md)))
-                        } catch (e: NodeFileException) {
-                            bad.add(LoadError(f.name, e.message.orEmpty()))
-                        } catch (e: Exception) {
-                            // 读文件本身失败（权限/编码）也要变成一条可见的错误，
-                            // 不能让一个坏文件把整个知识库搞成白屏
-                            bad.add(LoadError(f.name, "${e.javaClass.simpleName}: ${e.message}"))
-                        }
-                    }
-                    ok to bad
-                }
-            }.awaitAll()
-        }
-        val parsed = results.flatMap { it.first }
-        val nodes = parsed.map { it.node }.sortedBy { it.title }
-        val errors = results.flatMap { it.second }
-        // title 重复：写操作靠 title 反推路径，同一个 title 两个文件时只能命中一个，
-        // 另一个永远改不到。正常语料里这是 0（实测 537 个节点 0 组），所以非空即异常。
-        val dupTitles = groupDuplicateTitles(parsed.map { it.name to it.node })
-        val parseMs = System.currentTimeMillis() - parseStart
-
         KnowledgeSnapshot(
             root = dir,
-            nodes = nodes,
-            errors = errors,
-            fileCount = files.size,
-            scanMs = scanMs,
-            parseMs = parseMs,
-            skippedJunk = skipped,
-            conflicts = conflicts,
-            duplicateTitles = dupTitles,
-            goals = goals,
-            texts = parsed.associate { it.name to it.text },
-            files = files,
+            nodes = r.nodes.sortedBy { it.title },
+            errors = r.errors,
+            fileCount = r.files.size,
+            scanMs = 0,
+            parseMs = r.totalMs,
+            skippedJunk = r.skippedJunk,
+            conflicts = r.conflicts,
+            duplicateTitles = r.duplicates,
+            goals = loadGoals(context),
+            // 内核不返回原文（JSON 会翻倍）：同步基线改为直接读盘，见 Baseline.refreshFromDir
+            texts = emptyMap(),
+            files = r.files.map { File(dir, it) },
         )
     }
 }

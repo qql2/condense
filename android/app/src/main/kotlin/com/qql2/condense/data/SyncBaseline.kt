@@ -82,7 +82,7 @@ object Baseline {
             if (index[name] == h) continue
             // 只写变化的：写失败不算错（下一次再试），基线是「有更好」不是「必须有」
             runCatching {
-                NodeWrite.atomicWrite(File(dir, name), text, "baseline")
+                FsUtil.atomicWrite(File(dir, name), text, "baseline")
                 written++
             }
         }
@@ -102,7 +102,7 @@ object Baseline {
     fun put(baseDir: File, nodeName: String, text: String) {
         runCatching {
             if (!baseDir.isDirectory && !baseDir.mkdirs()) return
-            NodeWrite.atomicWrite(File(baseDir, nodeName), text, "baseline-put")
+            FsUtil.atomicWrite(File(baseDir, nodeName), text, "baseline-put")
             val idx = readIndex(baseDir).toMutableMap()
             idx[nodeName] = sha256(text)
             writeIndex(baseDir, idx)
@@ -141,7 +141,7 @@ object Baseline {
             // **内容没变就不写**。这个索引 537 行 / 60KB，而 refresh 每次打开知识库都会跑；
             // 实测在模拟器上写它要 700ms（FUSE + fsync），纯属白付。
             if (f.isFile && runCatching { f.readText() }.getOrNull() == body) return
-            NodeWrite.atomicWrite(f, body, "baseline-index")
+            FsUtil.atomicWrite(f, body, "baseline-index")
         }
     }
 

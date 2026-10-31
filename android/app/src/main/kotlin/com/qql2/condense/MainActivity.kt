@@ -57,7 +57,7 @@ import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.LibraryRoot
-import com.qql2.condense.data.NodeWrite
+import com.qql2.condense.data.FsUtil
 import com.qql2.condense.data.ReviewItem
 import com.qql2.condense.data.migratePrivateToPublic
 import com.qql2.condense.ui.BrainScreen
@@ -380,7 +380,7 @@ private fun AppRoot(
                                     // 走 CoreOps：引擎是 rust 就走内核，否则回落 Kotlin。
                                     // 判断只在 CoreOps 里一处，UI 不需要知道有两条路。
                                     val outcome = withContext(Dispatchers.IO) {
-                                        CoreOps.approve(context, dir, node.title)
+                                        CoreOps.approve(dir, node.title)
                                     }
                                     reload()
                                     outcome
@@ -388,7 +388,7 @@ private fun AppRoot(
                                 replace = { node, footnoteId, text ->
                                     // 与认可同一条门面：引擎是 rust 走内核，否则回落 Kotlin
                                     val outcome = withContext(Dispatchers.IO) {
-                                        CoreOps.replace(context, dir, node.title, footnoteId, text)
+                                        CoreOps.replace(dir, node.title, footnoteId, text)
                                     }
                                     // 改陈述会动 status（→「你的」）和历史，必须刷新快照，
                                     // 否则脑图上这个节点还是旧颜色
@@ -396,15 +396,15 @@ private fun AppRoot(
                                     outcome
                                 },
                                 listBackups = { node ->
-                                    withContext(Dispatchers.IO) { NodeWrite.listBackups(dir, node.title) }
+                                    withContext(Dispatchers.IO) { FsUtil.listBackups(dir, node.title) }
                                 },
                                 restore = { node, b ->
-                                    withContext(Dispatchers.IO) { NodeWrite.restoreBackup(dir, node.title, b) }
+                                    withContext(Dispatchers.IO) { FsUtil.restoreBackup(dir, node.title, b) }
                                     reload()
                                 },
                                 addEdge = { node, to, type, note ->
                                     val r = withContext(Dispatchers.IO) {
-                                        CoreOps.addEdge(context, dir, node.title, to, type, note)
+                                        CoreOps.addEdge(dir, node.title, to, type, note)
                                     }
                                     // 加边会改变脑图的连线 → 必须刷新
                                     reload()
@@ -412,21 +412,21 @@ private fun AppRoot(
                                 },
                                 removeEdge = { node, noteId ->
                                     val r = withContext(Dispatchers.IO) {
-                                        CoreOps.removeEdge(context, dir, node.title, noteId)
+                                        CoreOps.removeEdge(dir, node.title, noteId)
                                     }
                                     reload()
                                     r
                                 },
                                 editEdge = { node, noteId, type, note ->
                                     val r = withContext(Dispatchers.IO) {
-                                        CoreOps.editEdge(context, dir, node.title, noteId, type, note)
+                                        CoreOps.editEdge(dir, node.title, noteId, type, note)
                                     }
                                     reload()
                                     r
                                 },
                                 rename = { node, newName ->
                                     val r = withContext(Dispatchers.IO) {
-                                        CoreOps.rename(context, dir, node.title, newName)
+                                        CoreOps.rename(dir, node.title, newName)
                                     }
                                     // 改名会动很多文件（新文件 + 所有指向它的节点），必须重读
                                     reload()
@@ -442,11 +442,11 @@ private fun AppRoot(
                         nodes = s.nodes,
                         onReview = { title, item, rating ->
                             val dir = KnowledgeStore.nodesDir(context)
-                            withContext(Dispatchers.IO) { CoreOps.reviewItem(context, dir, title, item, rating) }
+                            withContext(Dispatchers.IO) { CoreOps.reviewItem(dir, title, item, rating) }
                         },
                         onSnooze = { title, item ->
                             val dir = KnowledgeStore.nodesDir(context)
-                            withContext(Dispatchers.IO) { CoreOps.snooze(context, dir, title, item) }
+                            withContext(Dispatchers.IO) { CoreOps.snooze(dir, title, item) }
                         },
                         // 会话结束（完成/中途退出）刷一次：评分写的 srs 要反映到快照。
                         // 会话中途不刷——逐条评分记在本地，磁盘是真相源，中途杀掉也不丢一致性。

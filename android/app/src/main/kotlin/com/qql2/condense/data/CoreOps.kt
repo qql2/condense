@@ -285,13 +285,7 @@ object CoreOps {
         )
     }
 
-    /** 通用写调用：引擎是 rust 才走内核，失败返回 null 让调用方回落。 */
-    private fun run(ctx: Context, dir: File, op: String, argsJson: String): String? {
-        if (!usable(ctx)) return null
-        val raw = CoreBridge.op(dir.absolutePath, op, argsJson) ?: return null
-        if (raw.startsWith("ERR:")) return null
-        return raw
-    }
+    /* ────────────────── 写操作：只有内核一份（S12-6 之后没有回落） ────────────────── */
 
     private fun esc(s: String): String =
         buildString {
@@ -308,26 +302,26 @@ object CoreOps {
         }
 
     /**
-     * 替换一条陈述。内核的失败一律回落 Kotlin——**回落不能半途**：
-     * 只要内核可能写了一半，就不该再让 Kotlin 写第二遍。这里靠「内核返回 ok 才算成功」保证：
-     * 内核报错时文件未被修改（writeback 是「读-改-写」，出错在写之前）。
+     * 调一次内核写操作，返回原始 JSON。
+     *
+     * **没有回落**（S12-6）：内核不可用就是不可用，抛出去让界面说清楚。
+     * 以前这里在失败时改调 Kotlin 实现，看起来更稳，实际是把「同一件事两份实现」
+     * 永远留在仓库里——两份就会分叉，分叉之后没人说得清哪份算对。
      */
-    fun replace(ctx: Context, dir: File, title: String, footnoteId: String, text: String): ReplaceOutcome {
-        val args = "{\"title\":\"${esc(title)}\",\"noteId\":\"${esc(footnoteId)}\",\"text\":\"${esc(text)}\"}"
-        val raw = run(ctx, dir, "replace", args)
-        if (raw != null) {
-            val r = runCatching { json.decodeFromString<ReplaceReply>(raw) }.getOrNull()
-            if (r != null && r.ok) {
-                return if (r.kind == "already_yours") {
-                    ReplaceOutcome.AlreadyYours
-                } else {
-                    // 内核只回 kind；旧版本来源由快照重读补（UI 提示「旧版进了历史」不依赖它）
-                    ReplaceOutcome.Replaced(SourceKind.AI_WRITTEN)
-                }
-            }
+    private fun call(dir: File, op: String, argsJson: String, what: String): String {
+        CoreBridge.loadError?.let { throw IllegalStateException("$what：内核未加载（$it）") }
+        val raw = CoreBridge.op(dir.absolutePath, op, argsJson)
+            ?: throw IllegalStateException("$what：内核没回应")
+        if (raw.startsWith("ERR:")) {
+            throw IllegalStateException("$what：${raw.removePrefix("ERR:")}")
         }
-        return NodeWrite.replace(dir, title, footnoteId, text)
+        return raw
     }
+
+    private inline fun <reified T> decode(raw: String, what: String): T =
+        runCatching { json.decodeFromString<T>(raw) }.getOrElse {
+            throw IllegalStateException("$what：内核返回的不是合法 JSON")
+        }
 
     @Serializable
     private data class RenameReply(val ok: Boolean = false, val edgesUpdated: Int = 0)
@@ -338,38 +332,49 @@ object CoreOps {
     @Serializable
     private data class SnoozeReply(val ok: Boolean = false, val until: String = "")
 
-    /** 改名：会动很多文件，是写操作里最危险的一个。内核失败回落 Kotlin。 */
-    fun rename(ctx: Context, dir: File, old: String, newName: String): RenameOutcome {
-        val raw = run(ctx, dir, "rename", "{\"title\":\"${esc(old)}\",\"newTitle\":\"${esc(newName)}\"}")
-        if (raw != null) {
-            val r = runCatching { json.decodeFromString<RenameReply>(raw) }.getOrNull()
-            if (r != null && r.ok) return RenameOutcome(r.edgesUpdated, emptyList())
+    @Serializable
+    private data class ImportReply(val ok: Boolean = false, val kind: String = "", val title: String = "")
+
+    /**
+     * 替换一条陈述。内核报错时文件未被修改（writeback 是「读-改-写」，出错在写之前），
+     * 所以失败可以放心抛给界面——不会出现「改了一半」。
+     */
+    fun replace(dir: File, title: String, footnoteId: String, text: String): ReplaceOutcome {
+        val args = "{\"title\":\"${esc(title)}\",\"noteId\":\"${esc(footnoteId)}\",\"text\":\"${esc(text)}\"}"
+        val r = decode<ReplaceReply>(call(dir, "replace", args, "替换陈述"), "替换陈述")
+        if (!r.ok) throw IllegalStateException("替换陈述失败（${r.kind}）")
+        return if (r.kind == "already_yours") {
+            ReplaceOutcome.AlreadyYours
+        } else {
+            // 内核只回 kind；旧版本来源由快照重读补（UI 提示「旧版进了历史」不依赖它）
+            ReplaceOutcome.Replaced(SourceKind.AI_WRITTEN)
         }
-        return NodeWrite.rename(dir, old, newName)
     }
 
-    fun addEdge(ctx: Context, dir: File, from: String, to: String, type: String, note: String): EdgeOutcome {
+    /** 改名：会动很多文件，是写操作里最危险的一个。 */
+    fun rename(dir: File, old: String, newName: String): RenameOutcome {
+        val args = "{\"title\":\"${esc(old)}\",\"newTitle\":\"${esc(newName)}\"}"
+        val r = decode<RenameReply>(call(dir, "rename", args, "改名"), "改名")
+        if (!r.ok) throw IllegalStateException("改名失败")
+        return RenameOutcome(r.edgesUpdated, emptyList())
+    }
+
+    fun addEdge(dir: File, from: String, to: String, type: String, note: String): EdgeOutcome {
         val args = "{\"title\":\"${esc(from)}\",\"to\":\"${esc(to)}\"," +
             "\"type\":\"$type\",\"note\":\"${esc(note)}\"}"
-        val raw = run(ctx, dir, "edge_add", args)
-        if (raw != null) {
-            val r = runCatching { json.decodeFromString<EdgeReply>(raw) }.getOrNull()
-            if (r != null && r.ok) return EdgeOutcome.Added(r.noteId)
-        }
-        return NodeWrite.addEdge(dir, from, to, type, note)
+        val r = decode<EdgeReply>(call(dir, "edge_add", args, "加边"), "加边")
+        if (!r.ok) throw IllegalStateException("加边失败")
+        return EdgeOutcome.Added(r.noteId)
     }
 
-    fun removeEdge(ctx: Context, dir: File, from: String, noteId: String): EdgeOutcome {
-        val raw = run(ctx, dir, "edge_remove", "{\"title\":\"${esc(from)}\",\"noteId\":\"${esc(noteId)}\"}")
-        if (raw != null) {
-            val r = runCatching { json.decodeFromString<EdgeReply>(raw) }.getOrNull()
-            if (r != null && r.ok) return EdgeOutcome.Removed
-        }
-        return NodeWrite.removeEdge(dir, from, noteId)
+    fun removeEdge(dir: File, from: String, noteId: String): EdgeOutcome {
+        val args = "{\"title\":\"${esc(from)}\",\"noteId\":\"${esc(noteId)}\"}"
+        val r = decode<EdgeReply>(call(dir, "edge_remove", args, "删边"), "删边")
+        if (!r.ok) throw IllegalStateException("删边失败")
+        return EdgeOutcome.Removed
     }
 
     fun editEdge(
-        ctx: Context,
         dir: File,
         from: String,
         noteId: String,
@@ -379,82 +384,49 @@ object CoreOps {
         val t = if (type == null) "" else ",\"type\":\"$type\""
         val n = if (note == null) "" else ",\"note\":\"${esc(note)}\""
         val args = "{\"title\":\"${esc(from)}\",\"noteId\":\"${esc(noteId)}\"$t$n}"
-        val raw = run(ctx, dir, "edge_edit", args)
-        if (raw != null) {
-            val r = runCatching { json.decodeFromString<EdgeReply>(raw) }.getOrNull()
-            if (r != null && r.ok) return EdgeOutcome.Edited
-        }
-        return NodeWrite.editEdge(dir, from, noteId, type, note)
+        val r = decode<EdgeReply>(call(dir, "edge_edit", args, "改边"), "改边")
+        if (!r.ok) throw IllegalStateException("改边失败")
+        return EdgeOutcome.Edited
     }
 
-    /** 埋卡：返回「到什么时候」。内核失败回落 Kotlin。 */
-    fun snooze(ctx: Context, dir: File, title: String, item: ReviewItem): String {
-        val raw = run(ctx, dir, "snooze", "{\"title\":\"${esc(title)}\"}")
-        if (raw != null) {
-            val r = runCatching { json.decodeFromString<SnoozeReply>(raw) }.getOrNull()
-            if (r != null && r.ok) return r.until
-        }
-        return NodeWrite.snoozeItem(dir, title, item)
+    /** 埋卡：返回「到什么时候」。 */
+    fun snooze(dir: File, title: String, item: ReviewItem): String {
+        val args = "{\"title\":\"${esc(title)}\"}"
+        val r = decode<SnoozeReply>(call(dir, "snooze", args, "埋卡"), "埋卡")
+        if (!r.ok) throw IllegalStateException("埋卡失败")
+        return r.until
     }
 
-    @Serializable
-    private data class ImportReply(val ok: Boolean = false, val kind: String = "", val title: String = "")
-
-    /** 校验并落盘一份导入的节点。返回 (title, 错误)。内核失败回落 Kotlin 的实现由调用方决定。 */
-    fun importNode(ctx: Context, dir: File, text: String): Pair<String, String?> {
-        val raw = run(ctx, dir, "import_node", "{\"text\":\"${esc(text)}\"}")
-        if (raw != null) {
-            val r = runCatching { json.decodeFromString<ImportReply>(raw) }.getOrNull()
-            if (r != null && r.ok) return r.title to null
-        }
-        return NodeImport.validateAndWrite(dir, text)
+    /** 校验并落盘一份导入的节点，返回写入后的 title。解析不了 / 撞名都会抛。 */
+    fun importNode(dir: File, text: String): String {
+        val args = "{\"text\":\"${esc(text)}\"}"
+        val r = decode<ImportReply>(call(dir, "import_node", args, "导入节点"), "导入节点")
+        if (!r.ok) throw IllegalStateException("导入失败（${r.kind}）")
+        return r.title
     }
 
-    /** 细颗粒评分（陈述/边）。内核失败回落 Kotlin。 */
-    fun reviewItem(ctx: Context, dir: File, title: String, item: ReviewItem, rating: Rating): Srs {
+    /** 细颗粒评分（陈述/边）。内核回完整 srs，不是只有 due。 */
+    fun reviewItem(dir: File, title: String, item: ReviewItem, rating: Rating): Srs {
         val kind = if (item is ReviewItem.Edge) "edge" else "statement"
         val itemId = when (item) {
             is ReviewItem.Edge -> item.id
             is ReviewItem.Statement -> item.id
         }
-        val ratingStr = rating.wire
         val args = "{\"title\":\"${esc(title)}\",\"itemId\":\"${esc(itemId)}\"," +
-            "\"itemKind\":\"$kind\",\"rating\":\"$ratingStr\"}"
-        val raw = run(ctx, dir, "review", args)
-        if (raw != null) {
-            val r = runCatching { json.decodeFromString<ReviewReply>(raw) }.getOrNull()
-            if (r != null && r.ok) {
-                // 内核回完整 srs（due/interval/ease/reps），不是只有 due
-                return Srs(due = r.due, interval = r.interval, ease = r.ease, reps = r.reps)
-            }
-        }
-        return NodeWrite.reviewItem(dir, title, item, rating)
+            "\"itemKind\":\"$kind\",\"rating\":\"${rating.wire}\"}"
+        val r = decode<ReviewReply>(call(dir, "review", args, "评分"), "评分")
+        if (!r.ok) throw IllegalStateException("评分失败")
+        return Srs(due = r.due, interval = r.interval, ease = r.ease, reps = r.reps)
     }
 
-    /** 内核是否可用（未加载 / 引擎是 kotlin 都返回 false）。 */
-    private fun usable(ctx: Context): Boolean =
-        AppPrefs.coreEngine(ctx) == "rust" && CoreBridge.loadError == null
-
-    /**
-     * 认可一个节点。内核失败/未启用时自动回落到 Kotlin 实现。
-     *
-     * **回落不安静**：走 Kotlin 时返回值与内核一致，调用方看不出差别——
-     * 这正是我们要的（同一语义），排查靠手感页那一行内核版本，不靠日志。
-     */
-    fun approve(ctx: Context, dir: File, title: String): ApproveOutcome {
-        if (usable(ctx)) {
-            val raw = CoreBridge.approve(dir.absolutePath, title)
-            if (raw != null && !raw.startsWith("ERR:")) {
-                val r = runCatching { json.decodeFromString<ApproveReply>(raw) }.getOrNull()
-                if (r != null && r.ok) {
-                    return when (r.kind) {
-                        "approved" -> ApproveOutcome.Approved(r.edges)
-                        "already_yours" -> ApproveOutcome.AlreadyYours
-                        else -> ApproveOutcome.AlreadyFormal
-                    }
-                }
-            }
+    /** 认可一个节点。 */
+    fun approve(dir: File, title: String): ApproveOutcome {
+        val r = decode<ApproveReply>(call(dir, "approve", "{\"title\":\"${esc(title)}\"}", "认可"), "认可")
+        if (!r.ok) throw IllegalStateException("认可失败（${r.kind}）")
+        return when (r.kind) {
+            "approved" -> ApproveOutcome.Approved(r.edges)
+            "already_yours" -> ApproveOutcome.AlreadyYours
+            else -> ApproveOutcome.AlreadyFormal
         }
-        return NodeWrite.approve(dir, title)
     }
 }

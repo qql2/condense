@@ -27,7 +27,6 @@ object AppPrefs {
     private const val K_DEBUG = "debug_mode"
     private const val K_REVIEW_GOAL = "review_goal"
     private const val K_LIBRARY = "library_path"
-    private const val K_ENGINE = "core_engine"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -65,12 +64,6 @@ object AppPrefs {
      *
      * 留开关的理由：回退要能在手机上一条点击完成，不必等我发版。
      */
-    fun coreEngine(ctx: Context): String = p(ctx).getString(K_ENGINE, "rust") ?: "rust"
-
-    fun setCoreEngine(ctx: Context, engine: String) {
-        p(ctx).edit().putString(K_ENGINE, engine).apply()
-    }
-
     /* ── 选中的知识库（多库切换） ── */
 
     /** 存**绝对路径**而不是名字：同名目录可能出现在不同父目录下，路径是唯一身份。 */

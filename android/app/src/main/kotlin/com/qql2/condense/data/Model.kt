@@ -1,5 +1,6 @@
 package com.qql2.condense.data
 
+import java.io.File
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
@@ -173,4 +174,57 @@ data class CondenseNode(
     val statementFootnotes: Map<String, Footnote> by lazy {
         footnotes.filter { it.kind != null }.associateBy { it.id }
     }
+}
+
+/* ────────────────── 写操作的结果类型（内核只回 kind，界面按它选文案） ────────────────── */
+
+/**
+ * 认可的结果。三态而不是 `Boolean`：
+ * 「已经是正式」和「刚认成正式」在用户眼里是同一件事（都成功了），
+ * 但对 UI 的文案不一样——前者不该弹「已认可 3 条边」。
+ */
+sealed interface ApproveOutcome {
+    /** 候选 → 正式，顺带认了几条边 */
+    data class Approved(val edges: Int) : ApproveOutcome
+
+    /** 已经是正式：无操作 */
+    data object AlreadyFormal : ApproveOutcome
+
+    /** 已是「你的」——终态且优于正式，不能再认（认了等于降级） */
+    data object AlreadyYours : ApproveOutcome
+}
+
+/**
+ * 替换陈述的结果。`AlreadyYours` 是**无操作，不是错误**：
+ * 这条已经是你的原话、文本也没变——重复提交 / 双击不该报错，也不该扰动文件。
+ */
+sealed interface ReplaceOutcome {
+    /** 换掉了；`oldKind` 是旧脚注的来源，UI 提示「旧版进了历史」时可说明它原来是什么 */
+    data class Replaced(val oldKind: SourceKind) : ReplaceOutcome
+
+    data object AlreadyYours : ReplaceOutcome
+}
+
+/**
+ * 复习目标：一条陈述（脚注 id）或一条边的人话说明（note 脚注 id）。
+ * 调度分别记在 `srs_stmt.<id>` / `srs_edge.<id>`，与节点级 srs 互不干扰（D19）。
+ */
+sealed interface ReviewItem {
+    data class Statement(val id: String) : ReviewItem
+    data class Edge(val id: String) : ReviewItem
+}
+
+/** 一份备份。`stamp` 从文件名里取（`<名>.<时间戳>.bak`，同秒的会带 `-2` 后缀）。 */
+data class Backup(val file: File, val stamp: String, val size: Long)
+
+/** 改名的结果。`changedFiles` 是**实际被写过的文件数**（含新文件本身）。 */
+data class RenameOutcome(val edgesUpdated: Int, val changedFiles: List<String>)
+
+/**
+ * 边操作的结果。`Added` 带新的脚注 id，UI 要拿它定位。
+ */
+sealed interface EdgeOutcome {
+    data class Added(val noteId: String) : EdgeOutcome
+    data object Removed : EdgeOutcome
+    data object Edited : EdgeOutcome
 }

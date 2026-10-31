@@ -120,9 +120,10 @@ fun HapticsLab(onReload: () -> Unit = {}) {
         }
 
         // ── 四种触感 ──
-        // ── 内核对账（S12-4）──
-        // 同一批文件走两条路径：Rust 内核（整库 JSON）vs 现有 Kotlin 解析。
-        // 比的是「节点/陈述/边」三个数 + 各自耗时——数字相等才说明两个实现真的等价。
+        // ── 内核自检（S12-6）──
+        // 以前这里叫「内核对账」：同一批文件走两条路（内核 vs Kotlin）比数字。
+        // Kotlin 解析器已经删了（一份内核），所以现在只报**内核自己读出来的数**——
+        // 它的用途从「验证两个实现等价」变成「这条链路还活着吗、读数对不对」。
         Spacer(Modifier.height(14.dp))
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -131,9 +132,9 @@ fun HapticsLab(onReload: () -> Unit = {}) {
             ),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("内核对账", fontWeight = FontWeight.Medium)
+                Text("内核自检", fontWeight = FontWeight.Medium)
                 Text(
-                    "同一批文件：Rust 内核（一次整库 JSON）对比现有 Kotlin 解析。数字相等才算等价。",
+                    "读一遍整库，报节点/陈述/边与耗时。读不出来会直接显示原因。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -148,73 +149,30 @@ fun HapticsLab(onReload: () -> Unit = {}) {
                         busy = true
                         report = null
                         scope.launch {
-                            val dir = com.qql2.condense.data.KnowledgeStore.nodesDir(ctx)
-                            // 全部在 Dispatchers.Default 上测。**线程必须一致**：
-                            // 内核那一次如果留在 Main 上跑，会被 UI 线程的高优先级
-                            // （THREAD_PRIORITY_DISPLAY）抬快 60%+（实测 1185 vs 1975），
-                            // 而用户真实读库永远发生在 Default 上。拿 UI 线程的数字跟
-                            // 后台线程的数字比，等于在两个赛道各测各的。
-                            val (a, b) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                // 两条路径各自 GC 之后再测：先跑的那条会留下 560 个节点对象 +
-                                // 一份 2MB 字符串，后跑的那条撞 GC 会凭空多出几百毫秒。
+                            // 在 Dispatchers.Default 上测：用户真实读库就在这个线程，
+                            // 放 Main 上会被 UI 线程的高优先级（-4）抬快 40%~60%。
+                            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                                 System.gc()
                                 Thread.sleep(80)
-                                val x = com.qql2.condense.data.CoreSnapshot.load(dir)
-                                System.gc()
-                                Thread.sleep(80)
-                                val y = com.qql2.condense.data.KnowledgeStore.load(ctx)
-                                x to y
-                            }
-                            val sb = StringBuilder()
-                            if (a == null) {
-                                ok = false
-                                sb.append("内核快照失败：${com.qql2.condense.core.CoreBridge.loadError ?: "返回空"}")
-                            } else {
-                                val sa = a.nodes.sumOf { it.statements.size }
-                                val ea = a.nodes.sumOf { it.edges.size }
-                                val sbN = b.nodes.sumOf { it.statements.size }
-                                val eb = b.nodes.sumOf { it.edges.size }
-                                val same = a.nodes.size == b.nodes.size && sa == sbN && ea == eb
-                                ok = same
-                                sb.append("内核：${a.nodes.size} 节点 / $sa 陈述 / $ea 边 · ${a.totalMs} ms\n")
-                                // 走内核时 scanMs 恒为 0（扫描发生在 Rust 里），Kotlin 路径扫 560 个文件
-                                // 不可能 0ms。所以这一行能直接看出「现有」到底走了哪条路——对账最怕
-                                // 两条都走内核却以为在对比，那数字好看但什么也没证明。
-                                val viaCore = b.scanMs == 0L
-                                sb.append(
-                                    "现有：${b.nodes.size} 节点 / $sbN 陈述 / $eb 边 · " +
-                                        "${b.scanMs + b.parseMs} ms（scan ${b.scanMs} + parse ${b.parseMs}，" +
-                                        "路径：${if (viaCore) "内核" else "Kotlin"}）\n",
+                                com.qql2.condense.data.CoreSnapshot.load(
+                                    com.qql2.condense.data.KnowledgeStore.nodesDir(ctx),
                                 )
-                                sb.append(if (same) "✓ 三项计数一致" else "✗ 计数不一致（绝不能切换）")
                             }
-                            report = sb.toString()
+                            if (r == null) {
+                                ok = false
+                                report = "读不出来：${com.qql2.condense.core.CoreBridge.loadError ?: "内核没回应"}"
+                            } else {
+                                ok = true
+                                val st = r.nodes.sumOf { it.statements.size }
+                                val ed = r.nodes.sumOf { it.edges.size }
+                                val bad = if (r.errors.isEmpty()) "" else " · ${r.errors.size} 个文件读不出"
+                                report = "${r.nodes.size} 节点 / $st 陈述 / $ed 边 · ${r.totalMs} ms\n" +
+                                    "内核 ${com.qql2.condense.core.CoreBridge.version() ?: "未加载"}$bad"
+                            }
                             busy = false
                         }
                     },
-                ) { Text(if (busy) "对账中…" else "跑一次对账") }
-                // 引擎切换（S12-4b）：对账通过之后才允许切。切完提示「重新读取」，
-                // 不自动刷——用户得看见切换前后的数字，而不是被悄悄换掉。
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val ctx2 = LocalContext.current
-                    // **必须是 state，不能直接读**：直接读 preferences 只在首次组合时取一次，
-                    // 点完按钮值变了但界面不重组，显示的还是旧引擎——实测骗了自己两次，
-                    // 以为「点击没生效」，重启后才发现早就切过去了。
-                    var engine by remember { mutableStateOf(com.qql2.condense.data.AppPrefs.coreEngine(ctx2)) }
-                    Text(
-                        "当前引擎：${if (engine == "rust") "Rust 内核" else "Kotlin"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (engine == "rust") MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(onClick = {
-                        val next = if (engine == "rust") "kotlin" else "rust"
-                        com.qql2.condense.data.AppPrefs.setCoreEngine(ctx2, next)
-                        engine = next
-                        onReload()
-                    }) { Text(if (engine == "rust") "切回 Kotlin" else "切到内核") }
-                }
+                ) { Text(if (busy) "读取中…" else "跑一次") }
                 report?.let {
                     Text(
                         it,

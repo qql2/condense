@@ -97,7 +97,7 @@ object ConflictResolver {
     ): Outcome = CoreOps.conflictApply(
         nodesDir,
         Baseline.dir(context),
-        NodeWrite.backupDir(nodesDir),
+        FsUtil.backupDir(nodesDir),
         pending.conflictName,
         decisions,
     )

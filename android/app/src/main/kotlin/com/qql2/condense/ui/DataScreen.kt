@@ -62,7 +62,6 @@ import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.ChangeSet
 import com.qql2.condense.data.LibraryRoot
-import com.qql2.condense.data.NodeImport
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.data.Sync
 import com.qql2.condense.data.SyncBaseline
@@ -127,17 +126,27 @@ fun DataScreen(
                 }
                 ok to bad
             }
-            val r = withContext(Dispatchers.IO) {
-                NodeImport.importAll(ctx, KnowledgeStore.nodesDir(ctx), files)
+            // 逐个走内核 import_node：校验（能不能解析）与落盘（撞名跳过）都在内核，
+            // 这里只负责把「第几个失败、为什么」收集成一句人话。
+            val (added, failedItems) = withContext(Dispatchers.IO) {
+                val dir = KnowledgeStore.nodesDir(ctx)
+                val addedOk = mutableListOf<String>()
+                val failedList = mutableListOf<Pair<String, String>>()
+                for ((fname, text) in files) {
+                    runCatching { CoreOps.importNode(dir, text) }
+                        .onSuccess { addedOk += it }
+                        .onFailure { failedList += fname to (it.message ?: "导入失败") }
+                }
+                addedOk to failedList
             }
             importing = false
             importMsg = buildString {
-                if (r.added.isNotEmpty()) append("已导入 ${r.added.size} 个节点")
-                if (r.failed.isNotEmpty()) {
+                if (added.isNotEmpty()) append("已导入 ${added.size} 个节点")
+                if (failedItems.isNotEmpty()) {
                     if (isNotEmpty()) append("；")
                     // 说清「为什么没进来」，而不是笼统一句「不是节点文件」——
                     // 导入失败的原因至少三类：解析不了、已有同名、读不出来。
-                    append("跳过 ${r.failed.size} 个：${r.failed.first().second}")
+                    append("跳过 ${failedItems.size} 个：${failedItems.first().second}")
                 }
                 if (unreadable > 0) {
                     if (isNotEmpty()) append("；")
@@ -145,7 +154,7 @@ fun DataScreen(
                 }
                 if (isEmpty()) append("没有可导入的文件")
             }
-            if (r.added.isNotEmpty()) onReload()
+            if (added.isNotEmpty()) onReload()
         }
     }
     // 搜索：537 个节点铺成一张常驻长表，在手机上只是噪音（用户原话「有什么意义吗」）。
@@ -1092,7 +1101,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             )
             // 材料读写只有内核一份实现（S12-6）。内核没加载时列表是空的，
             // 不说清楚就会变成「明明导过材料却一篇都不显示」——静默失败最难查。
-            Materials.unavailableReason(ctx)?.let { why ->
+            Materials.unavailableReason()?.let { why ->
                 Text(
                     "材料读写不可用：$why",
                     style = MaterialTheme.typography.labelSmall,

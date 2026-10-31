@@ -117,7 +117,7 @@ object Sync {
         }
         val f = baselineFile(context)
         f.parentFile?.mkdirs()
-        NodeWrite.atomicWrite(f, json, "sync-fingerprint")
+        FsUtil.atomicWrite(f, json, "sync-fingerprint")
         return SyncBaseline(fp, at)
     }
 

@@ -16,7 +16,7 @@ import org.junit.Test
  *  - `KnowledgeStore.Fingerprint` 也是 `(name, lastModified, length)`，它不变缓存就不失效。
  *
  * 两处都是**不报错**的错。所以契约写死在这里：写完 mtime 就是现在，
- * 由 [NodeWrite.atomicWrite] 自己兜（文件系统不保证）。
+ * 由 [FsUtil.atomicWrite] 自己兜（文件系统不保证）。
  */
 class AtomicWriteTest {
 
@@ -33,7 +33,7 @@ class AtomicWriteTest {
         assertTrue("前提：mtime 得真的停在几天前（当前 $baseline）", baseline < System.currentTimeMillis() - 3600_000)
 
         val sizeBefore = f.length()
-        NodeWrite.atomicWrite(f, "正式内容", "test")
+        FsUtil.atomicWrite(f, "正式内容", "test")
 
         // 「候选内容」和「正式内容」都是 4 个字 / 12 字节——这正是最难发现的那种改动
         assertEquals("长度不该变（变了就不是这个坑了）", sizeBefore, f.length())
@@ -49,7 +49,7 @@ class AtomicWriteTest {
         val dir = tempDir()
         val f = File(dir, "节点.md")
         f.writeText("原文")
-        NodeWrite.atomicWrite(f, "新文", "test")
+        FsUtil.atomicWrite(f, "新文", "test")
         assertEquals(listOf("节点.md"), dir.list()?.sorted())
     }
 
@@ -60,7 +60,7 @@ class AtomicWriteTest {
         // 目标是个目录时 rename 必失败。失败路径上最危险的不是「没写成」，
         // 是**半截临时文件留在 nodes/ 里**——它会被当节点读进去。
         val asDir = File(dir, "冲突名.md").apply { mkdirs() }
-        assertTrue("写到目录上应当失败", runCatching { NodeWrite.atomicWrite(asDir, "x", "test") }.isFailure)
+        assertTrue("写到目录上应当失败", runCatching { FsUtil.atomicWrite(asDir, "x", "test") }.isFailure)
         val leftovers = dir.list()?.filter { ".tmp." in it }.orEmpty()
         assertEquals("临时文件没被收走：$leftovers", emptyList<String>(), leftovers)
         assertEquals("原文", File(dir, "节点.md").readText())

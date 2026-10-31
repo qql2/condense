@@ -80,9 +80,9 @@ class SyncConflictTest {
     @Test
     fun `同title不同文件被抓出来`() {
         val parsed = listOf(
-            "A.md" to readNode(md("同名")),
-            "B.md" to readNode(md("同名")),
-            "C.md" to readNode(md("另一个")),
+            "A.md" to CondenseNode(title = "同名"),
+            "B.md" to CondenseNode(title = "同名"),
+            "C.md" to CondenseNode(title = "另一个"),
         )
         val dup = groupDuplicateTitles(parsed)
         assertEquals(1, dup.size)
@@ -92,29 +92,10 @@ class SyncConflictTest {
     @Test
     fun `正常语料不该有重复title`() {
         val parsed = listOf(
-            "A.md" to readNode(md("甲")),
-            "B.md" to readNode(md("乙")),
+            "A.md" to CondenseNode(title = "甲"),
+            "B.md" to CondenseNode(title = "乙"),
         )
         assertTrue(groupDuplicateTitles(parsed).isEmpty())
     }
 
-    /* ────────────────── 工具 ────────────────── */
-
-    private fun md(title: String): String = """
-        ---
-        title: $title
-        status: 候选
-        srs: {due: null, interval: 0, ease: 2.5, reps: 0}
-        edges:
-        built:
-        ---
-
-        # $title
-
-        一句话。[^s1]
-
-        <!-- ── 脚注区：正文不显示，点角标才展开 ── -->
-
-        [^s1]: user · 2026-10-20T10:00 · me
-    """.trimIndent() + "\n"
 }

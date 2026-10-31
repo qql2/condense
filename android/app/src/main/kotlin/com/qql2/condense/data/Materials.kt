@@ -40,11 +40,7 @@ object Materials {
      * 材料卡必须在界面上说出来：list 返回空列表时，用户看到的是「还没有材料」，
      * 而真相是「内核没加载」，这两件事的处置完全不同。
      */
-    fun unavailableReason(context: Context): String? {
-        CoreBridge.loadError?.let { return "内核未加载：$it" }
-        if (AppPrefs.coreEngine(context) != "rust") return "材料读写只有内核一份实现，请把引擎切回 rust"
-        return null
-    }
+    fun unavailableReason(): String? = CoreBridge.loadError?.let { "内核未加载：$it" }
 
     /** 材料清单。`extracted` 由内核按提取缓存判定。 */
     fun list(context: Context): List<CoreOps.Material> = CoreOps.materialList(rawDir(context), outDir(context))
