@@ -56,6 +56,7 @@ import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.data.CoreOps
+import com.qql2.condense.data.Diagnostics
 import com.qql2.condense.data.Materials
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.KnowledgeSnapshot
@@ -119,6 +120,11 @@ fun DataScreen(
     var newName by remember { mutableStateOf("") }
     var newErr by remember { mutableStateOf<String?>(null) }
     var pickGoal by remember { mutableStateOf(false) }
+    // 诊断日志（对齐 Web 的 DiagPanel）：只在调试模式下出现，看的人只有我一个。
+    var diagTail by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(debug) {
+        if (debug) withContext(Dispatchers.IO) { diagTail = Diagnostics.tail(40) }
+    }
     var newGoalName by remember { mutableStateOf("") }
     var newGoalErr by remember { mutableStateOf<String?>(null) }
     var delGoal by remember { mutableStateOf<com.qql2.condense.data.Goal?>(null) }
@@ -489,6 +495,49 @@ fun DataScreen(
 
         // 最近的对话：Web 端有会话列表/搜索，手机端原来只有「打开某个节点才看得到」。
         // 只列最近 5 条，按更新时间倒序——手机上一屏放不下更多，也没必要。
+        // 诊断日志：Web 端有 DiagPanel（客户端错误上报），手机端的 Diagnostics 一直在写盘，
+        // 但没有任何「看」的入口——排查时只能 adb logcat，而 vivo 之类的机器会屏蔽第三方日志。
+        if (debug && diagTail.isNotEmpty()) {
+            Card(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                ),
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "诊断日志",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "最近 ${diagTail.size} 行",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    diagTail.forEach { line ->
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Diagnostics.filePath()?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         // 删目标要先问一遍：不可撤销（但节点和陈述不受影响，只删这层「学习计划」）
         delGoal?.let { g ->
             AlertDialog(

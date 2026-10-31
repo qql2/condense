@@ -48,6 +48,19 @@ object Diagnostics {
         }
     }
 
+    /**
+     * 读最后 n 行（调试模式看用）。没 init 过 / 文件还没生成时返回空列表——
+     * 「没有日志」和「读失败」在界面上是同一句话：还没记录到东西。
+     */
+    fun tail(n: Int = 40): List<String> {
+        val f = target ?: return emptyList()
+        if (!f.isFile) return emptyList()
+        return runCatching { f.readLines().takeLast(n) }.getOrDefault(emptyList())
+    }
+
+    /** 日志文件在哪（分享/导出时给用户看路径）。没 init 过返回 null。 */
+    fun filePath(): String? = target?.absolutePath
+
     /** 只留最后若干行。读一次整份再写回——它只在超限时才发生，不值得为它做流式处理。 */
     private fun trim(f: File) {
         val lines = f.readLines()
