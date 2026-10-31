@@ -160,13 +160,26 @@ fun DataScreen(
     // 搜索：537 个节点铺成一张常驻长表，在手机上只是噪音（用户原话「有什么意义吗」）。
     // 列表唯一的用途是「找到某个节点」，所以它必须由**输入**触发。
     var query by remember { mutableStateOf("") }
-    val hits = remember(s?.nodes, query) {
+    // 状态筛选（S14，对齐 Web 图谱页）：候选/正式/你的。
+    // 手机上没有独立的「图谱」页（列表就在数据页里），所以筛选也放这里。
+    //
+    // **筛选和搜索都只在「有输入时」生效**：537 个节点铺成常驻长表在手机上只是噪音
+    // （用户原话「有什么意义吗」）。所以选了一个状态但不打字，仍然不列表——
+    // 想按状态看，先输入一个字，或者点「全部候选」这类快捷入口。
+    var statusFilter by remember { mutableStateOf<String?>(null) }
+    val hits = remember(s?.nodes, query, statusFilter) {
         val q = query.trim()
-        val all = s?.nodes.orEmpty()
-        if (q.isEmpty()) emptyList() else all.filter { n ->
-            n.title.contains(q, ignoreCase = true) ||
-                n.statements.any { it.text.contains(q, ignoreCase = true) }
-        }.take(60)
+        var all = s?.nodes.orEmpty()
+        if (statusFilter != null) all = all.filter { it.status.label == statusFilter }
+        if (q.isEmpty() && statusFilter == null) {
+            emptyList()
+        } else {
+            all.filter { n ->
+                q.isEmpty() ||
+                    n.title.contains(q, ignoreCase = true) ||
+                    n.statements.any { it.text.contains(q, ignoreCase = true) }
+            }.take(60)
+        }
     }
 
     // 整页可滚。之前是「一堆固定卡片 + LazyColumn(weight(1f))」：卡片总高一旦超过屏高，
@@ -273,20 +286,42 @@ fun DataScreen(
             },
         )
 
-        // 有输入才出结果：不输入时这一页只有「状态与设置」，没有长列表。
-        if (query.isNotBlank() && s != null) {
+        // 状态筛选（对齐 Web 图谱页的 候选/正式/你的）。一直显示：用户得先看见
+        // 有哪些状态可筛。选中后即使不打字也会列出来——那是「按状态找」的正当用法。
+        if (s != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(null, "候选", "正式", "你的").forEach { st ->
+                    androidx.compose.material3.FilterChip(
+                        selected = statusFilter == st,
+                        onClick = { statusFilter = if (statusFilter == st) null else st },
+                        label = {
+                            Text(
+                                st ?: "全部",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        // 有输入或选了状态才出结果：不输入时这一页只有「状态与设置」，没有长列表。
+        if ((query.isNotBlank() || statusFilter != null) && s != null) {
             val q = query.trim()
             HorizontalDivider(Modifier.padding(top = 6.dp))
             if (hits.isEmpty()) {
                 Text(
-                    "没有匹配「$q」的节点",
+                    if (q.isEmpty()) "没有「${statusFilter}」状态的节点" else "没有匹配「$q」的节点",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                 )
             } else {
                 Text(
-                    "${hits.size} 个匹配",
+                    if (q.isEmpty()) "${hits.size} 个${statusFilter}" else "${hits.size} 个匹配",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
