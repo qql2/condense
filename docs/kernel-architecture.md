@@ -293,18 +293,27 @@ coreOp(dir, "edge_add"|"edge_edit"|"edge_remove", {…})
 
 ### 现状（用户能触发的操作，S12-6 之后）
 
-| 操作 | 走哪 |
-|---|---|
-| 认可 / 替换陈述 / 评分 / 埋卡 / 改名 / 增删改边 | **内核**（Kotlin 实现仅作回落） |
-| 导入节点文件 | **内核**（`import_node`，Kotlin 实现仅作回落） |
-| 导入材料 / 列材料 / 归档材料 | **内核**（`material_list` / `material_put` / `material_archive`），**没有回落** |
-| 提取（提示词与落盘） | **内核**（`extract_prompt` / `extract_apply`），**没有回落** |
-| 冲突合并（逐份处理） | **内核**（`conflict_list` / `conflict_map` / `conflict_analyze` / `conflict_apply`） |
-| 整库快照 | **内核**（`coreSnapshot`），手感页可切回 kotlin 对账 |
+| 操作 | 走哪 | Kotlin 还有实现吗 |
+|---|---|---|
+| 读整库 | 内核 `coreSnapshot` | **没有** |
+| 认可 / 替换陈述 / 评分 / 埋卡 / 改名 / 增删改边 | 内核 `op()` | **没有** |
+| 导入节点文件 | 内核 `import_node` | **没有** |
+| 导入材料 / 列材料 / 归档材料 | 内核 `material_*` | **没有** |
+| 提取（提示词与落盘） | 内核 `extract_*` | **没有** |
+| 冲突合并（逐份处理） | 内核 `conflict_*` | **没有** |
+| 原子写 / 备份 / 恢复备份 | Kotlin `FsUtil` | 是，但**这不是内核对等物**：内核不做 fsync 与备份策略 |
 
-**「没有回落」是设计，不是漏做**：材料与提取的 Kotlin 实现已经删掉，留着就是第二份内核。
-删掉之后内核加载失败时功能直接不可用，所以界面上必须显示原因
-（`Materials.unavailableReason` / `Extractor` 的错误串），不能静默返回空列表。
+**零回落是刻意的（用户 2026-10-31 明确要求）**：宁可功能不可用，也要让「同一件事两份实现」
+从仓库里消失。理由不是代码行数，是**两份就会分叉**——分叉之后没人说得清哪份算对，
+而排错时你会同时怀疑两个地方。
+
+代价与配套：
+- 内核加载失败 = 功能直接不可用。所以界面上必须显示原因
+  （`Materials.unavailableReason`、数据页的 `LoadError`），不能静默返回空列表——
+  白屏和「库里真没有节点」长得一模一样，处置完全不同。
+- 删掉的 Kotlin：`NodeFile`（md 解析 743 行）、`YamlMini`（301）、`NodeImport`（79）、
+  `NodeWrite`（780，只留纯文件系统能力改名 `FsUtil`）。
+- 手机端非 UI 代码 5951 → **4282 行**。
 
 ### 验证
 
@@ -359,11 +368,21 @@ S12-6 原本一行话：「删净 Kotlin 内核」。实际动手时发现还剩
 `conflict_apply` 还会把写下去的节点**一并回传**（`written` 字段）。界面不能自己再读一遍文件
 去渲染结果——那是第二套读法，读到的可能已经是下一次同步写过的内容。
 
-### 这一轮之后 Kotlin 还剩什么
+### 零回落之后 Kotlin 还剩什么（2026-10-31）
 
-`data/` 下仍有 `NodeFile` / `NodeWrite` / `NodeImport` / `NodeFile` 的解析器，它们是**回落实现**：
-内核没回 `ok` 时兜底一次。它们不是「第二份内核」，因为**内核回了 ok 就不会走它们**，
-而删掉它们的时机是 S12-6 的下一步（`core/tests/architecture.rs` 已就位，等 Kotlin 侧
-非 UI 代码降到 1000 行以下再删）。
+`NodeFile` / `NodeWrite` / `NodeImport` / `YamlMini` 已经**删掉**，不是留着当保险丝。
+现在 `data/` 下剩下的（4282 行非 UI，含 MainActivity）里**没有一份是内核的对等实现**：
 
-判据还是原来那条：**手机端非 UI 代码 < 1000 行**。
+| 文件 | 行 | 它是什么 |
+|---|---|---|
+| `CoreOps` | 432 | 门面：把一次操作翻译成 `op(dir, name, argsJson)`。没有业务规则 |
+| `FsUtil` | 242 | 原子写（临时文件 + fsync + rename）、备份、恢复。内核**不做**这些 |
+| `Model` | 230 | 类型定义，`@Serializable`，与内核 JSON 逐字对应 |
+| `LibraryRoot` | 214 | 目录策略：公共目录 / 私有目录 / 多库切换 |
+| `Sync` + `SyncBaseline` | 365 | 同步基线与指纹，手机端特有 |
+| `KnowledgeStore` | 225 | 读库入口 + goals.json |
+| `BrainLayout` | 474 | 脑图布局计算（纯 UI 几何） |
+
+判据改成两条，都不是行数：
+1. **一件事只有一份实现**——`guardKernelOnly` 守着，搬走的东西不许在 Kotlin 里长回来；
+2. **删完之后功能不可用时，界面必须说清原因**——不能静默返回空列表。
