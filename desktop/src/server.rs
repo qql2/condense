@@ -1966,14 +1966,9 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 respond_json(&mut stream, 404, "Not Found", r#"{"ok":false,"error":"无仓库目录"}"#);
                 return;
             };
-            let (gen_at, list) = compare::read_proposals(&path);
-            let before = list.len();
-            let rest: Vec<_> = list.into_iter().filter(|p| p.id() != id).collect();
-            if rest.len() == before {
-                respond_json(&mut stream, 404, "Not Found", r#"{"ok":false,"error":"提案不存在或已处理"}"#);
-                return;
-            }
-            match compare::write_proposals(&path, &gen_at.unwrap_or_else(now_shanghai), &rest) {
+            // 实现在 core（compare::dismiss）：手机端的质检台也用同一份。
+            // 「忽略」是删掉这条而不是标记——理由见 compare::dismiss 的注释。
+            match compare::dismiss(&path, &id) {
                 Ok(n) => respond_json(
                     &mut stream,
                     200,

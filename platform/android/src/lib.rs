@@ -480,6 +480,16 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 }
             }
         }
+        "proposal_dismiss" => {
+            // 质检台的「忽略」：从 proposals.json 删掉这条（不是标记）。
+            // 实现在 core（compare::dismiss），Web 端 /api/proposals/dismiss 用的是同一份。
+            let root = session_root(dir);
+            let id = str_arg("id")?;
+            match condense::compare::dismiss(&root.join("proposals.json"), &id) {
+                Ok(n) => Ok(format!("{{\"ok\":true,\"remaining\":{n}}}")),
+                Err(e) => Err(e),
+            }
+        }
         "goal_create" => {
             // 手机端新建学习目标。不写 Repo（那要整个仓库上下文），
             // 直接读-改-写 <库根>/goals.json，与 goals::save 同一套纪律：
