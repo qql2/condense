@@ -448,6 +448,38 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             condense::materials::archive(std::path::Path::new(dir), &name)
                 .map(|_| "{\"ok\":true}".to_string())
         }
+        "speak" => {
+            // 口述入正文。Web 端在对话里「整理成陈述」后调 /api/speak，手机端直接用同一份实现。
+            // absorbs 为空 = 纯追加（不动任何旧陈述）；非空 = 覆盖（旧陈述离场，历史挂到新陈述下）。
+            let title = str_arg("title")?;
+            let text = str_arg("text")?;
+            let by = opt_str_arg("by").unwrap_or_else(|| "me".to_string());
+            let absorbs: Vec<String> = a
+                .get("absorbs")
+                .and_then(|v| v.as_arr())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            if absorbs.is_empty() {
+                let o = writeback::speak(d, &title, &text, &by).map_err(|e| e.0)?;
+                Ok(format!(
+                    r#"{{"ok":true,"kind":"spoken","footnoteId":{},"statements":{},"absorbed":0}}"#,
+                    jstr(&o.footnote_id),
+                    o.statements
+                ))
+            } else {
+                match writeback::absorb(d, &title, &text, &absorbs, &by).map_err(|e| e.0)? {
+                    writeback::AbsorbOutcome::Absorbed { footnote_id, statements, absorbed } => Ok(format!(
+                        r#"{{"ok":true,"kind":"absorbed","footnoteId":{},"statements":{},"absorbed":{}}}"#,
+                        jstr(&footnote_id),
+                        statements,
+                        absorbed
+                    )),
+                    // 无操作也是成功：这几条早就不在正文里、正文已有同样的话。
+                    // 报成错误会让界面弹一个假的「失败」。
+                    _ => Ok(r#"{"ok":true,"kind":"noop","footnoteId":"","statements":0,"absorbed":0}"#.to_string()),
+                }
+            }
+        }
         "session_list" => {
             // dir 传进来的是 nodesDir；会话目录是它的**兄弟**（`<库根>/sessions`）。
             // 少了 parent() 就会去找 `nodes/sessions`——文件一直都在，只是永远读不到。

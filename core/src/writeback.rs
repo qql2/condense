@@ -156,6 +156,27 @@ pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutco
     let md = fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
     let mut node = read_node(&md)?;
 
+    // 幂等：正文里已有**逐字相同**的 user 陈述 → 无操作，返回 statements=0。
+    //
+    // 上一行注释一直写着「动作幂等可重入」，但实现从来没检查过——探针一测就露了：
+    // 同一句话连说两遍会多出一条陈述。Web 端那句「这句已经入过正文了（无操作）」
+    // 因为这条检查不存在，从来没被触发过。
+    //
+    // 只认「逐字相同 + kind 是 user」：换句话表达同一个意思应当都保留（那是两次思考），
+    // 重复点击/重放才该无操作。
+    if let Some(existing) = node.statements.iter().find(|x| x.text == text) {
+        let is_user = node
+            .footnotes
+            .iter()
+            .any(|f| f.id == existing.footnote_id && f.kind == Some(SourceKind::User));
+        if is_user {
+            return Ok(SpeakOutcome {
+                footnote_id: existing.footnote_id.clone(),
+                statements: 0,
+            });
+        }
+    }
+
     let at = now_shanghai();
     let base = slug(title);
     // 下一个陈述脚注编号：现存 {slug}-s{N} 的最大 N + 1；撞上已存在的 id（孤儿脚注
