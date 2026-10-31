@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -85,6 +86,10 @@ fun ChatPane(
     var lastError by remember { mutableStateOf<String?>(null) }
     // 「入正文」的结果提示。与 lastError 分开：这不是错误，是一条告知（第几条陈述是你的话）
     var speakNote by remember { mutableStateOf<String?>(null) }
+    // 「入正文」前先让用户决定：这段话覆盖了哪些旧陈述（Web 端 v0.9.37 的去重动作）。
+    // pendingText 非空时弹选择框；absorbSel 是勾中的脚注 id。
+    var pendingText by remember { mutableStateOf<String?>(null) }
+    var absorbSel by remember { mutableStateOf<Set<String>>(emptySet()) }
     // tick 是「历史刚加载完」的重组触发器。`ChatStore.of()` 给的是普通 ArrayList，
     // 往里加元素**不会**让 Compose 重组——不清不楚地改了数据、界面没动，
     // 表现就是「存档读到了但不显示」。加一个自增版本号，最省事也最不容易误会。
@@ -113,14 +118,14 @@ fun ChatPane(
      * Web 端是「AI 整理成陈述 → 用户确认」两步；手机端先做最短闭环：
      * 你自己总结、自己入库。整理那一步等 organize 的提示词也下沉了再补。
      */
-    fun speakDraft() {
-        val text = draft.trim()
-        if (text.isEmpty() || busy) return
+    /** 提交入库。`absorbs` 非空 = 覆盖（旧陈述离场，历史挂到新陈述下）。 */
+    fun commitSpeak(text: String, absorbs: List<String>) {
+        if (busy) return
         busy = true
         lastError = null
         speakNote = null
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { onSpeak(text, emptyList()) } }
+            runCatching { withContext(Dispatchers.IO) { onSpeak(text, absorbs) } }
                 .onSuccess { r ->
                     draft = ""
                     speakNote = when {
@@ -258,12 +263,88 @@ fun ChatPane(
             // 次要动作：把这段话写成你的陈述（不经 AI）。放在发送左边，
             // 因为它比发送少见，但比「切到设置再操作」近得多——口述是学习的主动作。
             TextButton(
-                onClick = { speakDraft() },
+                onClick = {
+                    val t = draft.trim()
+                    if (t.isNotEmpty()) {
+                        pendingText = t
+                        absorbSel = emptySet()
+                    }
+                },
                 enabled = !busy && draft.isNotBlank(),
             ) { Text("入正文") }
             Spacer(Modifier.width(4.dp))
             Button(onClick = { send() }, enabled = !busy && draft.isNotBlank()) { Text("发送") }
         }
+    }
+
+    // 「入正文」确认框：先选这段理解覆盖了哪些旧陈述（Web 端 v0.9.37 的去重动作）。
+    // 不选 = 纯追加，一个旧陈述都不动；选了 = 覆盖：它们离场，来历与构建历史挂到新陈述下。
+    pendingText?.let { text ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingText = null },
+            title = { Text("入正文") },
+            text = {
+                Column {
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (node.statements.isEmpty()) {
+                        Text(
+                            "这个节点还没有陈述，会直接加第一条。",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                    } else {
+                        Text(
+                            "这段话覆盖了哪几条旧陈述？（不选 = 只追加，一条都不动）",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+                        )
+                        node.statements.forEach { st ->
+                            val on = absorbSel.contains(st.footnoteId)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        absorbSel = if (on) absorbSel - st.footnoteId
+                                        else absorbSel + st.footnoteId
+                                    }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                androidx.compose.material3.Checkbox(
+                                    checked = on,
+                                    onCheckedChange = null,
+                                )
+                                Text(
+                                    st.text.take(40) + if (st.text.length > 40) "…" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Text(
+                    if (absorbSel.isEmpty()) "入正文" else "覆盖 ${absorbSel.size} 条并入正文",
+                    modifier = Modifier
+                        .clickable {
+                            val t = text
+                            pendingText = null
+                            draft = ""
+                            commitSpeak(t, absorbSel.toList())
+                        }
+                        .padding(8.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            },
+            dismissButton = {
+                Text("取消", modifier = Modifier.clickable { pendingText = null }.padding(8.dp))
+            },
+        )
     }
 
     if (showSettings) {
