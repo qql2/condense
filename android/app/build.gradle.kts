@@ -89,3 +89,63 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+/**
+ * 内核唯一性守卫（S12-6）。
+ *
+ * S12 整个过程里，同一件事被写两遍的地方一再重新长出来：三路合并、提示词拼接、
+ * 提取解析、冲突副本命名、「已提取」判据。每搬走一块，过几轮又会有人在 Kotlin 里
+ * 重写一遍——因为那边调起来更快、不用编 .so。
+ *
+ * 这条守卫把「已经搬进内核、Kotlin 不许再有」的名单钉在构建里。命中就失败，并打印
+ * 命中行。**名单只增不减**：往这里加一条，代表又有一块搬完了。
+ *
+ * 只看代码、不看注释：搬走的原因往往要写在注释里，注释里出现这些词是正常的。
+ * 判据是「有没有声明/调用」，不是「有没有提到」。
+ */
+val kernelOnlyGuards: List<Pair<String, Regex>> = listOf(
+    "三路合并" to Regex("""\b(object|class)\s+ThreeWayMerge\b|fun\s+merge(ThreeWay|Nodes)\s*\("""),
+    "提取落盘解析" to Regex("""fun\s+applyExtraction\s*\("""),
+    "提示词拼接" to Regex("""fun\s+buildExtractPrompt\s*\("""),
+    "「已提取」标记文件" to Regex("""raw/\.extracted"""),
+    "冲突副本命名规则" to Regex("""fun\s+baseNameOf\s*\("""),
+)
+
+val guardKernelOnly = tasks.register("guardKernelOnly") {
+    group = "verification"
+    description = "已搬进内核的逻辑不许在 Kotlin 里重新长出来（S12-6）"
+    val srcDir = layout.projectDirectory.dir("src/main/kotlin")
+    val guards = kernelOnlyGuards
+    inputs.dir(srcDir)
+    doLast {
+        val hits = mutableListOf<String>()
+        srcDir.asFile.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .sorted()
+            .forEach { f ->
+                f.readLines().forEachIndexed { idx, raw ->
+                    val code = raw.trim()
+                    // 整行注释跳过（KDoc 的 * 行、// 行）。块注释中间的代码极少，
+                    // 真被误报时把那一行写清楚即可——宁可偶尔误报，不要漏报。
+                    if (code.startsWith("//") || code.startsWith("*") || code.startsWith("/*")) {
+                        return@forEachIndexed
+                    }
+                    guards.forEach { (what, re) ->
+                        if (re.containsMatchIn(raw)) {
+                            hits += "${f.relativeTo(srcDir.asFile)}:${idx + 1}  [$what]  ${code.take(100)}"
+                        }
+                    }
+                }
+            }
+        if (hits.isNotEmpty()) {
+            throw GradleException(
+                "发现已搬进内核的实现又在 Kotlin 里出现（S12-6 的判据是一份内核）：\n" +
+                    hits.joinToString("\n") +
+                    "\n\n要么删掉它改调内核，要么说明为什么内核做不了。",
+            )
+        }
+    }
+}
+
+// 挂到 check：编译前先过守卫，不让第二份实现进 APK
+tasks.named("check") { dependsOn(guardKernelOnly) }
