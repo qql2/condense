@@ -515,6 +515,20 @@ private fun AppRoot(
                         AppPrefs.setReviewGoal(context, id)
                         goalId = id
                     },
+                    onCreateGoal = { title ->
+                        // 同步：读-改-写一份几十 KB 的 goals.json，为它开协程反而拿不到异常
+                        CoreOps.goalCreate(KnowledgeStore.nodesDir(context), title)
+                        reload()
+                    },
+                    onDeleteGoal = { id ->
+                        CoreOps.goalDelete(KnowledgeStore.nodesDir(context), id)
+                        // 删掉的正好是当前目标：本地偏好也得清，否则复习页会指向一个不存在的 id
+                        if (goalId == id) {
+                            AppPrefs.setReviewGoal(context, null)
+                            goalId = null
+                        }
+                        reload()
+                    },
                     onSwitchLibrary = { dir ->
                         AppPrefs.setLibraryPath(context, dir.absolutePath)
                         reload()

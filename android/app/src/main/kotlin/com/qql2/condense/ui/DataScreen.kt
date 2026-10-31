@@ -107,6 +107,10 @@ fun DataScreen(
     /** 当前生效的目标 id（null = 不限目标）。与复习页是同一个偏好。 */
     currentGoalId: String? = null,
     onSwitchGoal: (String?) -> Unit = {},
+    /** 新建目标：传名字。调用方写完 goals.json 后 reload。 */
+    onCreateGoal: (String) -> Unit = {},
+    /** 删除目标：传 id。**不可撤销**，界面先确认。 */
+    onDeleteGoal: (String) -> Unit = {},
 ) {
     val s = snapshot
     val ctx = LocalContext.current
@@ -115,6 +119,9 @@ fun DataScreen(
     var newName by remember { mutableStateOf("") }
     var newErr by remember { mutableStateOf<String?>(null) }
     var pickGoal by remember { mutableStateOf(false) }
+    var newGoalName by remember { mutableStateOf("") }
+    var newGoalErr by remember { mutableStateOf<String?>(null) }
+    var delGoal by remember { mutableStateOf<com.qql2.condense.data.Goal?>(null) }
     // 最近的对话：`sessions/<id>.json` 的摘要（与 Web 端同一批文件）。
     // 换库要重读——不同库的 sessions 目录是分开的。
     var sessions by remember(currentLibrary) { mutableStateOf<List<com.qql2.condense.data.SessionMeta>>(emptyList()) }
@@ -364,13 +371,10 @@ fun DataScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        if (goals.goals.size > 1) "切换" else "${goals.goals.size} 个",
+                        "管理",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (goals.goals.size > 1) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable(enabled = goals.goals.size > 1) {
-                            pickGoal = true
-                        },
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { pickGoal = true },
                     )
                 }
             }
@@ -399,8 +403,80 @@ fun DataScreen(
                             }
                             row("不限目标（全部节点）", null)
                             goals.goals.forEach { g ->
-                                val n = g.nodes.size
-                                row("${g.title}（$n 个节点）", g.id)
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        Modifier.weight(1f).clickable {
+                                            pickGoal = false
+                                            onSwitchGoal(g.id)
+                                        }.padding(vertical = 10.dp),
+                                    ) {
+                                        Text(
+                                            (if (currentGoalId == g.id) "✓ " else "   ") +
+                                                "${g.title}（${g.nodes.size} 个节点）",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (currentGoalId == g.id) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                        )
+                                    }
+                                    Text(
+                                        "删",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier
+                                            .clickable { delGoal = g }
+                                            .padding(8.dp),
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            OutlinedTextField(
+                                value = newGoalName,
+                                onValueChange = {
+                                    newGoalName = it
+                                    newGoalErr = null
+                                },
+                                label = { Text("新建目标", style = MaterialTheme.typography.labelSmall) },
+                                singleLine = true,
+                                isError = newGoalErr != null,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            newGoalErr?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    "创建",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (newGoalName.isBlank()) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier
+                                        .clickable(enabled = newGoalName.isNotBlank()) {
+                                            runCatching { onCreateGoal(newGoalName.trim()) }
+                                                .onSuccess {
+                                                    newGoalName = ""
+                                                    newGoalErr = null
+                                                    pickGoal = false
+                                                }
+                                                .onFailure { newGoalErr = it.message ?: "创建失败" }
+                                        }
+                                        .padding(8.dp),
+                                )
                             }
                         }
                     },
@@ -413,6 +489,37 @@ fun DataScreen(
 
         // 最近的对话：Web 端有会话列表/搜索，手机端原来只有「打开某个节点才看得到」。
         // 只列最近 5 条，按更新时间倒序——手机上一屏放不下更多，也没必要。
+        // 删目标要先问一遍：不可撤销（但节点和陈述不受影响，只删这层「学习计划」）
+        delGoal?.let { g ->
+            AlertDialog(
+                onDismissRequest = { delGoal = null },
+                title = { Text("删除目标") },
+                text = {
+                    Text(
+                        "「${g.title}」会被删掉。节点和陈述不受影响，只删这层学习计划。这一步不可撤销。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                confirmButton = {
+                    Text(
+                        "删除",
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .clickable {
+                                val id = g.id
+                                delGoal = null
+                                pickGoal = false
+                                onDeleteGoal(id)
+                            }
+                            .padding(8.dp),
+                    )
+                },
+                dismissButton = {
+                    Text("取消", modifier = Modifier.clickable { delGoal = null }.padding(8.dp))
+                },
+            )
+        }
+
         if (sessions.isNotEmpty()) {
             Card(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),

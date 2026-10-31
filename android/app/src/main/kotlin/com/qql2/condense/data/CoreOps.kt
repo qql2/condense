@@ -420,6 +420,28 @@ object CoreOps {
     }
 
     @Serializable
+    private data class OkReply(val ok: Boolean = false, val title: String = "", val remaining: Int = 0)
+
+    /**
+     * 新建学习目标。只建空壳（名字 + id），节点集合在节点侧加——手机上没有
+     * 「一口气挑几十个节点」的交互场景，AI 起草那条路（/api/goal/draft）也没下沉。
+     */
+    fun goalCreate(dir: File, title: String): String {
+        val args = "{\"title\":\"${esc(title)}\"}"
+        val r = decode<OkReply>(call(dir, "goal_create", args, "新建目标"), "新建目标")
+        if (!r.ok) throw IllegalStateException("新建目标失败")
+        return r.title
+    }
+
+    /** 删一个目标。返回剩余个数。**不可撤销**——界面要先问一遍。 */
+    fun goalDelete(dir: File, id: String): Int {
+        val args = "{\"id\":\"${esc(id)}\"}"
+        val r = decode<OkReply>(call(dir, "goal_delete", args, "删除目标"), "删除目标")
+        if (!r.ok) throw IllegalStateException("删除目标失败")
+        return r.remaining
+    }
+
+    @Serializable
     private data class SessionsReply(val sessions: List<SessionMeta> = emptyList())
 
     /** 会话列表，最近更新的在前。`node` 非空时只列该节点的。 */
