@@ -39,6 +39,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.animate
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -211,18 +216,20 @@ fun NodeSheet(
     val tab = remember { mutableStateOf(0) }
 
     /**
-     * 操作条 + 标签行要不要收起来（S22）。
+     * 操作条 + 标签行的**收起比例**（S23）：0 = 全露，1 = 全收，中间是跟手状态。
      *
-     * 用户要的是 Edge 那种「往下滚就把工具栏收走，往回滚再露出来」。
-     * 为什么是**方向触发 + 短动画**而不是「跟着手指逐像素位移」：
-     * 逐像素要让两栏高度变成滚动量的函数，一旦用户中途反悔，两栏会停在半截；
-     * 而这两栏一收一放是 44dp 级别的跳变，给 160ms 的过场就足够顺，且状态只有开/关两种。
+     * 上一版是「方向触发 + 160ms 动画」，也就是 0/1 两个状态。用户否了：
+     * 「太突兀，我要跟手——滑多少收多少」。所以改成把滚动位移直接映射成比例：
+     * 手指滑过的像素 = 两栏收起的像素，松手再按过半与否吸附到 0 或 1。
+     *
+     * 为什么映射到「滚过的像素」而不是「滚了多少条」：像素是连续的，
+     * 手指动一毫米两栏就动一毫米，这才是「跟手」；按条数会一跳一跳。
      */
-    var headerHidden by remember { mutableStateOf(false) }
-    var scrollAcc by remember { mutableStateOf(0f) }
-    val hideAt = with(LocalDensity.current) { 14.dp.toPx() }
+    var headerCollapse by remember { mutableStateOf(0f) }
+    /** 两栏的自然高度（px）。第一次测量前是 0，那时不裁剪，避免闪一下。 */
+    var headerBasePx by remember { mutableStateOf(0f) }
     // 抽屉改档时把两栏放出来：换了高度，用户多半要重新看内容结构
-    LaunchedEffect(snap) { headerHidden = false }
+    LaunchedEffect(snap) { headerCollapse = 0f }
 
     LaunchedEffect(hs) {
         height.snapTo(hs[snap])
@@ -240,6 +247,7 @@ fun NodeSheet(
 
     fun settle(target: Snap?) {
         // 从「手指此刻拉到的位置」接着动画，而不是从上一个档位跳一下
+        if (target != null && target != snap) Haptics.segmentTick(view)
         val from = shownHeight()
         dragDy = 0f
         if (target == null) {
@@ -303,6 +311,51 @@ fun NodeSheet(
      * 变得无法区分。关掉之后 `available` 才是真的「谁都没要的位移」，
      * 下面这两条判据才有确定的含义。
      */
+    /**
+     * 抽屉里的三屏标签行（S23 从 DetailBody 搬上来）。
+     *
+     * 搬家的理由是折叠：它要和操作条一起按滚动比例收起，两栏必须在同一个可裁剪容器里。
+     *
+     * 触感挂在 `LaunchedEffect(tabState.value)` 上而不是点击回调里：
+     * 这样**点击标签、在标签行横滑、在内容区横滑**三条路都只有一处触发，
+     * 不会出现「点有震动、滑没震动」这种一半的反馈。
+     */
+    @Composable
+    fun sheetTabs() {
+        val v = LocalView.current
+        var last by remember { mutableStateOf(tab.value) }
+        LaunchedEffect(tab.value) {
+            if (tab.value != last) {
+                last = tab.value
+                Haptics.segmentTick(v)
+            }
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                // 横滑归自己，竖拖交给抽屉（S19 定的分工）
+                .swipeTabs(tab, SHEET_TABS.size)
+                .then(dragArea())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SHEET_TABS.forEachIndexed { i, label ->
+                val on = tab.value == i
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (on) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    // clickable **在 padding 之前**：内边距要算进命中区域（14sp 的字只有十几像素宽）
+                    modifier = Modifier
+                        .clickable { tab.value = i }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+
     val contentNested = remember(hs, snap) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -321,20 +374,13 @@ fun NodeSheet(
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
 
-                // Edge 式自动隐藏（S22）：**只认 consumed**，也就是「列表自己真的滚了」。
+                // Edge 式跟手收起（S23）：**只认 consumed**，也就是「列表自己真的滚了」。
                 // available 是列表吃不下、要交给抽屉的那部分，那是改高度，不是滚动。
                 //
-                // 方向约定：consumed.y < 0 = 内容往上走 = 手指往上滑 = 用户在看后面的内容 → 收两栏；
-                // consumed.y > 0 = 手指往下滑（回看前面）→ 露出来。
-                if (consumed.y != 0f) {
-                    scrollAcc += consumed.y
-                    if (scrollAcc < -hideAt && !headerHidden) {
-                        headerHidden = true
-                        scrollAcc = 0f
-                    } else if (scrollAcc > hideAt && headerHidden) {
-                        headerHidden = false
-                        scrollAcc = 0f
-                    }
+                // 映射：手指往上滑过的像素 = 两栏收起的像素，除以自然高度就是比例。
+                // consumed.y < 0（内容上移）→ 比例增大；> 0 → 比例减小。中间态是真的中间态。
+                if (consumed.y != 0f && headerBasePx > 0f) {
+                    headerCollapse = (headerCollapse - consumed.y / headerBasePx).coerceIn(0f, 1f)
                 }
                 // **只认 available**。`available` 的语义是「子列表吃剩下的位移」，
                 // 它本身已经减过 consumed 了。
@@ -349,6 +395,21 @@ fun NodeSheet(
                 dragDy -= available.y
                 // 不夹到「不能比 peek 更低」：允许拉过头，由松手判据决定收不收（拖动中不提前消失）
                 return Offset(0f, available.y) // 吞掉，不留下第二份回弹
+            }
+
+            /**
+             * 松手吸附（S23）：滑到一半松手，两栏不能停在半截——那看着像卡住了。
+             * 过半 → 收；不过半 → 露。140ms 走完，比之前的 160ms 略快：
+             * 跟手位移已经把「方向」说清楚了，收尾快一点才不像在等着动画播完。
+             */
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val target = if (headerCollapse > 0.5f) 1f else 0f
+                if (headerCollapse != target) {
+                    animate(headerCollapse, target, animationSpec = tween(140)) { v, _ ->
+                        headerCollapse = v
+                    }
+                }
+                return Velocity.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
@@ -455,19 +516,40 @@ fun NodeSheet(
 
             Spacer(Modifier.height(6.dp))
             HorizontalDivider()
-            // 操作条（正式/历史/改名/已认可）也要能拖：用户手指落在这条上往下滑很自然。
-            // S22：滚动时整条收起——它是「动作」，不是「内容」，读长列表时让位。
-            AnimatedVisibility(
-                visible = !headerHidden,
-                enter = expandVertically(tween(160)),
-                exit = shrinkVertically(tween(160)),
-            ) {
-                ApproveBar(node, actions, dragArea())
+            // 操作条 + 标签行：**一个**可裁剪的容器，按 headerCollapse 连续收起（S23）。
+            //
+            // 两个细节，缺一个就看着不对：
+            //  1) 外层高度按比例缩 → 列表同步变高（只是把内容往左推、空间没还回去，等于没做成）；
+            //  2) 内层整体上移相同像素 + clipToBounds → 是「滑出去」，而不是被压扁。
+            // 内层用 wrapContentHeight(unbounded = true) 量自己的自然高度，
+            // 否则外层一缩，内层被约束跟着缩，量出来的「自然高度」也会缩，比例就乱了。
+            val headerHeightMod = if (headerBasePx > 0f) {
+                Modifier.height(with(LocalDensity.current) { (headerBasePx * (1f - headerCollapse)).toDp() })
+            } else {
+                Modifier
+            }
+            Box(Modifier.fillMaxWidth().then(headerHeightMod).clipToBounds()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight(unbounded = true)
+                        .graphicsLayer {
+                            translationY = -headerBasePx * headerCollapse
+                            // 跟着淡一点：只裁不淡的话，折叠到一半会留下一条被切开的文字边，
+                            // 读起来像界面坏了
+                            alpha = (1f - headerCollapse * 1.4f).coerceIn(0f, 1f)
+                        }
+                        .onSizeChanged { if (headerBasePx <= 0f) headerBasePx = it.height.toFloat() },
+                ) {
+                    ApproveBar(node, actions, dragArea())
+                    sheetTabs()
+                    HorizontalDivider()
+                }
             }
             // 内容区下拉收起（S10-3）：手指落在陈述区往下拖，也把抽屉收回去，
             // 不必先精确抓到那根 4dp 的把手（真机上基本抓不住）。
             Box(Modifier.weight(1f).nestedScroll(contentNested)) {
-                DetailBody(node, relations, actions, allNodes, tab, dragArea(), !headerHidden)
+                DetailBody(node, relations, actions, allNodes, tab)
             }
         }
     }
@@ -871,10 +953,6 @@ private fun DetailBody(
      * 标题行也要能横滑切屏，而标题行在本函数外面。
      */
     tabState: MutableState<Int>,
-    /** 抽屉竖拖（S19）：标签行也要能下滑收抽屉，横滑仍归 swipeTabs */
-    tabDrag: Modifier = Modifier,
-    /** S22：滚动时整行标签也收起（与操作条同步，一次手势只该动一组） */
-    headerVisible: Boolean = true,
 ) {
     // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
@@ -891,46 +969,8 @@ private fun DetailBody(
         snapshotFlow { pager.currentPage }.collect { if (it != tabState.value) tabState.value = it }
     }
     Column(Modifier.fillMaxSize()) {
-        // 标签行自己收横滑。
-        //
-        // 为什么不能只靠下面的 HorizontalPager：这一行在 Pager **外面**，
-        // 手指落在「陈述 / 关系 / 对话」上横着划时，位移会一路冒泡到最外层的
-        // 顶部 Pager——用户看到的是「在抽屉里横滑，结果整个页面跳到了复习/质检」。
-        // 抽屉占了大半屏，落在标签上开划是常事，所以这里必须自己兜住。
-        AnimatedVisibility(
-            visible = headerVisible,
-            enter = expandVertically(tween(160)),
-            exit = shrinkVertically(tween(160)),
-        ) {
-        Row(
-            Modifier
-                // fillMaxWidth：不加的话这一行只有三个标签那么宽，
-                // 手指落在右边的空白处横滑就没人接（第一版就是这么漏的）
-                .fillMaxWidth()
-                .swipeTabs(tabState, labels.size)
-                .then(tabDrag)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            labels.forEachIndexed { i, label ->
-                val on = tab == i
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    // clickable **在 padding 之前**：这样内边距算进命中区域。
-                    // 反过来写的话，命中的只有文字本身的十几个像素——14sp 的「关系」
-                    // 大概 40×18px ≈ 15×7dp，手指根本点不中（一次性点不中会以为是 bug）。
-                    modifier = Modifier
-                        .clickable { tabState.value = i }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                )
-            }
-        }
-            // 分隔线跟着标签行一起收：标签没了还留一条线，看着像内容被截断
-            HorizontalDivider()
-        }
+        // 标签行已经搬到 NodeSheet（S23）：它要和操作条**一起**按滚动比例折叠，
+        // 两栏在同一个可裁剪的容器里才好算「隐藏了百分之多少」。
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { p ->
             when (p) {
                 0 -> StatementList(node, actions.replace)
@@ -1272,14 +1312,20 @@ private fun EdgeList(
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
         if (relations.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text("这个节点没有关系", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             // overscrollEffect = null 同 StatementList：把「滚到头剩下的位移」留给抽屉判据
-            LazyColumn(Modifier.weight(1f), overscrollEffect = null) {
+            // 底部留 72dp：浮动按钮会压住最后一行，不给内边距就是「最后一条永远看不全」
+            LazyColumn(
+                Modifier.weight(1f),
+                overscrollEffect = null,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 72.dp),
+            ) {
                 itemsIndexed(relations) { _, r ->
                     val key = "${r.dir}:${r.noteId ?: r.target}"
                     val editable = r.dir == "out" && r.noteId != null
@@ -1426,24 +1472,41 @@ private fun EdgeList(
             }
         }
 
-        // 底部：加一条 + 提示行
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
+        }
+        // 浮动「加一条关系」（S23）：原来是列表下面独占一行的按钮，白占 ~48dp，
+        // 而关系列表本来就不长——一条被它挤掉是实打实的损失。
+        // 现在飘在右下，列表内容从它底下穿过（所以给了 72dp 的尾部内边距）。
+        Column(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 12.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
             msg?.let {
                 Text(
                     it,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .background(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            RoundedCornerShape(8.dp),
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
             }
             Box(
                 Modifier
                     .pillSurface(MaterialTheme.colorScheme.primary)
-                    .clickable { showAdd = true }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .clickable {
+                        Haptics.segmentTick(view)
+                        showAdd = true
+                    }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
             ) {
                 Text(
-                    "加一条关系",
+                    "＋ 加一条关系",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onPrimary,

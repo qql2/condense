@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
@@ -205,6 +206,9 @@ fun BrainScreen(
     var size by remember { mutableStateOf(IntSize.Zero) }
     // 「图上显示什么」面板（S20）
     var showLayers by remember { mutableStateOf(false) }
+    // 触感：只给「用户做了一个决定」的瞬间，不给滚动/动画（那会震到手麻）
+    val hapticView = LocalView.current
+    val hapticCtx = LocalContext.current
 
     // 抽屉合上时必须通知外面放开顶部分页——不然「开着抽屉翻到复习页、再想滑回脑图」
     // 会滑不动（那一刻分页还锁着，而 BrainScreen 在后台看不到抽屉已经没人管了）。
@@ -702,10 +706,40 @@ fun BrainScreen(
             // 不需要再赔上可读性。
             val cDim = 1f
             drawRoundRect(bc.centerBg.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs))
+            // 中心的描边**也要说状态**（S23）。原来固定紫实线：候选和正式在中心看起来一样，
+            // 而中心恰恰是你正在读的那个节点——它是什么状态反而最需要一眼看出来。
+            // 规矩与邻居一致：候选虚线紫、正式绿实线、「你的」用双圈色；图层关掉时退回中性紫。
+            val cStatus = nodes.firstOrNull { it.title == center }?.status ?: NodeStatus.UNKNOWN
+            val (cStroke, cDashed) = if (!layers.status) {
+                bc.accent to false
+            } else when (cStatus) {
+                NodeStatus.FORMAL -> bc.child to false
+                NodeStatus.YOURS -> bc.yoursColor to false
+                NodeStatus.CANDIDATE -> bc.jump to true
+                else -> bc.accent to false
+            }
             drawRoundRect(
-                bc.accent.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs),
-                style = Stroke(width = 2.5f.dp.toPx()),
+                cStroke.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs),
+                style = Stroke(
+                    width = 2.5f.dp.toPx(),
+                    pathEffect = if (cDashed) {
+                        PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 5.dp.toPx()))
+                    } else {
+                        null
+                    },
+                ),
             )
+            // 「你的」在中心保留第二道内圈：双圈是这个状态的形状语言，不该因为「在中心」而丢
+            if (layers.status && cStatus == NodeStatus.YOURS) {
+                val inset = 3.dp.toPx()
+                drawRoundRect(
+                    bc.yoursColor.copy(alpha = 0.7f),
+                    Offset(tl.x + inset, tl.y + inset),
+                    Size(sz.width - inset * 2, sz.height - inset * 2),
+                    CornerRadius(13.dp.toPx()),
+                    style = Stroke(width = 1f.dp.toPx()),
+                )
+            }
             drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.textStrong.copy(alpha = cDim))
             // 中心的目标档位点：你在读的这个节点，是不是这次要背的核心
             if (cGw != null && cGw >= 2) {
@@ -819,7 +853,10 @@ fun BrainScreen(
             ZoomStep(
                 label = "−",
                 enabled = zoom != BrainZoom.MAP,
-                onClick = { onZoom(zoom.zoomOut()) },
+                onClick = {
+                    Haptics.segmentTick(hapticView)
+                    onZoom(zoom.zoomOut())
+                },
             )
             // 百分比同时是「回标准」的按钮：档位只有三档，点中间那个数字最直觉
             Text(
@@ -827,18 +864,27 @@ fun BrainScreen(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
-                    .clickable { onZoom(BrainZoom.STANDARD) }
+                    .clickable {
+                        Haptics.tick(hapticCtx)
+                        onZoom(BrainZoom.STANDARD)
+                    }
                     .padding(horizontal = 4.dp, vertical = 6.dp),
             )
             ZoomStep(
                 label = "+",
                 enabled = zoom != BrainZoom.STANDARD,
-                onClick = { onZoom(zoom.zoomIn()) },
+                onClick = {
+                    Haptics.segmentTick(hapticView)
+                    onZoom(zoom.zoomIn())
+                },
             )
             Box(
                 Modifier
                     .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable { showLayers = true }
+                    .clickable {
+                        Haptics.tick(hapticCtx)
+                        showLayers = true
+                    }
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(
@@ -1070,10 +1116,14 @@ private fun LayerRow(
     on: Boolean,
     onToggle: (Boolean) -> Unit,
 ) {
+    val ctx = LocalContext.current
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable { onToggle(!on) }
+            .clickable {
+                Haptics.tick(ctx)
+                onToggle(!on)
+            }
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
