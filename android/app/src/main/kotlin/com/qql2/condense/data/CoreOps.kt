@@ -419,6 +419,17 @@ object CoreOps {
         return Srs(due = r.due, interval = r.interval, ease = r.ease, reps = r.reps)
     }
 
+    /**
+     * 忽略一条提案：从 proposals.json 删掉它，返回剩余条数。
+     *
+     * 实现在 core（`compare::dismiss`），Web 端 `/api/proposals/dismiss` 用的是同一份。
+     * **是删不是标记**——这份文件是「这一次比对得出的待办清单」，处理完就该减少。
+     */
+    fun proposalDismiss(dir: File, id: String): Int {
+        val raw = call(dir, "proposal_dismiss", "{\"id\":\"${esc(id)}\"}", "忽略提案")
+        return decode<OkReply>(raw, "忽略提案").remaining
+    }
+
     @Serializable
     private data class OkReply(val ok: Boolean = false, val title: String = "", val remaining: Int = 0)
 

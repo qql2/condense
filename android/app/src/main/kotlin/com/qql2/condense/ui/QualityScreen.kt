@@ -99,7 +99,18 @@ fun QualityScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                items(list, key = { it.id }) { p -> ProposalCard(p, onOpenNode) }
+                items(list, key = { it.id }) { p ->
+                    ProposalCard(p, onOpenNode, onDismiss = { id ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    CoreOps.proposalDismiss(KnowledgeStore.nodesDir(ctx), id)
+                                }
+                            }.onSuccess { tick++ }
+                                .onFailure { err = it.message ?: "忽略失败" }
+                        }
+                    })
+                }
                 item { Spacer(Modifier.height(24.dp)) }
             }
         }
@@ -121,7 +132,11 @@ private fun EmptyProposals() {
 }
 
 @Composable
-private fun ProposalCard(p: Proposal, onOpenNode: (String) -> Unit) {
+private fun ProposalCard(
+    p: Proposal,
+    onOpenNode: (String) -> Unit,
+    onDismiss: (String) -> Unit,
+) {
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -155,8 +170,6 @@ private fun ProposalCard(p: Proposal, onOpenNode: (String) -> Unit) {
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 只给「跳过去看」——手机上没有忽略/确认的内核接口。
-                // 不加点了没反应的按钮（S4 的纪律：假按钮比没有更糟）。
                 OutlinedButton(
                     onClick = { onOpenNode(p.newTitle) },
                     enabled = p.newTitle.isNotBlank(),
@@ -164,6 +177,12 @@ private fun ProposalCard(p: Proposal, onOpenNode: (String) -> Unit) {
                 if (p.oldTitle.isNotBlank()) {
                     OutlinedButton(onClick = { onOpenNode(p.oldTitle) }) { Text("看图谱那侧") }
                 }
+                // 忽略：从 proposals.json 删掉这条（与 Web 端的「忽略」同一个内核实现）。
+                // 语义是「这条我看过了，不用改」——不是「这条不存在」。
+                OutlinedButton(
+                    onClick = { onDismiss(p.id) },
+                    enabled = p.id.isNotBlank(),
+                ) { Text("忽略") }
             }
         }
     }
