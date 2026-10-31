@@ -28,7 +28,8 @@ import kotlinx.coroutines.withContext
  * 冷启动一次性做掉比维护「索引文件与 md 不一致」这个故障面划算。等节点规模上千、
  * 或者实测冷启动超过 1 秒，再加磁盘索引——先量，再设计。
  */
-class LoadError(val file: String, val message: String)
+@kotlinx.serialization.Serializable
+class LoadError(val file: String = "", val message: String = "")
 
 /** `(文件名, mtime, 大小)` 指纹。判据是「输入变了没」，不是「上次成功没」。 */
 data class Fingerprint(val entries: List<Entry>) {

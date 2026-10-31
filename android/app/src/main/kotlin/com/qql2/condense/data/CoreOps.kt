@@ -99,10 +99,10 @@ object CoreOps {
         val title: String = "",
         val hasBase: Boolean = false,
         val mineMissing: Boolean = false,
-        val mine: CoreSnapshot.DtoNode = CoreSnapshot.DtoNode(),
-        val theirs: CoreSnapshot.DtoNode = CoreSnapshot.DtoNode(),
-        val base: CoreSnapshot.DtoNode = CoreSnapshot.DtoNode(),
-        val merged: CoreSnapshot.DtoNode = CoreSnapshot.DtoNode(),
+        val mine: CondenseNode = CondenseNode(),
+        val theirs: CondenseNode = CondenseNode(),
+        val base: CondenseNode = CondenseNode(),
+        val merged: CondenseNode = CondenseNode(),
         val conflicts: List<ConflictItem> = emptyList(),
         val notes: List<String> = emptyList(),
     )
@@ -117,7 +117,7 @@ object CoreOps {
         val conflicts: Int = 0,
         val archived: String? = null,
         val remaining: Int = 0,
-        val written: CoreSnapshot.DtoNode? = null,
+        val written: CondenseNode? = null,
     )
 
     @Serializable
@@ -165,11 +165,11 @@ object CoreOps {
             title = d.title,
             hasBase = d.hasBase,
             mineMissing = d.mineMissing,
-            mine = CoreSnapshot.toNode(d.mine),
-            theirs = CoreSnapshot.toNode(d.theirs),
-            base = CoreSnapshot.toNode(d.base),
+            mine = d.mine,
+            theirs = d.theirs,
+            base = d.base,
             merge = MergeResult(
-                merged = CoreSnapshot.toNode(d.merged),
+                merged = d.merged,
                 conflicts = conflicts,
                 notes = d.notes,
             ),
@@ -205,7 +205,7 @@ object CoreOps {
         val written = r.written ?: throw IllegalStateException("合并成功但没回传节点")
         return ConflictResolver.Outcome(
             nodeName = r.nodeName,
-            written = CoreSnapshot.toNode(written),
+            written = written,
             archived = r.archived,
             remaining = r.remaining,
         )
