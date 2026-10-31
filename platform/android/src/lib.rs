@@ -73,6 +73,7 @@ pub fn extract_apply(
     )?;
     let mut out = String::from("{\"ok\":true");
     out.push_str(&format!(",\"nodes\":{}", st.nodes));
+    out.push_str(&format!(",\"newNodes\":{}", st.new_nodes));
     out.push_str(&format!(",\"statements\":{}", st.statements));
     out.push_str(&format!(",\"inferred\":{}", st.inferred));
     out.push_str(&format!(",\"written\":{}", st.written));

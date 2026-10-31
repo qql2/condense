@@ -705,6 +705,12 @@ pub struct ExtractReport {
     pub notes: MergeNote,
 }
 
+/// `process_content` 的结果：切出几个节点 + 这些节点的标题（供按篇校验引文）。
+pub struct Processed {
+    pub nodes: usize,
+    pub titles: Vec<String>,
+}
+
 /// 单文件的处理单元，独立出来便于测试（不打真 API：传 dry 内容）。
 pub fn process_content(
     store: &mut NodeStore,
@@ -713,16 +719,24 @@ pub fn process_content(
     model: &str,
     at: &str,
     allow_recontrib: bool,
-) -> Result<usize, String> {
+) -> Result<Processed, String> {
     let (nodes, edges, skipped) = parse_extraction(llm_content, src_name)?;
     for s in &skipped { eprintln!("[skip] {s}"); }
+    let mut titles = Vec::new();
     let mut count = 0;
     for n in nodes {
+        let title = n.title.clone();
         store.merge_node(n, model, src_name, at, allow_recontrib)?;
         count += 1;
+        // 记下**本篇动过**的节点：事后做引文校验时只查这些。
+        // 不记就会变成「全库 1704 条历史告警」——手机端一看这个数字，
+        // 会以为这次提取丢了一千多条引文（实测报过一次，纯属误报）。
+        if !titles.contains(&title) {
+            titles.push(title);
+        }
     }
     store.raw_edges.extend(edges);
-    Ok(count)
+    Ok(Processed { nodes: count, titles })
 }
 
 /// 逐篇提取进度（D12）：每完成一篇（含缓存命中）回调一次。
@@ -841,7 +855,10 @@ pub fn prepare_prompt(raw_dir: &Path, nodes_dir: &Path, name: &str) -> Result<Pr
 
 /// 一篇提取的落盘统计（手机端逐篇用）。
 pub struct ApplyStats {
+    /// 本篇切出的节点数（含与既有节点合并的）
     pub nodes: usize,
+    /// 其中**新建**的（不含合并）。nodes - new_nodes = 合并进已有的
+    pub new_nodes: usize,
     pub statements: usize,
     pub inferred: usize,
     pub written: usize,
@@ -864,20 +881,26 @@ pub fn apply_extraction(
 ) -> Result<ApplyStats, String> {
     let mut store = NodeStore::new();
     store.load_dir(nodes_dir)?;
+    let before = store.nodes.len();
     let at = now_shanghai();
-    let nodes = process_content(&mut store, name, llm_content, model, &at, force)?;
+    let processed = process_content(&mut store, name, llm_content, model, &at, force)?;
+    let nodes = processed.nodes;
+    let new_nodes = store.nodes.len().saturating_sub(before);
     let (written, renamed) = flush_store(&mut store, nodes_dir)?;
 
+    // 统计只针对**本篇动过**的节点：全库统计会把历史告警算进这一次，
+    // 界面报「1704 条引文对不上」，而本篇其实只有 12 条陈述。
     let mut statements = 0;
     let mut inferred = 0;
     let mut citation_errors = Vec::new();
-    for node in store.nodes.values() {
+    for title in &processed.titles {
+        let Some(node) = store.nodes.get(&normalize_name(title)) else { continue };
         statements += node.statements.len();
         inferred += node.footnotes.iter().filter(|f| f.kind == Some(SourceKind::AiInferred)).count();
         let v = validate_citations(node, raw_dir);
         if !v.ok { citation_errors.extend(v.errors); }
     }
-    Ok(ApplyStats { nodes, statements, inferred, written, renamed, citation_errors })
+    Ok(ApplyStats { nodes, new_nodes, statements, inferred, written, renamed, citation_errors })
 }
 
 pub fn run_extract(
@@ -982,7 +1005,7 @@ pub fn run_extract(
         }
         // 单篇解析失败不拖累全批：记下来继续下一篇（否则一篇坏掉 = 整批白跑）
         let added = match process_content(&mut store, &name, &content, model, &at, force) {
-            Ok(n) => n,
+            Ok(p) => p.nodes,
             Err(e) => {
                 eprintln!("[extract] {name} 解析失败，本篇跳过：{e}");
                 failed.push((name.clone(), e));
