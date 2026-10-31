@@ -993,7 +993,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     }
 
     /** 逐篇提取。串行是刻意的：并发打网关既容易撞限流，也看不出「卡在哪一篇」。 */
-    fun runExtract(targets: List<Materials.Material>) {
+    fun runExtract(targets: List<CoreOps.Material>) {
         if (targets.isEmpty()) return
         val cfg = ChatSettings.load(ctx)
         if (!cfg.configured) {
@@ -1024,11 +1024,13 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         when (val res = api.complete(prompt.system, prompt.user)) {
                             is ChatResult.Fail -> throw IllegalStateException(res.reason)
                             is ChatResult.Ok -> {
-                                // 解析 + 合并 + 落盘都在内核，判据（引文逐字、kind、候选态）也在那边
-                                val st = CoreOps.extractApply(rawDir, nodesDir, m.name, res.reply, cfg.model)
-                                    .getOrThrow()
+                                // 解析 + 合并 + 落盘都在内核，判据（引文逐字、kind、候选态）也在那边。
+                                // outDir 不是可选参数：**落提取缓存就是「已提取」的物证**，
+                                // 不传等于每次都当没提取过，白花一次模型调用。
+                                val st = CoreOps.extractApply(
+                                    rawDir, nodesDir, Materials.outDir(ctx), m.name, res.reply, cfg.model,
+                                ).getOrThrow()
                                 if (st.nodes == 0) throw IllegalStateException("这篇没切出任何节点")
-                                Materials.markExtracted(ctx, m.name)
                                 st
                             }
                         }
@@ -1088,6 +1090,16 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
             )
+            // 材料读写只有内核一份实现（S12-6）。内核没加载时列表是空的，
+            // 不说清楚就会变成「明明导过材料却一篇都不显示」——静默失败最难查。
+            Materials.unavailableReason(ctx)?.let { why ->
+                Text(
+                    "材料读写不可用：$why",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                )
+            }
 
             if (list.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))

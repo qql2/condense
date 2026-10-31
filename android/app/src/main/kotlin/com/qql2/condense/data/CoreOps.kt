@@ -37,6 +37,180 @@ object CoreOps {
         val status: String = "",
     )
 
+    /* ────────────────── 原材料（S12-6）：清单 / 收一篇 / 归档 ────────────────── */
+
+    /** 一篇材料。`extracted` 由内核按**提取缓存**判定，不由前端另立标记。 */
+    data class Material(val name: String, val bytes: Long, val extracted: Boolean)
+
+    @Serializable
+    private data class MaterialDto(val name: String = "", val bytes: Long = 0, val extracted: Boolean = false)
+
+    @Serializable
+    private data class MaterialsReply(val materials: List<MaterialDto> = emptyList())
+
+    fun materialList(rawDir: File, outDir: File): List<Material> {
+        CoreBridge.loadError?.let { return emptyList() }
+        val raw = CoreBridge.op(
+            rawDir.absolutePath, "material_list",
+            "{\"outDir\":\"${esc(outDir.absolutePath)}\"}",
+        ) ?: return emptyList()
+        if (raw.startsWith("ERR:")) return emptyList()
+        return runCatching { json.decodeFromString<MaterialsReply>(raw).materials }
+            .getOrDefault(emptyList())
+            .map { Material(it.name, it.bytes, it.extracted) }
+    }
+
+    /** 收一篇。返回落盘用的文件名，失败抛异常（同名、超限、非 .md/.txt）。 */
+    fun materialPut(rawDir: File, name: String, text: String): String {
+        CoreBridge.loadError?.let { throw IllegalStateException("内核未加载：$it") }
+        val raw = CoreBridge.op(
+            rawDir.absolutePath, "material_put",
+            "{\"name\":\"${esc(name)}\",\"text\":\"${esc(text)}\"}",
+        ) ?: throw IllegalStateException("内核没回应（收材料）")
+        if (raw.startsWith("ERR:")) throw IllegalStateException(raw.removePrefix("ERR:"))
+        return name
+    }
+
+    fun materialArchive(rawDir: File, name: String) {
+        CoreBridge.loadError?.let { throw IllegalStateException("内核未加载：$it") }
+        val raw = CoreBridge.op(
+            rawDir.absolutePath, "material_archive", "{\"name\":\"${esc(name)}\"}",
+        ) ?: throw IllegalStateException("内核没回应（归档材料）")
+        if (raw.startsWith("ERR:")) throw IllegalStateException(raw.removePrefix("ERR:"))
+    }
+
+    /* ────────────────── 冲突合并（S12-6）：算法在内核，类型在前端 ────────────────── */
+
+    @Serializable
+    private data class ConflictItem(
+        val id: String = "",
+        val field: String = "",
+        val kind: String = "scalar",
+        val key: String? = null,
+        val base: String? = null,
+        val mine: String? = null,
+        val theirs: String? = null,
+    )
+
+    @Serializable
+    private data class ConflictDto(
+        val conflictName: String = "",
+        val nodeName: String = "",
+        val title: String = "",
+        val hasBase: Boolean = false,
+        val mineMissing: Boolean = false,
+        val mine: CoreSnapshot.DtoNode = CoreSnapshot.DtoNode(),
+        val theirs: CoreSnapshot.DtoNode = CoreSnapshot.DtoNode(),
+        val base: CoreSnapshot.DtoNode = CoreSnapshot.DtoNode(),
+        val merged: CoreSnapshot.DtoNode = CoreSnapshot.DtoNode(),
+        val conflicts: List<ConflictItem> = emptyList(),
+        val notes: List<String> = emptyList(),
+    )
+
+    @Serializable
+    private data class NamesReply(val names: List<String> = emptyList())
+
+    @Serializable
+    private data class ConflictApplyReply(
+        val ok: Boolean = false,
+        val nodeName: String = "",
+        val conflicts: Int = 0,
+        val archived: String? = null,
+        val remaining: Int = 0,
+        val written: CoreSnapshot.DtoNode? = null,
+    )
+
+    @Serializable
+    private data class MapReply(val map: Map<String, String> = emptyMap())
+
+    /** 冲突副本 → 主文件名。规则只有内核的 `base_name_of` 一份。 */
+    fun conflictMap(dir: File): Map<String, String> {
+        CoreBridge.loadError?.let { return emptyMap() }
+        val raw = CoreBridge.op(dir.absolutePath, "conflict_map", "{}") ?: return emptyMap()
+        if (raw.startsWith("ERR:")) return emptyMap()
+        return runCatching { json.decodeFromString<MapReply>(raw).map }.getOrDefault(emptyMap())
+    }
+
+    fun conflictList(dir: File): List<String> {
+        CoreBridge.loadError?.let { return emptyList() }
+        val raw = CoreBridge.op(dir.absolutePath, "conflict_list", "{}") ?: return emptyList()
+        if (raw.startsWith("ERR:")) return emptyList()
+        return runCatching { json.decodeFromString<NamesReply>(raw).names }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 分析一个冲突副本。失败直接抛——冲突处理是**不能猜**的路径：
+     * 分析不出来就说清楚，绝不能给界面一个「看起来没有冲突」的空结果，
+     * 那会让人一键合掉两份内容的差异。
+     */
+    fun conflictAnalyze(dir: File, baseDir: File, conflictName: String): ConflictResolver.Pending {
+        CoreBridge.loadError?.let { throw IllegalStateException("内核未加载：$it") }
+        val args = "{\"baseDir\":\"${esc(baseDir.absolutePath)}\",\"name\":\"${esc(conflictName)}\"}"
+        val raw = CoreBridge.op(dir.absolutePath, "conflict_analyze", args)
+            ?: throw IllegalStateException("内核没回应（分析冲突）")
+        if (raw.startsWith("ERR:")) throw IllegalStateException(raw.removePrefix("ERR:"))
+        val d = runCatching { json.decodeFromString<ConflictDto>(raw) }.getOrElse {
+            throw IllegalStateException("冲突分析返回不是合法 JSON")
+        }
+        val conflicts = d.conflicts.map { c ->
+            if (c.kind == "scalar") {
+                MergeConflict.Scalar(c.field, c.base.orEmpty(), c.mine.orEmpty(), c.theirs.orEmpty())
+            } else {
+                MergeConflict.Item(c.field, c.key.orEmpty(), c.mine, c.theirs)
+            }
+        }
+        return ConflictResolver.Pending(
+            conflictName = d.conflictName,
+            nodeName = d.nodeName,
+            title = d.title,
+            hasBase = d.hasBase,
+            mineMissing = d.mineMissing,
+            mine = CoreSnapshot.toNode(d.mine),
+            theirs = CoreSnapshot.toNode(d.theirs),
+            base = CoreSnapshot.toNode(d.base),
+            merge = MergeResult(
+                merged = CoreSnapshot.toNode(d.merged),
+                conflicts = conflicts,
+                notes = d.notes,
+            ),
+        )
+    }
+
+    fun conflictApply(
+        dir: File,
+        baseDir: File,
+        backupDir: File,
+        conflictName: String,
+        decisions: Map<String, Boolean>,
+    ): ConflictResolver.Outcome {
+        CoreBridge.loadError?.let { throw IllegalStateException("内核未加载：$it") }
+        val d = buildString {
+            append('{')
+            decisions.entries.forEachIndexed { i, e ->
+                if (i > 0) append(',')
+                append('"').append(esc(e.key)).append("\":").append(e.value)
+            }
+            append('}')
+        }
+        val args = "{\"baseDir\":\"${esc(baseDir.absolutePath)}\"," +
+            "\"backupDir\":\"${esc(backupDir.absolutePath)}\"," +
+            "\"name\":\"${esc(conflictName)}\",\"decisions\":$d}"
+        val raw = CoreBridge.op(dir.absolutePath, "conflict_apply", args)
+            ?: throw IllegalStateException("内核没回应（合并冲突）")
+        if (raw.startsWith("ERR:")) throw IllegalStateException(raw.removePrefix("ERR:"))
+        val r = runCatching { json.decodeFromString<ConflictApplyReply>(raw) }.getOrElse {
+            throw IllegalStateException("合并返回不是合法 JSON")
+        }
+        if (!r.ok) throw IllegalStateException("合并失败")
+        val written = r.written ?: throw IllegalStateException("合并成功但没回传节点")
+        return ConflictResolver.Outcome(
+            nodeName = r.nodeName,
+            written = CoreSnapshot.toNode(written),
+            archived = r.archived,
+            remaining = r.remaining,
+        )
+    }
+
     /* ────────────────── 提取（S12-6）：提示词与落盘都在内核 ────────────────── */
 
     /**
@@ -91,12 +265,15 @@ object CoreOps {
     fun extractApply(
         rawDir: File,
         nodesDir: File,
+        outDir: File,
         name: String,
         content: String,
         model: String,
     ): Result<ExtractResult> {
         CoreBridge.loadError?.let { return Result.failure(IllegalStateException("内核未加载：$it")) }
-        val raw = CoreBridge.extractApply(rawDir.absolutePath, nodesDir.absolutePath, name, content, model)
+        val raw = CoreBridge.extractApply(
+            rawDir.absolutePath, nodesDir.absolutePath, outDir.absolutePath, name, content, model,
+        )
             ?: return Result.failure(IllegalStateException("内核没回应（提取落盘）"))
         if (raw.startsWith("ERR:")) return Result.failure(IllegalStateException(raw.removePrefix("ERR:")))
         val r = runCatching { json.decodeFromString<ApplyReply>(raw) }.getOrElse {

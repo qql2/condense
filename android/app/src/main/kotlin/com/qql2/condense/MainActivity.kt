@@ -206,7 +206,8 @@ private fun AppRoot(
             // 有副本的要保持旧基线不动，那正是合并要用的东西。
             // 跳过而不是整个不刷：一个遗留副本会让整库基线永远建不起来（踩过）。
             // texts 是 load 时已经读过的原文，不额外付 IO。
-            val conflicted = s.conflicts.map { ConflictResolver.baseNameOf(it) }.toSet()
+            // 「哪些主文件正处于冲突中」由内核的 base_name_of 算——前端不再自带一份命名规则
+            val conflicted = CoreOps.conflictMap(s.root).values.toSet()
             withContext(Dispatchers.IO) {
                     // texts 为空 = 走的内核引擎（它不返回原文），基线自己读盘
                     if (s.texts.isEmpty()) {

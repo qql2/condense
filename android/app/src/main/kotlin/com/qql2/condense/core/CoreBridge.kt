@@ -32,9 +32,16 @@ object CoreBridge {
         if (loadError != null) null else runCatching { nativeExtractPrompt(rawDir, nodesDir, name) }.getOrNull()
 
     /** 提取第 2 段：模型返回内容 → 落盘，返回统计 JSON。 */
-    fun extractApply(rawDir: String, nodesDir: String, name: String, content: String, model: String): String? =
+    fun extractApply(
+        rawDir: String,
+        nodesDir: String,
+        outDir: String,
+        name: String,
+        content: String,
+        model: String,
+    ): String? =
         if (loadError != null) null
-        else runCatching { nativeExtractApply(rawDir, nodesDir, name, content, model) }.getOrNull()
+        else runCatching { nativeExtractApply(rawDir, nodesDir, outDir, name, content, model) }.getOrNull()
 
     /** 通用写操作（op + JSON 参数）。失败返回 null。 */
     fun op(nodesDir: String, op: String, argsJson: String): String? =
@@ -65,6 +72,7 @@ object CoreBridge {
     private external fun nativeExtractApply(
         rawDir: String,
         nodesDir: String,
+        outDir: String,
         name: String,
         content: String,
         model: String,

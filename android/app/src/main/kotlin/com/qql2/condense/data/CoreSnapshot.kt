@@ -52,6 +52,10 @@ object CoreSnapshot {
         val status: String = "",
         val aliases: List<String> = emptyList(),
         val srs: DtoSrs = DtoSrs(),
+        /** 陈述级调度（D19）。缺了它，评过分的卡片全部从复习队列里消失，且不报错。 */
+        val srsStmt: Map<String, DtoSrs> = emptyMap(),
+        /** 边说明级调度（D19）。 */
+        val srsEdge: Map<String, DtoSrs> = emptyMap(),
         val edges: List<DtoEdge> = emptyList(),
         val built: List<DtoBuilt> = emptyList(),
         val statements: List<DtoStatement> = emptyList(),
@@ -147,7 +151,8 @@ object CoreSnapshot {
         )
     }
 
-    private fun toNode(d: DtoNode): CondenseNode = CondenseNode(
+    /** DtoNode → 领域模型。冲突合并也用它，**节点读法只有一份**。 */
+    internal fun toNode(d: DtoNode): CondenseNode = CondenseNode(
         title = d.title,
         status = NodeStatus.parse(d.status),
         aliases = d.aliases,
@@ -158,8 +163,12 @@ object CoreSnapshot {
             ease = d.srs.ease,
             reps = d.srs.reps,
         ),
-        srsStmt = emptyMap(),
-        srsEdge = emptyMap(),
+        srsStmt = d.srsStmt.mapValues { (_, v) ->
+            Srs(due = v.due, snooze = v.snooze, interval = v.interval, ease = v.ease, reps = v.reps)
+        },
+        srsEdge = d.srsEdge.mapValues { (_, v) ->
+            Srs(due = v.due, snooze = v.snooze, interval = v.interval, ease = v.ease, reps = v.reps)
+        },
         edges = d.edges.map { Edge(it.type, it.to, it.status, it.noteId, it.noteText) },
         built = d.built.map { BuiltEntry(it.by, it.model, it.at, it.via, it.src, it.targets) },
         statements = d.statements.map { Statement(it.text, it.footnoteId) },
