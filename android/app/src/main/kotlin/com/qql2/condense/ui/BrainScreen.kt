@@ -67,6 +67,7 @@ import com.qql2.condense.brain.edgeLabel
 import com.qql2.condense.brain.relationsOf
 import com.qql2.condense.brain.layoutBrain
 import com.qql2.condense.data.ApproveOutcome
+import com.qql2.condense.brain.BrainZoom
 import com.qql2.condense.data.BrainLayers
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.NodeStatus
@@ -121,6 +122,9 @@ fun BrainScreen(
      */
     layers: BrainLayers = BrainLayers(),
     onLayersChange: (BrainLayers) -> Unit = {},
+    /** 缩放档位（S21）：不是把图缩小，而是换一套尺寸重排，于是能多放几个节点 */
+    zoom: BrainZoom = BrainZoom.DEFAULT,
+    onZoom: (BrainZoom) -> Unit = {},
 ) {
     // 主题调色板：脑图的颜色是「关系的语义」，深浅两套都要能分清（见 Theme.kt）
     val bc = LocalBrainColors.current
@@ -138,15 +142,23 @@ fun BrainScreen(
     // 那是 165 物理像素 ≈ 63dp，13sp 的字根本装不下，于是字溢出框、节点互相压。
     // 所以：measure 除以 density、视口除以 density，绘制时再乘回来。
 
-    val nodeStyle = remember(bc) { TextStyle(fontSize = 13.sp, color = bc.text) }
-    val centerStyle = remember {
-        TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = bc.textStrong)
+    // 字号是「缩放」真正要缩的东西：胶囊宽高都从文字量出来，字不缩盒子就缩不下去。
+    // 下限 13 × 0.72 ≈ 9.4sp（见 BrainZoom），再小就只剩字的形状了。
+    val scale = zoom.scale
+    val nodeStyle = remember(bc, scale) { TextStyle(fontSize = (13f * scale).sp, color = bc.text) }
+    val centerStyle = remember(bc, scale) {
+        TextStyle(
+            fontSize = (15f * scale).sp,
+            fontWeight = FontWeight.SemiBold,
+            color = bc.textStrong,
+        )
     }
 
     // 文字宽度缓存：一次布局要量几百次（逐 token 试折行），而标题在同一个中心下不变。
     // 没有缓存的话每次重组都重量一遍——这是布局里唯一明显吃 CPU 的地方。
-    val widthCache = remember { HashMap<String, Float>() }
-    val measure = remember(measurer) {
+    // 缓存键带 scale：换了档位，同一段文字的宽度就变了，旧缓存必须作废
+    val widthCache = remember(scale) { HashMap<String, Float>() }
+    val measure = remember(measurer, scale) {
         TextWidth { text, center ->
             widthCache.getOrPut((if (center) "c:" else "n:") + text) {
                 measurer.measure(AnnotatedString(text), style = if (center) centerStyle else nodeStyle)
@@ -254,7 +266,7 @@ fun BrainScreen(
         }
     }
 
-    val layout = remember(neighbors, size, center) {
+    val layout = remember(neighbors, size, center, scale) {
         if (size.width == 0 || size.height == 0) {
             null
         } else {
@@ -265,6 +277,10 @@ fun BrainScreen(
                 vh = size.height / density,
                 measure = measure,
                 from = from,
+                // 标准档保留每桶配额（「宁裁不压」的原始设计）；缩小档放开配额，
+                // 让面积决定能放几个——否则配额先卡死在 24 个，缩放等于白缩
+                maxPerBucket = zoom == BrainZoom.STANDARD,
+                scale = scale,
             )
         }
     }
@@ -709,12 +725,20 @@ fun BrainScreen(
                 .navigationBarsPadding()
                 .padding(start = 12.dp, bottom = 10.dp),
         ) {
-        // 图例（S11）只在对应图层打开时才画：
-        // 「五种颜色不配图例就只是五种颜色」——反过来，图层关掉了还留着图例就是纯噪音。
-        if (layers.edgeTypes) Row(
+        // 图例（S11/S21）：
+        // 1) 整块由 `layers.legend` 控制，**默认关**——用户原话「下面这个图例太多了，
+        //    而且显得莫名其妙」。图例是第一次见到这套编码时的辅助，熟了就是噪音。
+        // 2) 打开时也不再是「五个色点 + 五个词」裸着摆：
+        //    每行前面先写清它在讲什么（「线色 = 关系类型」），否则用户只能猜。
+        if (layers.legend && layers.edgeTypes) Row(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Text(
+                "线色 = 关系类型",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             listOf(
                 "Base" to "基础",
                 "Child" to "上下级",
@@ -737,12 +761,17 @@ fun BrainScreen(
 
         // 目标模式图例（D27）：光靠颜色说不清「紫点/绿点/淡色」各是什么意思。
         // 只在真的有当前目标时出现——没有目标却给一行「核心/相关」是噪音。
-        if (layers.goal && goalId != null && goalWeights.isNotEmpty()) {
+        if (layers.legend && layers.goal && goalId != null && goalWeights.isNotEmpty()) {
             Row(
                 Modifier.padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Text(
+                    "点 = 目标档位",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Box(Modifier.size(6.dp).background(bc.accent, CircleShape))
                 Text(
                     "核心",
@@ -767,7 +796,7 @@ fun BrainScreen(
         if (hidden > 0) {
             // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
             Text(
-                "还有 $hidden 个未展开（空间不够，宁裁不压）",
+                "还有 $hidden 个未展开 · 缩小看更多",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 3.dp),
@@ -775,22 +804,49 @@ fun BrainScreen(
         }
         }
 
-        // 「显示」入口：右下角一枚小药丸，抽屉的一部分开关都在里面。
-        // 放右下而不是跟着图例挤左下：左下已经有图例 + 未展开计数 + 手势导航条。
-        Box(
+        // 右下角：缩放 −/百分比/+，加一枚「显示」。
+        //
+        // 为什么把缩放放这儿：它是「看多少」的唯一入口，得在第一屏就能点到；
+        // 左下已经被图例/未展开计数/手势导航条占满，所以整组靠右。
+        Row(
             Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 12.dp, bottom = 10.dp)
-                .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
-                .clickable { showLayers = true }
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .padding(end = 12.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            ZoomStep(
+                label = "−",
+                enabled = zoom != BrainZoom.MAP,
+                onClick = { onZoom(zoom.zoomOut()) },
+            )
+            // 百分比同时是「回标准」的按钮：档位只有三档，点中间那个数字最直觉
             Text(
-                "显示",
+                zoom.percent,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clickable { onZoom(BrainZoom.STANDARD) }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
             )
+            ZoomStep(
+                label = "+",
+                enabled = zoom != BrainZoom.STANDARD,
+                onClick = { onZoom(zoom.zoomIn()) },
+            )
+            Box(
+                Modifier
+                    .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { showLayers = true }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    "显示",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
 
         if (showLayers) {
@@ -997,6 +1053,11 @@ private fun LayersDialog(
                     "你刚才从哪个节点过来的柔光",
                     layers.trail,
                 ) { onChange(layers.copy(trail = it)) }
+                LayerRow(
+                    "图例",
+                    "左下那两行说明。看熟了就是噪音，默认不显示",
+                    layers.legend,
+                ) { onChange(layers.copy(legend = it)) }
             }
         },
     )
@@ -1025,5 +1086,25 @@ private fun LayerRow(
             )
         }
         Switch(checked = on, onCheckedChange = onToggle)
+    }
+}
+
+/** 缩放步进按钮（S21）。到顶/到底时变淡且不响应——比直接消失更容易理解「已经到头了」。 */
+@Composable
+private fun ZoomStep(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(34.dp)
+            .pillSurface(
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 1f else 0.4f),
+            )
+            .clickable(enabled = enabled) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.35f),
+        )
     }
 }

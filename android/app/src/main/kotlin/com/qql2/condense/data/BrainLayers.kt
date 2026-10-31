@@ -24,9 +24,17 @@ data class BrainLayers(
     val edgeLabels: Boolean = false,
     /** 来路柔光：你刚才从哪个节点过来的 */
     val trail: Boolean = true,
+    /**
+     * 左下角的图例文字（S21）。
+     *
+     * **默认关**：用户原话是「下面这个图例太多了，而且显得莫名其妙」。
+     * 图例是「第一次见到这套编码时」的辅助，看熟了就是纯粹的噪音——
+     * 而它占的正是列表和节点最想用的那块地方。
+     */
+    val legend: Boolean = false,
 ) {
-    /** 紧凑存法：`1,1,0,0,1`。字段顺序变了要跟着改 [parse]，所以两边写在一起。 */
-    fun encode(): String = listOf(status, goal, edgeTypes, edgeLabels, trail)
+    /** 紧凑存法：`1,1,0,0,1,0`。字段顺序变了要跟着改 [parse]，所以两边写在一起。 */
+    fun encode(): String = listOf(status, goal, edgeTypes, edgeLabels, trail, legend)
         .joinToString(",") { if (it) "1" else "0" }
 
     companion object {
@@ -34,13 +42,14 @@ data class BrainLayers(
 
         fun parse(s: String?): BrainLayers {
             val parts = s?.split(",")?.map { it.trim() == "1" } ?: return DEFAULT
-            if (parts.size != 5) return DEFAULT
+            if (parts.size != 6) return DEFAULT
             return BrainLayers(
                 status = parts[0],
                 goal = parts[1],
                 edgeTypes = parts[2],
                 edgeLabels = parts[3],
                 trail = parts[4],
+                legend = parts[5],
             )
         }
     }

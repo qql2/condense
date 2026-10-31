@@ -1,6 +1,7 @@
 package com.qql2.condense.data
 
 import android.content.Context
+import com.qql2.condense.brain.BrainZoom
 
 /**
  * 本机偏好（不是知识库的一部分，**不参与同步**）。
@@ -28,6 +29,7 @@ object AppPrefs {
     private const val K_REVIEW_GOAL = "review_goal"
     private const val K_LIBRARY = "library_path"
     private const val K_BRAIN_LAYERS = "brain_layers"
+    private const val K_BRAIN_ZOOM = "brain_zoom"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -103,5 +105,13 @@ object AppPrefs {
 
     fun setBrainLayers(ctx: Context, layers: BrainLayers) {
         p(ctx).edit().putString(K_BRAIN_LAYERS, layers.encode()).apply()
+    }
+
+    /* ── 脑图缩放档位（S21） ── */
+
+    fun brainZoom(ctx: Context): BrainZoom = BrainZoom.parse(p(ctx).getString(K_BRAIN_ZOOM, null))
+
+    fun setBrainZoom(ctx: Context, zoom: BrainZoom) {
+        p(ctx).edit().putString(K_BRAIN_ZOOM, zoom.name).apply()
     }
 }

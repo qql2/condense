@@ -146,18 +146,25 @@ object BrainConst {
      * 标题排版：宽度超了就折行，最多 2 行；2 行仍装不下在第二行内截断加省略号。
      * 中英混排下「按字符数估宽」会错得离谱（"AR 眼镜" vs "ARGlass"），所以必须真量。
      */
-    fun fitTitle(title: String, center: Boolean, capN: Float, measure: TextWidth): Box {
-        val maxW = if (center) MAXW_C else capN
-        val padX = if (center) 34f else 26f
-        val fontH = if (center) FONT_C else FONT_N
+    fun fitTitle(
+        title: String,
+        center: Boolean,
+        capN: Float,
+        measure: TextWidth,
+        /** 缩放档位（S21）：字号已经由调用方缩过，这里缩的是**内边距与行高**。 */
+        scale: Float = 1f,
+    ): Box {
+        val maxW = if (center) MAXW_C * scale else capN
+        val padX = (if (center) 34f else 26f) * scale
+        val fontH = (if (center) FONT_C else FONT_N)
         val tw = measure.width(title, center)
         if (tw + padX <= maxW) {
             return Box(
                 lines = listOf(title),
                 single = title,
                 w = ceil(tw + padX),
-                h = if (center) 44f else 34f,
-                lineHeight = if (center) 19f else 16f,
+                h = (if (center) 44f else 34f) * scale,
+                lineHeight = (if (center) 19f else 16f) * scale,
             )
         }
         val lines = mutableListOf<String>()
@@ -203,8 +210,8 @@ object BrainConst {
             lines = lines,
             single = s + "…",
             w = min(maxW, ceil(lw + padX)),
-            h = if (center) 44f + (n - 1) * 19f else 34f + (n - 1) * 16f,
-            lineHeight = if (center) 19f else 16f,
+            h = (if (center) 44f + (n - 1) * 19f else 34f + (n - 1) * 16f) * scale,
+            lineHeight = (if (center) 19f else 16f) * scale,
         )
     }
 
@@ -293,9 +300,21 @@ fun layoutBrain(
     measure: TextWidth,
     from: String? = null,
     maxPerBucket: Boolean = true,
+    /**
+     * 缩放档位（S21）。**不是把画好的图缩小**，而是让这一遍布局用更小的尺寸重排：
+     * 胶囊更窄 → 一行多放一个；行更矮 → 上下半带多塞几行。于是「看见更多节点」
+     * 是真的多出来，而不是同一批节点被画小。
+     */
+    scale: Float = 1f,
 ): BrainLayout {
-    val capN = BrainConst.capNFor(vw)
-    fun fit(t: String) = BrainConst.fitTitle(t, false, capN, measure)
+    val capN = BrainConst.capNFor(vw) * scale
+    // 间距跟着一起缩，否则小胶囊之间留出大缝，一行反而少放
+    val pad = BrainConst.PAD * scale
+    val rowGap = BrainConst.ROW_GAP * scale
+    val colGap = BrainConst.COL_GAP * scale
+    val band = BrainConst.BAND * scale
+    val inset = BrainConst.ROW_INSET * scale
+    fun fit(t: String) = BrainConst.fitTitle(t, false, capN, measure, scale)
     val cx = vw / 2f
     val cy = vh / 2f
 
@@ -321,7 +340,7 @@ fun layoutBrain(
     val pos = LinkedHashMap<String, Pt>()
     val boxes = LinkedHashMap<String, Box>()
 
-    val availW = vw - 2f * BrainConst.ROW_INSET
+    val availW = vw - 2f * inset
     data class Row(val titles: List<String>, val h: Float)
 
     fun measureRows(titles: List<String>): List<Row> {
@@ -329,7 +348,7 @@ fun layoutBrain(
         var cur = mutableListOf<String>()
         var curW = 0f
         for (t in titles) {
-            val w = fit(t).w + BrainConst.PAD
+            val w = fit(t).w + pad
             if (cur.isNotEmpty() && curW + w > availW) {
                 rows.add(Row(cur.toList(), cur.maxOf { fit(it).h }))
                 cur = mutableListOf()
@@ -345,28 +364,28 @@ fun layoutBrain(
     fun placeRow(rows: List<Row>, yTop: Float, fromEnd: Boolean) {
         var y = yTop
         for (r in rows) {
-            val totalW = r.titles.sumOf { (fit(it).w + BrainConst.PAD).toDouble() }.toFloat() - BrainConst.PAD
-            var x = if (fromEnd) vw - BrainConst.ROW_INSET - totalW else BrainConst.ROW_INSET
+            val totalW = r.titles.sumOf { (fit(it).w + pad).toDouble() }.toFloat() - pad
+            var x = if (fromEnd) vw - inset - totalW else inset
             val cyRow = y + r.h / 2f
             for (t in r.titles) {
                 val b = fit(t)
                 pos[t] = Pt(x + b.w / 2f, cyRow)
                 boxes[t] = b
-                x += b.w + BrainConst.PAD
+                x += b.w + pad
             }
-            y += r.h + BrainConst.ROW_GAP
+            y += r.h + rowGap
         }
     }
 
     fun rowsH(rows: List<Row>): Float =
-        if (rows.isEmpty()) 0f else rows.sumOf { (it.h + BrainConst.ROW_GAP).toDouble() }.toFloat() - BrainConst.ROW_GAP
+        if (rows.isEmpty()) 0f else rows.sumOf { (it.h + rowGap).toDouble() }.toFloat() - rowGap
 
     /** 按行裁剪到预算内：整行保留/整行丢弃（半行会把字压扁）。 */
     fun cutRows(rows: List<Row>, budget: Float): List<Row> {
         val out = mutableListOf<Row>()
         var s = 0f
         for (r in rows) {
-            val need = s + r.h + if (out.isNotEmpty()) BrainConst.ROW_GAP else 0f
+            val need = s + r.h + if (out.isNotEmpty()) rowGap else 0f
             if (need > budget) break
             s = need
             out.add(r)
@@ -402,8 +421,8 @@ fun layoutBrain(
         val upN = ceil(titles.size / 2.0).toInt()
         var upL = titles.take(upN)
         var downL = titles.drop(upN)
-        upL = upL.take(fitCount(upL, y0, cy - BrainConst.BAND))
-        downL = downL.take(fitCount(downL, cy + BrainConst.BAND, y1))
+        upL = upL.take(fitCount(upL, y0, cy - band))
+        downL = downL.take(fitCount(downL, cy + band, y1))
 
         fun place(its: List<String>, a: Float, b: Float, anchorBottom: Boolean) {
             if (its.isEmpty()) return
@@ -428,8 +447,8 @@ fun layoutBrain(
                 y += hs[i] + gap
             }
         }
-        place(upL, y0, cy - BrainConst.BAND, true)
-        place(downL, cy + BrainConst.BAND, y1, false)
+        place(upL, y0, cy - band, true)
+        place(downL, cy + band, y1, false)
     }
 
     // 2) jump 行：按奇偶分成上下两组（视觉上围着中心散开，而不是全挤一边）
@@ -443,12 +462,12 @@ fun layoutBrain(
     val pTitles = shown.filter { it.bucket == Bucket.PARENT }.map { it.title }
     val cTitles = shown.filter { it.bucket == Bucket.CHILD }.map { it.title }
 
-    val upBudget = max(0f, cy - BrainConst.BAND - BrainConst.EDGE_T)
-    val dnBudget = max(0f, vh - BrainConst.EDGE_B - (cy + BrainConst.BAND))
+    val upBudget = max(0f, cy - band - BrainConst.EDGE_T)
+    val dnBudget = max(0f, vh - BrainConst.EDGE_B - (cy + band))
 
     /** jump 行配额：至少半带一半（关联要看得到），列需求小时可以多吃；不超过自己的预算。 */
     fun jumpBudget(budget: Float, need: Float): Float =
-        if (need > 0f) max(floor(budget / 2f), min(budget, budget - need - BrainConst.COL_GAP)) else budget
+        if (need > 0f) max(floor(budget / 2f), min(budget, budget - need - colGap)) else budget
 
     val upRows = cutRows(upRowsAll, jumpBudget(upBudget, max(colNeed(pTitles, true), colNeed(cTitles, true))))
     val downRows = cutRows(downRowsAll, jumpBudget(dnBudget, max(colNeed(pTitles, false), colNeed(cTitles, false))))
@@ -458,15 +477,15 @@ fun layoutBrain(
     placeRow(upRows, BrainConst.EDGE_T, false)
     placeRow(downRows, vh - BrainConst.EDGE_B - downH, true)
 
-    val colTop = if (upH > 0f) BrainConst.EDGE_T + upH + BrainConst.COL_GAP else BrainConst.EDGE_T
-    val colBottom = if (downH > 0f) vh - BrainConst.EDGE_B - downH - BrainConst.COL_GAP else vh - BrainConst.EDGE_B
+    val colTop = if (upH > 0f) BrainConst.EDGE_T + upH + colGap else BrainConst.EDGE_T
+    val colBottom = if (downH > 0f) vh - BrainConst.EDGE_B - downH - colGap else vh - BrainConst.EDGE_B
     col(pTitles, BrainConst.COL_X, colTop, colBottom)
     col(cTitles, vw - BrainConst.COL_X, colTop, colBottom)
 
     return BrainLayout(
         positions = pos,
         boxes = boxes,
-        centerBox = BrainConst.fitTitle(center, true, capN, measure),
+        centerBox = BrainConst.fitTitle(center, true, capN, measure, scale),
         cx = cx,
         cy = cy,
         hidden = neighbors.size - pos.size,

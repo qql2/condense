@@ -1,0 +1,41 @@
+package com.qql2.condense.brain
+
+/**
+ * 脑图的缩放档位（S21）。
+ *
+ * **为什么是档位而不是连续缩放**：这个布局不是「一张图缩小」，而是「同一批邻居，
+ * 按新的尺寸重新排一遍」——节点小一档，一行就能多放一个，上下半带也能多塞几个，
+ * 于是**真的多出几个节点**。连续缩放只能把已经排好的 9 个缩成 9 个更小的，
+ * 对「想看更多节点」是零收益，还多出一堆边界情况（文字小到读不出、命中区域重叠）。
+ *
+ * 三档而不是十档：档位多了用户不会去调，只会觉得「怎么又变了」。
+ *
+ * 字号下限：13sp × 0.72 ≈ 9.4sp。再小就只能看见字的形状，看不清字了。
+ */
+enum class BrainZoom(val scale: Float, val label: String) {
+    /** 默认：能读清每个标题 */
+    STANDARD(1f, "标准"),
+
+    /** 折中：字号 ≈11sp，一行多放一个 */
+    DENSE(0.85f, "紧凑"),
+
+    /** 概览：字号 ≈9.4sp，只为「看见有哪些节点」 */
+    MAP(0.72f, "全图"),
+    ;
+
+    /** 放大一档（字更大、节点更少）。已经在最大档时原地不动。 */
+    fun zoomIn(): BrainZoom = entries.getOrElse(ordinal - 1) { this }
+
+    /** 缩小一档（字更小、节点更多）。已经在最小档时原地不动。 */
+    fun zoomOut(): BrainZoom = entries.getOrElse(ordinal + 1) { this }
+
+    /** 百分比文案：给按钮上的数字用。 */
+    val percent: String get() = "${(scale * 100).toInt()}%"
+
+    companion object {
+        val DEFAULT = STANDARD
+
+        fun parse(name: String?): BrainZoom =
+            entries.firstOrNull { it.name == name } ?: DEFAULT
+    }
+}
