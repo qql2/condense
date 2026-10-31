@@ -28,6 +28,13 @@ pub struct Pending {
     pub conflicts: Vec<Conflict>,
     /// 自动处理掉的、值得说一声的地方
     pub notes: Vec<String>,
+    /// 三方原文与「按我方优先」的临时结果。前端要靠它们渲染差异，
+    /// 所以一并带出来——否则界面为了显示差异还得自己再读一遍三个文件，
+    /// 而「读法」一旦和这里不一致，看到的差异就不是实际会写下去的东西。
+    pub mine: CondenseNode,
+    pub theirs: CondenseNode,
+    pub base: CondenseNode,
+    pub merged: CondenseNode,
 }
 
 impl Pending {
@@ -94,6 +101,10 @@ pub fn analyze(nodes_dir: &Path, base_dir: &Path, conflict_name: &str) -> Result
         mine_missing,
         conflicts: r.conflicts,
         notes: r.notes,
+        mine,
+        theirs,
+        base,
+        merged: r.merged,
     })
 }
 

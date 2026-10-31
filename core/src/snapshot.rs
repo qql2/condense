@@ -256,6 +256,14 @@ fn footnote_json(out: &mut String, f: &Footnote) {
     out.push_str("]}");
 }
 
+/// 单个节点的 JSON 对象。快照与冲突合并共用——**字段列表只有一份**，
+/// 两处各写一遍的话，加一个字段必然漏掉一处，而漏掉的表现是「界面上某个值突然空了」。
+pub fn node_json(n: &CondenseNode) -> String {
+    let mut out = String::new();
+    write_node(&mut out, n);
+    out
+}
+
 fn write_node(out: &mut String, n: &CondenseNode) {
     out.push_str("{\"title\":");
     str_json(out, &n.title);

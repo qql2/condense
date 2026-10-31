@@ -138,6 +138,121 @@ pub fn approve(dir: &str, title: &str) -> Result<String, String> {
     }
 }
 
+/// 冲突副本列表（S12-6）。只读目录名，不解析内容——列出比解析便宜得多，
+/// 而且「有 3 个副本等你处理」在解析失败时也必须能说出来。
+pub fn conflict_list(dir: &str) -> Result<String, String> {
+    let names = condense::sync_merge::list_conflicts(std::path::Path::new(dir));
+    let mut out = String::from("{\"names\":[");
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&jstr(n));
+    }
+    out.push_str("]}");
+    Ok(out)
+}
+
+/// 分析一个冲突副本：三方 + 合并结果 + 逐条冲突，全部给前端。
+pub fn conflict_analyze(dir: &str, base_dir: &str, name: &str) -> Result<String, String> {
+    let d = std::path::Path::new(dir);
+    let b = std::path::Path::new(base_dir);
+    if !d.is_dir() {
+        return Err(format!("目录不存在：{dir}"));
+    }
+    let p = condense::sync_merge::analyze(d, b, name)?;
+    Ok(pending_json(&p))
+}
+
+/// 应用裁决。`decisions` 必须覆盖**每一处**冲突——少一处就是替用户做了决定。
+pub fn conflict_apply(
+    dir: &str,
+    base_dir: &str,
+    backup_dir: &str,
+    name: &str,
+    decisions: &std::collections::BTreeMap<String, bool>,
+) -> Result<String, String> {
+    let d = std::path::Path::new(dir);
+    let b = std::path::Path::new(base_dir);
+    let bk = std::path::Path::new(backup_dir);
+    let a = condense::sync_merge::apply(d, b, bk, name, decisions)?;
+    let remaining = condense::sync_merge::list_conflicts(d)
+        .iter()
+        .filter(|n| **n != name)
+        .count();
+    Ok(format!(
+        "{{\"ok\":true,\"nodeName\":{},\"conflicts\":{},\"archived\":{},\"remaining\":{}}}",
+        jstr(&a.node_name),
+        a.conflicts,
+        match &a.archived {
+            Some(p) => jstr(&p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default()),
+            None => "null".to_string(),
+        },
+        remaining
+    ))
+}
+
+/// Pending → JSON。字段名与 Kotlin 侧的 Pending 对齐（冲突合并那次迁移不再有第二套读法）。
+fn pending_json(p: &condense::sync_merge::Pending) -> String {
+    use condense::merge::Conflict;
+    let mut out = String::from("{\"conflictName\":");
+    out.push_str(&jstr(&p.conflict_name));
+    out.push_str(",\"nodeName\":");
+    out.push_str(&jstr(&p.node_name));
+    out.push_str(",\"title\":");
+    out.push_str(&jstr(&p.title));
+    out.push_str(&format!(",\"hasBase\":{}", p.has_base));
+    out.push_str(&format!(",\"mineMissing\":{}", p.mine_missing));
+    out.push_str(",\"mine\":");
+    out.push_str(&condense::snapshot::node_json(&p.mine));
+    out.push_str(",\"theirs\":");
+    out.push_str(&condense::snapshot::node_json(&p.theirs));
+    out.push_str(",\"base\":");
+    out.push_str(&condense::snapshot::node_json(&p.base));
+    out.push_str(",\"merged\":");
+    out.push_str(&condense::snapshot::node_json(&p.merged));
+    out.push_str(",\"conflicts\":[");
+    for (i, c) in p.conflicts.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str("{\"id\":");
+        out.push_str(&jstr(&c.id()));
+        out.push_str(",\"field\":");
+        out.push_str(&jstr(c.field()));
+        match c {
+            Conflict::Scalar { base, mine, theirs, .. } => {
+                out.push_str(",\"kind\":\"scalar\",\"base\":");
+                out.push_str(&jstr(base));
+                out.push_str(",\"mine\":");
+                out.push_str(&jstr(mine));
+                out.push_str(",\"theirs\":");
+                out.push_str(&jstr(theirs));
+            }
+            Conflict::Item { key, mine, theirs, .. } => {
+                out.push_str(",\"kind\":\"item\",\"key\":");
+                out.push_str(&jstr(key));
+                out.push_str(",\"mine\":");
+                out.push_str(&opt_str(mine));
+                out.push_str(",\"theirs\":");
+                out.push_str(&opt_str(theirs));
+            }
+        }
+        out.push('}');
+    }
+    out.push_str("],\"notes\":[");
+    for (i, n) in p.notes.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&jstr(n));
+    }
+    out.push_str("]}");
+    out
+}
+
+/// `Option<String>` → JSON（None 是 null，不是空串：界面要区分「删了」和「清空了」）。
+fn opt_str(v: &Option<String>) -> String {
+    match v {
+        Some(s) => jstr(s),
+        None => "null".to_string(),
+    }
+}
+
 /// 写操作总入口（S12-5）：`op(dir, name, argsJson) -> JSON`。
 ///
 /// **一个函数多个 op**，而不是每个 op 一个 JNI 方法：
@@ -266,6 +381,26 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 "{{\"ok\":true,\"kind\":\"imported\",\"title\":\"{}\"}}",
                 node.title.replace('\\', "\\\\").replace('"', "\\\"")
             ))
+        }
+        "conflict_list" => conflict_list(dir),
+        "conflict_analyze" => {
+            let base = str_arg("baseDir")?;
+            conflict_analyze(dir, &base, &str_arg("name")?)
+        }
+        "conflict_apply" => {
+            let base = str_arg("baseDir")?;
+            let backup = str_arg("backupDir")?;
+            let name = str_arg("name")?;
+            let mut decisions: std::collections::BTreeMap<String, bool> = Default::default();
+            match a.get("decisions") {
+                Some(condense::json_mini::JsonValue::Obj(m)) => {
+                    for (k, v) in m {
+                        decisions.insert(k.clone(), v.as_bool().unwrap_or(false));
+                    }
+                }
+                _ => return Err("decisions 必须是 {冲突id: bool} 对象".into()),
+            }
+            conflict_apply(dir, &base, &backup, &name, &decisions)
         }
         "snooze" => {
             let title = str_arg("title")?;
