@@ -240,6 +240,37 @@ fun NodeSheet(
     }
 
     /**
+     * **整条抽屉的竖拖出口**（S19）。
+     *
+     * 为什么要有这个函数：用户的原话是「整个抽屉任何地方下滑都能收回」。
+     * 原来只有抓握条、标题行、内容区三个入口能拖，操作条（正式/历史/改名/已认可）
+     * 和标签行（陈述/关系/对话）落在那里滑动＝什么都没发生——手指明明在抽屉上，
+     * 却像按在一块死板上。
+     *
+     * 为什么只抽「松手之后怎么算」而不是把 draggable 整个抽出去：
+     * 每个区域都要自己 `rememberDraggableState`（拖动状态不能几处共用同一个实例），
+     * 但**判据必须只有一份**——同方向同位移得到同一结果，这是 S3 立的规矩。
+     */
+    fun stopDrag(velocityPxPerSec: Float) {
+        val dy = dragDy
+        dragDy = 0f
+        // Compose 的 VelocityTracker 口径与 Web 版一致（100ms 窗口），单位 px/s；
+        // 除以 1000 变成 px/ms，并翻转方向口径（判据里向上为正）。
+        settle(SheetMath.resolveDrag(snap, dy, -velocityPxPerSec / 1000f, hs[snap] + dy, hs))
+    }
+
+    /** 某一块区域能竖拖：拖动只跟手（记进 dragDy），松手才判档。 */
+    @Composable
+    fun dragArea(): Modifier = Modifier.draggable(
+        orientation = Orientation.Vertical,
+        state = rememberDraggableState { delta ->
+            // Compose 的 delta 向下为正；判据里向上为正，所以取负
+            dragDy += -delta
+        },
+        onDragStopped = { v -> stopDrag(v) },
+    )
+
+    /**
      * 内容区与抽屉之间的桥。
      *
      * 为什么要 `onPostScroll` 而不是 `onPreScroll`：**子列表先滚，滚不动才有剩余**。
@@ -317,20 +348,7 @@ fun NodeSheet(
                 Modifier
                     .fillMaxWidth()
                     .height(28.dp)
-                    .draggable(
-                        orientation = Orientation.Vertical,
-                        state = rememberDraggableState { delta ->
-                            // Compose 的 delta 向下为正；判据里向上为正，所以取负
-                            dragDy += -delta
-                        },
-                        onDragStopped = { velocityPxPerSec ->
-                            val dy = dragDy
-                            dragDy = 0f
-                            // Compose 的 VelocityTracker 口径与 Web 版一致（100ms 窗口），
-                            // 只是单位是 px/s。除以 1000 变成 px/ms，并翻转方向口径。
-                            settle(SheetMath.resolveDrag(snap, dy, -velocityPxPerSec / 1000f, hs[snap] + dy, hs))
-                        },
-                    ),
+                    .then(dragArea()),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -348,29 +366,27 @@ fun NodeSheet(
                     // 横滑切三屏。和下面那条竖拖共存：谁先过 touch slop 谁赢，
                     // 方向不同的手势不会同时成立（横的走这里，竖的走 draggable）。
                     .swipeTabs(tab, SHEET_TABS.size)
-                    .draggable(
-                        orientation = Orientation.Vertical,
-                        state = rememberDraggableState { delta ->
-                            dragDy += -delta
-                        },
-                        onDragStopped = { v ->
-                            val dy = dragDy
-                            dragDy = 0f
-                            settle(SheetMath.resolveDrag(snap, dy, -v / 1000f, hs[snap] + dy, hs))
-                        },
-                    )
+                    .then(dragArea())
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(8.dp).background(statusColor(node.status), CircleShape))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
+                    // 标题**不省略**（S19）。
+                    //
+                    // 原来 maxLines=1 + Ellipsis，等于「用户主动点开一个节点想看详情，
+                    // 结果连它叫什么都没给全」——而且没有任何展开入口，信息就永久丢了。
+                    // 这个库里最长的标题 80 字（「XREAL SDK Render Metrics 的
+                    // postPrd/postPrdA（…）」），软换行大概 5 行；其余绝大多数 1–2 行。
+                    //
+                    // 代价说清楚：抽屉高度是固定的，标题多占的行从内容区扣。peek 档遇上
+                    // 极端长标题会显得挤——但那是「少数节点 + 最矮档位」的组合，
+                    // 往上拖一档就好了；把名字藏起来才是真损失。
                     Text(
                         node.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "${node.status.label} · ${node.statements.size} 条陈述 · ${relations.size} 条关系",
@@ -405,11 +421,12 @@ fun NodeSheet(
 
             Spacer(Modifier.height(6.dp))
             HorizontalDivider()
-            ApproveBar(node, actions)
+            // 操作条（正式/历史/改名/已认可）也要能拖：用户手指落在这条上往下滑很自然
+            ApproveBar(node, actions, dragArea())
             // 内容区下拉收起（S10-3）：手指落在陈述区往下拖，也把抽屉收回去，
             // 不必先精确抓到那根 4dp 的把手（真机上基本抓不住）。
             Box(Modifier.weight(1f).nestedScroll(contentNested)) {
-                DetailBody(node, relations, actions, allNodes, tab)
+                DetailBody(node, relations, actions, allNodes, tab, dragArea())
             }
         }
     }
@@ -427,7 +444,12 @@ fun NodeSheet(
  *     看到结果之后」的加强——有人关掉触感，信息也不能丢。
  */
 @Composable
-private fun ApproveBar(node: CondenseNode, actions: NodeSheetActions) {
+private fun ApproveBar(
+    node: CondenseNode,
+    actions: NodeSheetActions,
+    /** 抽屉竖拖（S19）：整条操作条也要能下滑收抽屉 */
+    dragModifier: Modifier = Modifier,
+) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     // 本地状态：认可成功后立刻显示「正式」，不等快照重新加载。
@@ -501,7 +523,12 @@ private fun ApproveBar(node: CondenseNode, actions: NodeSheetActions) {
         }
     }
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .then(dragModifier)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(7.dp).background(statusColor(status), CircleShape))
             Spacer(Modifier.width(8.dp))
@@ -803,6 +830,8 @@ private fun DetailBody(
      * 标题行也要能横滑切屏，而标题行在本函数外面。
      */
     tabState: MutableState<Int>,
+    /** 抽屉竖拖（S19）：标签行也要能下滑收抽屉，横滑仍归 swipeTabs */
+    tabDrag: Modifier = Modifier,
 ) {
     // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
@@ -810,8 +839,13 @@ private fun DetailBody(
     val tab = tabState.value
     val pager = rememberPagerState(pageCount = { labels.size })
     LaunchedEffect(tab) { if (pager.currentPage != tab) pager.animateScrollToPage(tab) }
+    // **比的是 tabState.value，不是上面那个 val tab**。
+    // val tab 是本次组合的快照值，被 collect 闭包捕获后永远是旧值：
+    // 拉开抽屉（tab=0）→ 右滑到关系（tabState=1）→ 再左滑回陈述，
+    // 此时 it=0、闭包里的 tab 还是 0，`it != tab` 为假 → 不回写 →
+    // 内容已经是陈述，标签却还高亮「关系」。这就是用户报的那个「滑回去不高亮」。
     LaunchedEffect(pager) {
-        snapshotFlow { pager.currentPage }.collect { if (it != tab) tabState.value = it }
+        snapshotFlow { pager.currentPage }.collect { if (it != tabState.value) tabState.value = it }
     }
     Column(Modifier.fillMaxSize()) {
         // 标签行自己收横滑。
@@ -826,6 +860,7 @@ private fun DetailBody(
                 // 手指落在右边的空白处横滑就没人接（第一版就是这么漏的）
                 .fillMaxWidth()
                 .swipeTabs(tabState, labels.size)
+                .then(tabDrag)
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
