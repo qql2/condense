@@ -96,6 +96,10 @@ fun BrainScreen(
     focus: String? = null,
     onFocusConsumed: () -> Unit = {},
     actions: NodeSheetActions = NodeSheetActions(),
+    /** 当前目标 id / 名字 / 节点权重表。三者一起给抽屉里的「目标档位 chip」用。 */
+    goalId: String? = null,
+    goalTitle: String? = null,
+    goalWeights: Map<String, Int> = emptyMap(),
 ) {
     // 主题调色板：脑图的颜色是「关系的语义」，深浅两套都要能分清（见 Theme.kt）
     val bc = LocalBrainColors.current
@@ -643,6 +647,9 @@ fun BrainScreen(
                     viewportHeightPx = size.height.toFloat(),
                     topbarHeightPx = 0f,
                     onClose = { sheetNode = null },
+                    goalId = goalId,
+                    goalTitle = goalTitle,
+                    goalWeight = goalWeights[sn.title],
                     actions = actions.copy(
                         // 改名后中心切到新名字、抽屉跟过去：旧 title 已经不存在了
                         onRenamed = { newTitle ->

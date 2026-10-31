@@ -380,6 +380,12 @@ private fun AppRoot(
                             nodes = s.nodes,
                             // 上次看到的那个节点：关掉再打开应该回到同一张图。
                             // 只在进入时喂一次初值，之后由 BrainScreen 自己维护。
+                            goalId = goalId,
+                            // 目标列表来自快照（goals.json），goalId 是本机偏好——
+                            // 两者可能对不上（比如目标在电脑上被删了），查不到就当没有
+                            goalTitle = snapshot?.goals?.goals?.firstOrNull { it.id == goalId }?.title,
+                            goalWeights = snapshot?.goals?.goals?.firstOrNull { it.id == goalId }?.nodes
+                                ?: emptyMap(),
                             startCenter = AppPrefs.lastCenter(context),
                             onCenterChange = { title -> AppPrefs.setLastCenter(context, title) },
                             focus = brainFocus,
@@ -434,6 +440,20 @@ private fun AppRoot(
                                     }
                                     reload()
                                     r
+                                },
+                                setGoalWeight = { node, weight ->
+                                    // 权重写进 goals.json（内核 goals::set_weight，与 Web 同一份），
+                                    // 然后 reload：抽屉里的 chip 和复习队列都跟着快照走
+                                    val gid = goalId
+                                    if (gid == null) {
+                                        ""
+                                    } else {
+                                        val what = withContext(Dispatchers.IO) {
+                                            CoreOps.goalSetWeight(dir, gid, node.title, weight)
+                                        }
+                                        reload()
+                                        what
+                                    }
                                 },
                                 speak = { node, text, absorbs ->
                                     // 口述入正文：与 Web 端 /api/speak 同一个内核实现。

@@ -420,6 +420,21 @@ object CoreOps {
     }
 
     /**
+     * 调整某节点在目标里的权重：3 核心 / 2 相关 / 1 了解，**0 = 移出**。
+     * 返回内核给的人话（「「X」设为核心」），界面直接显示。
+     *
+     * 实现在 core（`goals::set_weight`），Web 端 `/api/goal/adjust` 用的是同一份。
+     */
+    fun goalSetWeight(dir: File, goalId: String, title: String, weight: Int): String {
+        val args = "{\"goalId\":\"${esc(goalId)}\",\"title\":\"${esc(title)}\",\"weight\":$weight}"
+        val raw = call(dir, "goal_set_weight", args, "调目标权重")
+        return decode<GoalWeightReply>(raw, "调目标权重").what
+    }
+
+    @Serializable
+    private data class GoalWeightReply(val ok: Boolean = false, val what: String = "")
+
+    /**
      * 忽略一条提案：从 proposals.json 删掉它，返回剩余条数。
      *
      * 实现在 core（`compare::dismiss`），Web 端 `/api/proposals/dismiss` 用的是同一份。

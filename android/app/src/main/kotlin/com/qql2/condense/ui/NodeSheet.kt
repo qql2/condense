@@ -31,6 +31,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -111,6 +114,8 @@ data class NodeSheetActions(
         { _, _ -> RenameOutcome(0, emptyList()) },
     /** 改名之后视图要跟着走：旧 title 已经不存在了，还留在旧名字上会看到空图。 */
     val onRenamed: (String) -> Unit = {},
+    /** (节点, 权重)。3 核心 / 2 相关 / 1 了解 / 0 移出。返回内核给的人话。 */
+    val setGoalWeight: suspend (CondenseNode, Int) -> String = { _, _ -> "" },
     /** (节点, 这段话, 要覆盖的旧陈述 id)。absorbs 为空 = 纯追加，不动任何旧陈述。 */
     val speak: suspend (CondenseNode, String, List<String>) -> SpeakResult =
         { _, _, _ -> SpeakResult("noop", 0, 0) },
@@ -139,6 +144,12 @@ fun NodeSheet(
     actions: NodeSheetActions = NodeSheetActions(),
     /** 全库节点：只给「加一条关系」的目标选择器用（要能搜到任何节点）。 */
     allNodes: List<CondenseNode> = emptyList(),
+    /** 当前目标 id（null = 不限目标）。为空时抽屉里不显示权重 chip。 */
+    goalId: String? = null,
+    /** 当前目标的名字，chip 上显示用。 */
+    goalTitle: String? = null,
+    /** 这个节点在当前目标里的权重（null = 不在目标里）。 */
+    goalWeight: Int? = null,
 ) {
     val density = LocalDensity.current.density
     val view = LocalView.current
@@ -306,6 +317,21 @@ fun NodeSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                // 目标权重 chip：只有「有当前目标」时才出现。
+                // Web 端这枚 chip 在节点页头部（GoalChip），手机端放这里——同一个位置语义：
+                // 「这个节点在我的学习计划里是什么档位」。
+                if (goalId != null) {
+                    GoalWeightChip(
+                        weight = goalWeight,
+                        onPick = { w ->
+                            scope.launch {
+                                runCatching { actions.setGoalWeight(node, w) }
+                                    .onFailure { }
+                            }
+                        },
+                    )
+                    Spacer(Modifier.width(4.dp))
                 }
                 Text(
                     "收起",
@@ -1476,3 +1502,64 @@ private fun statusColor(s: NodeStatus): Color {
 
 @Suppress("unused")
 private fun unusedHeightsGuard(h: SheetHeights) = h.peek
+
+/**
+ * 节点在当前目标里的档位 chip：核心 / 相关 / 了解 / 未加入。
+ *
+ * 点开是四个选项（含「移出」）。与 Web 端 GoalChip 同一套语义：
+ * - 不在目标里 → 点一下「加入」（默认「相关」，这是最常用的档）
+ * - 已在 → 点开选档，或选「移出」
+ *
+ * 权重含义（与 core 的 goals::set_weight 一致）：3 核心 / 2 相关 / 1 了解 / 0 移出。
+ */
+@Composable
+private fun GoalWeightChip(weight: Int?, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val label = when (weight) {
+        3 -> "核心"
+        2 -> "相关"
+        1 -> "了解"
+        else -> "＋目标"
+    }
+    Box {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (weight == null) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(
+                    if (weight == null) MaterialTheme.colorScheme.surfaceVariant
+                    else MaterialTheme.colorScheme.primaryContainer,
+                )
+                .clickable {
+                    // 不在目标里：一次点击就加入（默认「相关」），不弹菜单——
+                    // 手机上多一步就多一次放弃的机会
+                    if (weight == null) onPick(2) else open = true
+                }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            listOf(3 to "核心", 2 to "相关", 1 to "了解").forEach { (w, name) ->
+                DropdownMenuItem(
+                    text = { Text("$name（$w）", style = MaterialTheme.typography.bodySmall) },
+                    onClick = {
+                        open = false
+                        if (w != weight) onPick(w)
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = {
+                    Text("移出目标", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                },
+                onClick = {
+                    open = false
+                    onPick(0)
+                },
+            )
+        }
+    }
+}
