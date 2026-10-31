@@ -55,8 +55,37 @@ public final class GoalsProbe {
         boolean missingRejected = r5.startsWith("ERR:");
         System.out.println("5) 删不存在的 → " + r5 + "（应报错: " + missingRejected + "）");
 
+        // ── 节点侧权重（与 Web 端 /api/goal/adjust 同一个 goals::set_weight）──
+        String gid = fieldOf(Files.readString(gf), "第一个目标");
+        String r6 = CoreBridge.nativeOp(dirArg, "goal_set_weight",
+                "{\"goalId\":\"" + gid + "\",\"title\":\"某节点\",\"weight\":3}");
+        String b6 = Files.readString(gf);
+        boolean added = r6.contains("\"ok\":true") && b6.contains("\"某节点\":3");
+        System.out.println("6) 设为核心 → " + r6 + " / 已进目标且权重 3: " + added);
+
+        String r7 = CoreBridge.nativeOp(dirArg, "goal_set_weight",
+                "{\"goalId\":\"" + gid + "\",\"title\":\"某节点\",\"weight\":1}");
+        String b7 = Files.readString(gf);
+        boolean downgraded = b7.contains("\"某节点\":1") && !b7.contains("\"某节点\":3");
+        System.out.println("7) 改成了解 → " + r7 + " / 权重变 1: " + downgraded);
+
+        String r8 = CoreBridge.nativeOp(dirArg, "goal_set_weight",
+                "{\"goalId\":\"" + gid + "\",\"title\":\"某节点\",\"weight\":0}");
+        String b8 = Files.readString(gf);
+        // 只认 nodes 里没有——log 里会留一条「移出「某节点」」，全文搜会说谎
+        boolean removed = !b8.contains("\"某节点\":");
+        System.out.println("8) 移出 → " + r8 + " / 已移除: " + removed);
+
+        String r9 = CoreBridge.nativeOp(dirArg, "goal_set_weight",
+                "{\"goalId\":\"g不存在\",\"title\":\"x\",\"weight\":2}");
+        String r10 = CoreBridge.nativeOp(dirArg, "goal_set_weight",
+                "{\"goalId\":\"" + gid + "\",\"title\":\"x\",\"weight\":5}");
+        boolean badRejected = r9.startsWith("ERR:") && r10.startsWith("ERR:");
+        System.out.println("9) 目标不存在 → " + r9 + "（应 ERR: " + r9.startsWith("ERR:") + "）");
+        System.out.println("10) weight=5 → " + r10 + "（应 ERR: " + r10.startsWith("ERR:") + "）");
+
         boolean pass = created && hasTitle && hasLog && dupRejected && twoGoals
-                && deleted && missingRejected;
+                && deleted && missingRejected && added && downgraded && removed && badRejected;
         System.out.println(pass ? "GOALS PASS" : "GOALS FAIL");
         if (!pass) System.exit(1);
     }

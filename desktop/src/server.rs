@@ -2512,34 +2512,20 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                     return;
                 }
             };
-            let what = match gf.find_mut(&goal_id) {
-                None => {
-                    respond_json(&mut stream, 404, "Not Found", &format!(r#"{{"ok":false,"error":"目标 {} 不存在"}}"#, json_escape(&goal_id)));
+            // 逻辑在 core（goals::set_weight）：手机端「节点侧权重」用的是同一份。
+            // 排序规则、档位文案、移出语义都只有一处。
+            let what = match goals::set_weight(&mut gf, &goal_id, &node_title, weight) {
+                Ok(w) => w,
+                Err(e) => {
+                    respond_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                    );
                     return;
                 }
-                Some(g) => {
-                    let what = match weight {
-                        0 => { g.nodes.retain(|(t, _)| t != &node_title); format!("移出「{node_title}」") }
-                        w if (1..=3).contains(&w) => {
-                            let label = match w { 3 => "核心", 2 => "相关", _ => "了解" };
-                            match g.nodes.iter_mut().find(|(t, _)| t == &node_title) {
-                                Some(entry) => entry.1 = w,
-                                None => g.nodes.push((node_title.clone(), w)),
-                            }
-                            g.nodes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                            format!("「{node_title}」设为{label}")
-                        }
-                        _ => {
-                            respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"weight 只能是 0/1/2/3"}"#);
-                            return;
-                        }
-                    };
-                    what
-                }
             };
-            if let Some(g) = gf.find_mut(&goal_id) {
-                g.log.push(goals::stamp_log(&what));
-            }
             let content = gf.to_json();
             match goals::save(&repo, &gf) {
                 Ok(_) => {

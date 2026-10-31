@@ -490,6 +490,26 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 Err(e) => Err(e),
             }
         }
+        "goal_set_weight" => {
+            // 节点侧权重：把某个节点放进目标并设档（3 核心 / 2 相关 / 1 了解），0 = 移出。
+            // 逻辑在 core（goals::set_weight），Web 端 /api/goal/adjust 用的是同一份。
+            let root = session_root(dir);
+            let goal_id = str_arg("goalId")?;
+            let node_title = str_arg("title")?;
+            let weight = a.get("weight").and_then(|v| v.as_i64()).unwrap_or(0);
+            let p = root.join("goals.json");
+            let mut gf = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| condense::goals::GoalsFile::parse(&s).ok())
+                .unwrap_or_default();
+            let what = condense::goals::set_weight(&mut gf, &goal_id, &node_title, weight)?;
+            let content = gf.to_json();
+            condense::json_mini::parse_json(&content)
+                .map_err(|e| format!("goals 序列化非法，拒绝写盘: {e}"))?;
+            condense::fsutil::atomic_write(&p, content.as_bytes())
+                .map_err(|e| format!("写 goals: {e}"))?;
+            Ok(format!("{{\"ok\":true,\"what\":{}}}", jstr(&what)))
+        }
         "goal_create" => {
             // 手机端新建学习目标。不写 Repo（那要整个仓库上下文），
             // 直接读-改-写 <库根>/goals.json，与 goals::save 同一套纪律：
