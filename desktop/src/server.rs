@@ -660,36 +660,18 @@ fn safe_sid(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// 保存一个对话会话（全量覆盖写——前端每次把完整历史带上，天然幂等）
+/// 保存一个对话会话（全量覆盖写——前端每次把完整历史带上，天然幂等）。
+///
+/// **实现在 core**（`condense::session::save`）：手机端也用同一份——
+/// 会话目录跟着知识库走，两端写出的 JSON 必须逐字同形，否则电脑上读不了手机聊的。
 fn save_chat_session(repo: &Repo, id: &str, node: &str, msgs: &[String]) -> Result<(), String> {
-    if !safe_sid(id) {
-        return Err(format!("非法会话 id: {id}"));
-    }
-    let dir = sessions_dir(repo);
-    fs::create_dir_all(&dir).map_err(|e| format!("建会话目录: {e}"))?;
-    let created = if fs::exists(dir.join(format!("{id}.json"))).unwrap_or(false) {
-        // 已存在：保留 created
-        fs::read_to_string(dir.join(format!("{id}.json")))
-            .ok()
-            .and_then(|s| condense::json_mini::parse_json(&s).ok())
-            .and_then(|j| j.get("created").and_then(|v| v.as_str()).map(String::from))
-            .unwrap_or_else(now_shanghai)
-    } else {
-        now_shanghai()
-    };
-    let updated = now_shanghai();
-    let mut out = String::from(r#"{"id":"#);
-    out.push_str(&format!(r#""{}","node":"{}","created":"{}","updated":"{}","msgs":["#,
-        json_escape(id), json_escape(node), created, updated));
-    // msgs 由调用方序列化好传入——这里直接拼（元素已是合法 JSON 字符串）
-    for (i, m) in msgs.iter().enumerate() {
-        if i > 0 { out.push(','); }
-        out.push_str(m);
-    }
-    out.push_str(r#"]}"#);
-    // 写盘自校验（同 goals 的教训：手拼 JSON 必须先 parse 再落盘）
-    condense::json_mini::parse_json(&out).map_err(|e| format!("会话序列化非法，拒绝写盘: {e}"))?;
-    atomic_write(dir.join(format!("{id}.json")), out).map_err(|e| format!("写会话: {e}"))
+    let root = repo
+        .nodes
+        .parent()
+        .ok_or_else(|| "节点目录没有父目录".to_string())?;
+    // 前端传来的是「已经序列化好的消息对象」逐条拼接，这里补成数组交给 core
+    let arr = format!("[{}]", msgs.join(","));
+    condense::session::save(root, id, node, &arr)
 }
 
 /// 待确认提案的旁挂文件：sessions/pending/<会话id>.jsonl（一行一条提议）

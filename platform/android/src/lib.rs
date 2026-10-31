@@ -297,6 +297,13 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             .map(|s| s.to_string())
             .ok_or_else(|| format!("缺少参数 {k}"))
     };
+    // 可选参数：缺 / 空串都当「没给」。用于 session_list 的 node 过滤
+    let opt_str_arg = |k: &str| -> Option<String> {
+        a.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+    };
 
     match name {
         "approve" => approve(dir, &str_arg("title")?),
@@ -434,6 +441,41 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             let name = str_arg("name")?;
             condense::materials::archive(std::path::Path::new(dir), &name)
                 .map(|_| "{\"ok\":true}".to_string())
+        }
+        "session_list" => {
+            // dir 是 nodesDir；会话目录是它的兄弟目录（与 Web 端同一约定）
+            let root = std::path::Path::new(dir);
+            let filter = opt_str_arg("node");
+            let items = condense::session::list(root, filter.as_deref());
+            let mut out = String::from("{\"sessions\":[");
+            for (i, m) in items.iter().enumerate() {
+                if i > 0 { out.push(','); }
+                out.push_str("{\"id\":");
+                out.push_str(&jstr(&m.id));
+                out.push_str(",\"node\":");
+                out.push_str(&jstr(&m.node));
+                out.push_str(",\"created\":");
+                out.push_str(&jstr(&m.created));
+                out.push_str(",\"updated\":");
+                out.push_str(&jstr(&m.updated));
+                out.push_str(&format!(",\"turns\":{}}}", m.turns));
+            }
+            out.push_str("]}");
+            Ok(out)
+        }
+        "session_load" => {
+            let id = str_arg("id")?;
+            condense::session::load(std::path::Path::new(dir), &id)
+        }
+        "session_save" => {
+            let id = str_arg("id")?;
+            let node = str_arg("node")?;
+            // msgs 是「已序列化好的消息数组」原文：core 不认识消息结构，只负责拼外壳与落盘
+            let msgs = str_arg("msgs")?;
+            match condense::session::save(std::path::Path::new(dir), &id, &node, &msgs) {
+                Ok(()) => Ok(format!("{{\"ok\":true,\"id\":{}}}", jstr(&id))),
+                Err(e) => Err(e),
+            }
         }
         "conflict_list" => conflict_list(dir),
         "conflict_map" => conflict_map(dir),
