@@ -55,8 +55,8 @@ import androidx.compose.ui.unit.dp
 import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
+import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.Materials
-import com.qql2.condense.extract.Extractor
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
@@ -1010,37 +1010,38 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             var nodesMerged = 0
             var statements = 0
             var inferred = 0
-            var citeDropped = 0
+            var citeWarn = 0
             val failed = mutableListOf<String>()
             val nodesDir = KnowledgeStore.nodesDir(ctx)
             for ((i, m) in targets.withIndex()) {
                 progress = "第 ${i + 1}/${targets.size} 篇 · ${m.name}"
                 val r = withContext(Dispatchers.IO) {
                     runCatching {
-                        val text = Materials.file(ctx, m.name).readText()
-                        // 已有标题投喂进去：源头归一，避免同一个概念被切成两个名字
-                        val known = s?.nodes?.map { it.title }.orEmpty()
-                        val user = Extractor.userPrompt(m.name, text, known)
-                        when (val res = api.complete(Extractor.SYSTEM_PROMPT, user)) {
+                        val rawDir = Materials.rawDir(ctx)
+                        // 提示词由内核拼（带行号正文 + 已知概念 + 词表），这一侧只负责发请求。
+                        // 分裂成「手机拼一半、内核拼一半」就会有两套粒度判据。
+                        val prompt = CoreOps.extractPrompt(rawDir, nodesDir, m.name).getOrThrow()
+                        when (val res = api.complete(prompt.system, prompt.user)) {
                             is ChatResult.Fail -> throw IllegalStateException(res.reason)
                             is ChatResult.Ok -> {
-                                val parsed = Extractor.parse(res.reply)
-                                    ?: throw IllegalStateException("模型没给出可解析的 JSON")
-                                val batch = Extractor.build(parsed, m.name, text, cfg.model)
-                                if (batch.nodes.isEmpty()) throw IllegalStateException("这篇没切出任何节点")
-                                val (n, mg) = Extractor.write(nodesDir, batch)
+                                // 解析 + 合并 + 落盘都在内核，判据（引文逐字、kind、候选态）也在那边
+                                val st = CoreOps.extractApply(rawDir, nodesDir, m.name, res.reply, cfg.model)
+                                    .getOrThrow()
+                                if (st.nodes == 0) throw IllegalStateException("这篇没切出任何节点")
                                 Materials.markExtracted(ctx, m.name)
-                                Quad(n, mg, batch.stats)
+                                st
                             }
                         }
                     }
                 }
-                r.onSuccess { q ->
-                    nodesNew += q.a
-                    nodesMerged += q.b
-                    statements += q.stats.statements
-                    inferred += q.stats.inferred
-                    citeDropped += q.stats.citationsDropped
+                r.onSuccess { st ->
+                    nodesNew += st.newNodes
+                    nodesMerged += st.mergedNodes
+                    statements += st.statements
+                    inferred += st.inferred
+                    // 内核把「引文对不上原文」的条数放在 citationErrors 里。**只算本篇**动过的节点
+                    // （全库统计会把历史告警算进来，实测误报过一次 1704 条）
+                    citeWarn += st.citationErrors.size
                 }.onFailure { e ->
                     failed += "${m.name}：${e.message ?: e.javaClass.simpleName}"
                 }
@@ -1053,10 +1054,11 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             msg = buildString {
                 append("新增 $nodesNew 个节点")
                 if (nodesMerged > 0) append("、合并进已有 $nodesMerged 个")
-                append("，共 $statements 条陈述")
+                append("，涉及 $statements 条陈述")
                 if (inferred > 0) append("；其中 $inferred 条无引文（进待审）")
-                // 引文丢了必须说出来：那是「本来有依据，但对不上原文」，静默等于把依据抹掉
-                if (citeDropped > 0) append("；$citeDropped 条引文对不上原文已丢弃")
+                // 引文对不上原文必须说出来。注意口径：内核**保留**陈述与引文、把问题记进告警，
+                // 不是静默删掉——所以这里说的是「请核对」，不是「已丢弃」。
+                if (citeWarn > 0) append("；$citeWarn 条引文对不上原文（请核对）")
                 if (failed.isNotEmpty()) append("。失败 ${failed.size} 篇：${failed.first()}")
             }
         }
@@ -1144,6 +1146,3 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         }
     }
 }
-
-/** 提取一篇的返回值：新增 / 合并 / 统计。用 data class 会被 lint 说「可以更简单」，这里只要元组语义。 */
-private data class Quad(val a: Int, val b: Int, val stats: Extractor.BuildStats)

@@ -27,6 +27,15 @@ object CoreBridge {
     fun roundtrip(md: String): String? =
         if (loadError != null) null else runCatching { nativeRoundtrip(md) }.getOrNull()
 
+    /** 提取第 1 段：返回 {system,user,knownDropped} 的 JSON。 */
+    fun extractPrompt(rawDir: String, nodesDir: String, name: String): String? =
+        if (loadError != null) null else runCatching { nativeExtractPrompt(rawDir, nodesDir, name) }.getOrNull()
+
+    /** 提取第 2 段：模型返回内容 → 落盘，返回统计 JSON。 */
+    fun extractApply(rawDir: String, nodesDir: String, name: String, content: String, model: String): String? =
+        if (loadError != null) null
+        else runCatching { nativeExtractApply(rawDir, nodesDir, name, content, model) }.getOrNull()
+
     /** 通用写操作（op + JSON 参数）。失败返回 null。 */
     fun op(nodesDir: String, op: String, argsJson: String): String? =
         if (loadError != null) null else runCatching { nativeOp(nodesDir, op, argsJson) }.getOrNull()
@@ -50,6 +59,16 @@ object CoreBridge {
     private external fun nativeApprove(nodesDir: String, title: String): String
 
     private external fun nativeOp(nodesDir: String, op: String, argsJson: String): String
+
+    private external fun nativeExtractPrompt(rawDir: String, nodesDir: String, name: String): String
+
+    private external fun nativeExtractApply(
+        rawDir: String,
+        nodesDir: String,
+        name: String,
+        content: String,
+        model: String,
+    ): String
 
     private external fun nativeFilenameForTitle(title: String): String
 

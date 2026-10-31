@@ -37,6 +37,77 @@ object CoreOps {
         val status: String = "",
     )
 
+    /* ────────────────── 提取（S12-6）：提示词与落盘都在内核 ────────────────── */
+
+    /**
+     * 一次提取的提示词。手机**自己发 HTTP**（ChatApi 有代理/证书/用户自填端点），
+     * 但 prompt 由内核拼——两处拼 prompt 就是两套粒度判据。
+     */
+    data class ExtractPrompt(val system: String, val user: String, val knownDropped: Int)
+
+    /** 一篇提取落盘后的统计。 */
+    data class ExtractResult(
+        val nodes: Int,
+        val newNodes: Int,
+        val statements: Int,
+        val inferred: Int,
+        val citationErrors: List<String>,
+    ) {
+        val mergedNodes: Int get() = (nodes - newNodes).coerceAtLeast(0)
+    }
+
+    @Serializable
+    private data class PromptReply(
+        val system: String = "",
+        val user: String = "",
+        val knownDropped: Int = 0,
+    )
+
+    @Serializable
+    private data class ApplyReply(
+        val ok: Boolean = false,
+        val nodes: Int = 0,
+        val newNodes: Int = 0,
+        val statements: Int = 0,
+        val inferred: Int = 0,
+        val citationErrors: List<String> = emptyList(),
+    )
+
+    /**
+     * 提取没有 Kotlin 回落：那份实现已经删掉了（留着就是双份内核）。
+     * 内核加载失败时返回错误文字，让界面说清楚「为什么提取不可用」。
+     */
+    fun extractPrompt(rawDir: File, nodesDir: File, name: String): Result<ExtractPrompt> {
+        CoreBridge.loadError?.let { return Result.failure(IllegalStateException("内核未加载：$it")) }
+        val raw = CoreBridge.extractPrompt(rawDir.absolutePath, nodesDir.absolutePath, name)
+            ?: return Result.failure(IllegalStateException("内核没回应（提取提示词）"))
+        if (raw.startsWith("ERR:")) return Result.failure(IllegalStateException(raw.removePrefix("ERR:")))
+        val r = runCatching { json.decodeFromString<PromptReply>(raw) }.getOrElse {
+            return Result.failure(IllegalStateException("提示词返回不是合法 JSON"))
+        }
+        return Result.success(ExtractPrompt(r.system, r.user, r.knownDropped))
+    }
+
+    fun extractApply(
+        rawDir: File,
+        nodesDir: File,
+        name: String,
+        content: String,
+        model: String,
+    ): Result<ExtractResult> {
+        CoreBridge.loadError?.let { return Result.failure(IllegalStateException("内核未加载：$it")) }
+        val raw = CoreBridge.extractApply(rawDir.absolutePath, nodesDir.absolutePath, name, content, model)
+            ?: return Result.failure(IllegalStateException("内核没回应（提取落盘）"))
+        if (raw.startsWith("ERR:")) return Result.failure(IllegalStateException(raw.removePrefix("ERR:")))
+        val r = runCatching { json.decodeFromString<ApplyReply>(raw) }.getOrElse {
+            return Result.failure(IllegalStateException("落盘统计不是合法 JSON"))
+        }
+        if (!r.ok) return Result.failure(IllegalStateException("落盘失败"))
+        return Result.success(
+            ExtractResult(r.nodes, r.newNodes, r.statements, r.inferred, r.citationErrors),
+        )
+    }
+
     /** 通用写调用：引擎是 rust 才走内核，失败返回 null 让调用方回落。 */
     private fun run(ctx: Context, dir: File, op: String, argsJson: String): String? {
         if (!usable(ctx)) return null
