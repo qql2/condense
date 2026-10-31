@@ -738,6 +738,148 @@ pub struct ExtractProgress {
     pub secs: f64,
 }
 
+/// 把 store 里**全部**节点写回目录，返回 (写出的节点数, 被清掉的旧脏名列表)。
+///
+/// 为什么抽出来：手机端的提取是逐篇的（一次模型调用一篇），每篇结束后要能立刻落盘，
+/// 否则界面刷新时看不到新节点。抽成公共函数，CLI 的整批写和手机端的逐篇写走同一段代码——
+/// **文件名净化、撞名检测、脏名清理、内容没变不写**这四条规则就只存在一份。
+pub fn flush_store(store: &mut NodeStore, nodes_dir: &Path) -> Result<(usize, Vec<String>), String> {
+    // apply_edges 用 std::mem::take 取走 raw_edges，重复调用是幂等的（第二次为空）。
+    // 放在这里而不是要求调用方记得：忘一次就是「边全丢了」，而且不报错。
+    store.apply_edges();
+    // 写出全部节点（含未动过的存量——写出即规范化，roundtrip 幂等保证无扰动）
+    fs::create_dir_all(nodes_dir).map_err(|e| format!("建 {nodes_dir:?}: {e}"))?;
+    // 文件名净化（B1）：LLM 给的 title 字符集不可控，含 `/` 直接拼路径必崩。
+    // plan_filenames 顺带做撞名检测——净化后撞名宁可报错也不静默覆盖。
+    let titles: Vec<String> = store.nodes.values().map(|n| n.title.clone()).collect();
+    let names = plan_filenames(&titles).map_err(|e| e.0)?;
+
+    let mut written = 0;
+    let mut renamed = Vec::new();
+    for (node, name) in store.nodes.values().zip(names.iter()) {
+        let p = nodes_dir.join(format!("{name}.md"));
+        // 存量文件可能是净化前的脏名（如 `:class 绑定对象.md`）。新名写成功后删掉旧名，
+        // 重跑自愈、幂等；内容已由下面这次写入完整覆盖，不存在丢数据。
+        let legacy = nodes_dir.join(format!("{}.md", node.title));
+        let out = write_node(node).map_err(|e| e.0)?;
+        // 内容没变就别写。一次提取真正动到的往往只有少数几个节点，全量重写会把
+        // 「写一半崩掉」的风险面从几个文件放大到几百个（原子写能保证单个文件不坏，
+        // 但少写永远比多写安全），也白白多几百次 fsync。
+        // 注意：nodes_written 仍然统计全部节点文件——它报的是「图里有多少个节点」，
+        // 不是「这次真写了几个」，改了口径会让 CLI 报告和既有测试对不上。
+        let unchanged = fs::read_to_string(&p).map(|old| old == out).unwrap_or(false);
+        if !unchanged {
+            atomic_write(&p, &out).map_err(|e| format!("写 {p:?}: {e}"))?;
+        }
+        if legacy != p && legacy.exists() {
+            fs::remove_file(&legacy).map_err(|e| format!("删旧名 {legacy:?}: {e}"))?;
+            renamed.push(legacy.file_name().unwrap().to_string_lossy().to_string());
+        }
+        written += 1;
+    }
+    Ok((written, renamed))
+}
+
+/// 每个已存在概念的来源材料清单（built 里的 `src`），用于 known_concepts 渲染。
+///
+/// D13 同名消歧：模型看到「这个概念已经由哪几份材料贡献过」，才不会把同一件事再写一遍。
+pub fn source_map(store: &NodeStore) -> std::collections::HashMap<String, String> {
+    store
+        .nodes
+        .values()
+        .filter_map(|n| {
+            let v: Vec<String> = n.built.iter().filter_map(|b| b.src.clone()).collect();
+            if v.is_empty() { None } else { Some((n.title.clone(), v.join("、"))) }
+        })
+        .collect()
+}
+
+/// 构造「喂给模型」的两段：带行号正文 + 已知概念/词表段。返回 (numbered, section, 被丢弃的既有概念数)。
+///
+/// 手机端自己发 HTTP（平台层的网络栈），**但提示词不许自己拼**——
+/// 两处拼 prompt 就等于两套粒度判据，切出来的图谱必然分叉，而且是最难查的那种不一致。
+pub fn prompt_parts(
+    store: &NodeStore,
+    text: &str,
+    name: &str,
+    nodes_dir: &Path,
+    srcs: &std::collections::HashMap<String, String>,
+) -> (String, String, usize) {
+    let _ = name;
+    let numbered = numbered_text(text);
+    let titles = store.existing_titles();
+    let (known, dropped) = select_known_concepts(text, &titles);
+    let section = render_known_concepts(&known, srcs, dropped);
+    // D21a 边类型词表：prompt 注入（提取只从词表选 type，新词走审批）
+    let vocab_path = nodes_dir
+        .parent()
+        .map(|p| p.join("edge_types.json"))
+        .unwrap_or_else(|| std::path::PathBuf::from("data/edge_types.json"));
+    let vocab = crate::edge_types::load(&vocab_path);
+    let section = format!("{section}{}", crate::edge_types::vocab_block(&vocab));
+    (numbered, section, dropped)
+}
+
+/// 一次提取要喂给模型的东西（system + user 全文）。
+pub struct PreparedPrompt {
+    pub system: String,
+    pub user: String,
+    /// 已知概念被截断掉的数量（>0 说明库太大，模型看不到全部既有概念）
+    pub known_dropped: usize,
+}
+
+/// 准备一篇材料的提示词。**自己读 raw_dir 与 nodes_dir**，不需要调用方先算任何东西。
+pub fn prepare_prompt(raw_dir: &Path, nodes_dir: &Path, name: &str) -> Result<PreparedPrompt, String> {
+    let text = fs::read_to_string(raw_dir.join(name)).map_err(|e| format!("读不了材料 {name}：{e}"))?;
+    let mut store = NodeStore::new();
+    store.load_dir(nodes_dir)?;
+    let srcs = source_map(&store);
+    let (numbered, section, dropped) = prompt_parts(&store, &text, name, nodes_dir, &srcs);
+    let user = format!("原材料文件：{name}\n（每行行号|原文）\n\n{numbered}{section}");
+    Ok(PreparedPrompt { system: EXTRACTION_SYSTEM_PROMPT.to_string(), user, known_dropped: dropped })
+}
+
+/// 一篇提取的落盘统计（手机端逐篇用）。
+pub struct ApplyStats {
+    pub nodes: usize,
+    pub statements: usize,
+    pub inferred: usize,
+    pub written: usize,
+    pub renamed: Vec<String>,
+    pub citation_errors: Vec<String>,
+}
+
+/// 把模型返回的一段内容落到库里（一篇材料）。
+///
+/// 与 [`run_extract`] 共用 `parse_extraction` / `process_content` / `flush_store`，
+/// 区别只有「不自己发 HTTP、不做缓存」。**判据一条都不重写**：
+/// 引文逐字校验、kind 必填、状态一律候选，全在 process_content 里面。
+pub fn apply_extraction(
+    raw_dir: &Path,
+    nodes_dir: &Path,
+    name: &str,
+    llm_content: &str,
+    model: &str,
+    force: bool,
+) -> Result<ApplyStats, String> {
+    let mut store = NodeStore::new();
+    store.load_dir(nodes_dir)?;
+    let at = now_shanghai();
+    let nodes = process_content(&mut store, name, llm_content, model, &at, force)?;
+    let (written, renamed) = flush_store(&mut store, nodes_dir)?;
+
+    let mut statements = 0;
+    let mut inferred = 0;
+    let mut citation_errors = Vec::new();
+    for node in store.nodes.values() {
+        statements += node.statements.len();
+        inferred += node.footnotes.iter().filter(|f| f.kind == Some(SourceKind::AiInferred)).count();
+        let v = validate_citations(node, raw_dir);
+        if !v.ok { citation_errors.extend(v.errors); }
+    }
+    Ok(ApplyStats { nodes, statements, inferred, written, renamed, citation_errors })
+}
+
 pub fn run_extract(
     raw_dir: &Path,
     nodes_dir: &Path,
@@ -750,15 +892,7 @@ pub fn run_extract(
     let mut store = NodeStore::new();
     store.load_dir(nodes_dir)?;
 
-    // D13 同名消歧：每个已存在概念的来源材料清单（built 里的 via_src），渲染进 known_concepts
-    let srcs: std::collections::HashMap<String, String> = store
-        .nodes
-        .values()
-        .filter_map(|n| {
-            let v: Vec<String> = n.built.iter().filter_map(|b| b.src.clone()).collect();
-            if v.is_empty() { None } else { Some((n.title.clone(), v.join("、"))) }
-        })
-        .collect();
+    let srcs = source_map(&store);
 
     let mut files: Vec<_> = fs::read_dir(raw_dir).map_err(|e| format!("读 {raw_dir:?}: {e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -814,14 +948,8 @@ pub fn run_extract(
         }
         if content.is_empty() {
             let text = fs::read_to_string(path).map_err(|e| format!("读 {path:?}: {e}"))?;
-            let numbered = numbered_text(&text);
-            let titles = store.existing_titles();
-            let (known, dropped) = select_known_concepts(&text, &titles);
+            let (numbered, section, dropped) = prompt_parts(&store, &text, &name, nodes_dir, &srcs);
             if dropped > 0 { known_dropped.push((name.clone(), dropped)); }
-            let section = render_known_concepts(&known, &srcs, dropped);
-            // D21a 边类型词表：prompt 注入（提取只从词表选 type，新词走审批）
-            let vocab = crate::edge_types::load(&nodes_dir.parent().map(|p| p.join("edge_types.json")).unwrap_or_else(|| std::path::PathBuf::from("data/edge_types.json")));
-            let section = format!("{section}{}", crate::edge_types::vocab_block(&vocab));
             eprintln!("[extract] 第 {} 份 {}：准备调模型（正文 {}B）", idx + 1, name, text.len());
             // D24 修复：单篇调用失败不再 `?` 中止整批——本篇记入 failed 继续下一篇，
             // 已成功的照常写盘（2026-10-22 实测：网络间歇断流让 4 次重试耗尽 = 整批 abort = 白跑）。
@@ -866,38 +994,7 @@ pub fn run_extract(
         progress(store.nodes.len(), cached, stmt_total);
     }
 
-    store.apply_edges();
-
-    // 写出全部节点（含未动过的存量——写出即规范化，roundtrip 幂等保证无扰动）
-    fs::create_dir_all(nodes_dir).map_err(|e| format!("建 {nodes_dir:?}: {e}"))?;
-    // 文件名净化（B1）：LLM 给的 title 字符集不可控，含 `/` 直接拼路径必崩。
-    // plan_filenames 顺带做撞名检测——净化后撞名宁可报错也不静默覆盖。
-    let titles: Vec<String> = store.nodes.values().map(|n| n.title.clone()).collect();
-    let names = plan_filenames(&titles).map_err(|e| e.0)?;
-
-    let mut written = 0;
-    let mut renamed = Vec::new();
-    for (node, name) in store.nodes.values().zip(names.iter()) {
-        let p = nodes_dir.join(format!("{name}.md"));
-        // 存量文件可能是净化前的脏名（如 `:class 绑定对象.md`）。新名写成功后删掉旧名，
-        // 重跑自愈、幂等；内容已由下面这次写入完整覆盖，不存在丢数据。
-        let legacy = nodes_dir.join(format!("{}.md", node.title));
-        let out = write_node(node).map_err(|e| e.0)?;
-        // 内容没变就别写。一次提取真正动到的往往只有少数几个节点，全量重写会把
-        // 「写一半崩掉」的风险面从几个文件放大到几百个（原子写能保证单个文件不坏，
-        // 但少写永远比多写安全），也白白多几百次 fsync。
-        // 注意：nodes_written 仍然统计全部节点文件——它报的是「图里有多少个节点」，
-        // 不是「这次真写了几个」，改了口径会让 CLI 报告和既有测试对不上。
-        let unchanged = fs::read_to_string(&p).map(|old| old == out).unwrap_or(false);
-        if !unchanged {
-            atomic_write(&p, &out).map_err(|e| format!("写 {p:?}: {e}"))?;
-        }
-        if legacy != p && legacy.exists() {
-            fs::remove_file(&legacy).map_err(|e| format!("删旧名 {legacy:?}: {e}"))?;
-            renamed.push(legacy.file_name().unwrap().to_string_lossy().to_string());
-        }
-        written += 1;
-    }
+    let (written, renamed) = flush_store(&mut store, nodes_dir)?;
 
     // 全量引文校验
     let mut statements = 0;

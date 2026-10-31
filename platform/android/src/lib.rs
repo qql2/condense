@@ -36,6 +36,79 @@ pub fn filename_for_title(title: &str) -> String {
     format!("{}.md", condense::node_file::title_to_filename(title))
 }
 
+/// 提取第 1 段：构造提示词。返回 `{"system":"…","user":"…","knownDropped":N}`。
+///
+/// **为什么分成两段而不是让内核直接发 HTTP**：手机已有能用的网络栈（ChatApi，
+/// 带代理/证书/用户自填端点），内核里再养一套 ureq + TLS 只会在 NDK 上多一类坑。
+/// 分段的代价是调用方要负责「发请求」，收益是提示词与判据仍然只有一份。
+pub fn extract_prompt(raw_dir: &str, nodes_dir: &str, name: &str) -> Result<String, String> {
+    let p = condense::extract::prepare_prompt(
+        std::path::Path::new(raw_dir),
+        std::path::Path::new(nodes_dir),
+        name,
+    )?;
+    Ok(format!(
+        "{{\"system\":{},\"user\":{},\"knownDropped\":{}}}",
+        jstr(&p.system),
+        jstr(&p.user),
+        p.known_dropped
+    ))
+}
+
+/// 提取第 2 段：把模型返回的内容落进库里，返回统计。
+pub fn extract_apply(
+    raw_dir: &str,
+    nodes_dir: &str,
+    name: &str,
+    content: &str,
+    model: &str,
+) -> Result<String, String> {
+    let st = condense::extract::apply_extraction(
+        std::path::Path::new(raw_dir),
+        std::path::Path::new(nodes_dir),
+        name,
+        content,
+        model,
+        false,
+    )?;
+    let mut out = String::from("{\"ok\":true");
+    out.push_str(&format!(",\"nodes\":{}", st.nodes));
+    out.push_str(&format!(",\"statements\":{}", st.statements));
+    out.push_str(&format!(",\"inferred\":{}", st.inferred));
+    out.push_str(&format!(",\"written\":{}", st.written));
+    out.push_str(",\"renamed\":[");
+    for (i, n) in st.renamed.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&jstr(n));
+    }
+    out.push_str("],\"citationErrors\":[");
+    for (i, n) in st.citation_errors.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&jstr(n));
+    }
+    out.push_str("]}");
+    Ok(out)
+}
+
+/// JSON 字符串字面量（含引号）。边界上只传可打印文本，转义规则集中在这里一处。
+fn jstr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// 写操作（S12-5 第一步）：先只开「认可」一个口子。
 ///
 /// **不一次把所有写操作放出来**：写是改用户数据的路径，每个 op 都要先有对账，
@@ -248,6 +321,38 @@ mod jni_bridge {
     }
 
     // Rust 2024：导出符号要写成 unsafe(no_mangle)
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeExtractPrompt(
+        mut env: JNIEnv,
+        _class: JClass,
+        raw_dir: JString,
+        nodes_dir: JString,
+        name: JString,
+    ) -> jstring {
+        let r: String = match env.get_string(&raw_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
+        let n: String = match env.get_string(&nodes_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
+        let f: String = match env.get_string(&name) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:材料名不是合法 UTF-8".into()) };
+        to_jstring(&mut env, guarded(|| extract_prompt(&r, &n, &f)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeExtractApply(
+        mut env: JNIEnv,
+        _class: JClass,
+        raw_dir: JString,
+        nodes_dir: JString,
+        name: JString,
+        content: JString,
+        model: JString,
+    ) -> jstring {
+        let r: String = match env.get_string(&raw_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
+        let n: String = match env.get_string(&nodes_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
+        let f: String = match env.get_string(&name) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:材料名不是合法 UTF-8".into()) };
+        let c: String = match env.get_string(&content) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:模型返回不是合法 UTF-8".into()) };
+        let m: String = match env.get_string(&model) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:模型名不是合法 UTF-8".into()) };
+        to_jstring(&mut env, guarded(|| extract_apply(&r, &n, &f, &c, &m)))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeOp(
         mut env: JNIEnv,

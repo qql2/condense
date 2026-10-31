@@ -20,6 +20,13 @@ public final class CoreBridge {
     /** title → 文件名（含 .md）。文件名规则只有内核这一份。 */
     public static native String nativeFilenameForTitle(String title);
 
+    /** 提取第 1 段：返回 {system, user, knownDropped}。 */
+    public static native String nativeExtractPrompt(String rawDir, String nodesDir, String name);
+
+    /** 提取第 2 段：模型返回内容 → 落盘，返回统计 JSON。 */
+    public static native String nativeExtractApply(
+            String rawDir, String nodesDir, String name, String content, String model);
+
     /** 通用写操作：op(dir, name, argsJson) → JSON。 */
     public static native String nativeOp(String nodesDir, String op, String argsJson);
 
