@@ -244,3 +244,34 @@ sealed interface EdgeOutcome {
     data object Removed : EdgeOutcome
     data object Edited : EdgeOutcome
 }
+
+/**
+ * 一条 AI 提案（质检台用）：新材料与现有图谱比对出来的、需要人裁决的地方。
+ *
+ * 来源是 `<库根>/proposals.json`（`compare::read_proposals`），与 Web 端同一份文件、
+ * 同一套字段。`id` 由内核算（方向规范化过），**忽略/确认都按 id**——不能用下标：
+ * 列表顺序会随下次比对变，用下标记住选择会错位。
+ */
+@kotlinx.serialization.Serializable
+data class Proposal(
+    /** `conflict` 矛盾 / `merge` 融合 / `relation` 新关系 / `type` 类型提名 */
+    val kind: String = "",
+    @kotlinx.serialization.SerialName("new_title") val newTitle: String = "",
+    @kotlinx.serialization.SerialName("new_footnote_id") val newFootnoteId: String = "",
+    @kotlinx.serialization.SerialName("old_title") val oldTitle: String = "",
+    @kotlinx.serialization.SerialName("old_footnote_id") val oldFootnoteId: String? = null,
+    /** AI 的人话解释：为什么判定矛盾/融合/该连边 */
+    val rationale: String = "",
+    /** 建议的裁决动作描述 */
+    val suggestion: String = "",
+    val id: String = "",
+) {
+    val kindLabel: String
+        get() = when (kind) {
+            "conflict" -> "矛盾"
+            "merge" -> "融合"
+            "relation" -> "新关系"
+            "type" -> "类型提名"
+            else -> kind
+        }
+}

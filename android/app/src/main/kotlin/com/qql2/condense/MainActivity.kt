@@ -65,7 +65,9 @@ import com.qql2.condense.ui.CondenseTheme
 import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.HapticsLab
+import com.qql2.condense.ui.NodeSheet
 import com.qql2.condense.ui.NodeSheetActions
+import com.qql2.condense.ui.QualityScreen
 import com.qql2.condense.ui.ReviewScreen
 import com.qql2.condense.ui.ThemeMode
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +118,7 @@ class MainActivity : ComponentActivity() {
 private enum class Screen(val label: String) {
     BRAIN("脑图"),
     REVIEW("复习"),
+    QUALITY("质检"),
     DATA("知识库"),
     HAPTICS("手感"),
 }
@@ -146,7 +149,11 @@ private fun AppRoot(
     // 普通用户看到的应该只有三个正经入口。
     var debug by remember { mutableStateOf(AppPrefs.debug(context)) }
     val visibleScreens = remember(debug) {
-        Screen.entries.filter { it == Screen.BRAIN || it == Screen.REVIEW || it == Screen.DATA || debug }
+        // 质检台不是开发者页：AI 给的裁决建议，普通用户也该看得到。
+        Screen.entries.filter {
+            it == Screen.BRAIN || it == Screen.REVIEW || it == Screen.QUALITY ||
+                it == Screen.DATA || debug
+        }
     }
     // 左右滑动切 Tab：和顶部胶囊是**同一份状态**的两个入口。
     // 用 Pager 而不是自己写手势：跟手位移、边缘阻尼、快速滑动翻页这些都是它替我们做的。
@@ -493,6 +500,15 @@ private fun AppRoot(
                     onOpenNode = { title ->
                         // 先记请求再切页：切过去那一刻 BrainScreen 可能还没重组，
                         // 反过来的话请求会在「还没有 BrainScreen」的时候被丢掉。
+                        brainFocus = title
+                        screen = Screen.BRAIN
+                    },
+                )
+                Screen.QUALITY -> QualityScreen(
+                    nodesDir = KnowledgeStore.nodesDir(context),
+                    // 与数据页同一个跳法：先记请求再切页，否则切过去时 BrainScreen
+                    // 还没重组，请求会被丢掉。
+                    onOpenNode = { title ->
                         brainFocus = title
                         screen = Screen.BRAIN
                     },

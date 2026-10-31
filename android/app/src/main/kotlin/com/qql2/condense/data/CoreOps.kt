@@ -420,6 +420,21 @@ object CoreOps {
     }
 
     @Serializable
+    private data class ProposalsReply(
+        val generatedAt: String? = null,
+        val proposals: List<Proposal> = emptyList(),
+    )
+
+    /** 质检台的数据：AI 比对报告。没有 proposals.json 时返回空列表（不是错误）。 */
+    data class Proposals(val generatedAt: String?, val items: List<Proposal>)
+
+    fun proposals(dir: File): Proposals {
+        val raw = call(dir, "proposals_list", "{}", "读提案")
+        val r = decode<ProposalsReply>(raw, "读提案")
+        return Proposals(r.generatedAt, r.proposals)
+    }
+
+    @Serializable
     private data class SpeakReply(
         val ok: Boolean = false,
         val kind: String = "",
