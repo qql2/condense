@@ -143,6 +143,14 @@ fun BrainScreen(
         if (center.isNotEmpty()) onCenterChange(center)
     }
     var from by remember { mutableStateOf<String?>(null) }
+    /**
+     * 上一个中心。**穿梭动画的另一半**：新中心从它原来的位置飞进来，旧中心从正中飞出去。
+     *
+     * 必须在这里单独记：中心从来不进 `layout.positions`（那张表只装邻居），
+     * 所以渲染层没法从 prevLayout 里反查「上一个中心是谁」。
+     * 不记的话，旧中心会直接消失、新中心会凭空出现在正中——用户说的「不穿梭」就是这个。
+     */
+    var prevCenter by remember { mutableStateOf<String?>(null) }
     // 外部要求聚焦某节点：飞过去，然后通知调用方「用掉了」。
     // 用掉之后置 null，下次再点同一节点还能再触发（否则第二次点没反应）。
     LaunchedEffect(focus) {
@@ -150,6 +158,7 @@ fun BrainScreen(
         if (nodes.any { it.title == t }) {
             if (t != center) {
                 from = center
+                prevCenter = center
             }
             center = t
         }
@@ -175,6 +184,7 @@ fun BrainScreen(
         // 中心节点没了（改名、或数据被换过）→ 退回枢纽节点。
         // 不兜这一下的话，改名后 center 还指着旧名字，画面上是一个空图。
         if (nodes.isNotEmpty() && nodes.none { it.title == center }) {
+            prevCenter = center
             center = defaultCenter ?: nodes.first().title
         }
     }
@@ -340,6 +350,9 @@ fun BrainScreen(
         }
         out
     }
+    val prevCenterLines = remember(prevLayout) {
+        prevLayout?.centerBox?.lines?.map { measurer.measure(AnnotatedString(it), style = centerStyle) }
+    }
     val centerLines = remember(layout) {
         layout?.centerBox?.lines?.map { measurer.measure(AnnotatedString(it), style = centerStyle) }
             ?: emptyList()
@@ -415,6 +428,7 @@ fun BrainScreen(
                         }
                         Haptics.segmentTick(view)
                         from = center
+                        prevCenter = center
                         center = title
                     }
                 },
@@ -426,17 +440,57 @@ fun BrainScreen(
             val p = prog.value
             fun at(t: String): Offset {
                 val to = l.positions[t] ?: return Offset.Zero
-                val f = pl?.positions?.get(t) ?: return Offset(px(to.x), px(to.y))
+                val target = Offset(px(to.x), px(to.y))
+                // 旧中心成了新邻居：从**画面正中**飞出去。
+                // 它不在 prevLayout.positions 里（那张表只装邻居），不特判就会在终点
+                // 凭空出现——「退场」变成「闪现」，这是「不穿梭」的来源之一。
+                if (t == prevCenter) {
+                    return Offset(px(l.cx + (to.x - l.cx) * p), px(l.cy + (to.y - l.cy) * p))
+                }
+                val f = pl?.positions?.get(t) ?: return target
                 return Offset(px(f.x + (to.x - f.x) * p), px(f.y + (to.y - f.y) * p))
             }
 
+            // 目标模式：有当前目标且它真的有节点时才生效（空目标不该把整张图变灰）
+            val goalActive = goalId != null && goalWeights.isNotEmpty()
             val lineAlpha = if (prog.isRunning) 0.12f else 1f
-            val centerPt = Offset(px(l.cx), px(l.cy))
+            // 新中心从**它原来的屏幕位置**飞进来：你点的那个节点从手指按住的地方滑到正中。
+            // 这是「从哪来」的另一半。之前中心是直接画在 (cx, cy) 的，所以点下去像换了一张图。
+            val centerPt = run {
+                val f = pl?.positions?.get(center)
+                if (f != null && p < 1f) {
+                    Offset(px(f.x + (l.cx - f.x) * p), px(f.y + (l.cy - f.y) * p))
+                } else {
+                    Offset(px(l.cx), px(l.cy))
+                }
+            }
 
             // 0) 离场的邻居：淡出 + 微缩。**不许瞬间消失**——那一下最像网页。
             //    画在最底层，所以新邻居会盖在它们上面。
             if (pl != null && p < 1f) {
                 val fade = 1f - p
+                // 旧中心没变成新邻居（边太弱被裁、或者方向不对）：它也得走。
+                // 从正中缩小淡出，而不是凭空消失——它是「你刚才在读的那个」。
+                val pc = prevCenter
+                if (pc != null && !l.positions.containsKey(pc)) {
+                    val cb0 = pl.centerBox
+                    val sc0 = 0.94f + 0.06f * fade
+                    val c0 = Offset(px(pl.cx), px(pl.cy))
+                    drawNode(
+                        bc = bc,
+                        center = c0,
+                        w = px(cb0.w) * sc0,
+                        h = px(cb0.h) * sc0,
+                        status = nodes.firstOrNull { it.title == pc }?.status ?: NodeStatus.UNKNOWN,
+                        alpha = fade,
+                    )
+                    drawLines(
+                        prevCenterLines.orEmpty(),
+                        c0,
+                        px(cb0.lineHeight) * sc0,
+                        bc.textStrong.copy(alpha = fade),
+                    )
+                }
                 for ((t, pp) in pl.positions) {
                     if (l.positions.containsKey(t) || t == center) continue
                     val b = pl.boxes[t] ?: continue
@@ -520,19 +574,24 @@ fun BrainScreen(
                 // 新邻居晚 15% 出场：先让老邻居开始动，视线才跟得上落点
                 val t = if (known) 1f else (((p - 0.15f) / 0.85f).coerceIn(0f, 1f))
                 val sc = 0.90f + 0.10f * t
+                // 目标模式（D27）：目标内的照常，目标外淡到 45%——**不是删掉**。
+                // 删掉会让人误判「这个节点是孤立的」；淡掉是「它在，但这次不背」。
+                val gw = if (goalActive) goalWeights[n.title] else null
+                val dim = if (goalActive && gw == null) 0.45f else 1f
                 drawNode(
                     bc = bc,
                     center = c,
                     w = px(b.w) * sc,
                     h = px(b.h) * sc,
                     status = node?.status ?: NodeStatus.UNKNOWN,
-                    alpha = t,
+                    alpha = t * dim,
+                    goalWeight = gw,
                 )
                 drawLines(
                     lineLayouts[n.title].orEmpty(),
                     c,
                     px(b.lineHeight) * sc,
-                    bc.text.copy(alpha = t),
+                    bc.text.copy(alpha = t * dim),
                 )
             }
 
@@ -579,12 +638,24 @@ fun BrainScreen(
             val ch = px(cb.h) * cs
             val tl = Offset(centerPt.x - cw / 2, centerPt.y - ch / 2)
             val sz = Size(cw, ch)
-            drawRoundRect(bc.centerBg, tl, sz, CornerRadius(15.dp.toPx() * cs))
+            val cGw = if (goalActive) goalWeights[center] else null
+            // 中心**不淡化**：它是你正在读的那个节点，压暗到 45% 就直接看不清了
+            // （第一版这么干过，中心标题变成一团暗紫）。目标外这件事由「没有档位点」表达，
+            // 不需要再赔上可读性。
+            val cDim = 1f
+            drawRoundRect(bc.centerBg.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs))
             drawRoundRect(
-                bc.accent, tl, sz, CornerRadius(15.dp.toPx() * cs),
+                bc.accent.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs),
                 style = Stroke(width = 2.5f.dp.toPx()),
             )
-            drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.textStrong)
+            drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.textStrong.copy(alpha = cDim))
+            // 中心的目标档位点：你在读的这个节点，是不是这次要背的核心
+            if (cGw != null && cGw >= 2) {
+                val dotR = 4f.dp.toPx()
+                val dot = Offset(tl.x + sz.width - dotR - 3.dp.toPx(), tl.y + dotR + 3.dp.toPx())
+                drawCircle(if (cGw >= 3) bc.accent else bc.child, dotR, dot)
+                drawCircle(bc.centerBg, dotR, dot, style = Stroke(1.4f.dp.toPx()))
+            }
         }
 
         // 底部信息区：图例 + 「还有 N 个未展开」，**竖着排**。
@@ -615,6 +686,34 @@ fun BrainScreen(
                 )
                 Text(
                     name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        // 目标模式图例（D27）：光靠颜色说不清「紫点/绿点/淡色」各是什么意思。
+        // 只在真的有当前目标时出现——没有目标却给一行「核心/相关」是噪音。
+        if (goalId != null && goalWeights.isNotEmpty()) {
+            Row(
+                Modifier.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(6.dp).background(bc.accent, CircleShape))
+                Text(
+                    "核心",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Box(Modifier.size(6.dp).background(bc.child, CircleShape))
+                Text(
+                    "相关",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "· 淡色 = 本次不背",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -690,6 +789,11 @@ private fun DrawScope.drawNode(
     h: Float,
     status: NodeStatus,
     alpha: Float,
+    /**
+     * 目标档位（D27 目标模式）：3 核心 / 2 相关 / 1 了解 / null 不在目标里。
+     * 只有 ≥2 才在右上角画点——「了解」那档满屏都是点，反而看不出重点。
+     */
+    goalWeight: Int? = null,
 ) {
     val capR = h / 2f
     val r = CornerRadius(if (capR > 18.dp.toPx()) 13.dp.toPx() else 17.dp.toPx())
@@ -724,6 +828,20 @@ private fun DrawScope.drawNode(
             cornerRadius = r,
             style = Stroke(width = 1.dp.toPx()),
         )
+    }
+    // 目标档位点（D27）：核心在右上角点一颗紫、相关点一颗绿。
+    //
+    // 与 Web 端同一套视觉，也同一个理由：目标模式下光靠「谁灰了」只说得清「不在范围」，
+    // 说不清「在范围里的哪一档」。3 和 2 的区别恰恰是「要不要先背它」。
+    // 「了解」（1）不画——那个档位满屏都是点，反而看不出重点。
+    if (goalWeight != null && goalWeight >= 2) {
+        val dotR = 3.2f.dp.toPx()
+        val dot = Offset(
+            center.x + w / 2 - dotR - 2.5f.dp.toPx(),
+            center.y - h / 2 + dotR + 2.5f.dp.toPx(),
+        )
+        drawCircle(color = if (goalWeight >= 3) bc.accent else bc.child, radius = dotR, center = dot)
+        drawCircle(color = bc.nodeBg, radius = dotR, center = dot, style = Stroke(1.2f.dp.toPx()))
     }
 }
 
