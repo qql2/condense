@@ -48,15 +48,13 @@ import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.Coach
 import com.qql2.condense.chat.isOnline
+import com.qql2.condense.data.ChatStore
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.haptic.Haptics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
-
-/** 对话记录：**只在内存里**（字段级落盘等 S5 一起做，那时要连带"待回传"队列一起设计）。 */
-object ChatStore {
-    private val map = HashMap<String, MutableList<ChatMsg>>()
-    fun of(title: String): MutableList<ChatMsg> = map.getOrPut(title) { mutableListOf() }
-}
 
 /**
  * 对话页（S4）。
@@ -79,7 +77,20 @@ fun ChatPane(node: CondenseNode) {
     var draft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var lastError by remember { mutableStateOf<String?>(null) }
-    val msgs = remember(node.title) { ChatStore.of(node.title) }
+    // tick 是「历史刚加载完」的重组触发器。`ChatStore.of()` 给的是普通 ArrayList，
+    // 往里加元素**不会**让 Compose 重组——不清不楚地改了数据、界面没动，
+    // 表现就是「存档读到了但不显示」。加一个自增版本号，最省事也最不容易误会。
+    var tick by remember(node.title) { mutableStateOf(0) }
+    val msgs = remember(node.title, tick) { ChatStore.of(node.title) }
+    var storeErr by remember(node.title) { mutableStateOf<String?>(null) }
+    // 进对话就把磁盘上的历史拉回来（IO 线程）。没聊过时读不到是正常的，不提示。
+    LaunchedEffect(node.title) {
+        withContext(Dispatchers.IO) {
+            ChatStore.ensureLoaded(KnowledgeStore.nodesDir(ctx), node.title)
+        }
+        storeErr = ChatStore.lastError
+        tick++
+    }
     // 进来先重算一次联网状态：用户可能刚切完飞行模式
     LaunchedEffect(Unit) { online = isOnline(ctx) }
 
@@ -119,11 +130,20 @@ fun ChatPane(node: CondenseNode) {
                 is ChatResult.Ok -> {
                     msgs.add(ChatMsg("assistant", r.reply))
                     Haptics.confirm(view)
+                    // 每轮落盘：一次对话几十秒，用户随时可能切走或杀进程。
+                    // 攒到最后再存 = 中途退出全丢。
+                    withContext(Dispatchers.IO) {
+                        ChatStore.save(KnowledgeStore.nodesDir(ctx), node.title)
+                    }
                 }
                 is ChatResult.Fail -> {
                     // 失败不写进对话历史：那是错误，不是教练说的话。
                     // 但也绝不能静默——用户点发送后什么都没发生，是最差的体验。
                     lastError = r.reason
+                    // 用户那句已经进了列表，也要存下来——否则「我问了但没答」这句会消失
+                    withContext(Dispatchers.IO) {
+                        ChatStore.save(KnowledgeStore.nodesDir(ctx), node.title)
+                    }
                 }
             }
             busy = false
@@ -140,6 +160,9 @@ fun ChatPane(node: CondenseNode) {
                 onAction = { showSettings = true },
             )
         }
+
+        // 存档读/写失败必须说出来：对话还在屏幕上，用户以为存住了，下次打开却是空的。
+        storeErr?.let { NoticeBar("对话存档有问题：$it") }
 
         Box(Modifier.weight(1f)) {
             if (msgs.isEmpty()) {
