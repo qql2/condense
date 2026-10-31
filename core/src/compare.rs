@@ -265,6 +265,24 @@ fn serde_like(item: &crate::json_mini::JsonValue) -> String {
 }
 
 /// 提案落盘（覆盖写；调用方保证已合并）。返回写入条数。
+/// 忽略一条提案：从 `proposals.json` 里删掉它，返回剩余条数。
+///
+/// **是删不是标记**：这份文件是「这一次比对得出的待办清单」，处理完就该减少。
+/// 加个 `ignored` 字段会让它只增不减——下次比对重新生成时又要筛一遍，
+/// 而且要区分「这次又出现了」和「上次忽略过的」，那套状态机没人维护得起。
+///
+/// 删掉的提案如果确实是真问题，下次比对会重新出现——那时它是一条**新**的提案，
+/// 该重新看一遍。这就是「比对报告」该有的语义。
+pub fn dismiss(path: &std::path::Path, id: &str) -> Result<usize, String> {
+    let (gen_at, list) = read_proposals(path);
+    let before = list.len();
+    let rest: Vec<Proposal> = list.into_iter().filter(|p| p.id() != id).collect();
+    if rest.len() == before {
+        return Err("提案不存在或已处理".into());
+    }
+    write_proposals(path, &gen_at.unwrap_or_else(crate::extract::now_shanghai), &rest)
+}
+
 pub fn write_proposals(
     path: &std::path::Path,
     generated_at: &str,

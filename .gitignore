@@ -43,5 +43,7 @@ data/repos/*/.sync/
 # 冲突副本的归档（合并是有损的，被丢掉的那一版只在这里）
 data/repos/*/backup/
 
-# Rust 内核产物（S12）：由 android/scripts/build-core-so.sh 生成，不入库
-android/app/src/main/jniLibs/
+# Rust 内核产物（S12）：由 android/scripts/build-core-so.sh 生成，不入库。
+# 前导斜杠是内核分支那份的写法（锚定仓库根），比不锚定更准：以后 examples/ 里
+# 出现同名 jniLibs 也不会被误忽略。
+/android/app/src/main/jniLibs/

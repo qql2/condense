@@ -179,6 +179,48 @@ impl GoalsFile {
 }
 
 /// 目标事件留痕一行（统一格式，前端直接显示）
+/// 调整某节点在目标里的权重：1/2/3 = 设档（核心/相关/了解），**0 = 移出**。
+///
+/// 纯内存操作（读-改-写由调用方负责），返回给用户看的一句话，调用方拿它写 log。
+/// 从 server.rs 的 `/api/goal/adjust` 里搬进来的——手机端的「节点侧权重」要用同一份，
+/// 而那段逻辑（排序规则、档位文案、移出语义）本来就该只有一处。
+///
+/// 排序：权重降序、同权重按标题升序。目标里的节点列表是要给人看的，
+/// 换个顺序就显得「我加的东西跑位了」。
+pub fn set_weight(
+    gf: &mut GoalsFile,
+    goal_id: &str,
+    node_title: &str,
+    weight: i64,
+) -> Result<String, String> {
+    let goal = gf
+        .find_mut(goal_id)
+        .ok_or_else(|| format!("目标 {goal_id} 不存在"))?;
+    let what = match weight {
+        0 => {
+            goal.nodes.retain(|(t, _)| t != node_title);
+            format!("移出「{node_title}」")
+        }
+        w if (1..=3).contains(&w) => {
+            let label = match w {
+                3 => "核心",
+                2 => "相关",
+                _ => "了解",
+            };
+            match goal.nodes.iter_mut().find(|(t, _)| t == node_title) {
+                Some(entry) => entry.1 = w,
+                None => goal.nodes.push((node_title.to_string(), w)),
+            }
+            goal.nodes
+                .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            format!("「{node_title}」设为{label}")
+        }
+        _ => return Err("weight 只能是 0/1/2/3".into()),
+    };
+    goal.log.push(stamp_log(&what));
+    Ok(what)
+}
+
 pub fn stamp_log(what: &str) -> GoalLog {
     GoalLog { at: now_shanghai(), by: "你".into(), what: what.to_string() }
 }

@@ -35,10 +35,28 @@ pub const MAX_TOKENS: i64 = 65536; // P0-1 实测渠道上限（16384 会截断�
 /// 180s 会把「正在正常生成」的大文档掐死（23:40 全量重跑实测：10/25 反复栽在同一类文档）。
 pub const TIMEOUT_SECS: u64 = 900;
 
-/// 端点默认走官方；`CONDENSE_API_BASE` 可覆盖（接代理/镜像，或测试时指向本地 mock）。
-/// key 仍只从环境变量读，永不落盘。
+/// 端点：默认官方，**由封装层注入**（S12-2）。
+///
+/// 内核不读环境变量——这是分层的第一条硬律。桌面端在启动时读 `CONDENSE_API_BASE`
+/// 再调 [set_api_base]；手机端从「对话设置」里读用户填的地址。两边都不需要内核知道
+/// 「环境变量」或「SharedPreferences」是什么东西。
+///
+/// 为什么用全局开关而不是把它塞进每个函数参数：端点是一个**进程级**的部署选择
+/// （官方 / 镜像 / 本地 mock），它不随一次调用变化。给它加参数会把 20 多个
+/// `call_model(api_key, model, …)` 变成 `call_model(cfg, …)`，收益只是好看一点。
+static API_BASE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// 设置端点。传 `None` 回到官方地址（测试与「恢复默认」都用它）。
+pub fn set_api_base(base: Option<String>) {
+    *API_BASE.write().expect("端点锁被毒化") = base.filter(|s| !s.trim().is_empty());
+}
+
 fn api_base() -> String {
-    std::env::var("CONDENSE_API_BASE").unwrap_or_else(|_| BASE_URL.to_string())
+    API_BASE
+        .read()
+        .expect("端点锁被毒化")
+        .clone()
+        .unwrap_or_else(|| BASE_URL.to_string())
 }
 
 /* ── Cortex §3.1 检索参数（原值移植） ── */
@@ -687,6 +705,12 @@ pub struct ExtractReport {
     pub notes: MergeNote,
 }
 
+/// `process_content` 的结果：切出几个节点 + 这些节点的标题（供按篇校验引文）。
+pub struct Processed {
+    pub nodes: usize,
+    pub titles: Vec<String>,
+}
+
 /// 单文件的处理单元，独立出来便于测试（不打真 API：传 dry 内容）。
 pub fn process_content(
     store: &mut NodeStore,
@@ -695,16 +719,24 @@ pub fn process_content(
     model: &str,
     at: &str,
     allow_recontrib: bool,
-) -> Result<usize, String> {
+) -> Result<Processed, String> {
     let (nodes, edges, skipped) = parse_extraction(llm_content, src_name)?;
     for s in &skipped { eprintln!("[skip] {s}"); }
+    let mut titles = Vec::new();
     let mut count = 0;
     for n in nodes {
+        let title = n.title.clone();
         store.merge_node(n, model, src_name, at, allow_recontrib)?;
         count += 1;
+        // 记下**本篇动过**的节点：事后做引文校验时只查这些。
+        // 不记就会变成「全库 1704 条历史告警」——手机端一看这个数字，
+        // 会以为这次提取丢了一千多条引文（实测报过一次，纯属误报）。
+        if !titles.contains(&title) {
+            titles.push(title);
+        }
     }
     store.raw_edges.extend(edges);
-    Ok(count)
+    Ok(Processed { nodes: count, titles })
 }
 
 /// 逐篇提取进度（D12）：每完成一篇（含缓存命中）回调一次。
@@ -720,6 +752,170 @@ pub struct ExtractProgress {
     pub secs: f64,
 }
 
+/// 把 store 里**全部**节点写回目录，返回 (写出的节点数, 被清掉的旧脏名列表)。
+///
+/// 为什么抽出来：手机端的提取是逐篇的（一次模型调用一篇），每篇结束后要能立刻落盘，
+/// 否则界面刷新时看不到新节点。抽成公共函数，CLI 的整批写和手机端的逐篇写走同一段代码——
+/// **文件名净化、撞名检测、脏名清理、内容没变不写**这四条规则就只存在一份。
+pub fn flush_store(store: &mut NodeStore, nodes_dir: &Path) -> Result<(usize, Vec<String>), String> {
+    // apply_edges 用 std::mem::take 取走 raw_edges，重复调用是幂等的（第二次为空）。
+    // 放在这里而不是要求调用方记得：忘一次就是「边全丢了」，而且不报错。
+    store.apply_edges();
+    // 写出全部节点（含未动过的存量——写出即规范化，roundtrip 幂等保证无扰动）
+    fs::create_dir_all(nodes_dir).map_err(|e| format!("建 {nodes_dir:?}: {e}"))?;
+    // 文件名净化（B1）：LLM 给的 title 字符集不可控，含 `/` 直接拼路径必崩。
+    // plan_filenames 顺带做撞名检测——净化后撞名宁可报错也不静默覆盖。
+    let titles: Vec<String> = store.nodes.values().map(|n| n.title.clone()).collect();
+    let names = plan_filenames(&titles).map_err(|e| e.0)?;
+
+    let mut written = 0;
+    let mut renamed = Vec::new();
+    for (node, name) in store.nodes.values().zip(names.iter()) {
+        let p = nodes_dir.join(format!("{name}.md"));
+        // 存量文件可能是净化前的脏名（如 `:class 绑定对象.md`）。新名写成功后删掉旧名，
+        // 重跑自愈、幂等；内容已由下面这次写入完整覆盖，不存在丢数据。
+        let legacy = nodes_dir.join(format!("{}.md", node.title));
+        let out = write_node(node).map_err(|e| e.0)?;
+        // 内容没变就别写。一次提取真正动到的往往只有少数几个节点，全量重写会把
+        // 「写一半崩掉」的风险面从几个文件放大到几百个（原子写能保证单个文件不坏，
+        // 但少写永远比多写安全），也白白多几百次 fsync。
+        // 注意：nodes_written 仍然统计全部节点文件——它报的是「图里有多少个节点」，
+        // 不是「这次真写了几个」，改了口径会让 CLI 报告和既有测试对不上。
+        let unchanged = fs::read_to_string(&p).map(|old| old == out).unwrap_or(false);
+        if !unchanged {
+            atomic_write(&p, &out).map_err(|e| format!("写 {p:?}: {e}"))?;
+        }
+        if legacy != p && legacy.exists() {
+            fs::remove_file(&legacy).map_err(|e| format!("删旧名 {legacy:?}: {e}"))?;
+            renamed.push(legacy.file_name().unwrap().to_string_lossy().to_string());
+        }
+        written += 1;
+    }
+    Ok((written, renamed))
+}
+
+/// 每个已存在概念的来源材料清单（built 里的 `src`），用于 known_concepts 渲染。
+///
+/// D13 同名消歧：模型看到「这个概念已经由哪几份材料贡献过」，才不会把同一件事再写一遍。
+pub fn source_map(store: &NodeStore) -> std::collections::HashMap<String, String> {
+    store
+        .nodes
+        .values()
+        .filter_map(|n| {
+            let v: Vec<String> = n.built.iter().filter_map(|b| b.src.clone()).collect();
+            if v.is_empty() { None } else { Some((n.title.clone(), v.join("、"))) }
+        })
+        .collect()
+}
+
+/// 构造「喂给模型」的两段：带行号正文 + 已知概念/词表段。返回 (numbered, section, 被丢弃的既有概念数)。
+///
+/// 手机端自己发 HTTP（平台层的网络栈），**但提示词不许自己拼**——
+/// 两处拼 prompt 就等于两套粒度判据，切出来的图谱必然分叉，而且是最难查的那种不一致。
+pub fn prompt_parts(
+    store: &NodeStore,
+    text: &str,
+    name: &str,
+    nodes_dir: &Path,
+    srcs: &std::collections::HashMap<String, String>,
+) -> (String, String, usize) {
+    let _ = name;
+    let numbered = numbered_text(text);
+    let titles = store.existing_titles();
+    let (known, dropped) = select_known_concepts(text, &titles);
+    let section = render_known_concepts(&known, srcs, dropped);
+    // D21a 边类型词表：prompt 注入（提取只从词表选 type，新词走审批）
+    let vocab_path = nodes_dir
+        .parent()
+        .map(|p| p.join("edge_types.json"))
+        .unwrap_or_else(|| std::path::PathBuf::from("data/edge_types.json"));
+    let vocab = crate::edge_types::load(&vocab_path);
+    let section = format!("{section}{}", crate::edge_types::vocab_block(&vocab));
+    (numbered, section, dropped)
+}
+
+/// 一次提取要喂给模型的东西（system + user 全文）。
+pub struct PreparedPrompt {
+    pub system: String,
+    pub user: String,
+    /// 已知概念被截断掉的数量（>0 说明库太大，模型看不到全部既有概念）
+    pub known_dropped: usize,
+}
+
+/// 准备一篇材料的提示词。**自己读 raw_dir 与 nodes_dir**，不需要调用方先算任何东西。
+pub fn prepare_prompt(raw_dir: &Path, nodes_dir: &Path, name: &str) -> Result<PreparedPrompt, String> {
+    let text = fs::read_to_string(raw_dir.join(name)).map_err(|e| format!("读不了材料 {name}：{e}"))?;
+    let mut store = NodeStore::new();
+    store.load_dir(nodes_dir)?;
+    let srcs = source_map(&store);
+    let (numbered, section, dropped) = prompt_parts(&store, &text, name, nodes_dir, &srcs);
+    let user = format!("原材料文件：{name}\n（每行行号|原文）\n\n{numbered}{section}");
+    Ok(PreparedPrompt { system: EXTRACTION_SYSTEM_PROMPT.to_string(), user, known_dropped: dropped })
+}
+
+/// 一篇提取的落盘统计（手机端逐篇用）。
+pub struct ApplyStats {
+    /// 本篇切出的节点数（含与既有节点合并的）
+    pub nodes: usize,
+    /// 其中**新建**的（不含合并）。nodes - new_nodes = 合并进已有的
+    pub new_nodes: usize,
+    pub statements: usize,
+    pub inferred: usize,
+    pub written: usize,
+    pub renamed: Vec<String>,
+    pub citation_errors: Vec<String>,
+}
+
+/// 把模型返回的一段内容落到库里（一篇材料）。
+///
+/// 与 [`run_extract`] 共用 `parse_extraction` / `process_content` / `flush_store`，
+/// 区别只有「不自己发 HTTP、不做缓存」。**判据一条都不重写**：
+/// 引文逐字校验、kind 必填、状态一律候选，全在 process_content 里面。
+pub fn apply_extraction(
+    raw_dir: &Path,
+    nodes_dir: &Path,
+    out_dir: Option<&Path>,
+    name: &str,
+    llm_content: &str,
+    model: &str,
+    force: bool,
+) -> Result<ApplyStats, String> {
+    let mut store = NodeStore::new();
+    store.load_dir(nodes_dir)?;
+    let before = store.nodes.len();
+    let at = now_shanghai();
+    let processed = process_content(&mut store, name, llm_content, model, &at, force)?;
+    let nodes = processed.nodes;
+    let new_nodes = store.nodes.len().saturating_sub(before);
+    let (written, renamed) = flush_store(&mut store, nodes_dir)?;
+
+    // 落提取缓存：**这就是「已提取」的物证**（不再另立标记文件）。
+    // 写失败不算提取失败——节点已经写进库里了，缓存缺一份的代价是多花一次模型调用。
+    if let Some(out) = out_dir {
+        let meta = format!(
+            "{{\"file\":\"{}\",\"model\":\"{}\",\"at\":\"{}\"}}",
+            json_escape(name),
+            json_escape(model),
+            at
+        );
+        let _ = crate::materials::write_cache(out, name, llm_content, &meta);
+    }
+
+    // 统计只针对**本篇动过**的节点：全库统计会把历史告警算进这一次，
+    // 界面报「1704 条引文对不上」，而本篇其实只有 12 条陈述。
+    let mut statements = 0;
+    let mut inferred = 0;
+    let mut citation_errors = Vec::new();
+    for title in &processed.titles {
+        let Some(node) = store.nodes.get(&normalize_name(title)) else { continue };
+        statements += node.statements.len();
+        inferred += node.footnotes.iter().filter(|f| f.kind == Some(SourceKind::AiInferred)).count();
+        let v = validate_citations(node, raw_dir);
+        if !v.ok { citation_errors.extend(v.errors); }
+    }
+    Ok(ApplyStats { nodes, new_nodes, statements, inferred, written, renamed, citation_errors })
+}
+
 pub fn run_extract(
     raw_dir: &Path,
     nodes_dir: &Path,
@@ -732,15 +928,7 @@ pub fn run_extract(
     let mut store = NodeStore::new();
     store.load_dir(nodes_dir)?;
 
-    // D13 同名消歧：每个已存在概念的来源材料清单（built 里的 via_src），渲染进 known_concepts
-    let srcs: std::collections::HashMap<String, String> = store
-        .nodes
-        .values()
-        .filter_map(|n| {
-            let v: Vec<String> = n.built.iter().filter_map(|b| b.src.clone()).collect();
-            if v.is_empty() { None } else { Some((n.title.clone(), v.join("、"))) }
-        })
-        .collect();
+    let srcs = source_map(&store);
 
     let mut files: Vec<_> = fs::read_dir(raw_dir).map_err(|e| format!("读 {raw_dir:?}: {e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -759,7 +947,9 @@ pub fn run_extract(
     for (idx, path) in files.iter().enumerate() {
         let t_file = std::time::Instant::now();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let cache = out_dir.join(format!("{name}.json"));
+        // 缓存路径规则只有 `materials::cache_path` 一处：手机端列材料时靠它判「提取过没有」，
+        // 这里自己拼一次就会出现「写的和查的不是同一个文件」。
+        let cache = crate::materials::cache_path(out_dir, &name);
         let mut cached = cache.exists() && !force;
         let mut content = String::new();
         let progress = |store_len: usize, cached: bool, stmt: usize| {
@@ -796,14 +986,8 @@ pub fn run_extract(
         }
         if content.is_empty() {
             let text = fs::read_to_string(path).map_err(|e| format!("读 {path:?}: {e}"))?;
-            let numbered = numbered_text(&text);
-            let titles = store.existing_titles();
-            let (known, dropped) = select_known_concepts(&text, &titles);
+            let (numbered, section, dropped) = prompt_parts(&store, &text, &name, nodes_dir, &srcs);
             if dropped > 0 { known_dropped.push((name.clone(), dropped)); }
-            let section = render_known_concepts(&known, &srcs, dropped);
-            // D21a 边类型词表：prompt 注入（提取只从词表选 type，新词走审批）
-            let vocab = crate::edge_types::load(&nodes_dir.parent().map(|p| p.join("edge_types.json")).unwrap_or_else(|| std::path::PathBuf::from("data/edge_types.json")));
-            let section = format!("{section}{}", crate::edge_types::vocab_block(&vocab));
             eprintln!("[extract] 第 {} 份 {}：准备调模型（正文 {}B）", idx + 1, name, text.len());
             // D24 修复：单篇调用失败不再 `?` 中止整批——本篇记入 failed 继续下一篇，
             // 已成功的照常写盘（2026-10-22 实测：网络间歇断流让 4 次重试耗尽 = 整批 abort = 白跑）。
@@ -830,13 +1014,13 @@ pub fn run_extract(
                 "{{\"file\":\"{name}\",\"finish_reason\":\"{}\",\"schema_path\":\"{}\",\"usage\":{{\"completion_tokens\":{},\"reasoning_tokens\":{} }} }}",
                 json_escape(&r.finish_reason), json_escape(&r.schema_path), r.completion_tokens, r.reasoning_tokens,
             );
-            atomic_write(&cache, format!("{{\"meta\":{record},\"content\":\"{}\"}}", json_escape(&r.content)))
+            crate::materials::write_cache(out_dir, &name, &r.content, &record)
                 .map_err(|e| format!("写 {cache:?}: {e}"))?;
             content = r.content;
         }
         // 单篇解析失败不拖累全批：记下来继续下一篇（否则一篇坏掉 = 整批白跑）
         let added = match process_content(&mut store, &name, &content, model, &at, force) {
-            Ok(n) => n,
+            Ok(p) => p.nodes,
             Err(e) => {
                 eprintln!("[extract] {name} 解析失败，本篇跳过：{e}");
                 failed.push((name.clone(), e));
@@ -848,38 +1032,7 @@ pub fn run_extract(
         progress(store.nodes.len(), cached, stmt_total);
     }
 
-    store.apply_edges();
-
-    // 写出全部节点（含未动过的存量——写出即规范化，roundtrip 幂等保证无扰动）
-    fs::create_dir_all(nodes_dir).map_err(|e| format!("建 {nodes_dir:?}: {e}"))?;
-    // 文件名净化（B1）：LLM 给的 title 字符集不可控，含 `/` 直接拼路径必崩。
-    // plan_filenames 顺带做撞名检测——净化后撞名宁可报错也不静默覆盖。
-    let titles: Vec<String> = store.nodes.values().map(|n| n.title.clone()).collect();
-    let names = plan_filenames(&titles).map_err(|e| e.0)?;
-
-    let mut written = 0;
-    let mut renamed = Vec::new();
-    for (node, name) in store.nodes.values().zip(names.iter()) {
-        let p = nodes_dir.join(format!("{name}.md"));
-        // 存量文件可能是净化前的脏名（如 `:class 绑定对象.md`）。新名写成功后删掉旧名，
-        // 重跑自愈、幂等；内容已由下面这次写入完整覆盖，不存在丢数据。
-        let legacy = nodes_dir.join(format!("{}.md", node.title));
-        let out = write_node(node).map_err(|e| e.0)?;
-        // 内容没变就别写。一次提取真正动到的往往只有少数几个节点，全量重写会把
-        // 「写一半崩掉」的风险面从几个文件放大到几百个（原子写能保证单个文件不坏，
-        // 但少写永远比多写安全），也白白多几百次 fsync。
-        // 注意：nodes_written 仍然统计全部节点文件——它报的是「图里有多少个节点」，
-        // 不是「这次真写了几个」，改了口径会让 CLI 报告和既有测试对不上。
-        let unchanged = fs::read_to_string(&p).map(|old| old == out).unwrap_or(false);
-        if !unchanged {
-            atomic_write(&p, &out).map_err(|e| format!("写 {p:?}: {e}"))?;
-        }
-        if legacy != p && legacy.exists() {
-            fs::remove_file(&legacy).map_err(|e| format!("删旧名 {legacy:?}: {e}"))?;
-            renamed.push(legacy.file_name().unwrap().to_string_lossy().to_string());
-        }
-        written += 1;
-    }
+    let (written, renamed) = flush_store(&mut store, nodes_dir)?;
 
     // 全量引文校验
     let mut statements = 0;
