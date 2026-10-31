@@ -172,6 +172,14 @@ private fun AppRoot(
     // 程序滚动期间不许反向回写：点胶囊触发的动画会逐帧经过中间页，
     // 每一帧都回写的话，屏幕会被钉在路过的那一页上。
     var scrollingByCode by remember { mutableStateOf(false) }
+    // 脑图抽屉是否开着。开着的时候顶部分页的**手指滑动**要关掉：
+    // 抽屉占了大半屏，在抽屉里左右划是「切抽屉自己的三屏」，
+    // 但落在抽屉的非 Pager 区域（标题行、标签行）时，位移会冒泡到这一层，
+    // 结果整个页面被翻走、抽屉跟着消失。锁住之后这条链路就断了。
+    // 只锁手指滑动，代码里的 animateScrollToPage（点胶囊）照旧可用。
+    var brainSheetOpen by remember { mutableStateOf(false) }
+    val brainIndex = visibleScreens.indexOf(Screen.BRAIN)
+    val pagerScrollEnabled = !(brainSheetOpen && pager.currentPage == brainIndex)
     // 点胶囊（或代码里改 screen）→ 滚到对应页
     LaunchedEffect(screen, visibleScreens.size) {
         val idx = visibleScreens.indexOf(screen)
@@ -370,7 +378,11 @@ private fun AppRoot(
                         reload()
                     },
                 )
-            } else HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+            } else HorizontalPager(
+                state = pager,
+                modifier = Modifier.fillMaxSize(),
+                userScrollEnabled = pagerScrollEnabled,
+            ) { page ->
                 when (visibleScreens[page]) {
                 Screen.BRAIN -> {
                     val s = snapshot
@@ -390,6 +402,9 @@ private fun AppRoot(
                             onCenterChange = { title -> AppPrefs.setLastCenter(context, title) },
                             focus = brainFocus,
                             onFocusConsumed = { brainFocus = null },
+                            // 抽屉开着 → 锁住顶部分页的手指滑动（见 pagerScrollEnabled）
+                            onSheetOpenChange = { brainSheetOpen = it },
+                            active = pager.currentPage == brainIndex,
                             // 写盘一律切到 IO：主线程做文件 IO 会卡帧，而抽屉正开着动画。
                             // actions 每次重组都重建，代价是几个 lambda 对象——可以忽略。
                             actions = NodeSheetActions(

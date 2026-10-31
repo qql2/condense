@@ -210,11 +210,14 @@ fun ChatPane(
             if (msgs.isEmpty()) {
                 EmptyChat(node)
             } else {
+                // overscrollEffect = null：与陈述/关系两个列表一致——
+                // 回弹会把「滑到底之后剩下的位移」吃掉，抽屉就分不清「到底了」和「滑不动」
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
+                    overscrollEffect = null,
                 ) {
                     itemsIndexed(msgs) { _, m -> Bubble(m) }
                     if (busy) {

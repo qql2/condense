@@ -100,6 +100,13 @@ fun BrainScreen(
     goalId: String? = null,
     goalTitle: String? = null,
     goalWeights: Map<String, Int> = emptyMap(),
+    /**
+     * 抽屉开/合的对外通知。给顶部分页用：抽屉开着的时候横向滑动应该只属于抽屉自己
+     * （切它内部的三屏），不能连带把整个页面横着翻走。
+     */
+    onSheetOpenChange: (Boolean) -> Unit = {},
+    /** 这一页现在是不是屏幕上的那一页。切走时把抽屉收起来（理由见下面的 LaunchedEffect）。 */
+    active: Boolean = true,
 ) {
     // 主题调色板：脑图的颜色是「关系的语义」，深浅两套都要能分清（见 Theme.kt）
     val bc = LocalBrainColors.current
@@ -170,6 +177,16 @@ fun BrainScreen(
     // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
     var pendingOpen by remember { mutableStateOf<String?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
+
+    // 抽屉合上时必须通知外面放开顶部分页——不然「开着抽屉翻到复习页、再想滑回脑图」
+    // 会滑不动（那一刻分页还锁着，而 BrainScreen 在后台看不到抽屉已经没人管了）。
+    val sheetOpen = sheetNode != null
+    LaunchedEffect(sheetOpen) { onSheetOpenChange(sheetOpen) }
+    // 这个页面被滑走/切走时把抽屉收起来：抽屉属于这张图，图不在屏幕上了再挂着没意义，
+    // 而且不收起的话，切回来时顶部分页仍处于「锁住」状态。
+    LaunchedEffect(active) {
+        if (!active && sheetNode != null) sheetNode = null
+    }
 
     // 快照刷新后，抽屉里挂着的是**旧对象**（status 还写着「候选」、边还没转正）。
     // 按 title 重新绑一次；不绑的话认可是真的成功了，抽屉上却还显示「候选」——

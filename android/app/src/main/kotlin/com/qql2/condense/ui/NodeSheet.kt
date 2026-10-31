@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.graphics.Color
@@ -79,6 +81,7 @@ import com.qql2.condense.sheet.SheetMath
 import com.qql2.condense.sheet.Snap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private val KIND_LABEL = mapOf(
     SourceKind.AI_WRITTEN to "AI 新加",
@@ -204,6 +207,12 @@ fun NodeSheet(
      *
      * 为什么松手判据仍然只有一条：抓握条、标题行、内容区三个入口全部走
      * [SheetMath.resolveDrag]——同方向同位移必须得到同一个结果，这是 S3 就定下的纪律。
+     *
+     * 为什么抽屉里的列表都关掉了 overscroll（`overscrollEffect = null`）：
+     * 拉伸回弹会把「列表滚到头之后剩下的那一段」**在列表内部就吃掉**，
+     * 于是这里只能看到一个 `available = 0` 的回调——「滚到头」和「滚不动」
+     * 变得无法区分。关掉之后 `available` 才是真的「谁都没要的位移」，
+     * 下面这两条判据才有确定的含义。
      */
     val contentNested = remember(hs, snap) {
         object : NestedScrollConnection {
@@ -222,11 +231,19 @@ fun NodeSheet(
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                val left = available.y - consumed.y // >0 = 手指往下拖，而列表吞不掉
-                if (left <= 0f) return Offset.Zero
-                dragDy -= left
+                // **只认 available**。`available` 的语义是「子列表吃剩下的位移」，
+                // 它本身已经减过 consumed 了。
+                //
+                // 第一版写成 `available.y - consumed.y`，把上滑读成了下拉：
+                // 上滑时列表把位移全吃掉，回调里是 consumed=-31 / available=0，
+                // 相减得到 +31 —— 于是每帧把抽屉往下压 31px。
+                // 真机症状就是用户报的那条：关系列表滚到底再往上滑，抽屉矮下去，
+                // 松手时按「下探深度」判成收起。实测日志（CONDENSE_G 探针）：
+                //   post consumed=-31.25 avail=0.0 → left=+31.25 dur=0.0
+                if (available.y <= 0f) return Offset.Zero
+                dragDy -= available.y
                 // 不夹到「不能比 peek 更低」：允许拉过头，由松手判据决定收不收（拖动中不提前消失）
-                return Offset(0f, left) // 吞掉，不让列表出现回弹阴影
+                return Offset(0f, available.y) // 吞掉，不留下第二份回弹
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
@@ -749,7 +766,37 @@ private fun DetailBody(
         snapshotFlow { pager.currentPage }.collect { if (it != tab) tab = it }
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // 标签行自己收横滑。
+        //
+        // 为什么不能只靠下面的 HorizontalPager：这一行在 Pager **外面**，
+        // 手指落在「陈述 / 关系 / 对话」上横着划时，位移会一路冒泡到最外层的
+        // 顶部 Pager——用户看到的是「在抽屉里横滑，结果整个页面跳到了复习/质检」。
+        // 抽屉占了大半屏，落在标签上开划是常事，所以这里必须自己兜住。
+        Row(
+            Modifier
+                // fillMaxWidth：不加的话这一行只有三个标签那么宽，
+                // 手指落在右边的空白处横滑就没人接（第一版就是这么漏的）
+                .fillMaxWidth()
+                .pointerInput(labels.size) {
+                    val threshold = 40.dp.toPx()
+                    var total = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { total = 0f },
+                        onDragEnd = {
+                            if (abs(total) > threshold) {
+                                // 往左划 = 看下一屏（和 Pager 的方向一致）
+                                tab = (tab + if (total < 0f) 1 else -1).coerceIn(0, labels.lastIndex)
+                            }
+                        },
+                        onDragCancel = { total = 0f },
+                    ) { change, dx ->
+                        change.consume() // 吃掉，别再往上传
+                        total += dx
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             labels.forEachIndexed { i, label ->
                 val on = tab == i
                 Text(
@@ -836,7 +883,10 @@ private fun StatementList(
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize()) {
+    // overscrollEffect = null：拉伸回弹会在列表内部吃掉「滚到头之后剩下的位移」，
+    // 抽屉的 nestedScroll 就只能看到 available=0，分不清「滚到头」和「滚不动」。
+    // 详见 NodeSheet 里 contentNested 的注释。
+    LazyColumn(Modifier.fillMaxSize(), overscrollEffect = null) {
         itemsIndexed(node.statements) { i, st ->
             val f = fn[st.footnoteId]
             val shown = replaced[st.footnoteId] ?: st.text
@@ -1111,7 +1161,8 @@ private fun EdgeList(
                 Text("这个节点没有关系", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            LazyColumn(Modifier.weight(1f)) {
+            // overscrollEffect = null 同 StatementList：把「滚到头剩下的位移」留给抽屉判据
+            LazyColumn(Modifier.weight(1f), overscrollEffect = null) {
                 itemsIndexed(relations) { _, r ->
                     val key = "${r.dir}:${r.noteId ?: r.target}"
                     val editable = r.dir == "out" && r.noteId != null
