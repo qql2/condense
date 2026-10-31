@@ -152,6 +152,9 @@ private fun AppRoot(
     // 必然对不上。这是「引擎开关不刷新」那个 bug 的同一类问题。
     var goalId by remember { mutableStateOf(AppPrefs.reviewGoal(context)) }
     var debug by remember { mutableStateOf(AppPrefs.debug(context)) }
+    // 脑图图层开关（S20）：**由这一层持有**。它跨页面重开、跨进程都要在，
+    // 存进 AppPrefs；BrainScreen 只负责按它画。
+    var brainLayers by remember { mutableStateOf(AppPrefs.brainLayers(context)) }
     val visibleScreens = remember(debug) {
         // 质检台不是开发者页：AI 给的裁决建议，普通用户也该看得到。
         Screen.entries.filter {
@@ -404,6 +407,11 @@ private fun AppRoot(
                             onFocusConsumed = { brainFocus = null },
                             // 抽屉开着 → 锁住顶部分页的手指滑动（见 pagerScrollEnabled）
                             onSheetOpenChange = { brainSheetOpen = it },
+                            layers = brainLayers,
+                            onLayersChange = { l ->
+                                brainLayers = l
+                                AppPrefs.setBrainLayers(context, l)
+                            },
                             active = pager.currentPage == brainIndex,
                             // 写盘一律切到 IO：主线程做文件 IO 会卡帧，而抽屉正开着动画。
                             // actions 每次重组都重建，代价是几个 lambda 对象——可以忽略。

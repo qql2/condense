@@ -18,8 +18,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +67,7 @@ import com.qql2.condense.brain.edgeLabel
 import com.qql2.condense.brain.relationsOf
 import com.qql2.condense.brain.layoutBrain
 import com.qql2.condense.data.ApproveOutcome
+import com.qql2.condense.data.BrainLayers
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.haptic.Haptics
@@ -107,6 +115,12 @@ fun BrainScreen(
     onSheetOpenChange: (Boolean) -> Unit = {},
     /** 这一页现在是不是屏幕上的那一页。切走时把抽屉收起来（理由见下面的 LaunchedEffect）。 */
     active: Boolean = true,
+    /**
+     * 图层开关（S20）。默认是「克制」那一套：状态描边 + 目标标记 + 来路，
+     * 关系配色与线上文字默认关——它们是查证时才要的信息，平时只会让图变花。
+     */
+    layers: BrainLayers = BrainLayers(),
+    onLayersChange: (BrainLayers) -> Unit = {},
 ) {
     // 主题调色板：脑图的颜色是「关系的语义」，深浅两套都要能分清（见 Theme.kt）
     val bc = LocalBrainColors.current
@@ -177,6 +191,8 @@ fun BrainScreen(
     // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
     var pendingOpen by remember { mutableStateOf<String?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
+    // 「图上显示什么」面板（S20）
+    var showLayers by remember { mutableStateOf(false) }
 
     // 抽屉合上时必须通知外面放开顶部分页——不然「开着抽屉翻到复习页、再想滑回脑图」
     // 会滑不动（那一刻分页还锁着，而 BrainScreen 在后台看不到抽屉已经没人管了）。
@@ -319,7 +335,9 @@ fun BrainScreen(
     //  2. 文字宽度要真的量一次（「父话题」3 字和「被提及」3 字宽度不同，估常数必然压字）；
     //  3. 放不下就不放——宁可没有标签，也不能压在节点文字上。
     val labelStyle = remember { TextStyle(fontSize = 9.sp, color = bc.text) }
-    val labelLayouts = remember(layout, neighbors, bc) {
+    val labelLayouts = remember(layout, neighbors, bc, layers.edgeLabels) {
+        // 关掉时不测量也不放置：这一步是布局期最贵的（每条边都要试位置避让）
+        if (!layers.edgeLabels) return@remember LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>()
         val l = layout ?: return@remember LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>()
         data class Rect(val x0: Float, val y0: Float, val x1: Float, val y1: Float) {
             fun hits(o: Rect) = !(x1 < o.x0 || x0 > o.x1 || y1 < o.y0 || y0 > o.y1)
@@ -469,7 +487,7 @@ fun BrainScreen(
             }
 
             // 目标模式：有当前目标且它真的有节点时才生效（空目标不该把整张图变灰）
-            val goalActive = goalId != null && goalWeights.isNotEmpty()
+            val goalActive = layers.goal && goalId != null && goalWeights.isNotEmpty()
             val lineAlpha = if (prog.isRunning) 0.12f else 1f
             // 新中心从**它原来的屏幕位置**飞进来：你点的那个节点从手指按住的地方滑到正中。
             // 这是「从哪来」的另一半。之前中心是直接画在 (cx, cy) 的，所以点下去像换了一张图。
@@ -500,6 +518,7 @@ fun BrainScreen(
                         h = px(cb0.h) * sc0,
                         status = nodes.firstOrNull { it.title == pc }?.status ?: NodeStatus.UNKNOWN,
                         alpha = fade,
+                        showStatus = layers.status,
                     )
                     drawLines(
                         prevCenterLines.orEmpty(),
@@ -526,6 +545,7 @@ fun BrainScreen(
                         h = px(b.h) * sc,
                         status = nodes.firstOrNull { it.title == t }?.status ?: NodeStatus.UNKNOWN,
                         alpha = fade,
+                        showStatus = layers.status,
                     )
                     drawLines(
                         prevLineLayouts[t].orEmpty(),
@@ -540,17 +560,21 @@ fun BrainScreen(
             //    Base/Use/Mention 全被压成同一种灰——强类型系统在界面上等于不存在。
             for (n in neighbors) {
                 if (!l.positions.containsKey(n.title)) continue
+                // 图层「关系类型」关掉时：五色、粗细、虚线全部收成一条统一的淡灰线。
+                // 只关颜色不关粗细的话，矛盾仍是 2.4dp —— 图上还在用另一种语言说同一件事。
                 drawLine(
-                    color = edgeColor(bc, n.edgeType).copy(alpha = lineAlpha),
+                    color = (if (layers.edgeTypes) edgeColor(bc, n.edgeType) else bc.jump)
+                        .copy(alpha = lineAlpha * if (layers.edgeTypes) 1f else 0.55f),
                     start = centerPt,
                     end = at(n.title),
-                    // 矛盾最粗（要看得出冲突），Mention 最细且虚线（它是弱关系）
-                    strokeWidth = when (n.edgeType) {
-                        "Contradicts" -> 2.4f
-                        "Mention" -> 1.2f
+                    strokeWidth = (when {
+                        !layers.edgeTypes -> 1.5f
+                        // 矛盾最粗（要看得出冲突），Mention 最细且虚线（它是弱关系）
+                        n.edgeType == "Contradicts" -> 2.4f
+                        n.edgeType == "Mention" -> 1.2f
                         else -> 1.8f
-                    }.dp.toPx(),
-                    pathEffect = if (n.edgeType == "Mention") {
+                    }).dp.toPx(),
+                    pathEffect = if (layers.edgeTypes && n.edgeType == "Mention") {
                         PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
                     } else {
                         null
@@ -563,7 +587,7 @@ fun BrainScreen(
             //    现在改成三层同心柔光，没有描边、没有虚线——它只负责说「你从这儿过来的」。
             val fromTitle = from
             val ta = trailAlpha.value
-            if (fromTitle != null && ta > 0.01f && l.positions.containsKey(fromTitle)) {
+            if (layers.trail && fromTitle != null && ta > 0.01f && l.positions.containsKey(fromTitle)) {
                 val fp = at(fromTitle)
                 val b = l.boxes.getValue(fromTitle)
                 val hw = px(b.w) / 2
@@ -603,6 +627,7 @@ fun BrainScreen(
                     status = node?.status ?: NodeStatus.UNKNOWN,
                     alpha = t * dim,
                     goalWeight = gw,
+                    showStatus = layers.status,
                 )
                 drawLines(
                     lineLayouts[n.title].orEmpty(),
@@ -613,7 +638,7 @@ fun BrainScreen(
             }
 
             // 3.5) 关系标签：白色药丸 + 类型文字。压在节点之上、中心之下。
-            if (prog.value >= 0.35f) { // 动画前半段不画，避免标签在乱飞时闪
+            if (layers.edgeLabels && prog.value >= 0.35f) { // 动画前半段不画，避免标签在乱飞时闪
                 for ((title, lp) in labelLayouts) {
                     val (pos, tl, w) = lp
                     val c = Offset(px(pos.x), px(pos.y))
@@ -684,8 +709,9 @@ fun BrainScreen(
                 .navigationBarsPadding()
                 .padding(start = 12.dp, bottom = 10.dp),
         ) {
-        // 图例（S11）：五种颜色不配图例就只是五种颜色。
-        Row(
+        // 图例（S11）只在对应图层打开时才画：
+        // 「五种颜色不配图例就只是五种颜色」——反过来，图层关掉了还留着图例就是纯噪音。
+        if (layers.edgeTypes) Row(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -711,7 +737,7 @@ fun BrainScreen(
 
         // 目标模式图例（D27）：光靠颜色说不清「紫点/绿点/淡色」各是什么意思。
         // 只在真的有当前目标时出现——没有目标却给一行「核心/相关」是噪音。
-        if (goalId != null && goalWeights.isNotEmpty()) {
+        if (layers.goal && goalId != null && goalWeights.isNotEmpty()) {
             Row(
                 Modifier.padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -747,6 +773,32 @@ fun BrainScreen(
                 modifier = Modifier.padding(top = 3.dp),
             )
         }
+        }
+
+        // 「显示」入口：右下角一枚小药丸，抽屉的一部分开关都在里面。
+        // 放右下而不是跟着图例挤左下：左下已经有图例 + 未展开计数 + 手势导航条。
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 12.dp, bottom = 10.dp)
+                .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable { showLayers = true }
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+        ) {
+            Text(
+                "显示",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (showLayers) {
+            LayersDialog(
+                layers = layers,
+                onChange = onLayersChange,
+                onDismiss = { showLayers = false },
+            )
         }
 
         // 详情抽屉必须是 Box 的**最后一个**子节点。
@@ -811,6 +863,11 @@ private fun DrawScope.drawNode(
      * 只有 ≥2 才在右上角画点——「了解」那档满屏都是点，反而看不出重点。
      */
     goalWeight: Int? = null,
+    /**
+     * 图层「节点状态」关掉时传 false：不再用描边颜色/虚线/双圈讲状态。
+     * 只留一道很淡的中性细线——节点还是要有边界，但那不是「信息」。
+     */
+    showStatus: Boolean = true,
 ) {
     val capR = h / 2f
     val r = CornerRadius(if (capR > 18.dp.toPx()) 13.dp.toPx() else 17.dp.toPx())
@@ -818,12 +875,16 @@ private fun DrawScope.drawNode(
     val size = Size(w, h)
     drawRoundRect(bc.nodeBg.copy(alpha = alpha), topLeft, size, r)
 
-    val (stroke, dashed) = when (status) {
-        NodeStatus.FORMAL -> bc.child to false
-        NodeStatus.YOURS -> bc.yoursColor to false
-        NodeStatus.CANDIDATE -> bc.jump to true
-        // 未知状态（手改的「草案」之类）画实线紫框：和「候选」（虚线，可升级）区分开
-        else -> bc.jump to false
+    val (stroke, dashed) = if (!showStatus) {
+        bc.jump.copy(alpha = 0.35f) to false
+    } else {
+        when (status) {
+            NodeStatus.FORMAL -> bc.child to false
+            NodeStatus.YOURS -> bc.yoursColor to false
+            NodeStatus.CANDIDATE -> bc.jump to true
+            // 未知状态（手改的「草案」之类）画实线紫框：和「候选」（虚线，可升级）区分开
+            else -> bc.jump to false
+        }
     }
     drawRoundRect(
         color = stroke.copy(alpha = alpha),
@@ -835,7 +896,7 @@ private fun DrawScope.drawNode(
             pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())) else null,
         ),
     )
-    if (status == NodeStatus.YOURS) {
+    if (showStatus && status == NodeStatus.YOURS) {
         // 「你的」= 双圈：内缩一道淡一点的线
         val inset = 3.dp.toPx()
         drawRoundRect(
@@ -878,5 +939,91 @@ private fun DrawScope.drawLines(
             topLeft = Offset(center.x - tl.size.width / 2f, ly - tl.size.height / 2f),
             color = color,
         )
+    }
+}
+
+/**
+ * 「图上显示什么」（S20）。
+ *
+ * 五个开关对应图上五个编码通道。**不是开关一堆装饰**：每一条都对应一类信息，
+ * 关掉之后图的读法会变（例如关掉「关系类型」，边就只剩「有没有连着」）。
+ * 所以每一行都给一句人话说明，而不是光一个 Switch。
+ */
+@Composable
+private fun LayersDialog(
+    layers: BrainLayers,
+    onChange: (BrainLayers) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+        dismissButton = {
+            TextButton(onClick = { onChange(BrainLayers.DEFAULT) }) { Text("恢复默认") }
+        },
+        title = { Text("图上显示什么") },
+        text = {
+            Column {
+                Text(
+                    "关掉的图层不画。选择存在这台机器上。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                LayerRow(
+                    "节点状态",
+                    "候选虚线 / 正式绿线 / 你的双圈",
+                    layers.status,
+                ) { onChange(layers.copy(status = it)) }
+                LayerRow(
+                    "目标标记",
+                    "目标外淡到 45%，核心/相关打个点",
+                    layers.goal,
+                ) { onChange(layers.copy(goal = it)) }
+                LayerRow(
+                    "关系类型",
+                    "五种边各一色，矛盾最粗、提及虚线",
+                    layers.edgeTypes,
+                ) { onChange(layers.copy(edgeTypes = it)) }
+                LayerRow(
+                    "关系标签",
+                    "连线中点的「上下级 / 使用」文字",
+                    layers.edgeLabels,
+                ) { onChange(layers.copy(edgeLabels = it)) }
+                LayerRow(
+                    "来路",
+                    "你刚才从哪个节点过来的柔光",
+                    layers.trail,
+                ) { onChange(layers.copy(trail = it)) }
+            }
+        },
+    )
+}
+
+@Composable
+private fun LayerRow(
+    title: String,
+    desc: String,
+    on: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onToggle(!on) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                desc,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = on, onCheckedChange = onToggle)
     }
 }

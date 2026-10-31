@@ -27,6 +27,7 @@ object AppPrefs {
     private const val K_DEBUG = "debug_mode"
     private const val K_REVIEW_GOAL = "review_goal"
     private const val K_LIBRARY = "library_path"
+    private const val K_BRAIN_LAYERS = "brain_layers"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -92,5 +93,15 @@ object AppPrefs {
 
     fun setDebug(ctx: Context, on: Boolean) {
         p(ctx).edit().putBoolean(K_DEBUG, on).apply()
+    }
+
+    /* ── 脑图图层开关（S20） ── */
+
+    /** 没存过就用默认（克制那一套，见 [BrainLayers]）。 */
+    fun brainLayers(ctx: Context): BrainLayers =
+        BrainLayers.parse(p(ctx).getString(K_BRAIN_LAYERS, null))
+
+    fun setBrainLayers(ctx: Context, layers: BrainLayers) {
+        p(ctx).edit().putString(K_BRAIN_LAYERS, layers.encode()).apply()
     }
 }
