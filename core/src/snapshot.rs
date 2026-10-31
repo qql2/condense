@@ -278,7 +278,28 @@ fn write_node(out: &mut String, n: &CondenseNode) {
     }
     out.push_str("],\"srs\":");
     srs_json(out, &n.srs);
-    out.push_str(",\"edges\":[");
+    // 细颗粒调度（D19）：陈述级 / 边级。**这两个字段漏过一次**——
+    // 快照不输出它们，前端只能置空，于是「复习队列里那些评过分的卡片全部消失」，
+    // 而且不报错、不显眼，只有翻复习页才看得出来。加字段时请把这里当唯一清单。
+    out.push_str(",\"srsStmt\":{");
+    for (i, (k, v)) in n.srs_stmt.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        str_json(out, k);
+        out.push(':');
+        srs_json(out, v);
+    }
+    out.push_str("},\"srsEdge\":{");
+    for (i, (k, v)) in n.srs_edge.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        str_json(out, k);
+        out.push(':');
+        srs_json(out, v);
+    }
+    out.push_str("},\"edges\":[");
     for (i, e) in n.edges.iter().enumerate() {
         if i > 0 {
             out.push(',');
