@@ -480,6 +480,20 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 }
             }
         }
+        "proposals_list" => {
+            // 质检台：读 <库根>/proposals.json（AI 比对报告）。没有文件 = 空提案，不是错误。
+            let root = session_root(dir);
+            let (generated_at, list) = condense::compare::read_proposals(&root.join("proposals.json"));
+            let mut out = String::from("{\"generatedAt\":");
+            out.push_str(&generated_at.map(|s| jstr(&s)).unwrap_or_else(|| "null".to_string()));
+            out.push_str(",\"proposals\":[");
+            for (i, p) in list.iter().enumerate() {
+                if i > 0 { out.push(','); }
+                out.push_str(&p.to_json());
+            }
+            out.push_str("]}");
+            Ok(out)
+        }
         "session_list" => {
             // dir 传进来的是 nodesDir；会话目录是它的**兄弟**（`<库根>/sessions`）。
             // 少了 parent() 就会去找 `nodes/sessions`——文件一直都在，只是永远读不到。
