@@ -149,8 +149,22 @@ fun HapticsLab(onReload: () -> Unit = {}) {
                         report = null
                         scope.launch {
                             val dir = com.qql2.condense.data.KnowledgeStore.nodesDir(ctx)
-                            val a = com.qql2.condense.data.CoreSnapshot.load(dir)
-                            val b = com.qql2.condense.data.KnowledgeStore.load(ctx)
+                            // 全部在 Dispatchers.Default 上测。**线程必须一致**：
+                            // 内核那一次如果留在 Main 上跑，会被 UI 线程的高优先级
+                            // （THREAD_PRIORITY_DISPLAY）抬快 60%+（实测 1185 vs 1975），
+                            // 而用户真实读库永远发生在 Default 上。拿 UI 线程的数字跟
+                            // 后台线程的数字比，等于在两个赛道各测各的。
+                            val (a, b) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                // 两条路径各自 GC 之后再测：先跑的那条会留下 560 个节点对象 +
+                                // 一份 2MB 字符串，后跑的那条撞 GC 会凭空多出几百毫秒。
+                                System.gc()
+                                Thread.sleep(80)
+                                val x = com.qql2.condense.data.CoreSnapshot.load(dir)
+                                System.gc()
+                                Thread.sleep(80)
+                                val y = com.qql2.condense.data.KnowledgeStore.load(ctx)
+                                x to y
+                            }
                             val sb = StringBuilder()
                             if (a == null) {
                                 ok = false
@@ -163,7 +177,15 @@ fun HapticsLab(onReload: () -> Unit = {}) {
                                 val same = a.nodes.size == b.nodes.size && sa == sbN && ea == eb
                                 ok = same
                                 sb.append("内核：${a.nodes.size} 节点 / $sa 陈述 / $ea 边 · ${a.totalMs} ms\n")
-                                sb.append("现有：${b.nodes.size} 节点 / $sbN 陈述 / $eb 边 · ${b.scanMs + b.parseMs} ms\n")
+                                // 走内核时 scanMs 恒为 0（扫描发生在 Rust 里），Kotlin 路径扫 560 个文件
+                                // 不可能 0ms。所以这一行能直接看出「现有」到底走了哪条路——对账最怕
+                                // 两条都走内核却以为在对比，那数字好看但什么也没证明。
+                                val viaCore = b.scanMs == 0L
+                                sb.append(
+                                    "现有：${b.nodes.size} 节点 / $sbN 陈述 / $eb 边 · " +
+                                        "${b.scanMs + b.parseMs} ms（scan ${b.scanMs} + parse ${b.parseMs}，" +
+                                        "路径：${if (viaCore) "内核" else "Kotlin"}）\n",
+                                )
                                 sb.append(if (same) "✓ 三项计数一致" else "✗ 计数不一致（绝不能切换）")
                             }
                             report = sb.toString()
@@ -175,7 +197,10 @@ fun HapticsLab(onReload: () -> Unit = {}) {
                 // 不自动刷——用户得看见切换前后的数字，而不是被悄悄换掉。
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val ctx2 = LocalContext.current
-                    val engine = com.qql2.condense.data.AppPrefs.coreEngine(ctx2)
+                    // **必须是 state，不能直接读**：直接读 preferences 只在首次组合时取一次，
+                    // 点完按钮值变了但界面不重组，显示的还是旧引擎——实测骗了自己两次，
+                    // 以为「点击没生效」，重启后才发现早就切过去了。
+                    var engine by remember { mutableStateOf(com.qql2.condense.data.AppPrefs.coreEngine(ctx2)) }
                     Text(
                         "当前引擎：${if (engine == "rust") "Rust 内核" else "Kotlin"}",
                         style = MaterialTheme.typography.bodySmall,
@@ -184,9 +209,9 @@ fun HapticsLab(onReload: () -> Unit = {}) {
                     )
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(onClick = {
-                        com.qql2.condense.data.AppPrefs.setCoreEngine(
-                            ctx2, if (engine == "rust") "kotlin" else "rust",
-                        )
+                        val next = if (engine == "rust") "kotlin" else "rust"
+                        com.qql2.condense.data.AppPrefs.setCoreEngine(ctx2, next)
+                        engine = next
                         onReload()
                     }) { Text(if (engine == "rust") "切回 Kotlin" else "切到内核") }
                 }
