@@ -1,6 +1,10 @@
 package com.qql2.condense.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -206,6 +210,20 @@ fun NodeSheet(
      */
     val tab = remember { mutableStateOf(0) }
 
+    /**
+     * 操作条 + 标签行要不要收起来（S22）。
+     *
+     * 用户要的是 Edge 那种「往下滚就把工具栏收走，往回滚再露出来」。
+     * 为什么是**方向触发 + 短动画**而不是「跟着手指逐像素位移」：
+     * 逐像素要让两栏高度变成滚动量的函数，一旦用户中途反悔，两栏会停在半截；
+     * 而这两栏一收一放是 44dp 级别的跳变，给 160ms 的过场就足够顺，且状态只有开/关两种。
+     */
+    var headerHidden by remember { mutableStateOf(false) }
+    var scrollAcc by remember { mutableStateOf(0f) }
+    val hideAt = with(LocalDensity.current) { 14.dp.toPx() }
+    // 抽屉改档时把两栏放出来：换了高度，用户多半要重新看内容结构
+    LaunchedEffect(snap) { headerHidden = false }
+
     LaunchedEffect(hs) {
         height.snapTo(hs[snap])
     }
@@ -302,6 +320,22 @@ fun NodeSheet(
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
+
+                // Edge 式自动隐藏（S22）：**只认 consumed**，也就是「列表自己真的滚了」。
+                // available 是列表吃不下、要交给抽屉的那部分，那是改高度，不是滚动。
+                //
+                // 方向约定：consumed.y < 0 = 内容往上走 = 手指往上滑 = 用户在看后面的内容 → 收两栏；
+                // consumed.y > 0 = 手指往下滑（回看前面）→ 露出来。
+                if (consumed.y != 0f) {
+                    scrollAcc += consumed.y
+                    if (scrollAcc < -hideAt && !headerHidden) {
+                        headerHidden = true
+                        scrollAcc = 0f
+                    } else if (scrollAcc > hideAt && headerHidden) {
+                        headerHidden = false
+                        scrollAcc = 0f
+                    }
+                }
                 // **只认 available**。`available` 的语义是「子列表吃剩下的位移」，
                 // 它本身已经减过 consumed 了。
                 //
@@ -421,12 +455,19 @@ fun NodeSheet(
 
             Spacer(Modifier.height(6.dp))
             HorizontalDivider()
-            // 操作条（正式/历史/改名/已认可）也要能拖：用户手指落在这条上往下滑很自然
-            ApproveBar(node, actions, dragArea())
+            // 操作条（正式/历史/改名/已认可）也要能拖：用户手指落在这条上往下滑很自然。
+            // S22：滚动时整条收起——它是「动作」，不是「内容」，读长列表时让位。
+            AnimatedVisibility(
+                visible = !headerHidden,
+                enter = expandVertically(tween(160)),
+                exit = shrinkVertically(tween(160)),
+            ) {
+                ApproveBar(node, actions, dragArea())
+            }
             // 内容区下拉收起（S10-3）：手指落在陈述区往下拖，也把抽屉收回去，
             // 不必先精确抓到那根 4dp 的把手（真机上基本抓不住）。
             Box(Modifier.weight(1f).nestedScroll(contentNested)) {
-                DetailBody(node, relations, actions, allNodes, tab, dragArea())
+                DetailBody(node, relations, actions, allNodes, tab, dragArea(), !headerHidden)
             }
         }
     }
@@ -832,6 +873,8 @@ private fun DetailBody(
     tabState: MutableState<Int>,
     /** 抽屉竖拖（S19）：标签行也要能下滑收抽屉，横滑仍归 swipeTabs */
     tabDrag: Modifier = Modifier,
+    /** S22：滚动时整行标签也收起（与操作条同步，一次手势只该动一组） */
+    headerVisible: Boolean = true,
 ) {
     // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
@@ -854,6 +897,11 @@ private fun DetailBody(
         // 手指落在「陈述 / 关系 / 对话」上横着划时，位移会一路冒泡到最外层的
         // 顶部 Pager——用户看到的是「在抽屉里横滑，结果整个页面跳到了复习/质检」。
         // 抽屉占了大半屏，落在标签上开划是常事，所以这里必须自己兜住。
+        AnimatedVisibility(
+            visible = headerVisible,
+            enter = expandVertically(tween(160)),
+            exit = shrinkVertically(tween(160)),
+        ) {
         Row(
             Modifier
                 // fillMaxWidth：不加的话这一行只有三个标签那么宽，
@@ -880,7 +928,9 @@ private fun DetailBody(
                 )
             }
         }
-        HorizontalDivider()
+            // 分隔线跟着标签行一起收：标签没了还留一条线，看着像内容被截断
+            HorizontalDivider()
+        }
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { p ->
             when (p) {
                 0 -> StatementList(node, actions.replace)

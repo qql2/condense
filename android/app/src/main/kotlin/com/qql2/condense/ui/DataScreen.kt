@@ -243,8 +243,13 @@ fun DataScreen(
             }
         }
 
-        // 多库切换（S11-5）：只在真的有第二个库时出现——一个库却给个切换器是纯噪音
-        if (libraries.size > 1) {
+        // 多库切换（S11-5，S22 改）。
+        //
+        // 原来这里是 `if (libraries.size > 1)`：只有一个库时整块不渲染。
+        // 结果是「手机上还没建过第二个库」的用户**永远看不到这个入口**，
+        // 反馈成了「Web 有切换知识库，安卓没有」——功能在，只是被数据挡在门外。
+        // 入口该由功能决定，不该由当前数据决定。
+        run {
             var pick by remember { mutableStateOf(false) }
             Row(
                 Modifier
@@ -267,7 +272,11 @@ fun DataScreen(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
                 )
-                Text("切换", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    if (libraries.size > 1) "切换" else "切换 / 新建",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
             if (pick) {
                 AlertDialog(
@@ -275,6 +284,15 @@ fun DataScreen(
                     title = { Text("切换知识库") },
                     text = {
                         Column {
+                            if (libraries.size <= 1) {
+                                Text(
+                                    "现在只有一个库。新建一个就能在多个知识库之间切换" +
+                                        "（与 Web 端的「仓库」是同一套约定，插上同步两边都看得见）。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                            }
                             libraries.forEach { lib ->
                                 val on = lib.root == currentLibrary
                                 Text(
