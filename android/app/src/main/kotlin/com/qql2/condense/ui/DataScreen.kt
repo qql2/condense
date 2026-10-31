@@ -100,10 +100,21 @@ fun DataScreen(
     /** 当前生效的库根目录，用来判断哪个是选中项。 */
     currentLibrary: java.io.File? = null,
     onSwitchLibrary: (java.io.File) -> Unit = {},
+    /** 新建知识库：传名字，调用方负责建目录 + 切过去 + 重扫。 */
+    onCreateLibrary: (String) -> Unit = {},
+    /** 所有目标（goals.json 里的），用来在数据页切换。 */
+    goals: com.qql2.condense.data.GoalsFile = com.qql2.condense.data.GoalsFile.EMPTY,
+    /** 当前生效的目标 id（null = 不限目标）。与复习页是同一个偏好。 */
+    currentGoalId: String? = null,
+    onSwitchGoal: (String?) -> Unit = {},
 ) {
     val s = snapshot
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    // 新建知识库的输入与错误（名字不合法、重名都在这里说清楚）
+    var newName by remember { mutableStateOf("") }
+    var newErr by remember { mutableStateOf<String?>(null) }
+    var pickGoal by remember { mutableStateOf(false) }
     var importMsg by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
 
@@ -258,10 +269,134 @@ fun DataScreen(
                                         .padding(vertical = 10.dp),
                                 )
                             }
+
+                            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                            OutlinedTextField(
+                                value = newName,
+                                onValueChange = {
+                                    newName = it
+                                    newErr = null
+                                },
+                                label = { Text("新建知识库", style = MaterialTheme.typography.labelSmall) },
+                                placeholder = {
+                                    Text("名字：字母/数字/汉字/-/_", style = MaterialTheme.typography.labelSmall)
+                                },
+                                singleLine = true,
+                                isError = newErr != null,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            newErr?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    "创建并切换",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (newName.isBlank()) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier
+                                        .clickable(enabled = newName.isNotBlank()) {
+                                            runCatching { onCreateLibrary(newName.trim()) }
+                                                .onSuccess {
+                                                    newName = ""
+                                                    newErr = null
+                                                    pick = false
+                                                }
+                                                .onFailure { newErr = it.message ?: "创建失败" }
+                                        }
+                                        .padding(8.dp),
+                                )
+                            }
                         }
                     },
                     confirmButton = {
                         Text("关闭", modifier = Modifier.clickable { pick = false }.padding(8.dp))
+                    },
+                    // 新建：与 Web 端 /api/repos/create 同一个落点（<base>/repos/<name>/nodes），
+                    // 手机建的库插上同步之后 PC 端也能看见。
+                    dismissButton = null,
+                )
+            }
+        }
+
+        // 目标：与复习页**同一份状态**（goalId 由 MainActivity 持有）。
+        // 之前只能进复习页切，数据页看不到「现在你在学哪个目标」。
+        if (goals.goals.isNotEmpty()) {
+            val cur = goals.goals.firstOrNull { it.id == currentGoalId }
+            Card(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                ),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "目标",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        cur?.title ?: "不限目标",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (goals.goals.size > 1) "切换" else "${goals.goals.size} 个",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (goals.goals.size > 1) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.clickable(enabled = goals.goals.size > 1) {
+                            pickGoal = true
+                        },
+                    )
+                }
+            }
+            if (pickGoal) {
+                AlertDialog(
+                    onDismissRequest = { pickGoal = false },
+                    title = { Text("切换目标") },
+                    text = {
+                        Column {
+                            @Composable
+                            fun row(label: String, id: String?) {
+                                val on = currentGoalId == id
+                                Text(
+                                    (if (on) "✓ " else "   ") + label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (on) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            pickGoal = false
+                                            onSwitchGoal(id)
+                                        }
+                                        .padding(vertical = 10.dp),
+                                )
+                            }
+                            row("不限目标（全部节点）", null)
+                            goals.goals.forEach { g ->
+                                val n = g.nodes.size
+                                row("${g.title}（$n 个节点）", g.id)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Text("关闭", modifier = Modifier.clickable { pickGoal = false }.padding(8.dp))
                     },
                 )
             }

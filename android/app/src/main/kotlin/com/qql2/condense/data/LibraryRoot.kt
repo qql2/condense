@@ -80,6 +80,31 @@ object LibraryRoot {
     }
 
     /**
+     * 在 `repos/` 下新建一个知识库，返回它的根目录；名字不合法或已存在则抛。
+     *
+     * 与 Web 端 `/api/repos/create` 同一个落点（`<base>/repos/<name>/nodes`）——
+     * 手机建出来的库，插上同步之后 PC 端的仓库列表里就能看见，反过来也一样。
+     *
+     * **名字必须净化**：它会拼进路径。只允许字母数字、汉字、`-`、`_`，长度 1~32；
+     * `..`、`/`、`.` 一律拒绝——这是路径穿越，不是「名字不好看」。
+     */
+    fun create(context: Context, rawName: String): File {
+        val name = rawName.trim()
+        require(name.isNotEmpty()) { "名字不能为空" }
+        require(name.length <= 32) { "名字最多 32 个字" }
+        require(name.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+            "名字只能用字母、数字、汉字、- 和 _"
+        }
+        val base = if (hasAccess(context)) publicRoot() else privateRoot(context)
+        val reposDir = File(base, "repos")
+        val root = File(reposDir, name)
+        require(!root.exists()) { "已经有叫「$name」的知识库了" }
+        val nodes = File(root, "nodes")
+        check(nodes.mkdirs()) { "建不了目录：${nodes.absolutePath}" }
+        return root
+    }
+
+    /**
      * 私有目录里还有多少个节点 —— 迁移前给用户一句准确的数，而不是「正在处理」。
      *
      * **必须拼上 `nodes/` 这一级**：根目录下还躺着 `goals.json` 和 `nodes` 目录本身，

@@ -101,6 +101,9 @@ fun ReviewScreen(
     onSnooze: suspend (String, ReviewItem) -> String,
     onSessionEnd: () -> Unit,
     goals: GoalsFile = GoalsFile.EMPTY,
+    /** 当前目标 id（null = 全部）。**由上层持有**：数据页也能切，两处必须是同一份状态。 */
+    goalId: String? = null,
+    onSwitchGoal: (String?) -> Unit = {},
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -122,8 +125,8 @@ fun ReviewScreen(
     val today = todayShanghai()
     val now = remember(today) { LocalDateTime.now() }
     // 目标切换（S11-4）：原来只能用 goals.json 里标着 active 的那一个，有两个目标时另一个等于看不见。
-    // 现在可切换，选择记在本机——不改 goals.json，那是 PC 端质检台的文件，手机端只读。
-    var goalId by remember { mutableStateOf(AppPrefs.reviewGoal(context)) }
+    // 选择记在本机（不改 goals.json，那是 PC 端质检台的文件，手机端只读）；
+    // **状态由 MainActivity 持有**——数据页也能切，两处必须是同一个值。
     val activeGoal = remember(goalId, goals) { goals.goals.firstOrNull { it.id == goalId } }
     val dueQueue = remember(nodes, today, goalId, goals) {
         buildQueue(nodes, today, now, activeGoal?.nodes)
@@ -198,10 +201,7 @@ fun ReviewScreen(
             today = today,
             goals = goals.goals,
             activeGoal = activeGoal,
-            onSelectGoal = { id ->
-                goalId = id
-                AppPrefs.setReviewGoal(context, id)
-            },
+            onSelectGoal = { id -> onSwitchGoal(id) },
             onStart = ::start,
         )
         "card" -> {

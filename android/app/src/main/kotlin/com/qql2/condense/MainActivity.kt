@@ -147,6 +147,10 @@ private fun AppRoot(
     }
     // 调试模式：控制「手感」这类开发者页面要不要出现在 Tab 里。
     // 普通用户看到的应该只有三个正经入口。
+    // 当前目标：**一处持有，两处使用**（复习页 + 数据页）。
+    // 之前只有复习页自己有 state，数据页切了它不知道——同一个偏好在两个 remember 里各存一份，
+    // 必然对不上。这是「引擎开关不刷新」那个 bug 的同一类问题。
+    var goalId by remember { mutableStateOf(AppPrefs.reviewGoal(context)) }
     var debug by remember { mutableStateOf(AppPrefs.debug(context)) }
     val visibleScreens = remember(debug) {
         // 质检台不是开发者页：AI 给的裁决建议，普通用户也该看得到。
@@ -468,6 +472,11 @@ private fun AppRoot(
                         // 会话中途不刷——逐条评分记在本地，磁盘是真相源，中途杀掉也不丢一致性。
                         onSessionEnd = ::reload,
                         goals = s.goals,
+                        goalId = goalId,
+                        onSwitchGoal = { id ->
+                            AppPrefs.setReviewGoal(context, id)
+                            goalId = id
+                        },
                     )
                 }
                 Screen.DATA -> DataScreen(
@@ -493,6 +502,19 @@ private fun AppRoot(
                     // 多库切换：切完立刻重扫（快照、目标、冲突都跟着换库）
                     libraries = LibraryRoot.libraries(context),
                     currentLibrary = LibraryRoot.root(context),
+                    onCreateLibrary = { name ->
+                        // 建目录 + 切过去 + 重扫。名字校验在 LibraryRoot.create 里（抛异常给弹窗显示）。
+                        // 同步执行：建一个空目录是毫秒级，为它开协程反而拿不到异常。
+                        val root = LibraryRoot.create(context, name)
+                        AppPrefs.setLibraryPath(context, root.absolutePath)
+                        reload()
+                    },
+                    goals = snapshot?.goals ?: com.qql2.condense.data.GoalsFile.EMPTY,
+                    currentGoalId = goalId,
+                    onSwitchGoal = { id ->
+                        AppPrefs.setReviewGoal(context, id)
+                        goalId = id
+                    },
                     onSwitchLibrary = { dir ->
                         AppPrefs.setLibraryPath(context, dir.absolutePath)
                         reload()
