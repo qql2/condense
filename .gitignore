@@ -12,6 +12,9 @@ data/repos/*
 # D24 例外（qql2 2026-10-22 拍板）：正式知识库随 git 版本化，多机同步零成本；
 # 测试仓库依旧被上面的通配忽略
 !data/repos/xreal-dev/
+# S25：默认库搬进 repos/default 之后，它承接了原来 data/nodes 的地位——
+# 那份是随 git 版本化的正式知识库，忽略掉等于把 500 个节点从版本控制里删了。
+!data/repos/default/
 
 # SSR 渲染冒烟检查产物
 web-ui/.ssr-out/
