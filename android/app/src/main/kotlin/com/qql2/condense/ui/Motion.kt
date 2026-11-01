@@ -1,20 +1,37 @@
 package com.qql2.condense.ui
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.delay
 
 /**
- * 动效的**唯一规格表**（S27）。
+ * 动效的**唯一规格表**（S27 立，S28 补齐原语）。
  *
  * 用户的原话是「先有动画，后面再做减法」——所以这一版的目标是把「该有的反馈」
  * 都补上，而不是每个地方各自发明一个时长。时长一散，后面做减法时会发现
@@ -32,6 +49,20 @@ object Motion {
     const val BASE = 220
     const val SLOW = 320
 
+    /**
+     * 交错进场的间隔。列表一次性出现会「糊」成一片，错开一点才看得出「一条一条来的」。
+     *
+     * 为什么是 24ms：一屏 8 条走完是 192ms，正好落在 [BASE] 一档以内——
+     * 整屏看完的时间仍然像「一次出现」，而不是「排队出现」。
+     */
+    const val STAGGER = 24
+
+    /**
+     * 交错最多叠几项。列表很长时不能让第 40 条等 960ms——
+     * 那时候用户已经在滑了，晚到的条目看起来就像「加载慢」。
+     */
+    const val STAGGER_MAX = 8
+
     /** 起步快、收尾慢。短时长里比 Material 默认的更容易读成「动作」而不是「渐变」。 */
     val EASE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
@@ -42,6 +73,15 @@ object Motion {
     /** 需要一点回弹时用它（抽屉落位、卡片放大）。阻尼偏大，别晃。 */
     fun springy() = spring<Float>(
         dampingRatio = Spring.DampingRatioLowBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+    )
+
+    /**
+     * 吸附/落位用：**几乎不回弹**。抽屉换档、进度条追平这类「机械件归位」的动作
+     * 不该有弹性——它不是在被人扔出去，是在找位置。
+     */
+    fun settle() = spring<Float>(
+        dampingRatio = 0.9f,
         stiffness = Spring.StiffnessMediumLow,
     )
 }
@@ -96,7 +136,9 @@ fun Modifier.enterFrom(
     }
 }
 
-/** 大块内容进场（抽屉、整页）：比 [enterFrom] 多走一点距离，慢一档。 */
+/**
+ * 大块内容进场（抽屉、整页）：比 [enterFrom] 多走一点距离，慢一档。
+ */
 @Composable
 fun Modifier.enterSheet(shown: Boolean): Modifier {
     val p by animateFloatAsState(
@@ -109,6 +151,107 @@ fun Modifier.enterSheet(shown: Boolean): Modifier {
         translationY = (1f - p) * 28f * density
         scaleX = 0.985f + 0.015f * p
         scaleY = 0.985f + 0.015f * p
-        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+        transformOrigin = TransformOrigin(0.5f, 1f)
     }
+}
+
+/**
+ * 交错进场：按 [index] 晚 [Motion.STAGGER] 毫秒，封顶 [Motion.STAGGER_MAX] 层。
+ *
+ * 为什么抽出来：S27 在两个地方手写了「remember + LaunchedEffect + delay + enterFrom」，
+ * 三行样板重复两次就开始各写各的（一个 delay 22ms、一个 24ms）。间隔一旦分叉，
+ * 做减法时没法一键调。
+ *
+ * [key] 变化时重放一次。列表项用条目 id 当 key：序号变了但同一条内容不该重放。
+ */
+@Composable
+fun Modifier.staggerIn(
+    index: Int,
+    key: Any? = Unit,
+    distanceDp: Float = 8f,
+): Modifier {
+    var shown by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key) {
+        val wait = index.coerceIn(0, Motion.STAGGER_MAX) * Motion.STAGGER
+        if (wait > 0) delay(wait.toLong())
+        shown = true
+    }
+    return enterFrom(shown, distanceDp = distanceDp)
+}
+
+/**
+ * 弹出：从 [from] 缩放 + 淡入。给「刚刚出现的结果」用（评分结果、完成页的数字）。
+ *
+ * 与 [enterFrom] 的分工：那个是「内容排队进场」（位移为主），
+ * 这个是「这一下就有了」（缩放为主，原地不动）。同一屏里两者混用会显得乱，
+ * 一个容器里只用一种。
+ */
+@Composable
+fun Modifier.popIn(shown: Boolean, from: Float = 0.92f): Modifier {
+    val p by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+        label = "popIn",
+    )
+    return graphicsLayer {
+        alpha = p
+        scaleX = from + (1f - from) * p
+        scaleY = from + (1f - from) * p
+    }
+}
+
+/**
+ * 一次性染色：`trigger` 变成**新值**的那一下铺一层 [color]，然后 500ms 淡掉。
+ *
+ * 为什么要这个：评分之后条目会整体变淡（「退到后面去」），但「变淡」只说清了
+ * 「它不再是当前项」，说不出「你点的是哪一档」。染的那一下用的是档位色，
+ * 于是「忘了」红、「记得」绿——颜色和触感强度同时到位。
+ *
+ * 第一次组合不染色（`prev == trigger`），否则重新进页面时整屏会闪一遍。
+ */
+@Composable
+fun Modifier.washOn(
+    trigger: Any?,
+    color: Color,
+    peak: Float = 0.16f,
+    durationMs: Int = 520,
+): Modifier {
+    val a = remember { Animatable(0f) }
+    var prev by remember { mutableStateOf(trigger) }
+    LaunchedEffect(trigger) {
+        if (prev == trigger) return@LaunchedEffect
+        prev = trigger
+        a.snapTo(peak)
+        a.animateTo(0f, tween(durationMs, easing = Motion.EASE))
+    }
+    return drawBehind {
+        val v = a.value
+        if (v > 0.002f) drawRect(color.copy(alpha = v))
+    }
+}
+
+/**
+ * 阶段转场：新内容从一侧推进、旧内容往另一侧退出。
+ *
+ * [rank] 给每个状态一个**单调序号**（队列=0、卡片=1、完成=2），方向由它算：
+ * 前进时新内容从右边来，后退时从左边来。手写 `forward: Boolean` 不行——
+ * 转场发生在 `AnimatedContent` 内部，只有那里同时知道初始态和目标态。
+ *
+ * 位移取**屏宽的 1/10**（不是固定 dp）：转场是「换了一页」，位移该随屏幕走；
+ * 固定 dp 在大屏上会小到看不出方向。
+ */
+fun <S> slideFade(
+    rank: (S) -> Int,
+): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
+    val forward = rank(targetState) >= rank(initialState)
+    val dir = if (forward) 1 else -1
+    // 位移的 spec 是 IntOffset（按像素算的），淡入淡出的是 Float——两套不能混用，
+    // 类型写错会在编译期报「expected FiniteAnimationSpec<IntOffset>」。
+    val slide = tween<IntOffset>(Motion.BASE, easing = Motion.EASE)
+    val slowSlide = tween<IntOffset>(Motion.FAST, easing = Motion.EASE)
+    val enter = slideInHorizontally(slide) { full -> dir * full / 10 } +
+        fadeIn(tween(Motion.BASE, easing = Motion.EASE))
+    val exit = slideOutHorizontally(slowSlide) { full -> -dir * full / 12 } +
+        fadeOut(tween(Motion.FAST, easing = Motion.EASE))
+    enter togetherWith exit
 }

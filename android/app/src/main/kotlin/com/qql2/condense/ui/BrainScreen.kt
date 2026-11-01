@@ -1,10 +1,17 @@
 package com.qql2.condense.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -42,8 +49,10 @@ import androidx.compose.ui.geometry.Offset.Companion.Zero as _ZeroUnused
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -206,9 +215,38 @@ fun BrainScreen(
     var size by remember { mutableStateOf(IntSize.Zero) }
     // 「图上显示什么」面板（S20）
     var showLayers by remember { mutableStateOf(false) }
+    // 手指正压在哪个节点上（S28）。按下就亮一圈，抬手/滑走熄掉——
+    // 这一下比「跳过去」早，是「我按到的是这个」的唯一即时证据。
+    var pressTitle by remember { mutableStateOf<String?>(null) }
+    val pressGlow = remember { Animatable(0f) }
     // 触感：只给「用户做了一个决定」的瞬间，不给滚动/动画（那会震到手麻）
     val hapticView = LocalView.current
     val hapticCtx = LocalContext.current
+
+    // 抽屉开着时把地图「推后」一点（S28）。
+    // 不用遮罩（scrim）：遮罩的语义是「下面点不动了」，可这里地图还能点（点邻居换中心）。
+    // 用「缩小 + 压暗」表达「它退到后面去了」，不撒谎。
+    val pushBack by animateFloatAsState(
+        targetValue = if (sheetNode != null) 1f else 0f,
+        animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
+        label = "mapPushBack",
+    )
+    // 换缩放档 = 换一套尺寸重排，位置有 FLIP 兜着，但**字号和盒子是瞬变的**。
+    // 用一次「对焦」把瞬变盖住：整张图暗一下再回来，像镜头重新对了一次。
+    val zoomFocus = remember { Animatable(1f) }
+    var lastZoom by remember { mutableStateOf(zoom) }
+    LaunchedEffect(zoom) {
+        if (lastZoom == zoom) return@LaunchedEffect
+        lastZoom = zoom
+        zoomFocus.snapTo(0f)
+        zoomFocus.animateTo(1f, tween(Motion.BASE, easing = Motion.EASE))
+    }
+    // 按压光晕：按下快亮、松开慢熄。慢熄是留给「按下即导航」那条路——
+    // 节点已经飞走了，光圈还跟着它走一段，才看得出「飞的是我刚点的那个」。
+    LaunchedEffect(pressTitle) {
+        if (pressTitle != null) pressGlow.snapTo(1f)
+        else pressGlow.animateTo(0f, tween(Motion.BASE, easing = Motion.EASE))
+    }
 
     // 抽屉合上时必须通知外面放开顶部分页——不然「开着抽屉翻到复习页、再想滑回脑图」
     // 会滑不动（那一刻分页还锁着，而 BrainScreen 在后台看不到抽屉已经没人管了）。
@@ -431,6 +469,15 @@ fun BrainScreen(
         Canvas(
             Modifier
                 .fillMaxSize()
+                // 「推后」+「对焦」都只作用在图上，不作用在图例、缩放条：
+                // 那些是操作件，跟着一起缩会让人以为按钮也变小了。
+                .graphicsLayer {
+                    val k = 1f - 0.035f * pushBack + 0.02f * (1f - zoomFocus.value)
+                    scaleX = k
+                    scaleY = k
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                    alpha = (1f - 0.12f * pushBack) * (0.68f + 0.32f * zoomFocus.value)
+                }
                 .pointerInput(entries, center, nodes) {
                     // **不用 `detectTapGestures`**：它在「没有任何组件消费这次拖动」时
                     // 不会取消，抬手就照发一次点击。脑图是整块 Canvas，手指滑过去没有任何
@@ -442,30 +489,37 @@ fun BrainScreen(
                     // 长按阈值。比系统默认 500ms 略短：脑图上的长按只有一件事（开抽屉），
                     // 不需要和「选择文字」那种精细操作对齐。
                     val longMs = 450L
+                    // 命中查询：**倒序**（后画的在上层）。命中用目标位置：
+                    // 动画中点到的概率极低，而按目标位置判断更「跟手」——
+                    // 手指落点与心里想的那块更一致。
+                    fun hitAt(off: Offset): String? = entries.lastOrNull { (_, p, b) ->
+                        val x = (p.x * density).toFloat()
+                        val y = (p.y * density).toFloat()
+                        val w = (b.w * density).toFloat() / 2
+                        val h = (b.h * density).toFloat() / 2
+                        off.x >= x - w && off.x <= x + w && off.y >= y - h && off.y <= y + h
+                    }?.first
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // 按下就亮（S28）：不等抬手。抬手才反馈的话，手指按住不动的那几百
+                        // 毫秒里界面是死的——「到底按上了没有」全靠猜。
+                        pressTitle = hitAt(down.position)
                         var last = down
                         var moved = false
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (change.isConsumed) break // 被别的组件（如外层横滑）接管
-                            if ((change.position - down.position).getDistance() > slop) moved = true
+                            if ((change.position - down.position).getDistance() > slop) {
+                                moved = true
+                                pressTitle = null // 变成滑动了：这一下不再是「按某个节点」
+                            }
                             last = change
                             if (!change.pressed) break
                         }
+                        pressTitle = null
                         if (moved || last.pressed || last.isConsumed) return@awaitEachGesture
-                        val off = last.position
-                        // 倒序（后画的在上层）。命中用目标位置：动画中点到的概率极低，
-                        // 而按目标位置判断更「跟手」——手指落点与心里想的那块更一致。
-                        val hit = entries.lastOrNull { (_, p, b) ->
-                            val x = (p.x * density).toFloat()
-                            val y = (p.y * density).toFloat()
-                            val w = (b.w * density).toFloat() / 2
-                            val h = (b.h * density).toFloat() / 2
-                            off.x >= x - w && off.x <= x + w && off.y >= y - h && off.y <= y + h
-                        } ?: return@awaitEachGesture
-                        val title = hit.first
+                        val title = hitAt(last.position) ?: return@awaitEachGesture
                         // 长按 = 直接看这个节点的详情，**不用先飞过去再点中心**。
                         // 手势语义：点=导航（飞过去），长按=看内容（开抽屉）——
                         // 两者不抢同一个动作，所以不会「分不清自己触发了哪个」。
@@ -748,6 +802,27 @@ fun BrainScreen(
                 drawCircle(if (cGw >= 3) bc.accent else bc.child, dotR, dot)
                 drawCircle(bc.centerBg, dotR, dot, style = Stroke(1.4f.dp.toPx()))
             }
+
+            // 5) 按压光晕（S28）：最后画 = 压在最上层，连中心也压得过。
+            //    用户按的可能是任何一个节点，这一圈必须出现在**他按下的那一个**上。
+            val pt = pressTitle
+            val glow = pressGlow.value
+            if (pt != null && glow > 0.01f) {
+                val pb = if (pt == center) l.centerBox else l.boxes[pt]
+                if (pb != null && (pt == center || l.positions.containsKey(pt))) {
+                    val pc2 = if (pt == center) centerPt else at(pt)
+                    val grow = 1f + 0.06f * glow
+                    val w = px(pb.w) * grow
+                    val h = px(pb.h) * grow
+                    drawRoundRect(
+                        color = bc.accent.copy(alpha = 0.55f * glow),
+                        topLeft = Offset(pc2.x - w / 2, pc2.y - h / 2),
+                        size = Size(w, h),
+                        cornerRadius = CornerRadius(17.dp.toPx()),
+                        style = Stroke(width = 2f.dp.toPx()),
+                    )
+                }
+            }
         }
 
         // 底部信息区：图例 + 「还有 N 个未展开」，**竖着排**。
@@ -764,32 +839,42 @@ fun BrainScreen(
         //    而且显得莫名其妙」。图例是第一次见到这套编码时的辅助，熟了就是噪音。
         // 2) 打开时也不再是「五个色点 + 五个词」裸着摆：
         //    每行前面先写清它在讲什么（「线色 = 关系类型」），否则用户只能猜。
-        if (layers.legend && layers.edgeTypes) Row(
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // 3) 开关现在有进出场（S28）：图例是从左下「长」出来的一行字，
+        //    硬出现会让人以为点错了什么东西。
+        AnimatedVisibility(
+            visible = layers.legend && layers.edgeTypes,
+            enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)) +
+                expandVertically(tween(Motion.BASE, easing = Motion.EASE)),
+            exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
+                shrinkVertically(tween(Motion.BASE, easing = Motion.EASE)),
         ) {
-            Text(
-                "线色 = 关系类型",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            listOf(
-                "Base" to "基础",
-                "Child" to "上下级",
-                "Use" to "使用",
-                "Mention" to "提及",
-                "Contradicts" to "矛盾",
-            ).forEach { (type, name) ->
-                Box(
-                    Modifier
-                        .size(6.dp)
-                        .background(edgeColor(bc, type), CircleShape),
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    name,
+                    "线色 = 关系类型",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                listOf(
+                    "Base" to "基础",
+                    "Child" to "上下级",
+                    "Use" to "使用",
+                    "Mention" to "提及",
+                    "Contradicts" to "矛盾",
+                ).forEach { (type, name) ->
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .background(edgeColor(bc, type), CircleShape),
+                    )
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -827,10 +912,21 @@ fun BrainScreen(
         }
 
         val hidden = layout?.hidden ?: 0
-        if (hidden > 0) {
+        // 被裁掉的计数也要能变：从 9 变成 13 时数字滚一下，
+        // 读者才知道「是同一个数在变」而不是「换了一行字」。
+        val hiddenAnim by animateIntAsState(
+            targetValue = hidden,
+            animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+            label = "hiddenCount",
+        )
+        AnimatedVisibility(
+            visible = hidden > 0,
+            enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
+            exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
+        ) {
             // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
             Text(
-                "还有 $hidden 个未展开 · 缩小看更多",
+                "还有 $hiddenAnim 个未展开 · 缩小看更多",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 3.dp),

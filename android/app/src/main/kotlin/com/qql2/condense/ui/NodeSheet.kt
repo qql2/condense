@@ -210,6 +210,8 @@ fun NodeSheet(
     val height = remember { Animatable(hs.browse) }
     // 拖动累计位移（向上为正，与 SheetMath 的口径一致）
     var dragDy by remember { mutableStateOf(0f) }
+    /** 正在播收起动画。播完才真的通知 `onClose`（见 [dismiss]）。 */
+    var closing by remember { mutableStateOf(false) }
 
     /**
      * 当前是抽屉里的哪一屏。**状态在这里持有、DetailBody 只负责画**：
@@ -248,23 +250,38 @@ fun NodeSheet(
     fun shownHeight(): Float =
         if (dragDy != 0f) SheetMath.dragHeight(hs[snap], dragDy, hs) else height.value
 
-    fun settle(target: Snap?) {
-        // 从「手指此刻拉到的位置」接着动画，而不是从上一个档位跳一下
-        if (target != null && target != snap) Haptics.segmentTick(view)
-        val from = shownHeight()
-        dragDy = 0f
-        if (target == null) {
+    /**
+     * 收起（S28）：先把抽屉滑下去，再通知外面「可以把它移出组合了」。
+     *
+     * 原来松手判成收起时直接 `onClose()`，抽屉在抬手那一帧就没了——
+     * 手指跟了半天，最后一次动作是硬切。既然展开是滑上来的，收起就该滑下去。
+     */
+    fun dismiss() {
+        if (closing) return
+        closing = true
+        Haptics.segmentTick(view)
+        scope.launch {
+            dragDy = 0f
+            height.animateTo(0f, tween(Motion.BASE, easing = Motion.EASE))
             onClose()
+        }
+    }
+
+    fun settle(target: Snap?) {
+        if (target == null) {
+            dragDy = 0f
+            dismiss()
             return
         }
+        // 从「手指此刻拉到的位置」接着动画，而不是从上一个档位跳一下
+        val from = shownHeight()
+        dragDy = 0f
+        // **只响一次**。S27 这里有两行一模一样的 segmentTick，换档会连震两下。
         if (target != snap) Haptics.segmentTick(view)
         snap = target
         scope.launch {
             height.snapTo(from)
-            height.animateTo(
-                hs[target],
-                spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
-            )
+            height.animateTo(hs[target], Motion.settle())
         }
     }
 
@@ -454,7 +471,11 @@ fun NodeSheet(
         modifier = Modifier
             .fillMaxWidth()
             .height((shownHeight() / density).dp)
-            .then(enterMod),
+            .then(enterMod)
+            // 收起时同时淡掉：只缩高度的话，最后几帧剩下的是一窄条被切开的文字
+            .graphicsLayer {
+                if (closing) alpha = (height.value / hs[snap]).coerceIn(0f, 1f)
+            },
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp,
@@ -462,6 +483,11 @@ fun NodeSheet(
     ) {
         Column(Modifier.fillMaxSize()) {
             // ── 抓握条：唯一稳定可拖的区域（拖动期间只跟手，不判档）──
+            //
+            // 拖动时横向拉长 + 加深（S28）。为什么值得单独做：抽屉的「跟手」体现在
+            // **高度**上，而手指正好压在把手上，高度变化被自己的手指挡住了。
+            // 把手自己变形，才是这块区域内唯一看得见的反馈。
+            val grab = (abs(dragDy) / density / 6f).coerceIn(0f, 16f)
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -471,9 +497,13 @@ fun NodeSheet(
             ) {
                 Box(
                     Modifier
-                        .width(38.dp)
+                        .width((38f + grab).dp)
                         .height(4.dp)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f), CircleShape),
+                        .background(
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                                .copy(alpha = 0.35f + 0.25f * (grab / 16f)),
+                            CircleShape,
+                        ),
                 )
             }
 
@@ -485,6 +515,9 @@ fun NodeSheet(
                     // 方向不同的手势不会同时成立（横的走这里，竖的走 draggable）。
                     .swipeTabs(tab, SHEET_TABS.size)
                     .then(dragArea())
+                    // 分段进场（S28）：抽屉立刻到，内容一点点来。三块按 24ms 错开，
+                    // 读起来是「抽屉里装的东西正在就位」，而不是「一整个面板闪现」。
+                    .staggerIn(0, key = node.title, distanceDp = 6f)
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -532,10 +565,8 @@ fun NodeSheet(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
-                        .clickable {
-                            Haptics.segmentTick(view)
-                            onClose()
-                        }
+                        // 走 dismiss（不是 onClose）：收起也要有下滑动画
+                        .clickable { dismiss() }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
@@ -554,7 +585,13 @@ fun NodeSheet(
             } else {
                 Modifier
             }
-            Box(Modifier.fillMaxWidth().then(headerHeightMod).clipToBounds()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(headerHeightMod)
+                    .clipToBounds()
+                    .staggerIn(1, key = node.title, distanceDp = 8f),
+            ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -576,7 +613,12 @@ fun NodeSheet(
             }
             // 内容区下拉收起（S10-3）：手指落在陈述区往下拖，也把抽屉收回去，
             // 不必先精确抓到那根 4dp 的把手（真机上基本抓不住）。
-            Box(Modifier.weight(1f).nestedScroll(contentNested)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .nestedScroll(contentNested)
+                    .staggerIn(2, key = node.title, distanceDp = 10f),
+            ) {
                 DetailBody(
                     node = node,
                     relations = relations,
