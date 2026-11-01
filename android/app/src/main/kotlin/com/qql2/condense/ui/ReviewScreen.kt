@@ -21,7 +21,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
@@ -41,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -279,7 +286,23 @@ fun ReviewScreen(
         }
     }
 
-    when (stage) {
+    // 三态转场（S28）：队列 → 卡片 → 完成。
+    //
+    // 原来 `when` 是硬切：「开始复习」按下去画面直接换掉，用户得重新找自己在哪。
+    // 转场按**状态序号**定方向——前进往左推、退回（完成 → 队列）往右推，
+    // 于是「我现在是往前走还是往回走」不用读文字就能看出来。
+    AnimatedContent(
+        targetState = stage,
+        transitionSpec = slideFade { s ->
+            when (s) {
+                "queue" -> 0
+                "card" -> 1
+                else -> 2
+            }
+        },
+        label = "reviewStage",
+    ) { st ->
+    when (st) {
         "queue" -> QueuePage(
             queue = dueQueue,
             today = today,
@@ -289,19 +312,19 @@ fun ReviewScreen(
             onStart = ::start,
         )
         "card" -> {
-            val n = nodes.firstOrNull { it.title == queue.getOrNull(idx) }
-            if (n == null) {
-                // 队列里的节点不在快照里（数据被换过）：别崩，回队列
-                stage = "queue"
-                return
-            }
             Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // 序号也要滚：换卡时它是「第几张」这件事唯一连续的证据
+                    val pos by animateIntAsState(
+                        targetValue = idx + 1,
+                        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+                        label = "cardPos",
+                    )
                     Text(
-                        "${idx + 1} / ${queue.size}",
+                        "$pos / ${queue.size}",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -312,6 +335,7 @@ fun ReviewScreen(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .clickable {
+                                Haptics.segmentTick(view)
                                 onSessionEnd()
                                 stage = "queue"
                             }
@@ -320,52 +344,72 @@ fun ReviewScreen(
                 }
                 // 进度条（S27）：从「第几张」变成「走了多远」。
                 // 用动画而不是直接跳：卡片切换是断的，进度条连续，才有「在推进」的感觉。
+                //
+                // S28 加了两件事：**底轨**和**圆头**。没有底轨时，2dp 的实心条只能读出
+                // 「现在到哪」，读不出「还剩多少」——那正是这条进度条要回答的问题。
                 val target = if (queue.isEmpty()) 0f else (idx + if (handled.isNotEmpty()) 0.5f else 0f) / queue.size
                 val prog by animateFloatAsState(
                     targetValue = target,
                     animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
                     label = "sessionProgress",
                 )
-                Box(Modifier.fillMaxWidth().height(2.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
                     Box(
                         Modifier
                             .fillMaxWidth(prog.coerceIn(0f, 1f))
-                            .height(2.dp)
-                            .background(MaterialTheme.colorScheme.primary),
+                            .height(3.dp)
+                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(999.dp)),
                     )
                 }
                 HorizontalDivider()
-                CardPage(
-                    node = n,
-                    todo = cardTodo,
-                    handled = handled,
-                    expanded = expanded,
-                    results = results,
-                    err = err,
-                    onToggle = { id ->
-                        expanded = if (id in expanded) expanded - id else expanded + id
-                    },
-                    onRate = ::rate,
-                    onSkip = ::skip,
-                    allDone = handled.containsAll(cardTodo.map { it.id }) && cardTodo.isNotEmpty(),
-                    onNext = ::nextCard,
-                    quizSlot = {
-                        QuizPanel(
-                            quiz = quiz,
-                            draft = quizDraft,
-                            busy = quizBusy,
-                            err = quizErr,
-                            onAsk = ::askQuiz,
-                            onDraft = { quizDraft = it },
-                            onGrade = ::gradeQuiz,
-                            onCancel = {
-                                quiz = null
-                                quizDraft = ""
-                                quizErr = null
-                            },
-                        )
-                    },
-                )
+                // 换卡：只做进场（理由见 enterFromX 的注释——退场会读到新卡的数据）
+                var cardIn by remember(idx) { mutableStateOf(false) }
+                LaunchedEffect(idx) { cardIn = true }
+                Box(Modifier.weight(1f).enterFromX(cardIn)) {
+                    val n = nodes.firstOrNull { it.title == queue.getOrNull(idx) }
+                    if (n == null) {
+                        // 队列里的节点不在快照里（数据被换过）：别崩，回队列。
+                        // **不能在组合期改 state**——放到 effect 里，否则同一帧重组两次。
+                        LaunchedEffect(idx, queue) { stage = "queue" }
+                    } else {
+                    CardPage(
+                        node = n,
+                        todo = cardTodo,
+                        handled = handled,
+                        expanded = expanded,
+                        results = results,
+                        err = err,
+                        onToggle = { id ->
+                            expanded = if (id in expanded) expanded - id else expanded + id
+                        },
+                        onRate = ::rate,
+                        onSkip = ::skip,
+                        allDone = handled.containsAll(cardTodo.map { it.id }) && cardTodo.isNotEmpty(),
+                        onNext = ::nextCard,
+                        quizSlot = {
+                            QuizPanel(
+                                quiz = quiz,
+                                draft = quizDraft,
+                                busy = quizBusy,
+                                err = quizErr,
+                                onAsk = ::askQuiz,
+                                onDraft = { quizDraft = it },
+                                onGrade = ::gradeQuiz,
+                                onCancel = {
+                                    quiz = null
+                                    quizDraft = ""
+                                    quizErr = null
+                                },
+                            )
+                        },
+                    )
+                    }
+                }
             }
         }
 
@@ -373,6 +417,7 @@ fun ReviewScreen(
             onSessionEnd()
             stage = "queue"
         }
+    }
     }
 }
 
@@ -415,18 +460,40 @@ private fun PendingItem.toReviewItem(): ReviewItem =
 /** 目标胶囊。选中用 primary 实底，未选中用浅底——和顶部 Tab 同一套视觉语言。 */
 @Composable
 private fun GoalChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val src = remember { MutableInteractionSource() }
+    // 选中过渡（S28）：底色 lerp 而不是换色。两枚胶囊之间切换时，
+    // 中间态让人看出「是同一排里换了选中项」，而不是「两个控件各闪了一下」。
+    val sel by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+        label = "goalChip",
+    )
     Box(
         Modifier
-            .pillSurface(
-                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                lerp(
+                    MaterialTheme.colorScheme.surfaceVariant,
+                    MaterialTheme.colorScheme.primary,
+                    sel,
+                ),
             )
-            .clickable { onClick() }
+            .pressScale(src, pressedScale = 0.94f)
+            .clickable(interactionSource = src, indication = null) {
+                Haptics.tick(ctx)
+                onClick()
+            }
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = lerp(
+                MaterialTheme.colorScheme.onSurfaceVariant,
+                MaterialTheme.colorScheme.onPrimary,
+                sel,
+            ),
         )
     }
 }
@@ -520,15 +587,10 @@ private fun QueuePage(
             LazyColumn {
                 itemsIndexed(queue) { i, n ->
                     // 队列条目也做交错进场：一屏 10 来条同时出现会糊成一片
-                    var rowIn by remember(n.title) { mutableStateOf(false) }
-                    LaunchedEffect(n.title) {
-                        delay(i.coerceAtMost(10) * 22L)
-                        rowIn = true
-                    }
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .enterFrom(rowIn, distanceDp = 6f)
+                            .staggerIn(i, key = n.title, distanceDp = 6f)
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -834,13 +896,17 @@ private fun ReviewItemCard(
     )
     var entered by remember(item.id) { mutableStateOf(false) }
     LaunchedEffect(item.id) {
-        delay(index.coerceAtMost(8) * 24L)
+        delay(index.coerceIn(0, Motion.STAGGER_MAX) * Motion.STAGGER.toLong())
         entered = true
     }
+    // 评完这一下用它染一层档位色（S28）：整行变淡只说清「它退到后面去了」，
+    // 说不出「你点的是哪一档」。染色 + 触感强度，两个通道一起说这句话。
+    val washColor = result?.first?.let { ratingColor(it) } ?: Color.Transparent
     Column(
         Modifier
             .fillMaxWidth()
             .enterFrom(entered, distanceDp = 8f)
+            .washOn(result?.first?.name, washColor)
             .graphicsLayer {
                 alpha = 1f - 0.45f * doneP
                 scaleX = 1f - 0.015f * doneP
@@ -871,6 +937,9 @@ private fun ReviewItemCard(
                     "${rating.label} · ${srs.due ?: "已排"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = ratingColor(rating),
+                    // 弹出来（不是淡进来）：这一下是「记下了」的收据，
+                    // 用位移会读成「又出现一句新话」，用缩放才读成「盖了个章」。
+                    modifier = Modifier.popIn(done),
                 )
             } else {
                 Text(
@@ -881,7 +950,22 @@ private fun ReviewItemCard(
             }
         }
         // 展开态：完整内容 + 依据 + 评分
-        if (expanded && !done) {
+        //
+        // S28：从硬出现改成展开。原来点「核对」是「啪」地多出一块，
+        // 上下内容被瞬间顶开——读者会以为点到了别的行。
+        // 展开方向从**顶部**长出来（对齐题目那行），收回去也是缩回那一行。
+        AnimatedVisibility(
+            visible = expanded && !done,
+            enter = expandVertically(
+                animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
+            exit = shrinkVertically(
+                animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
+        ) {
+        Column {
             Spacer(Modifier.height(8.dp))
             stmt?.let {
                 Text(it.text, style = MaterialTheme.typography.bodyLarge)
@@ -959,6 +1043,7 @@ private fun ReviewItemCard(
                 )
             }
         }
+        }
     }
 }
 
@@ -966,6 +1051,7 @@ private fun ReviewItemCard(
 
 @Composable
 private fun DonePage(rated: Int, skipped: Int, onFinish: () -> Unit) {
+    val view = LocalView.current
     Column(
         Modifier.fillMaxSize().padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -974,25 +1060,32 @@ private fun DonePage(rated: Int, skipped: Int, onFinish: () -> Unit) {
         // 数字滚上去，而不是「啪」地出现：这一页的任务就是把「做了多少」说清楚
         val ratedAnim by animateIntAsState(rated, tween(Motion.SLOW, easing = Motion.EASE), label = "rated")
         val skippedAnim by animateIntAsState(skipped, tween(Motion.SLOW, easing = Motion.EASE), label = "skipped")
-        var shown by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { shown = true }
+        // 三段错开（S28）：标题 → 数字 → 按钮。这一页只有三个元素，
+        // 一起出现像一张静态截图；错开 24ms 就有了「刚结算完」的节奏。
         Text(
             "本轮完成",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.enterFrom(shown, distanceDp = 14f),
+            modifier = Modifier.staggerIn(0, distanceDp = 14f),
         )
         Spacer(Modifier.height(10.dp))
         Text(
             "评了 $ratedAnim 条 · 跳过 $skippedAnim 条",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.staggerIn(1, distanceDp = 12f),
         )
         Spacer(Modifier.height(28.dp))
+        val src = remember { MutableInteractionSource() }
         Box(
             Modifier
                 .pillSurface(MaterialTheme.colorScheme.primary)
-                .clickable { onFinish() }
+                .staggerIn(2, distanceDp = 8f)
+                .pressScale(src, pressedScale = 0.94f)
+                .clickable(interactionSource = src, indication = null) {
+                    Haptics.confirm(view)
+                    onFinish()
+                }
                 .padding(horizontal = 28.dp, vertical = 12.dp),
         ) {
             Text(

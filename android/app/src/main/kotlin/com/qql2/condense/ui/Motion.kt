@@ -156,6 +156,27 @@ fun Modifier.enterSheet(shown: Boolean): Modifier {
 }
 
 /**
+ * 横向进场：从右侧推进来。给「换了一页同类内容」用（下一张复习卡）。
+ *
+ * 为什么只有**进场**、没有退场：复习卡的内容来自外层状态（todo / handled / results），
+ * 用 `AnimatedContent` 做双向转场时，退场中的旧卡片会在那 220ms 里读到**新卡**的
+ * `cardTodo`，于是旧卡瞬间变成新卡的内容再滑出去——看着像闪了一下。
+ * 换页本来也只有「下一张」一个方向，进去就够了。
+ */
+@Composable
+fun Modifier.enterFromX(shown: Boolean, distanceDp: Float = 26f): Modifier {
+    val p by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+        label = "enterFromX",
+    )
+    return graphicsLayer {
+        alpha = p
+        translationX = (1f - p) * distanceDp * density
+    }
+}
+
+/**
  * 交错进场：按 [index] 晚 [Motion.STAGGER] 毫秒，封顶 [Motion.STAGGER_MAX] 层。
  *
  * 为什么抽出来：S27 在两个地方手写了「remember + LaunchedEffect + delay + enterFrom」，
