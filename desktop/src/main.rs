@@ -31,8 +31,12 @@ fn main() {
         Some("speak") => cmd_speak(&args[2..]),
         Some("serve") => cmd_serve(&args[2..]),
         Some("merge") => cmd_merge(&args[2..]),
+        // 维护用：把 data/ 从老布局摆成平行布局（repos/default）。不启动服务，只搬目录。
+        Some("migrate-layout") => cmd_migrate_layout(),
         Some("--help" | "-h") | None => {
-            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]\n  speak <title> <text> [--nodes data/nodes] [--user 名字]\n  serve [--host 0.0.0.0] [--port 8080] [--repo <name>] [--repos-root data/repos]\n  merge [--nodes data/nodes] [--dry] [--theirs|--mine]\n        （同步冲突副本：能自动合的直接合，剩下的列出来）
+            println!("condense —— 凝结\n\n  extract <raw_dir> --out <nodes_dir> [--out-json <dir>] [--force] [--model X] [--limit N]\n  export [--nodes data/nodes] [--raw data/raw] [--out web-ui/public/graph.json]\n  approve <title> [--nodes data/nodes]\n  speak <title> <text> [--nodes data/nodes] [--user 名字]\n  serve [--host 0.0.0.0] [--port 8080] [--repo <name>] [--repos-root data/repos]\n  merge [--nodes data/nodes] [--dry] [--theirs|--mine]
+  migrate-layout
+        （把 data/ 摆成平行布局：data/repos/default；幂等，失败自动退回）\n        （同步冲突副本：能自动合的直接合，剩下的列出来）
         （给 --nodes/--raw 则退回旧式单仓库模式）
         [--cache scripts/out/p03] [--archive data/archive]
 \n  环境变量：PACKY_API_KEY（对话调模型用，不落盘）· CONDENSE_USER（口述落款）");
@@ -41,6 +45,33 @@ fn main() {
             eprintln!("未知子命令: {other}（可用: extract, export, approve, speak, serve, merge）");
             exit(2);
         }
+    }
+}
+
+/// 把默认数据目录摆成平行布局（S25）。规则在内核，这里只负责跑和报告。
+fn cmd_migrate_layout() {
+    match condense::repo_layout::migrate_legacy(Path::new("data"), &["archive"]) {
+        Ok(r) if r.moved.is_empty() && !r.cleaned => {
+            println!("[migrate-layout] 已经是平行布局，无需迁移");
+        }
+        Ok(r) => {
+            if !r.moved.is_empty() {
+                println!("[migrate-layout] 已搬进 data/repos/default：{}", r.moved.join("、"));
+            }
+            if r.cleaned {
+                println!("[migrate-layout] 清理了上一次迁移留下的旧副本");
+            }
+        }
+        Err(e) => {
+            eprintln!("[migrate-layout] 失败（数据留在原处）：{e}");
+            exit(1);
+        }
+    }
+    for repo in condense::repo_layout::list(Path::new("data")) {
+        let n = std::fs::read_dir(condense::repo_layout::nodes_dir(&repo.root))
+            .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| condense::node_file::is_node_path(&e.path())).count())
+            .unwrap_or(0);
+        println!("  {}  {} 个节点  {}", if repo.is_default { "默认" } else { "    " }, n, repo.root.display());
     }
 }
 
