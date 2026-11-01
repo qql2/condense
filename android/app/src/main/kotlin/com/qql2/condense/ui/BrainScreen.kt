@@ -493,10 +493,10 @@ fun BrainScreen(
                     // 动画中点到的概率极低，而按目标位置判断更「跟手」——
                     // 手指落点与心里想的那块更一致。
                     fun hitAt(off: Offset): String? = entries.lastOrNull { (_, p, b) ->
-                        val x = (p.x * density).toFloat()
-                        val y = (p.y * density).toFloat()
-                        val w = (b.w * density).toFloat() / 2
-                        val h = (b.h * density).toFloat() / 2
+                        val x = p.x * density
+                        val y = p.y * density
+                        val w = b.w * density / 2
+                        val h = b.h * density / 2
                         off.x >= x - w && off.x <= x + w && off.y >= y - h && off.y <= y + h
                     }?.first
                     awaitEachGesture {
