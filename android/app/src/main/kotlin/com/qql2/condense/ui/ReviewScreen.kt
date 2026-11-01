@@ -184,10 +184,13 @@ fun ReviewScreen(
     }
 
     fun nextCard() {
-        Haptics.segmentTick(view)
+        // 「换页」和「做完」不该同一个触感（S28）：前者是 SEGMENT_TICK（一档一格），
+        // 后者是 CONFIRM。最后一张按下去听到的和中间几张一样，会让人以为还有下一张。
         if (idx + 1 >= queue.size) {
+            Haptics.confirm(view)
             stage = "done"
         } else {
+            Haptics.segmentTick(view)
             idx += 1
             loadCard()
         }
@@ -385,6 +388,9 @@ fun ReviewScreen(
                         results = results,
                         err = err,
                         onToggle = { id ->
+                            // 展开 = 「揭开答案」，轻一档的 tick 就够；
+                            // 用 SEGMENT_TICK 会和「换卡」撞车，两个不同的事同一个手感。
+                            Haptics.tick(context)
                             expanded = if (id in expanded) expanded - id else expanded + id
                         },
                         onRate = ::rate,
