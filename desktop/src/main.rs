@@ -49,6 +49,28 @@ fn main() {
 }
 
 /// 把默认数据目录摆成平行布局（S25）。规则在内核，这里只负责跑和报告。
+/// 默认的节点目录：平行布局（data/repos/default/nodes）优先，其次老位置 data/nodes。
+///
+/// 为什么要这个函数：S25 之后 `data/nodes` 已经不存在了，而 export/approve/speak/merge
+/// 的默认值还写着它——迁移完跑一次 `condense export` 就会说「找不到目录」。
+fn default_nodes() -> PathBuf {
+    let def = condense::repo_layout::default_repo_dir(Path::new("data")).join("nodes");
+    if def.is_dir() {
+        def
+    } else {
+        PathBuf::from("data/nodes")
+    }
+}
+
+fn default_raw() -> PathBuf {
+    let def = condense::repo_layout::default_repo_dir(Path::new("data")).join("raw");
+    if def.is_dir() {
+        def
+    } else {
+        PathBuf::from("data/raw")
+    }
+}
+
 fn cmd_migrate_layout() {
     match condense::repo_layout::migrate_legacy(Path::new("data"), &["archive"]) {
         Ok(r) if r.moved.is_empty() && !r.cleaned => {
@@ -79,8 +101,8 @@ fn cmd_export(args: &[String]) {
     let arg = |name: &str, default: &str| -> PathBuf {
         arg_value(args, name).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(default))
     };
-    let nodes = arg("--nodes", "data/nodes");
-    let raw = arg("--raw", "data/raw");
+    let nodes = arg_value(args, "--nodes").map(PathBuf::from).unwrap_or_else(default_nodes);
+    let raw = arg_value(args, "--raw").map(PathBuf::from).unwrap_or_else(default_raw);
     let out = arg("--out", "web-ui/public/graph.json");
     match condense::extract::run_export(&nodes, &raw, &out) {
         Ok(s) => println!(
@@ -182,7 +204,7 @@ fn cmd_approve(args: &[String]) {
         }
     };
     let nodes = arg_value(args, "--nodes").map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("data/nodes"));
+        .unwrap_or_else(default_nodes);
     match condense::writeback::approve_node(&nodes, &title) {
         Ok(condense::writeback::ApproveOutcome::Approved { edges }) => {
             println!("✅ 已认可「{title}」→ 正式（连带认可 {edges} 条边）");
@@ -211,7 +233,7 @@ fn cmd_speak(args: &[String]) {
     let title = positional[0].clone();
     let text = positional[1].clone();
     let nodes = arg_value(args, "--nodes").map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("data/nodes"));
+        .unwrap_or_else(default_nodes);
     let user = arg_value(args, "--user").unwrap_or_else(|| "me".to_string());
     match condense::writeback::speak(&nodes, &title, &text, &user) {
         Ok(out) => println!(
@@ -231,7 +253,7 @@ fn cmd_extract(args: &[String]) {
         exit(2);
     });
     let nodes_dir = arg_value(args, "--out").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("data/nodes"));
+        .unwrap_or_else(default_nodes);
     let out_json = arg_value(args, "--out-json").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("scripts/out/p03"));
     let model = arg_value(args, "--model").unwrap_or(condense::extract::DEFAULT_MODEL.to_string());
