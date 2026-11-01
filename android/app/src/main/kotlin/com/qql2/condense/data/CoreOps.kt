@@ -520,6 +520,37 @@ object CoreOps {
         return SpeakResult(r.kind, r.statements, r.absorbed)
     }
 
+    /* ────────────────── 微力同步指引（S26）────────────────── */
+
+    @Serializable
+    private data class GuideStepDto(val title: String = "", val body: String = "")
+
+    @Serializable
+    private data class GuideReply(
+        val ok: Boolean = false,
+        val intro: String = "",
+        val steps: List<GuideStepDto> = emptyList(),
+        val cautions: List<String> = emptyList(),
+    )
+
+    data class SyncGuide(
+        val intro: String,
+        val steps: List<Pair<String, String>>,
+        val cautions: List<String>,
+    )
+
+    /**
+     * 微力同步的配置指引。**文案住内核**（`core::sync_guide`），这里只是取回来。
+     *
+     * 为什么不让手机端自己写一段：Web 端也要同一份。各写一段的典型后果是
+     * 一边让人选 `data`、一边让人选 `nodes`，用户照做后第一次同步就对错层。
+     */
+    fun syncGuide(dir: File): SyncGuide {
+        val r = decode<GuideReply>(call(dir, "sync_guide", "{}", "读同步指引"), "读同步指引")
+        if (!r.ok) throw IllegalStateException("读同步指引失败")
+        return SyncGuide(r.intro, r.steps.map { it.title to it.body }, r.cautions)
+    }
+
     /* ────────────────── 考试模式（D18）────────────────── */
 
     @Serializable

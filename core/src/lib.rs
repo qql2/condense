@@ -39,6 +39,7 @@ pub mod obslog;
 pub mod quiz;
 pub mod session;
 pub mod snapshot;
+pub mod sync_guide;
 pub mod sync_merge;
 pub mod writeback;
 pub mod yaml_mini;

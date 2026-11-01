@@ -26,6 +26,10 @@ export default function DataView({ graph, onReload }) {
   const [newRepo, setNewRepo] = useState('')
   const [copyRaw, setCopyRaw] = useState(true)
   const [confirmRemove, setConfirmRemove] = useState(null) // 正在二次确认移除的原材料名
+  // 同步指引（S26）：文案来自后端 /api/sync-guide（源头是 core::sync_guide），
+  // 这里只负责拉取与排版——各端自己写一段的代价是「一边让选 data、一边让选 nodes」。
+  const [syncGuide, setSyncGuide] = useState(null)
+  const [syncOpen, setSyncOpen] = useState(false)
   const fileRef = useRef(null)
   const wasRunning = useRef(false)
 
@@ -292,6 +296,53 @@ export default function DataView({ graph, onReload }) {
       </div>
 
       {err && <div className="card error-card">{err}</div>}
+
+      {/* 同步（S26）：入口 + 展开的指引。文案全部来自后端，前端不改写任何一句 */}
+      <div className="sec-title">同步（微力同步）</div>
+      <div className="card" style={{ padding: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className="muted small" style={{ flex: 1 }}>
+            手机和电脑用同一个同步工具连起来，改的是同一批文件，不用导出导入。
+          </span>
+          <button
+            className="chip"
+            onClick={async () => {
+              setSyncOpen((v) => !v)
+              if (!syncGuide) {
+                try {
+                  const r = await fetch('/api/sync-guide')
+                  const j = await r.json()
+                  if (j.ok) setSyncGuide(j)
+                  else setErr(j.error || '读不到同步指引')
+                } catch (e) {
+                  setErr(e.message)
+                }
+              }
+            }}
+          >
+            {syncOpen ? '收起指引' : '看配置指引'}
+          </button>
+        </div>
+        {syncOpen && syncGuide && (
+          <div style={{ marginTop: 12 }}>
+            <div className="muted small">{syncGuide.intro}</div>
+            <ol style={{ margin: '10px 0 0', paddingLeft: 20 }}>
+              {syncGuide.steps.map((s, i) => (
+                <li key={i} style={{ marginBottom: 10 }}>
+                  <b>{s.title}</b>
+                  <div className="muted small" style={{ whiteSpace: 'pre-wrap' }}>{s.body}</div>
+                </li>
+              ))}
+            </ol>
+            <div className="sec-title" style={{ marginTop: 12 }}>注意事项</div>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
+              {syncGuide.cautions.map((c, i) => (
+                <li key={i} className="muted small" style={{ marginBottom: 6 }}>{c}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
 
       <div className="sec-title">原材料（data/raw）</div>
       <div className="card" style={{ padding: 12 }}>

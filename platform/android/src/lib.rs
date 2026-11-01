@@ -315,6 +315,22 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
         // 知识库布局（S25）：**规则住内核**（condense::repo_layout），这里只做参数转换。
         // 手机端自己那套 Kotlin 实现已经删掉——两端各写一套的后果不是重复代码，
         // 是「PC 的默认库在根上、手机在 repos/default」这种语义分叉。
+        // 微力同步指引（S26）：文案住内核，两端各自渲染。
+        "sync_guide" => {
+            let g = condense::sync_guide::guide(condense::sync_guide::Platform::Phone);
+            let steps: Vec<String> = g
+                .steps
+                .iter()
+                .map(|s| format!("{{\"title\":{},\"body\":{}}}", jstr(s.title), jstr(&s.body)))
+                .collect();
+            let cautions: Vec<String> = g.cautions.iter().map(|c| jstr(c)).collect();
+            Ok(format!(
+                "{{\"ok\":true,\"intro\":{},\"steps\":[{}],\"cautions\":[{}]}}",
+                jstr(g.intro),
+                steps.join(","),
+                cautions.join(",")
+            ))
+        }
         "library_list" => {
             let base_arg = str_arg("base")?;
             let base = std::path::Path::new(&base_arg);

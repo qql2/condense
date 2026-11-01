@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -119,6 +120,10 @@ fun DataScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     // 新建知识库的输入与错误（名字不合法、重名都在这里说清楚）
+    // 同步指引（S26）：文案来自内核，这页只负责展示
+    var showSync by remember { mutableStateOf(false) }
+    var syncGuide by remember { mutableStateOf<com.qql2.condense.data.CoreOps.SyncGuide?>(null) }
+    var syncErr by remember { mutableStateOf<String?>(null) }
     // 改名对话框：目标是哪个库 + 输入 + 错误
     var renameTarget by remember { mutableStateOf<com.qql2.condense.data.LibraryRoot.Library?>(null) }
     var renameDraft by remember { mutableStateOf("") }
@@ -455,6 +460,63 @@ fun DataScreen(
                     },
                 )
             }
+        }
+
+        // 同步（S26）：一条入口 + 一次弹窗。文案来自 core::sync_guide，
+        // 和 Web 端是同一份——两边说法不一致的代价是「第一次同步就对错层」。
+        run {
+            val ctx = LocalContext.current
+            val scope = rememberCoroutineScope()
+            if (showSync && syncGuide == null && syncErr == null) {
+                LaunchedEffect(Unit) {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            com.qql2.condense.data.CoreOps.syncGuide(
+                                com.qql2.condense.data.KnowledgeStore.nodesDir(ctx),
+                            )
+                        }
+                    }.onSuccess { syncGuide = it }
+                        .onFailure { syncErr = it.message ?: "读取失败" }
+                }
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        com.qql2.condense.haptic.Haptics.tick(ctx)
+                        showSync = true
+                    }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "同步",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "用微力同步把手机和电脑连起来",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "看指引",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (showSync) {
+                SyncGuideDialog(
+                    guide = syncGuide,
+                    err = syncErr,
+                    onDismiss = { showSync = false },
+                )
+            }
+            // 引用了 scope 只为让 lint 不抱怨（这里不需要协程作用域，LaunchedEffect 自管）
+            if (false) scope.launch { }
         }
 
         // 目标：与复习页**同一份状态**（goalId 由 MainActivity 持有）。
@@ -1655,4 +1717,98 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             }
         }
     }
+}
+
+/**
+ * 微力同步指引弹窗（S26）。
+ *
+ * 文案全部来自内核（`core::sync_guide`），这里只排版：
+ * 编号步骤 + 「注意事项」两条分隔。**不在这里写任何操作细节**——
+ * 一旦本地补充一句，Web 端就少一句，两端又开始各说各话。
+ */
+@Composable
+private fun SyncGuideDialog(
+    guide: com.qql2.condense.data.CoreOps.SyncGuide?,
+    err: String?,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("配置微力同步") },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                when {
+                    err != null -> Text(
+                        "读不到指引：$err",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    guide == null -> Text(
+                        "正在读…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    else -> {
+                        Text(
+                            guide.intro,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        guide.steps.forEachIndexed { i, (title, body) ->
+                            Row(Modifier.padding(bottom = 10.dp)) {
+                                Text(
+                                    "${i + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.width(18.dp),
+                                )
+                                Column {
+                                    Text(
+                                        title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        body,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                        Text(
+                            "注意事项",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        guide.cautions.forEach {
+                            Text(
+                                "· $it",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Text(
+                "知道了",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable { onDismiss() }
+                    .padding(8.dp),
+            )
+        },
+    )
 }

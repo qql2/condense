@@ -2177,6 +2177,35 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 ),
             }
         }
+        ("GET", "/api/sync-guide") => {
+            // 微力同步指引（S26）：文案在 core（sync_guide），Web 只负责渲染。
+            // PC 与手机说的是同一件事，不会出现「一边让选 data、一边让选 nodes」。
+            let g = condense::sync_guide::guide(condense::sync_guide::Platform::Desktop);
+            let steps: Vec<String> = g
+                .steps
+                .iter()
+                .map(|s| {
+                    format!(
+                        r#"{{"title":"{}","body":"{}"}}"#,
+                        json_escape(s.title),
+                        json_escape(&s.body)
+                    )
+                })
+                .collect();
+            let cautions: Vec<String> =
+                g.cautions.iter().map(|c| format!(r#""{}""#, json_escape(c))).collect();
+            respond_json(
+                &mut stream,
+                200,
+                "OK",
+                &format!(
+                    r#"{{"ok":true,"intro":"{}","steps":[{}],"cautions":[{}]}}"#,
+                    json_escape(g.intro),
+                    steps.join(","),
+                    cautions.join(",")
+                ),
+            );
+        }
         ("GET", "/api/repos") => {
             // P2-4（D14）：仓库列表 + 当前仓库；数据 tab 的仓库区一次拉全
             let items = cfg
