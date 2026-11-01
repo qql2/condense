@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -536,8 +537,10 @@ fun NodeSheet(
                         .graphicsLayer {
                             translationY = -headerBasePx * headerCollapse
                             // 跟着淡一点：只裁不淡的话，折叠到一半会留下一条被切开的文字边，
-                            // 读起来像界面坏了
-                            alpha = (1f - headerCollapse * 1.4f).coerceIn(0f, 1f)
+                            // 读起来像界面坏了。
+                            // **必须与高度同速**（1 - collapse，不带放大系数）：淡得比高度快，
+                            // 剩下的那段就是一条空带——「跟手时出现空白区域」就是这么来的。
+                            alpha = (1f - headerCollapse).coerceIn(0f, 1f)
                         }
                         .onSizeChanged { if (headerBasePx <= 0f) headerBasePx = it.height.toFloat() },
                 ) {
@@ -549,7 +552,14 @@ fun NodeSheet(
             // 内容区下拉收起（S10-3）：手指落在陈述区往下拖，也把抽屉收回去，
             // 不必先精确抓到那根 4dp 的把手（真机上基本抓不住）。
             Box(Modifier.weight(1f).nestedScroll(contentNested)) {
-                DetailBody(node, relations, actions, allNodes, tab)
+                DetailBody(
+                    node = node,
+                    relations = relations,
+                    actions = actions,
+                    allNodes = allNodes,
+                    tabState = tab,
+                    onShortPage = { if (headerCollapse > 0f) headerCollapse = 0f },
+                )
             }
         }
     }
@@ -953,12 +963,35 @@ private fun DetailBody(
      * 标题行也要能横滑切屏，而标题行在本函数外面。
      */
     tabState: MutableState<Int>,
+    /**
+     * 这一页内容短到不能滚时通知上层把两栏放出来（S24）。
+     *
+     * 没有这条，会卡在一个死角：两栏已经收起 → 手指往下滑想放出来 → 但列表根本不能滚，
+     * 没有 consumed，比例永远不动。切到「关系」这种只有一条的页面就必然踩到。
+     */
+    onShortPage: () -> Unit = {},
 ) {
     // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
     val labels = SHEET_TABS
     val tab = tabState.value
     val pager = rememberPagerState(pageCount = { labels.size })
+    // 每页自己的滚动状态：用来判断「这一页到底能不能滚」
+    val stmtState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val edgeState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // 切页后等两帧再判断：第一帧 LazyColumn 还没量出内容高度，canScroll 一律是 false
+    LaunchedEffect(tab) {
+        withFrameNanos { }
+        withFrameNanos { }
+        val scrollable = when (tab) {
+            0 -> stmtState.canScrollForward || stmtState.canScrollBackward
+            1 -> edgeState.canScrollForward || edgeState.canScrollBackward
+            // 对话页的列表在 ChatPane 里，拿不到状态：按「不长」处理——
+            // 宁可多露一次两栏，也不要把用户卡在「滑不出来」的死角里
+            else -> false
+        }
+        if (!scrollable) onShortPage()
+    }
     LaunchedEffect(tab) { if (pager.currentPage != tab) pager.animateScrollToPage(tab) }
     // **比的是 tabState.value，不是上面那个 val tab**。
     // val tab 是本次组合的快照值，被 collect 闭包捕获后永远是旧值：
@@ -973,8 +1006,8 @@ private fun DetailBody(
         // 两栏在同一个可裁剪的容器里才好算「隐藏了百分之多少」。
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { p ->
             when (p) {
-                0 -> StatementList(node, actions.replace)
-                1 -> EdgeList(node, relations, allNodes, actions)
+                0 -> StatementList(node, actions.replace, stmtState)
+                1 -> EdgeList(node, relations, allNodes, actions, edgeState)
                 else -> ChatPane(
                     node = node,
                     onSpeak = { text, absorbs -> actions.speak(node, text, absorbs) },
@@ -988,6 +1021,8 @@ private fun DetailBody(
 private fun StatementList(
     node: CondenseNode,
     onReplace: suspend (CondenseNode, String, String) -> ReplaceOutcome,
+    /** 外部传入：上层要靠它判断这一页能不能滚（见 onShortPage） */
+    listState: androidx.compose.foundation.lazy.LazyListState,
 ) {
     val fn = node.statementFootnotes
     val view = LocalView.current
@@ -1251,6 +1286,8 @@ private fun EdgeList(
     relations: List<Relation>,
     allNodes: List<CondenseNode>,
     actions: NodeSheetActions,
+    /** 外部传入：上层要靠它判断这一页能不能滚（见 onShortPage） */
+    listState: androidx.compose.foundation.lazy.LazyListState,
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -1323,6 +1360,7 @@ private fun EdgeList(
             // 底部留 72dp：浮动按钮会压住最后一行，不给内边距就是「最后一条永远看不全」
             LazyColumn(
                 Modifier.weight(1f),
+                state = listState,
                 overscrollEffect = null,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 72.dp),
             ) {

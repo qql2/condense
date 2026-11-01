@@ -103,6 +103,8 @@ fun DataScreen(
     onSwitchLibrary: (java.io.File) -> Unit = {},
     /** 新建知识库：传名字，调用方负责建目录 + 切过去 + 重扫。 */
     onCreateLibrary: (String) -> Unit = {},
+    /** 给知识库改名（S24）：传（库目录, 新名字）。改的是目录名，库的身份就是目录。 */
+    onRenameLibrary: (java.io.File, String) -> Unit = { _, _ -> },
     /** 所有目标（goals.json 里的），用来在数据页切换。 */
     goals: com.qql2.condense.data.GoalsFile = com.qql2.condense.data.GoalsFile.EMPTY,
     /** 当前生效的目标 id（null = 不限目标）。与复习页是同一个偏好。 */
@@ -117,6 +119,10 @@ fun DataScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     // 新建知识库的输入与错误（名字不合法、重名都在这里说清楚）
+    // 改名对话框：目标是哪个库 + 输入 + 错误
+    var renameTarget by remember { mutableStateOf<com.qql2.condense.data.LibraryRoot.Library?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var renameErr by remember { mutableStateOf<String?>(null) }
     var newName by remember { mutableStateOf("") }
     var newErr by remember { mutableStateOf<String?>(null) }
     var pickGoal by remember { mutableStateOf(false) }
@@ -295,19 +301,38 @@ fun DataScreen(
                             }
                             libraries.forEach { lib ->
                                 val on = lib.root == currentLibrary
-                                Text(
-                                    (if (on) "✓ " else "   ") + lib.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (on) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            pick = false
-                                            if (!on) onSwitchLibrary(lib.root)
-                                        }
-                                        .padding(vertical = 10.dp),
-                                )
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        (if (on) "✓ " else "   ") + lib.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (on) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                pick = false
+                                                if (!on) onSwitchLibrary(lib.root)
+                                            }
+                                            .padding(vertical = 10.dp),
+                                    )
+                                    // 改名：显式入口，不做隐藏手势（长按在对话框里没人会想到）
+                                    Text(
+                                        "改名",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clickable {
+                                                renameTarget = lib
+                                                renameDraft = lib.label
+                                                renameErr = null
+                                                pick = false
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    )
+                                }
                             }
 
                             HorizontalDivider(Modifier.padding(vertical = 10.dp))
@@ -364,6 +389,70 @@ fun DataScreen(
                     // 新建：与 Web 端 /api/repos/create 同一个落点（<base>/repos/<name>/nodes），
                     // 手机建的库插上同步之后 PC 端也能看见。
                     dismissButton = null,
+                )
+            }
+
+            // 改名对话框（S24）：改的是目录名——库的身份就是目录，显示名和目录名分家
+            // 之后，PC 端、换台手机、手动看目录三处会各说各话。
+            renameTarget?.let { lib ->
+                AlertDialog(
+                    onDismissRequest = { renameTarget = null },
+                    title = { Text("给知识库改名") },
+                    text = {
+                        Column {
+                            Text(
+                                "会把目录名一起改掉（${lib.root.name} → 新名字）。" +
+                                    "同步到别的设备时，那边看到的是一个新库名。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = renameDraft,
+                                onValueChange = {
+                                    renameDraft = it
+                                    renameErr = null
+                                },
+                                label = { Text("新名字", style = MaterialTheme.typography.labelSmall) },
+                                singleLine = true,
+                                isError = renameErr != null,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            renameErr?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Text(
+                            "确定",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable {
+                                    runCatching { onRenameLibrary(lib.root, renameDraft) }
+                                        .onSuccess {
+                                            renameTarget = null
+                                            renameErr = null
+                                        }
+                                        .onFailure { renameErr = it.message ?: "改名失败" }
+                                }
+                                .padding(8.dp),
+                        )
+                    },
+                    dismissButton = {
+                        Text(
+                            "取消",
+                            modifier = Modifier
+                                .clickable { renameTarget = null }
+                                .padding(8.dp),
+                        )
+                    },
                 )
             }
         }

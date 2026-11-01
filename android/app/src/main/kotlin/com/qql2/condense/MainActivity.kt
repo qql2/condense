@@ -277,6 +277,10 @@ private fun AppRoot(
      * 这是唯一会「因为换目录而重新扫描」的地方。
      */
     suspend fun migrateIfNeeded() {
+        // S24：先把目录结构摆正（老布局 → repos/default）。公共/私有都适用，
+        // 所以放在权限判断**之前**——私有目录里的老数据同样需要整理。
+        val layoutMsg = withContext(Dispatchers.IO) { LibraryRoot.ensureLayout(context) }
+        if (layoutMsg != null) migrateMsg = layoutMsg
         if (!LibraryRoot.hasAccess(context)) return
         // 先给一句话再动手：模拟器上写 /sdcard 是 0.5 秒/文件，537 个要三分钟多
         // （真机快得多，但也没理由让人对着「读取中…」猜）。
@@ -581,6 +585,11 @@ private fun AppRoot(
                     },
                     onSwitchLibrary = { dir ->
                         AppPrefs.setLibraryPath(context, dir.absolutePath)
+                        reload()
+                    },
+                    // 改名改的是**目录名**（库的身份就是目录）：改完重扫，列表与路径一起更新
+                    onRenameLibrary = { dir, newName ->
+                        LibraryRoot.rename(context, dir, newName)
                         reload()
                     },
                     onOpenNode = { title ->
