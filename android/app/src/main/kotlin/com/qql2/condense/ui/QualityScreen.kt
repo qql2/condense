@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -99,17 +100,26 @@ fun QualityScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                items(list, key = { it.id }) { p ->
-                    ProposalCard(p, onOpenNode, onDismiss = { id ->
-                        scope.launch {
-                            runCatching {
-                                withContext(Dispatchers.IO) {
-                                    CoreOps.proposalDismiss(KnowledgeStore.nodesDir(ctx), id)
-                                }
-                            }.onSuccess { tick++ }
-                                .onFailure { err = it.message ?: "忽略失败" }
-                        }
-                    })
+                itemsIndexed(list, key = { _, p -> p.id }) { i, p ->
+                    ProposalCard(
+                        p = p,
+                        onOpenNode = onOpenNode,
+                        // 交错进场 + 让位动画（S28）：忽略掉一条之后它是「消失」，
+                        // 默认实现让剩下的卡片瞬移补位，看着像列表抖了一下。
+                        modifier = Modifier
+                            .staggerIn(i, key = p.id)
+                            .animateItem(),
+                        onDismiss = { id ->
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        CoreOps.proposalDismiss(KnowledgeStore.nodesDir(ctx), id)
+                                    }
+                                }.onSuccess { tick++ }
+                                    .onFailure { err = it.message ?: "忽略失败" }
+                            }
+                        },
+                    )
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
@@ -135,10 +145,11 @@ private fun EmptyProposals() {
 private fun ProposalCard(
     p: Proposal,
     onOpenNode: (String) -> Unit,
+    modifier: Modifier = Modifier,
     onDismiss: (String) -> Unit,
 ) {
     Card(
-        Modifier.fillMaxWidth(),
+        modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
         ),

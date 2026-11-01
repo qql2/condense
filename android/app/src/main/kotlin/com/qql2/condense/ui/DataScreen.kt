@@ -2,6 +2,14 @@ package com.qql2.condense.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -884,9 +892,17 @@ fun DataScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                if (importMsg != null) {
+                // 导入结果：**撑开**出现，不是插一行（S28）。
+                // 插一行会把下面的「外观」「调试模式」整块顶下去，用户正要点的那一项会跑掉。
+                AnimatedVisibility(
+                    visible = importMsg != null,
+                    enter = expandVertically(tween(Motion.BASE, easing = Motion.EASE)) +
+                        fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
+                    exit = shrinkVertically(tween(Motion.BASE, easing = Motion.EASE)) +
+                        fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
+                ) {
                     Text(
-                        importMsg!!,
+                        importMsg.orEmpty(),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
@@ -1320,10 +1336,12 @@ private fun StatsCard(s: KnowledgeSnapshot, debug: Boolean) {
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                Stat("节点", "${s.nodes.size}")
-                Stat("陈述", "${s.statementCount}")
-                Stat("边", "${s.edgeCount}")
-                Stat("正式", "${s.formalCount}")
+                // 数字滚一下（S28）：「重新读取」之后四个数一起跳，读者分不清
+                // 是「数据变了」还是「页面换了」。滚动把变化限制在数字本身。
+                StatNum("节点", s.nodes.size)
+                StatNum("陈述", s.statementCount)
+                StatNum("边", s.edgeCount)
+                StatNum("正式", s.formalCount)
             }
             // 耗时是「两份实现是否一致」的体温计，只有开发者要读。
             // 普通用户看到 380ms 的解析时间只会怀疑「是不是卡」。
@@ -1362,6 +1380,17 @@ private fun Stat(label: String, value: String) {
         Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+/** 会滚的数字。字数变化时不跳版（比如 999 → 1000），因为它滚的是「值」不是「字符串」。 */
+@Composable
+private fun StatNum(label: String, value: Int) {
+    val v by animateIntAsState(
+        targetValue = value,
+        animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
+        label = "stat_$label",
+    )
+    Stat(label, "$v")
 }
 
 @Composable

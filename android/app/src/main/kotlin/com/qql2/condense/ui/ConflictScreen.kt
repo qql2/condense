@@ -1,7 +1,11 @@
 package com.qql2.condense.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +39,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -141,8 +147,17 @@ fun ConflictScreen(
             }
 
             else -> {
-                val c = current
-                if (c == null) {
+                // 列表 ↔ 详情转场（S28）：原来 `when` 硬切，点开一份副本画面直接换掉，
+                // 用户分不清「进到下一层了」还是「刷新了当前页」。
+                // 用序号定方向：列表 = 0、详情 = 1，进详情从右推、返回从左推。
+                // 合并完自动跳同一节点的下一份副本时，两个详情同序号 → 也走「前进」，
+                // 读起来正好是「这份处理完，下一份推进来」。
+                AnimatedContent(
+                    targetState = current,
+                    transitionSpec = slideFade { p -> if (p == null) 0 else 1 },
+                    label = "conflictStage",
+                ) { target ->
+                if (target == null) {
                     ConflictList(
                         pendings = pendings,
                         badNames = badNames,
@@ -150,7 +165,7 @@ fun ConflictScreen(
                     )
                 } else {
                     ConflictDetail(
-                        pending = c,
+                        pending = target,
                         busy = busy,
                         onCancel = { current = null },
                         onConfirm = { decisions ->
@@ -158,18 +173,18 @@ fun ConflictScreen(
                                 busy = true
                                 scope.launch {
                                     try {
-                                        val out = onResolve(c, decisions)
+                                        val out = onResolve(target, decisions)
                                         Haptics.confirm(view)
                                         isErr = false
-                                        msg = "已合并「${c.title}」" +
+                                        msg = "已合并「${target.title}」" +
                                             (out.archived?.let { " · 副本已归档" } ?: "") +
                                             (if (out.remaining > 0) " · 还剩 ${out.remaining} 份同节点副本" else "")
                                         // 同一节点还有别的副本就直接进下一份：不然要回列表再找一遍，
                                         // 而「同一个节点反复冲突」正是副本多于一份的场景
                                         val next = pendings.firstOrNull {
-                                            it.conflictName != c.conflictName && it.nodeName == c.nodeName
+                                            it.conflictName != target.conflictName && it.nodeName == target.nodeName
                                         }
-                                        pendings = pendings.filterNot { it.conflictName == c.conflictName }
+                                        pendings = pendings.filterNot { it.conflictName == target.conflictName }
                                         handled += 1
                                         current = next
                                     } catch (e: Exception) {
@@ -184,6 +199,7 @@ fun ConflictScreen(
                             }
                         },
                     )
+                }
                 }
             }
         }
@@ -408,15 +424,32 @@ private fun ConflictRow(
 
 @Composable
 private fun OptionRow(tag: String, body: String, selected: Boolean, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val src = remember { MutableInteractionSource() }
+    // 选中过渡（S28）：底色 lerp + 圆点换字。原来是「换一个底色」，两档之间没有中间态，
+    // 快速点几下会读成「界面在闪」。lerp 出来的那一段才让人看清「我选中了它」。
+    val sel by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(Motion.FAST, easing = Motion.EASE),
+        label = "optionSel",
+    )
     Row(
         Modifier
             .fillMaxWidth()
-            .pillSurface(
-                if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                RoundedCornerShape(8.dp),
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                lerp(
+                    MaterialTheme.colorScheme.surface,
+                    MaterialTheme.colorScheme.primaryContainer,
+                    sel,
+                ),
             )
+            .pressScale(src, pressedScale = 0.985f)
             // clickable 在 padding 之前：整块都是命中区
-            .clickable { onClick() }
+            .clickable(interactionSource = src, indication = null) {
+                Haptics.tick(ctx)
+                onClick()
+            }
             .padding(10.dp),
         verticalAlignment = Alignment.Top,
     ) {

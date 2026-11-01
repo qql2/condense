@@ -1,5 +1,12 @@
 package com.qql2.condense.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,11 +18,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -109,7 +119,11 @@ fun ChatPane(
 
     val listState = rememberLazyListState()
     LaunchedEffect(msgs.size, busy) {
-        if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.size - 1)
+        if (msgs.isNotEmpty()) {
+            // 忙碌时最后一项是「在想」气泡，要跟着它滚——否则新出现的等待提示在屏幕外，
+            // 用户只看到发送键变灰，以为没发出去。
+            listState.animateScrollToItem(if (busy) msgs.size else msgs.size - 1)
+        }
     }
 
     /**
@@ -221,16 +235,12 @@ fun ChatPane(
                 ) {
                     itemsIndexed(msgs) { _, m -> Bubble(m) }
                     if (busy) {
-                        item { Text("教练在想…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        item { TypingBubble() }
                     }
                 }
             }
-            if (busy) {
-                CircularProgressIndicator(
-                    Modifier.align(Alignment.TopEnd).padding(12.dp).width(18.dp),
-                    strokeWidth = 2.dp,
-                )
-            }
+            // 角落里的小转圈去掉了（S28）：列表底部已经有「教练在想」的气泡，
+            // 两处在说同一件事，而且转圈在顶右、气泡在底中——视线要跳两次。
         }
 
         lastError?.let { err ->
@@ -400,6 +410,51 @@ private fun EmptyChat(node: CondenseNode) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/**
+ * 「教练在想」的三个点（S28）。
+ *
+ * 为什么不是转圈：转圈只说明「在忙」，说不清「谁在忙」。三点从左往右依次亮、
+ * 起点与气泡左边对齐，读起来就是「这段对话正在生成」。
+ *
+ * 这也不是纯装饰：等十几秒的时候，静止的界面会被当成卡死——
+ * 一个会呼吸的东西就是「还活着」的证据。
+ */
+@Composable
+private fun TypingBubble() {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val t = rememberInfiniteTransition(label = "typing")
+    Row(
+        Modifier
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf(0, 160, 320).forEach { offset ->
+            val a by t.animateFloat(
+                initialValue = 0.28f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(620, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                    initialStartOffset = StartOffset(offset),
+                ),
+                label = "dot$offset",
+            )
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .graphicsLayer {
+                        alpha = a
+                        scaleX = 0.75f + 0.35f * a
+                        scaleY = 0.75f + 0.35f * a
+                    }
+                    .background(color, CircleShape),
+            )
+        }
     }
 }
 
