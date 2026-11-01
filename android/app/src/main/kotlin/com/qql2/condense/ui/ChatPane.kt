@@ -406,7 +406,16 @@ private fun EmptyChat(node: CondenseNode) {
 @Composable
 private fun Bubble(m: ChatMsg) {
     val mine = m.role == "user"
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+    // 新消息淡入 + 上移 6dp。用 key 记住「这条已经进过场」，
+    // 否则每次重组（比如打字导致的状态变化）都会重放一次进场动画。
+    var inOnce by remember(m) { mutableStateOf(false) }
+    LaunchedEffect(m) { inOnce = true }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .enterFrom(inOnce, distanceDp = 6f),
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+    ) {
         Box(
             Modifier
                 .widthIn(max = 300.dp)

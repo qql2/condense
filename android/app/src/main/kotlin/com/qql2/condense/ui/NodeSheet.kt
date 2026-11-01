@@ -1559,10 +1559,12 @@ private fun EdgeList(
                 )
                 Spacer(Modifier.height(8.dp))
             }
+            val fabSrc = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
             Box(
                 Modifier
                     .pillSurface(MaterialTheme.colorScheme.primary)
-                    .clickable {
+                    .pressScale(fabSrc, pressedScale = 0.94f)
+                    .clickable(interactionSource = fabSrc, indication = null) {
                         Haptics.segmentTick(view)
                         showAdd = true
                     }
