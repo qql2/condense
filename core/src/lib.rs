@@ -25,6 +25,7 @@
 pub mod compare;
 pub mod data_mgmt;
 pub mod dialogue;
+pub mod repo_layout;
 pub mod repos;
 pub mod edge_types;
 pub mod extract;

@@ -9,7 +9,7 @@
  */
 
 use crate::extract::ExtractProgress;
-use crate::node_file::{is_node_path, title_to_filename};
+use crate::node_file::is_node_path;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
@@ -354,10 +354,9 @@ impl RepoRegistry {
         if self.legacy_mode {
             return Err("旧式 --nodes 模式不支持多仓库（去掉 --nodes/--raw 旗标重启即启用）".into());
         }
-        let clean = title_to_filename(name);
-        if clean.is_empty() || clean == "untitled" {
-            return Err("仓库名净化后为空，换个名字".into());
-        }
+        // 名字规则与手机端共用一份（core::repo_layout）：会拼进路径，
+        // 所以「只允许字母数字汉字 - _」不是审美，是路径穿越的闸门。
+        let clean = crate::repo_layout::validate_name(name)?;
         {
             let mut entries = self.entries.write().unwrap_or_else(|e| e.into_inner());
             if entries.iter().any(|r| r.name == clean) {

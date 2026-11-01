@@ -79,11 +79,11 @@ fn 重名拒绝_目录已存在拒绝_名字净化() {
     let reg = RepoRegistry::load(d.join("repos"), layout(&d), None);
     reg.create("react-test", None).unwrap();
     assert!(reg.create("react-test", None).is_err(), "重名拒绝");
-    // 净化：非法字符换全角 → 作为新仓库创建成功；再建净化后同名 → 拒绝
-    let repo = reg.create("react/test", None).unwrap();
-    assert_eq!(repo.name, "react／test", "非法字符净化为全角");
-    let err = reg.create("react／test", None).unwrap_err();
-    assert!(err.contains("已存在"), "净化后撞名要说清: {err}");
+    // 名字规则（S25）：非法字符**直接拒绝**，不再「悄悄换成全角」。
+    // 换字符看着友好，实际会让 PC 与手机算出不同的目录名——同一个库两边各建一份。
+    let err_bad = reg.create("react/test", None).unwrap_err();
+    assert!(err_bad.contains("只能用"), "{err_bad}");
+    assert!(reg.create("..", None).is_err(), "路径穿越必须拒绝");
     // 目录手工存在（没登记）→ 也拒绝，提示手工处理
     fs::create_dir_all(d.join("repos/manual")).unwrap();
     let err2 = reg.create("manual", None).unwrap_err();

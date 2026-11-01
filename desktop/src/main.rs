@@ -12,7 +12,7 @@
 // HTTP 服务是桌面端的封装，与 CLI 同 crate（内核不认识前端）
 mod server;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 
 fn arg_value(args: &[String], name: &str) -> Option<String> {
@@ -86,11 +86,28 @@ fn cmd_serve(args: &[String]) {
                 .filter(|u| !u.is_empty())
         })
         .unwrap_or_else(|| "me".to_string());
+    // 目录布局（S25）：规则在内核（condense::repo_layout），这里只是把 data/ 摆正。
+    // 老的 `data/nodes` 会搬进 `data/repos/default/nodes`——和手机端同一个形状。
+    // 只在默认数据目录下搬；用 --nodes/--raw 指定路径的是回归/脚本场景，不碰。
+    if !args.iter().any(|a| a == "--nodes" || a == "--raw") {
+        match condense::repo_layout::migrate_legacy(Path::new("data"), &["archive"]) {
+            Ok(r) if !r.moved.is_empty() => {
+                eprintln!("[repos] 已把老布局整理进 data/repos/default：{}", r.moved.join("、"))
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[repos] 布局迁移失败（继续用老布局）：{e}"),
+        }
+    }
+    let def_dir = condense::repo_layout::default_repo_dir(Path::new("data"));
+    // 迁移没成功时老目录还在，就继续用它：宁可跑在旧位置，也不能让人打开一个空库
+    let pick = |in_default: PathBuf, old: &str| {
+        if in_default.exists() { in_default } else { PathBuf::from(old) }
+    };
     let legacy = condense::repos::LegacyLayout {
-        nodes: PathBuf::from("data/nodes"),
-        raw: PathBuf::from("data/raw"),
+        nodes: pick(def_dir.join("nodes"), "data/nodes"),
+        raw: pick(def_dir.join("raw"), "data/raw"),
         cache: arg("--cache", "scripts/out/p03"),
-        archive: arg("--archive", "data/archive"),
+        archive: pick(def_dir.join("archive"), "data/archive"),
         snapshot: arg("--snapshot", "web-ui/public/graph.json"),
     };
     let repos = if args.iter().any(|a| a == "--nodes" || a == "--raw") {

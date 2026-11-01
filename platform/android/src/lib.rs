@@ -312,6 +312,70 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
     };
 
     match name {
+        // 知识库布局（S25）：**规则住内核**（condense::repo_layout），这里只做参数转换。
+        // 手机端自己那套 Kotlin 实现已经删掉——两端各写一套的后果不是重复代码，
+        // 是「PC 的默认库在根上、手机在 repos/default」这种语义分叉。
+        "library_list" => {
+            let base_arg = str_arg("base")?;
+            let base = std::path::Path::new(&base_arg);
+            let items: Vec<String> = condense::repo_layout::list(base)
+                .into_iter()
+                .map(|r| {
+                    format!(
+                        "{{\"name\":{},\"root\":{},\"isDefault\":{}}}",
+                        jstr(&r.name),
+                        jstr(&r.root.to_string_lossy()),
+                        r.is_default
+                    )
+                })
+                .collect();
+            Ok(format!("{{\"ok\":true,\"repos\":[{}]}}", items.join(",")))
+        }
+        "library_ensure" => {
+            // 迁移 + 保证默认库存在。extras 是手机端自己的辅助目录（PC 是 cache/archive）。
+            let base_arg = str_arg("base")?;
+            let base = std::path::Path::new(&base_arg);
+            let extras = ["quiz", "backup", "goals.json", "proposals.json"];
+            let report = condense::repo_layout::migrate_legacy(base, &extras)?;
+            // 只有在「一个库都没有」时才建默认库：用户把默认库改名之后，
+            // 这里再造一个空的「默认」出来会凭空多出一个空库。
+            if condense::repo_layout::list(base).is_empty() {
+                condense::repo_layout::ensure_default(base)?;
+            }
+            Ok(format!(
+                "{{\"ok\":true,\"moved\":{},\"skipped\":{},\"cleaned\":{}}}",
+                jstr(&report.moved.join(",")),
+                report.skipped,
+                report.cleaned
+            ))
+        }
+        "library_rename" => {
+            let base_arg = str_arg("base")?;
+            let base = std::path::Path::new(&base_arg);
+            let old = str_arg("old")?;
+            let new = str_arg("new")?;
+            let to = condense::repo_layout::rename(base, &old, &new)?;
+            Ok(format!(
+                "{{\"ok\":true,\"root\":{}}}",
+                jstr(&to.to_string_lossy())
+            ))
+        }
+        "library_create" => {
+            let base_arg = str_arg("base")?;
+            let base = std::path::Path::new(&base_arg);
+            let raw = str_arg("name")?;
+            let name = condense::repo_layout::validate_name(&raw)?;
+            let dir = condense::repo_layout::repo_dir(base, &name);
+            if dir.exists() {
+                return Err(format!("已经有叫「{name}」的知识库了"));
+            }
+            let nodes = condense::repo_layout::nodes_dir(&dir);
+            std::fs::create_dir_all(&nodes).map_err(|e| format!("建不了目录：{e}"))?;
+            Ok(format!(
+                "{{\"ok\":true,\"root\":{}}}",
+                jstr(&dir.to_string_lossy())
+            ))
+        }
         // 考试模式（D18）：AI 出题 / 判卷。提示词、上下文、缓存都在 core（condense::quiz），
         // Web 端 /api/quiz/* 调的是同一份——手机端不另写一份 prompt。
         "quiz_ask" => {

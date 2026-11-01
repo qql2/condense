@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import com.qql2.condense.core.CoreBridge
 import java.io.File
 
 /**
@@ -32,14 +33,17 @@ object LibraryRoot {
     const val DIR_NAME = "Condense"
 
     /**
-     * 默认库的目录名（S24）。
+     * 默认库的目录名。**这是内核常量的镜像**（`core::repo_layout::DEFAULT_REPO`）。
      *
-     * 从「默认库 = 根目录本身」改成「默认库 = repos/default」：**所有库都平行**。
-     * 之前默认库躺在根上、其它库在 repos/ 下一层，看目录像两套东西；
-     * 更实际的问题是「切库时要记得 some file 在根还是在库内」——两处都可能。
-     * 现在规则只有一条：库就是 repos 下的一个目录，根只装 repos。
+     * 真正的规则住内核：列库、迁移、改名、名字校验都走 `condense::repo_layout`，
+     * 手机端只负责「base 在哪」（公共目录还是私有目录）和「用户选了哪个库」。
+     * Kotlin 这边留这两个常量只是为了拼路径时不必每次过 JNI；`ensureLayout`
+     * 跑完会把真实路径写回偏好，真出现偏差也不会用错目录。
      */
     const val DEFAULT_NAME = "default"
+
+    /** 所有库的容器目录名（镜像 `core::repo_layout::REPOS_DIR`）。 */
+    const val REPOS_DIR = "repos"
 
     /** 旧位置（App 私有）。没权限、或还没迁移时用它。 */
     fun privateRoot(context: Context): File = File(context.filesDir, "knowledge")
@@ -70,7 +74,7 @@ object LibraryRoot {
     fun base(context: Context): File = if (hasAccess(context)) publicRoot() else privateRoot(context)
 
     /** 所有知识库的容器：`<base>/repos`。 */
-    fun reposDir(base: File): File = File(base, "repos")
+    fun reposDir(base: File): File = File(base, REPOS_DIR)
 
     /** 默认库：`<base>/repos/default`。 */
     fun defaultRoot(base: File): File = File(reposDir(base), DEFAULT_NAME)
@@ -95,20 +99,37 @@ object LibraryRoot {
      * 可切换的库 = 根本身（标签「默认」）+ `repos/<name>` 下带 `nodes/` 的目录。
      * 只认带 `nodes/` 的：一个空目录不是知识库，列出来只会让人点进去看到空白。
      */
+    @kotlinx.serialization.Serializable
+    private data class RepoDto(val name: String = "", val root: String = "", val isDefault: Boolean = false)
+
+    @kotlinx.serialization.Serializable
+    private data class ListReply(val ok: Boolean = false, val repos: List<RepoDto> = emptyList())
+
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+
+    /**
+     * 可切换的库 —— **问内核要**（`core::repo_layout::list`）。
+     *
+     * 什么叫「一个库」（repos 下带 nodes/ 的目录）只有一处定义；
+     * 手机端不再自己 listFiles 过滤一遍。
+     */
     fun libraries(context: Context): List<Library> {
         val base = base(context)
-        val def = defaultRoot(base)
-        val out = mutableListOf<Library>()
-        if (File(def, "nodes").isDirectory) out += Library("默认", def)
-        reposDir(base).listFiles()
-            ?.filter { it.isDirectory && it.name != DEFAULT_NAME && File(it, "nodes").isDirectory }
-            ?.sortedBy { it.name }
-            ?.forEach { out += Library(it.name, it) }
-        if (out.isEmpty()) {
-            // 老布局还在（迁移没跑成）：把它当作「默认」列出来，不然切换器是空的
-            out += if (File(base, "nodes").isDirectory) Library("默认", base) else Library("默认", def)
+        val raw = runCatching {
+            CoreBridge.op(
+                base.absolutePath,
+                "library_list",
+                "{\"base\":\"${esc(base.absolutePath)}\"}",
+            )
+        }.getOrNull()
+        val reply = raw?.takeIf { !it.startsWith("ERR:") }?.let {
+            runCatching { json.decodeFromString<ListReply>(it) }.getOrNull()
         }
-        return out
+        val fromCore = reply?.repos.orEmpty().map { Library(if (it.isDefault) "默认" else it.name, File(it.root)) }
+        if (fromCore.isNotEmpty()) return fromCore
+        // 内核没回应/还没库：给一个可用的默认，别让切换器空着
+        val def = defaultRoot(base)
+        return listOf(if (File(base, "nodes").isDirectory) Library("默认", base) else Library("默认", def))
     }
 
     /**
@@ -120,20 +141,30 @@ object LibraryRoot {
      * **名字必须净化**：它会拼进路径。只允许字母数字、汉字、`-`、`_`，长度 1~32；
      * `..`、`/`、`.` 一律拒绝——这是路径穿越，不是「名字不好看」。
      */
+    @kotlinx.serialization.Serializable
+    private data class PathReply(val ok: Boolean = false, val root: String = "")
+
     fun create(context: Context, rawName: String): File {
-        val name = rawName.trim()
-        require(name.isNotEmpty()) { "名字不能为空" }
-        require(name.length <= 32) { "名字最多 32 个字" }
-        require(name.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
-            "名字只能用字母、数字、汉字、- 和 _"
-        }
         val base = base(context)
-        val root = File(reposDir(base), name)
-        require(name != DEFAULT_NAME || !root.exists()) { "「$DEFAULT_NAME」是默认库的保留名字" }
-        require(!root.exists()) { "已经有叫「$name」的知识库了" }
-        val nodes = File(root, "nodes")
-        check(nodes.mkdirs()) { "建不了目录：${nodes.absolutePath}" }
-        return root
+        val args = "{\"base\":\"${esc(base.absolutePath)}\",\"name\":\"${esc(rawName)}\"}"
+        val raw = CoreBridge.op(base.absolutePath, "library_create", args)
+            ?: throw IllegalStateException("内核没回应（建库）")
+        if (raw.startsWith("ERR:")) throw IllegalStateException(raw.removePrefix("ERR:"))
+        val r = json.decodeFromString<PathReply>(raw)
+        return File(r.root)
+    }
+
+    private fun esc(s: String): String = buildString {
+        s.forEach {
+            when (it) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(it)
+            }
+        }
     }
 
     /**
@@ -147,59 +178,60 @@ object LibraryRoot {
         nodesIn(privateRoot(context)).list()?.count { isNodeFileName(it) } ?: 0
 
     /**
-     * 库名校验（S24）：建库与改名共用一份。
+     * 启动时把目录结构摆正：**规则在内核**（`condense::repo_layout::migrate_legacy`）。
      *
-     * 名字会拼进路径，所以这不是「好不好看」的问题：`..`、`/`、`.` 一律拒绝，
-     * 只允许字母数字、汉字、`-`、`_`，长度 1~32。
-     */
-    fun validateName(raw: String): String {
-        val name = raw.trim()
-        require(name.isNotEmpty()) { "名字不能为空" }
-        require(name.length <= 32) { "名字最多 32 个字" }
-        require(name.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
-            "名字只能用字母、数字、汉字、- 和 _"
-        }
-        return name
-    }
-
-    /**
-     * 启动时把目录结构摆正（S24）：老布局 → 平行布局，并保证默认库目录存在。
+     * 手机端只做两件本地的事：算出 base（公共/私有目录）、把用户选的库路径写回偏好。
+     * 迁移本身（幂等、全成或全退、对数、不覆盖）和 PC 端是同一份代码。
      *
-     * 调用方要在 IO 线程调（搬目录是磁盘操作）。返回一句可以给用户看的话，或 null。
+     * 调用方要在 IO 线程调。返回一句可以给用户看的话，或 null。
      */
     fun ensureLayout(context: Context): String? {
         val base = base(context)
-        val migration = migrateLegacyLayout(base)
-        val repos = reposDir(base)
-        val def = defaultRoot(base)
-        // 只有在「一个库都没有」时才建默认库：用户如果把默认库改名成别的库，
-        // 这里再造一个空的「默认」出来，会凭空多出一个空库。
-        val anyLibrary = repos.listFiles()?.any { it.isDirectory && File(it, "nodes").isDirectory } == true
-        if (!anyLibrary && !File(def, "nodes").isDirectory) File(def, "nodes").mkdirs()
+        val raw = runCatching {
+            CoreBridge.op(base.absolutePath, "library_ensure", "{\"base\":\"${esc(base.absolutePath)}\"}")
+        }.getOrNull()
+        if (raw != null && raw.startsWith("ERR:")) {
+            return "整理库结构失败：${raw.removePrefix("ERR:")}（数据仍在原处，功能不受影响）"
+        }
+        val reply: EnsureReply? = raw?.takeIf { it.isNotBlank() }?.let {
+            runCatching { json.decodeFromString<EnsureReply>(it) }.getOrNull()
+        }
 
         // 偏好里存的还是老位置（根目录本身）：改到新位置，否则每次都要走兜底
         val picked = AppPrefs.libraryPath(context)
-        if (picked != null && File(picked) == base && File(def, "nodes").isDirectory) {
-            AppPrefs.setLibraryPath(context, def.absolutePath)
+        if (picked != null && File(picked) == base) {
+            val def = defaultRoot(base)
+            if (File(def, "nodes").isDirectory) AppPrefs.setLibraryPath(context, def.absolutePath)
         }
-        return migration.message
+
+        return when {
+            reply == null -> null
+            reply.moved.isNotBlank() -> "已把默认库整理进 repos/default（${reply.moved.replace(",", "、")}）"
+            reply.cleaned -> "已清理上一次迁移留下的旧副本"
+            else -> null
+        }
     }
 
+    @kotlinx.serialization.Serializable
+    private data class EnsureReply(
+        val ok: Boolean = false,
+        val moved: String = "",
+        val skipped: Boolean = false,
+        val cleaned: Boolean = false,
+    )
+
     /**
-     * 给知识库改名（S24）：**改的是目录名**，不是显示名。
-     *
-     * 为什么必须改目录：库的身份就是目录，显示名和目录名分家之后，
-     * 同步到 PC、换台手机、手动进目录看——三处会各说各话。
-     *
-     * 当前库改了名，偏好里的绝对路径也跟着改，否则下次启动找不到、静默回落。
+     * 给知识库改名：**改目录名**，规则与内核对齐（合法性、重名都在内核判）。
      */
     fun rename(context: Context, library: File, rawNewName: String): File {
-        val name = validateName(rawNewName)
-        val parent = library.parentFile ?: throw IllegalStateException("库目录异常：${library.absolutePath}")
-        val target = File(parent, name)
-        require(library.absolutePath != target.absolutePath) { "名字没变" }
-        require(!target.exists()) { "已经有叫「$name」的知识库了" }
-        require(library.renameTo(target)) { "改名失败（目录可能被占用，或者没有权限）" }
+        val base = base(context)
+        val args = "{\"base\":\"${esc(base.absolutePath)}\",\"old\":\"${esc(library.name)}\"," +
+            "\"new\":\"${esc(rawNewName)}\"}"
+        val raw = CoreBridge.op(base.absolutePath, "library_rename", args)
+            ?: throw IllegalStateException("内核没回应（改名）")
+        if (raw.startsWith("ERR:")) throw IllegalStateException(raw.removePrefix("ERR:"))
+        val r = json.decodeFromString<PathReply>(raw)
+        val target = File(r.root)
         if (AppPrefs.libraryPath(context) == library.absolutePath) {
             AppPrefs.setLibraryPath(context, target.absolutePath)
         }
@@ -250,7 +282,11 @@ fun nodesIn(root: File): File = File(root, "nodes")
  * 4. **单文件失败不中断，但要计数**。搬一半就停更难收拾；返回失败数让人知道有问题。
  */
 fun migratePrivateToPublic(context: Context): MigrateResult =
-    migrateRoots(LibraryRoot.privateRoot(context), LibraryRoot.publicRoot())
+    migrateRoots(
+        LibraryRoot.privateRoot(context),
+        // 平行布局之后，公共目录那边的落点是**默认库**，不再是根上
+        LibraryRoot.defaultRoot(LibraryRoot.publicRoot()),
+    )
 
 /**
  * [migratePrivateToPublic] 的实现，不碰 Context，便于 JVM 单测用真实目录布局去验
@@ -328,119 +364,4 @@ fun migrateNodes(
         copied = ok,
         failed = failed.takeIf { it.isNotEmpty() }?.joinToString("；"),
     )
-}
-
-/** 目录结构整理的结果。 */
-data class LayoutMigration(
-    /** 被搬进 `repos/default` 的条目名（nodes / raw / quiz / backup / goals.json …） */
-    val moved: List<String> = emptyList(),
-    /** 没有需要整理的（全新安装，或已经整理过） */
-    val skipped: Boolean = false,
-    val failed: String? = null,
-) {
-    val message: String?
-        get() = when {
-            failed != null -> "整理库结构失败：$failed（数据仍在原处，功能不受影响）"
-            moved.isNotEmpty() -> "已把默认库整理进 repos/default（${moved.joinToString("、")}）"
-            else -> null
-        }
-}
-
-/**
- * 老布局 → 平行布局（S24）的纯逻辑，不碰 Context，JVM 单测直接拿临时目录验。
- *
- * 老布局：`<base>/nodes`（默认库）+ `<base>/repos/<name>/nodes`（其它库）
- * 新布局：`<base>/repos/default/nodes` + `<base>/repos/<name>/nodes`
- *
- * 四条纪律，和 S6 的迁移一致：
- * 1. **幂等**：目标已存在就跳过，不会搬第二次、不会覆盖。
- * 2. **要么全成，要么全退**：任何一个条目搬不动，把已搬的搬回去，老布局保持可用。
- * 3. **搬完要对数**：节点数前后必须相等，否则回滚——「文件少了一半」是这类操作
- *    最不可接受的失败形态，而它偏偏不会报错。
- * 4. 目标位置已有同名条目时不覆盖：那是用户/同步放进去的新数据，宁可少搬一个。
- */
-fun migrateLegacyLayout(base: File): LayoutMigration {
-    val legacyNodes = File(base, "nodes")
-    if (!legacyNodes.isDirectory) return LayoutMigration(skipped = true)
-    val target = File(File(base, "repos"), LibraryRoot.DEFAULT_NAME)
-    if (File(target, "nodes").isDirectory) {
-        // 上一次可能只复制没删源：/sdcard（FUSE）上目录 rename 会退化成「复制」，
-        // 而 deleteRecursively 失败时不抛异常——结果是两份一模一样的数据躺着，
-        // 同步会把它们都传上去。这里认「文件名集合完全一致」才删旧的那份，
-        // 有任何不同就当它是有意义的旧数据，一律不动。
-        // 判定用「每个老文件在新位置都有同名同大小的副本」，而不是「文件名集合完全相等」：
-        // 上一次的删除可能删到一半就失败（实测 560 个删掉 42 个就停了），
-        // 死守相等会把这种半吊子残留永远留在那儿。
-        val legacyFiles = legacyNodes.listFiles()?.filter { isNodeFileName(it.name) }.orEmpty()
-        val targetFiles = File(target, "nodes").listFiles()
-            ?.filter { isNodeFileName(it.name) }
-            ?.associateBy { it.name }
-            .orEmpty()
-        // 判定标准：老文件在新位置都有同名副本，且**副本不比老的旧**。
-        // 老目录是「迁移时复制到一半」留下的残件；新位置才是 App 之后一直在写的地方
-        // （实测有一个文件新位置比老的少 1 字节——那是之后被规范化写回过）。
-        // 反过来，如果老文件更新（用户/同步往旧目录里放过东西），就一律不动。
-        val allCovered = legacyFiles.isNotEmpty() &&
-            legacyFiles.all { f ->
-                val t = targetFiles[f.name]
-                t != null && t.lastModified() >= f.lastModified()
-            }
-        if (allCovered) {
-            // 先删文件再删目录：FUSE 上 deleteRecursively 遇到一个失败就整体停下了，
-            // 自己循环能跳过失败项、把能删的都删掉
-            legacyFiles.forEach { runCatching { it.delete() } }
-            runCatching { legacyNodes.delete() }
-            return LayoutMigration(moved = listOf("清理旧副本"))
-        }
-        return LayoutMigration(skipped = true)
-    }
-
-    val before = legacyNodes.list()?.count { isNodeFileName(it) } ?: 0
-    if (!target.isDirectory && !target.mkdirs()) {
-        return LayoutMigration(failed = "建不了目录 ${target.absolutePath}")
-    }
-
-    val items = listOf("nodes", "raw", "quiz", "backup", "goals.json", "proposals.json")
-    val moved = mutableListOf<String>()
-    for (name in items) {
-        val from = File(base, name)
-        if (!from.exists()) continue
-        val to = File(target, name)
-        if (to.exists()) continue
-        // 先试 rename；FUSE 上 rename 目录会「假装成功但其实是复制」，所以统一再确认
-        // 源是否真的消失。没消失就走「复制 + 删源 + 再确认」。
-        var ok = from.renameTo(to) && !from.exists()
-        if (!ok) {
-            // copyRecursively / deleteRecursively 失败时返回 false 而不是抛异常，
-            // 只包 runCatching 会把「复制失败」当成功——第一次迁移就是这么留下
-            // 443 个残件的（其中还有一个 0 字节的文件）。
-            val copied = runCatching {
-                if (to.exists()) false else from.copyRecursively(to, overwrite = false)
-            }.getOrDefault(false)
-            val deleted = if (copied) {
-                runCatching { from.deleteRecursively() }.getOrDefault(false)
-            } else {
-                false
-            }
-            ok = copied && deleted && !from.exists()
-        }
-        if (!ok) {
-            rollbackLayout(target, base, moved)
-            return LayoutMigration(failed = "搬不动 $name")
-        }
-        moved += name
-    }
-
-    val after = File(target, "nodes").list()?.count { isNodeFileName(it) } ?: 0
-    if (after != before) {
-        rollbackLayout(target, base, moved)
-        return LayoutMigration(failed = "节点数对不上（$before → $after），已退回原处")
-    }
-    return LayoutMigration(moved = moved)
-}
-
-private fun rollbackLayout(target: File, base: File, moved: List<String>) {
-    for (name in moved.asReversed()) {
-        runCatching { File(target, name).renameTo(File(base, name)) }
-    }
 }
