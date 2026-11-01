@@ -44,6 +44,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -342,14 +344,28 @@ fun NodeSheet(
         ) {
             SHEET_TABS.forEachIndexed { i, label ->
                 val on = tab.value == i
+                // 选中过渡：颜色渐变 + 轻微放大。标签从 A 跳到 B 时，中间态能让人
+                // 看清「是同一个控件换了选中项」，而不是「两段文字各闪了一下」。
+                val sel by animateFloatAsState(
+                    targetValue = if (on) 1f else 0f,
+                    animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+                    label = "tabSel",
+                )
                 Text(
                     label,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (on) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = lerp(
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                        MaterialTheme.colorScheme.primary,
+                        sel,
+                    ),
                     // clickable **在 padding 之前**：内边距要算进命中区域（14sp 的字只有十几像素宽）
                     modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = 0.96f + 0.04f * sel
+                            scaleY = 0.96f + 0.04f * sel
+                        }
                         .clickable { tab.value = i }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
@@ -429,10 +445,16 @@ fun NodeSheet(
         }
     }
 
+    // 进场动效（S27）：抽屉不是「突然出现一块面板」，而是从底部抽上来。
+    // 只做一次（首次组合），后续改高度仍由 Animatable 负责。
+    var sheetShown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { sheetShown = true }
+    val enterMod = Modifier.enterSheet(sheetShown)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height((shownHeight() / density).dp),
+            .height((shownHeight() / density).dp)
+            .then(enterMod),
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp,
@@ -510,7 +532,10 @@ fun NodeSheet(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
-                        .clickable { onClose() }
+                        .clickable {
+                            Haptics.segmentTick(view)
+                            onClose()
+                        }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }

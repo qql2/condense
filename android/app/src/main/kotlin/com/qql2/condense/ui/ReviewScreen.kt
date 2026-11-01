@@ -21,10 +21,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +61,7 @@ import com.qql2.condense.review.buildQueue
 import com.qql2.condense.review.pendingItems
 import java.time.LocalDateTime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -169,6 +175,7 @@ fun ReviewScreen(
     }
 
     fun nextCard() {
+        Haptics.segmentTick(view)
         if (idx + 1 >= queue.size) {
             stage = "done"
         } else {
@@ -307,6 +314,22 @@ fun ReviewScreen(
                                 stage = "queue"
                             }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+                // 进度条（S27）：从「第几张」变成「走了多远」。
+                // 用动画而不是直接跳：卡片切换是断的，进度条连续，才有「在推进」的感觉。
+                val target = if (queue.isEmpty()) 0f else (idx + if (handled.isNotEmpty()) 0.5f else 0f) / queue.size
+                val prog by animateFloatAsState(
+                    targetValue = target,
+                    animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
+                    label = "sessionProgress",
+                )
+                Box(Modifier.fillMaxWidth().height(2.dp)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(prog.coerceIn(0f, 1f))
+                            .height(2.dp)
+                            .background(MaterialTheme.colorScheme.primary),
                     )
                 }
                 HorizontalDivider()
@@ -559,10 +582,11 @@ private fun CardPage(
                 quizSlot()
                 HorizontalDivider()
             }
-            itemsIndexed(todo) { _, item ->
+            itemsIndexed(todo) { i, item ->
                 ReviewItemCard(
                     node = node,
                     item = item,
+                    index = i,
                     done = item.id in handled,
                     expanded = item.id in expanded,
                     result = results[item.id],
@@ -752,6 +776,8 @@ private fun QuizPanel(
 private fun ReviewItemCard(
     node: CondenseNode,
     item: PendingItem,
+    /** 在列表里的序号：交错进场用（每项晚 24ms，最多叠 8 项） */
+    index: Int = 0,
     done: Boolean,
     expanded: Boolean,
     result: Pair<Rating, Srs>?,
@@ -776,9 +802,17 @@ private fun ReviewItemCard(
         else -> item.id
     }
 
+    // 进场：淡入 + 上移，按序号错开。列表一次性出现会「糊」成一片，
+    // 交错 24ms 就够让人看出「这是一条一条列出来的」。
+    var entered by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(item.id) {
+        delay(index.coerceAtMost(8) * 24L)
+        entered = true
+    }
     Column(
         Modifier
             .fillMaxWidth()
+            .enterFrom(entered, distanceDp = 8f)
             .clickable { onToggle() }
             .padding(horizontal = 20.dp, vertical = 12.dp)
             .let { if (done) it.padding(vertical = 6.dp) else it },
@@ -868,12 +902,14 @@ private fun ReviewItemCard(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Rating.entries.forEach { r ->
                     val c = ratingColor(r)
+                    val src = remember { MutableInteractionSource() }
                     Box(
                         Modifier
                             // 描边胶囊也要裁：不裁的话按下去是个方块的涟漪
                             .clip(RoundedCornerShape(999.dp))
+                            .pressScale(src)
                             .border(1.dp, c, RoundedCornerShape(999.dp))
-                            .clickable { onRate(r) }
+                            .clickable(interactionSource = src, indication = null) { onRate(r) }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Text(r.label, style = MaterialTheme.typography.labelMedium, color = c)
@@ -902,10 +938,20 @@ private fun DonePage(rated: Int, skipped: Int, onFinish: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("本轮完成", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        // 数字滚上去，而不是「啪」地出现：这一页的任务就是把「做了多少」说清楚
+        val ratedAnim by animateIntAsState(rated, tween(Motion.SLOW, easing = Motion.EASE), label = "rated")
+        val skippedAnim by animateIntAsState(skipped, tween(Motion.SLOW, easing = Motion.EASE), label = "skipped")
+        var shown by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { shown = true }
+        Text(
+            "本轮完成",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.enterFrom(shown, distanceDp = 14f),
+        )
         Spacer(Modifier.height(10.dp))
         Text(
-            "评了 $rated 条 · 跳过 $skipped 条",
+            "评了 $ratedAnim 条 · 跳过 $skippedAnim 条",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
