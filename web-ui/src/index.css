@@ -12,6 +12,13 @@
   --warn-soft: rgba(180, 35, 24, 0.08);
   --ok: #0f7b52;
 
+  /* 动效令牌（S27）：与安卓 ui/Motion.kt 同一套时长，两边手感才一致 */
+  --motion-fast: 120ms;
+  --motion-base: 220ms;
+  --motion-slow: 320ms;
+  /* 起步快、收尾慢；短时长里像「动作」而不是「渐变」 */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
   --sans: system-ui, 'Segoe UI', Roboto, 'PingFang SC', sans-serif;
 
   font: 16px/150% var(--sans);
@@ -96,12 +103,25 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .chip {
   padding: 5px 12px; border-radius: 14px; font-size: 13px;
   border: 1px solid var(--border); color: var(--text);
+  transition:
+    background var(--motion-base) var(--ease-out),
+    color var(--motion-base) var(--ease-out),
+    border-color var(--motion-base) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
 }
+.chip:active { transform: scale(0.96); }
 .chip.active { background: var(--accent); color: #fff; border-color: var(--accent); }
 
 /* 节点列表 */
-.node-card { cursor: pointer; }
-.node-card:active { border-color: var(--accent); }
+.node-card {
+  cursor: pointer;
+  transition:
+    border-color var(--motion-base) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-base) var(--ease-out);
+}
+.node-card:hover { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06); }
+.node-card:active { border-color: var(--accent); transform: scale(0.995); }
 .node-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .node-title { font-weight: 600; color: var(--text-h); font-size: 16px; }
 .node-meta { font-size: 12px; opacity: 0.55; margin: 4px 0; }
@@ -1085,3 +1105,26 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
    所以没内容时直接不参与布局。 */
 .tabswipe-park { overflow: hidden; }
 .tabswipe-park:empty { display: none; }
+
+/* ── 入场与降级（S27）──────────────────────────────────────── */
+
+/*
+ * 卡片进场：淡入 + 上移 6px。
+ * 只做「挂载时一次」，不打断后续状态更新——React 不会重建 DOM，
+ * 所以输入框里打字、列表变化都不会重放这条动画。
+ */
+@keyframes fade-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.card { animation: fade-rise var(--motion-base) var(--ease-out) both; }
+
+/* 系统开了「减少动态效果」就全部退化为瞬时：这不是可选礼节，
+   前庭功能敏感的人会因为这种位移头晕。 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

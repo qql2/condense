@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -493,10 +495,12 @@ private fun QueuePage(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
+            val startSrc = remember { MutableInteractionSource() }
             Box(
                 Modifier
                     .pillSurface(MaterialTheme.colorScheme.primary)
-                    .clickable { onStart() }
+                    .pressScale(startSrc, pressedScale = 0.94f)
+                    .clickable(interactionSource = startSrc, indication = null) { onStart() }
                     .padding(horizontal = 28.dp, vertical = 12.dp),
             ) {
                 Text(
@@ -515,8 +519,17 @@ private fun QueuePage(
             Spacer(Modifier.height(8.dp))
             LazyColumn {
                 itemsIndexed(queue) { i, n ->
+                    // 队列条目也做交错进场：一屏 10 来条同时出现会糊成一片
+                    var rowIn by remember(n.title) { mutableStateOf(false) }
+                    LaunchedEffect(n.title) {
+                        delay(i.coerceAtMost(10) * 22L)
+                        rowIn = true
+                    }
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .enterFrom(rowIn, distanceDp = 6f)
+                            .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -663,7 +676,14 @@ private fun QuizPanel(
     onCancel: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
-        when (val q = quiz) {
+        // 三态之间用 Crossfade，而不是「换一块内容」：
+        // 出题中 → 题目 → 判卷结论，是同一块面板在长内容，淡入淡出比硬切更像"同一处"
+        Crossfade(
+            targetState = quiz,
+            animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+            label = "quizStage",
+        ) { state ->
+        when (val q = state) {
             null -> {
                 Box(
                     Modifier
@@ -769,6 +789,7 @@ private fun QuizPanel(
             Spacer(Modifier.height(4.dp))
             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
         }
+        }
     }
 }
 
@@ -804,6 +825,13 @@ private fun ReviewItemCard(
 
     // 进场：淡入 + 上移，按序号错开。列表一次性出现会「糊」成一片，
     // 交错 24ms 就够让人看出「这是一条一条列出来的」。
+    // 评完分这一条会「退到后面去」：不是瞬间变灰，而是两三百毫秒里淡下去、缩一点。
+    // 瞬间变灰会让人怀疑「是不是没点上」，过渡本身是「已记录」的确认。
+    val doneP by animateFloatAsState(
+        targetValue = if (done) 1f else 0f,
+        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+        label = "itemDone",
+    )
     var entered by remember(item.id) { mutableStateOf(false) }
     LaunchedEffect(item.id) {
         delay(index.coerceAtMost(8) * 24L)
@@ -813,6 +841,11 @@ private fun ReviewItemCard(
         Modifier
             .fillMaxWidth()
             .enterFrom(entered, distanceDp = 8f)
+            .graphicsLayer {
+                alpha = 1f - 0.45f * doneP
+                scaleX = 1f - 0.015f * doneP
+                scaleY = 1f - 0.015f * doneP
+            }
             .clickable { onToggle() }
             .padding(horizontal = 20.dp, vertical = 12.dp)
             .let { if (done) it.padding(vertical = 6.dp) else it },
