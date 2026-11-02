@@ -31,6 +31,8 @@ object AppPrefs {
     private const val K_BRAIN_LAYERS = "brain_layers"
     private const val K_BRAIN_ZOOM = "brain_zoom"
     private const val K_EXIT_CONFIRM = "exit_confirm"
+    private const val K_PRICE_IN = "price_in"
+    private const val K_PRICE_OUT = "price_out"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -124,6 +126,28 @@ object AppPrefs {
 
     fun setExitConfirm(ctx: Context, on: Boolean) {
         p(ctx).edit().putBoolean(K_EXIT_CONFIRM, on).apply()
+    }
+
+    /* ── 模型单价（S34，元 / 百万 token） ── */
+
+    /**
+     * 默认 2 / 8：DeepSeek 官方 V3 一档的公开价（缓存未命中）。
+     *
+     * 为什么给个默认值而不是留空：留空的话「成本」页第一眼是一片「未设置」，
+     * 用户还得先去查一遍自己的网关单价才能看到一个数字。给个默认值 + 在数字旁边
+     * 把假设写出来（「按 2/8 元每百万，可改」），比空着更有用，也不会让人误以为
+     * 这是账单——真正的账单在网关后台。
+     */
+    fun priceIn(ctx: Context): Double = p(ctx).getFloat(K_PRICE_IN, 2.0f).toDouble()
+
+    fun setPriceIn(ctx: Context, v: Double) {
+        p(ctx).edit().putFloat(K_PRICE_IN, v.toFloat()).apply()
+    }
+
+    fun priceOut(ctx: Context): Double = p(ctx).getFloat(K_PRICE_OUT, 8.0f).toDouble()
+
+    fun setPriceOut(ctx: Context, v: Double) {
+        p(ctx).edit().putFloat(K_PRICE_OUT, v.toFloat()).apply()
     }
 
     /* ── 脑图缩放档位（S21） ── */

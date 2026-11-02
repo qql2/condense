@@ -1,5 +1,9 @@
 package com.qql2.condense.ui
 
+import java.util.Locale
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.produceState
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -81,6 +85,9 @@ import com.qql2.condense.chat.Naming
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.Diagnostics
 import com.qql2.condense.data.Materials
+import com.qql2.condense.data.UsageLog
+import com.qql2.condense.data.AppPrefs
+import com.qql2.condense.data.UsageEntry
 import com.qql2.condense.data.MaterialName
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.KnowledgeSnapshot
@@ -142,6 +149,9 @@ fun DataScreen(
     /** 删除目标：传 id。**不可撤销**，界面先确认。 */
     onDeleteGoal: (String) -> Unit = {},
 ) {
+    /** 成本明细抽屉（S34） */
+    var showCost by remember { mutableStateOf(false) }
+
     val s = snapshot
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -969,6 +979,11 @@ fun DataScreen(
             }
         }
 
+        if (showCost) CostSheet(onDismiss = { showCost = false })
+
+        // 用量与成本（S34）：放在设置卡下面——它和「外观/调试」一样属于「这台机器的状态」
+        UsageCard(refreshKey = showCost, onOpen = { showCost = true })
+
         if (s == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("读取中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1636,7 +1651,21 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // 提示词由内核拼（带行号正文 + 已知概念 + 词表），这一侧只负责发请求。
                         // 分裂成「手机拼一半、内核拼一半」就会有两套粒度判据。
                         val prompt = CoreOps.extractPrompt(rawDir, nodesDir, m.name).getOrThrow()
-                        when (val res = api.complete(prompt.system, prompt.user)) {
+                        val res = api.complete(prompt.system, prompt.user)
+                        // 记账（S34）：提取是最贵的一路（整篇 + 大 token 预算），必须落在账本里
+                        UsageLog.append(
+                            ctx,
+                            UsageEntry(
+                                ts = System.currentTimeMillis(),
+                                tag = "提取",
+                                model = cfg.model,
+                                inTok = (res as? ChatResult.Ok)?.inTokens ?: 0,
+                                outTok = (res as? ChatResult.Ok)?.outTokens ?: 0,
+                                ok = res is ChatResult.Ok,
+                                note = m.name,
+                            ),
+                        )
+                        when (res) {
                             is ChatResult.Fail -> throw IllegalStateException(res.reason)
                             is ChatResult.Ok -> {
                                 // 解析 + 合并 + 落盘都在内核，判据（引文逐字、kind、候选态）也在那边。
@@ -1855,7 +1884,20 @@ private fun PasteMaterialDialog(
     suspend fun aiName(body: String): String? = withContext(Dispatchers.IO) {
         runCatching {
             val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
-            when (val r = api.complete(Naming.SYSTEM, Naming.user(body), Naming.MAX_TOKENS, Naming.TIMEOUT_MS)) {
+            val r = api.complete(Naming.SYSTEM, Naming.user(body), Naming.MAX_TOKENS, Naming.TIMEOUT_MS)
+            // 记账（S34）：失败也记——失败的请求在网关那侧通常也计费了
+            UsageLog.append(
+                ctx,
+                UsageEntry(
+                    ts = System.currentTimeMillis(),
+                    tag = "起名",
+                    model = cfg.model,
+                    inTok = (r as? ChatResult.Ok)?.inTokens ?: 0,
+                    outTok = (r as? ChatResult.Ok)?.outTokens ?: 0,
+                    ok = r is ChatResult.Ok,
+                ),
+            )
+            when (r) {
                 is ChatResult.Ok -> Naming.parse(r.reply, stamp)
                 is ChatResult.Fail -> null
             }
@@ -2095,3 +2137,255 @@ private fun SyncGuideDialog(
             }
     }
 }
+
+/**
+ * 用量与成本卡片（S34）。
+ *
+ * 为什么值得有一页：提取一次是整篇 + 大 token 预算，一次几毛到几块。
+ * 这个钱是在**手机上**花出去的，但之前只有网关后台能看到——用户拿着手机用了半个月，
+ * 唯一的反馈是「余额怎么没了」。
+ */
+@Composable
+private fun UsageCard(refreshKey: Any?, onOpen: () -> Unit) {
+    val ctx = LocalContext.current
+    val entries by produceState(emptyList<UsageEntry>(), refreshKey) {
+        value = withContext(Dispatchers.IO) { UsageLog.read(ctx, 5000) }
+    }
+    val now = System.currentTimeMillis()
+    val today = UsageLog.since(entries, UsageLog.dayStart(now))
+    val (inT, outT) = UsageLog.tokens(today)
+    val cost = UsageLog.cost(today, AppPrefs.priceIn(ctx), AppPrefs.priceOut(ctx))
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        ),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable { onOpen() }.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("用量与成本", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (today.isEmpty()) {
+                        "这台机器还没有调用记录（只记手机自己发的请求）"
+                    } else {
+                        "今天 ${today.size} 次 · ${fmtTok(inT)} 输入 / ${fmtTok(outT)} 输出 · ≈ ${fmtMoney(cost)}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "明细",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+/** 千分位不搞了：一位小数的 k 足够读，也短。 */
+private fun fmtTok(n: Long): String =
+    if (n < 1000) "$n" else String.format(Locale.CHINA, "%.1fk", n / 1000.0)
+
+private fun fmtMoney(v: Double): String =
+    if (v > 0 && v < 0.01) "<¥0.01" else String.format(Locale.CHINA, "¥%.2f", v)
+
+/**
+ * 成本明细（S34）。
+ *
+ * 三件事按这个顺序：**今天多少 → 钱花在哪一路 → 单价是多少**。
+ * 最后才是流水。反过来（先给一串流水）用户看不出结论。
+ *
+ * 单价放在页面上而不是设置里：它是**估算假设**，必须和那个金额出现在同一屏，
+ * 否则用户会拿一个自己不知道按什么价算出来的数字去对账。
+ */
+@Composable
+private fun CostSheet(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var reload by remember { mutableStateOf(0) }
+    val entries by produceState(emptyList<UsageEntry>(), reload) {
+        value = withContext(Dispatchers.IO) { UsageLog.read(ctx, 5000) }
+    }
+    var priceIn by rememberSaveable { mutableStateOf(trimNum(AppPrefs.priceIn(ctx))) }
+    var priceOut by rememberSaveable { mutableStateOf(trimNum(AppPrefs.priceOut(ctx))) }
+    var askClear by remember { mutableStateOf(false) }
+
+    val pin = priceIn.toDoubleOrNull() ?: 0.0
+    val pout = priceOut.toDoubleOrNull() ?: 0.0
+    val now = System.currentTimeMillis()
+    val today = UsageLog.since(entries, UsageLog.dayStart(now))
+    val month = UsageLog.since(entries, UsageLog.monthStart(now))
+
+    @Composable
+    fun rangeRow(label: String, list: List<UsageEntry>) {
+        val (i, o) = UsageLog.tokens(list)
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "${list.size} 次 · 输入 ${fmtTok(i)} / 输出 ${fmtTok(o)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "≈ ${fmtMoney(UsageLog.cost(list, pin, pout))}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+
+    CondenseSheet(
+        title = "用量与成本",
+        subtitle = "只统计这台手机自己发出的请求；单价可改，金额是估算",
+        onDismiss = onDismiss,
+    ) {
+        Column(Modifier.padding(horizontal = 18.dp)) {
+            rangeRow("今天", today)
+            HorizontalDivider()
+            rangeRow("本月", month)
+            HorizontalDivider()
+            rangeRow("累计", entries)
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "按用途",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val tags = UsageLog.byTag(month)
+            if (tags.isEmpty()) {
+                Text(
+                    "本月还没有调用",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            } else {
+                tags.forEach { (tag, count, toks) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text(tag, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(64.dp))
+                        Text(
+                            "$count 次 · ${fmtTok(toks.first)} / ${fmtTok(toks.second)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "≈ ${fmtMoney(UsageLog.cost(month.filter { it.tag == tag }, pin, pout))}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+            Text(
+                "判卷由内核直接调模型，用量记不到这一侧，所以不在上表里",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            Text(
+                "单价（元 / 百万 token）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = priceIn,
+                    onValueChange = {
+                        priceIn = it
+                        it.toDoubleOrNull()?.let { v -> AppPrefs.setPriceIn(ctx, v) }
+                    },
+                    label = { Text("输入", style = MaterialTheme.typography.labelSmall) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = priceOut,
+                    onValueChange = {
+                        priceOut = it
+                        it.toDoubleOrNull()?.let { v -> AppPrefs.setPriceOut(ctx, v) }
+                    },
+                    label = { Text("输出", style = MaterialTheme.typography.labelSmall) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "最近 ${minOf(entries.size, 20)} 条",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            entries.take(20).forEach { e ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Text(
+                        UsageLog.stamp(e.ts),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(84.dp),
+                    )
+                    Text(
+                        e.tag,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.width(40.dp),
+                    )
+                    Text(
+                        if (e.ok) "${fmtTok(e.inTok.toLong())} / ${fmtTok(e.outTok.toLong())}"
+                        else "失败（可能已计费）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (e.ok) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (e.note.isNotEmpty()) {
+                        Text(
+                            e.note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.width(90.dp),
+                        )
+                    }
+                }
+            }
+
+            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (askClear) "再点一次清空" else "清空记录",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clickable {
+                            if (askClear) {
+                                UsageLog.clear(ctx)
+                                askClear = false
+                                reload++
+                            } else {
+                                askClear = true
+                            }
+                        }
+                        .padding(8.dp),
+                )
+            }
+        }
+    }
+}
+
+/** `2.0` → `2`：输入框里带着多余的 `.0` 很难看。 */
+private fun trimNum(v: Double): String =
+    if (v == v.toLong().toDouble()) v.toLong().toString() else v.toString()

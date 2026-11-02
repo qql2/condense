@@ -1,5 +1,7 @@
 package com.qql2.condense.ui
 
+import com.qql2.condense.data.UsageLog
+import com.qql2.condense.data.UsageEntry
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
@@ -181,6 +183,19 @@ fun ChatPane(
             val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 api.chat(system, history, text)
             }
+            // 记账（S34）：成功失败都记——失败的请求在网关那侧通常也计费了
+            UsageLog.append(
+                ctx,
+                UsageEntry(
+                    ts = System.currentTimeMillis(),
+                    tag = "对话",
+                    model = cfg.model,
+                    inTok = (r as? ChatResult.Ok)?.inTokens ?: 0,
+                    outTok = (r as? ChatResult.Ok)?.outTokens ?: 0,
+                    ok = r is ChatResult.Ok,
+                    note = node.title,
+                ),
+            )
             when (r) {
                 is ChatResult.Ok -> {
                     msgs.add(ChatMsg("assistant", r.reply))

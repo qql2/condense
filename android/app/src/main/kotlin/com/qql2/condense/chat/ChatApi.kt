@@ -13,7 +13,13 @@ import kotlinx.serialization.json.jsonPrimitive
 data class ChatMsg(val role: String, val text: String)
 
 sealed interface ChatResult {
-    data class Ok(val reply: String) : ChatResult
+    /**
+     * [inTokens] / [outTokens] 来自网关的 `usage` 字段（S34）。
+     *
+     * 有些兼容层不回 usage，那就都是 0——**不知道就说不知道**，
+     * 不要按字数估一个看起来很像的数字，那个数字会被拿去算钱。
+     */
+    data class Ok(val reply: String, val inTokens: Int = 0, val outTokens: Int = 0) : ChatResult
     data class Fail(val reason: String) : ChatResult
 }
 
@@ -108,7 +114,8 @@ class ChatApi(
             if (code !in 200..299) {
                 ChatResult.Fail("${code} ${shortError(text)}")
             } else {
-                ChatResult.Ok(extractContent(text))
+                val (tin, tout) = extractUsage(text)
+                ChatResult.Ok(extractContent(text), tin, tout)
             }
         } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
             // 真机实测踩到：某些网络下网关出示的证书 SAN 只有 IP，域名对不上。
@@ -152,6 +159,22 @@ class ChatApi(
         } else {
             "（模型返回了空回复）"
         }
+    }
+
+    /**
+     * 从响应里取 token 用量（S34）。
+     *
+     * 认两种写法：`usage.prompt_tokens/completion_tokens`（OpenAI 标准）
+     * 和 `usage.input_tokens/output_tokens`（部分网关）。都没有就返回 (0,0)。
+     */
+    private fun extractUsage(raw: String): Pair<Int, Int> {
+        val usage = runCatching {
+            json.parseToJsonElement(raw).jsonObject["usage"]
+        }.getOrNull()?.let { it as? JsonObject } ?: return 0 to 0
+        fun num(vararg keys: String): Int = keys.firstNotNullOfOrNull { k ->
+            usage[k]?.jsonPrimitive?.content?.toIntOrNull()
+        } ?: 0
+        return num("prompt_tokens", "input_tokens") to num("completion_tokens", "output_tokens")
     }
 
     /** 错误体可能是 JSON、也可能是 HTML 网关页。只留一小段给人看，别把整页糊到气泡里。 */
