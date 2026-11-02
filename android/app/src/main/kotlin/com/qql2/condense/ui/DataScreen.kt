@@ -2169,12 +2169,15 @@ private fun UsageCard(refreshKey: Any?, onOpen: () -> Unit) {
                 Text("用量与成本", style = MaterialTheme.typography.bodyMedium)
                 Text(
                     if (today.isEmpty()) {
-                        "这台机器还没有调用记录（只记手机自己发的请求）"
+                        "今天还没有调用（只记这台手机发出的请求）"
                     } else {
                         "今天 ${today.size} 次 · ${fmtTok(inT)} 输入 / ${fmtTok(outT)} 输出 · ≈ ${fmtMoney(cost)}"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 一行截断：右边还有个「明细」，挤上去会连成一个词
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
