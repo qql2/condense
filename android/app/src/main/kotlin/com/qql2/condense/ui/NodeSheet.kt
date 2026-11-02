@@ -198,6 +198,17 @@ fun NodeSheet(
     goalTitle: String? = null,
     /** 这个节点在当前目标里的权重（null = 不在目标里）。 */
     goalWeight: Int? = null,
+    /**
+     * 抽屉是不是展开着（S32）。
+     *
+     * **收起 = 只是滑下去，不是销毁**。用户的原话是「抽屉比弹窗更容易误触收起来，
+     * 所以要记得保持状态」。留着组合，里面的一切（哪一屏、改到一半的名字、
+     * 加关系填了一半的目标）就都还在；下次拉开直接接着来。
+     *
+     * 它靠 [enter] 的位移藏到屏幕外，不接受触摸（屏幕外没有命中区域），
+     * 也只是在画一个静态面板——代价远小于「重新填一遍」。
+     */
+    visible: Boolean = true,
 ) {
     val density = LocalDensity.current.density
     val view = LocalView.current
@@ -219,7 +230,14 @@ fun NodeSheet(
     // 位移几乎看不见，剩下的就只有透明度变化——用户的原话是「我看抽屉怎么是渐变展现的」。
     // 现在位移 = 抽屉自己的高度 + 24dp 余量，弹簧刚度 1200（约 190ms 到位，末尾一下回弹）。
     val enter = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { enter.animateTo(1f, Motion.popUp()) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            closing = false
+            enter.animateTo(1f, Motion.popUp())
+        } else {
+            enter.animateTo(0f, tween(Motion.BASE, easing = Motion.EASE))
+        }
+    }
 
     /**
      * 当前是抽屉里的哪一屏。**状态在这里持有、DetailBody 只负责画**：
@@ -268,11 +286,8 @@ fun NodeSheet(
         if (closing) return
         closing = true
         Haptics.segmentTick(view)
-        scope.launch {
-            dragDy = 0f
-            enter.animateTo(0f, tween(Motion.BASE, easing = Motion.EASE))
-            onClose()
-        }
+        dragDy = 0f
+        onClose() // 上层把 visible 置 false，由 [enter] 把整块送下去
     }
 
     fun settle(target: Snap?) {

@@ -210,6 +210,8 @@ fun BrainScreen(
     // 详情抽屉：点**中心**打开。为什么不是点邻居——点邻居的语义已经是「飞过去」，
     // 一个手势不能既飞又开抽屉（用户会分不清自己触发了哪个）。
     var sheetNode by remember { mutableStateOf<CondenseNode?>(null) }
+    // 「收起」和「销毁」分开（S32）：收起只把抽屉滑到屏幕外，内容和状态都还在。
+    var sheetVisible by remember { mutableStateOf(false) }
     // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
     var pendingOpen by remember { mutableStateOf<String?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -227,7 +229,7 @@ fun BrainScreen(
     // 不用遮罩（scrim）：遮罩的语义是「下面点不动了」，可这里地图还能点（点邻居换中心）。
     // 用「缩小 + 压暗」表达「它退到后面去了」，不撒谎。
     val pushBack by animateFloatAsState(
-        targetValue = if (sheetNode != null) 1f else 0f,
+        targetValue = if (sheetVisible) 1f else 0f,
         animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
         label = "mapPushBack",
     )
@@ -250,12 +252,20 @@ fun BrainScreen(
 
     // 抽屉合上时必须通知外面放开顶部分页——不然「开着抽屉翻到复习页、再想滑回脑图」
     // 会滑不动（那一刻分页还锁着，而 BrainScreen 在后台看不到抽屉已经没人管了）。
-    val sheetOpen = sheetNode != null
+    //
+    // S32 起「收起」和「销毁」分开了：`sheetVisible` 管展开/收起，`sheetNode` 只管
+    // **给谁看**。收起来时抽屉仍然在组合里（滑到屏幕外），所以里面改到一半的东西都还在。
+    val sheetOpen = sheetVisible && sheetNode != null
     LaunchedEffect(sheetOpen) { onSheetOpenChange(sheetOpen) }
+    fun openSheet(n: CondenseNode?) {
+        if (n == null) return
+        sheetNode = n
+        sheetVisible = true
+    }
     // 这个页面被滑走/切走时把抽屉收起来：抽屉属于这张图，图不在屏幕上了再挂着没意义，
     // 而且不收起的话，切回来时顶部分页仍处于「锁住」状态。
     LaunchedEffect(active) {
-        if (!active && sheetNode != null) sheetNode = null
+        if (!active) sheetVisible = false
     }
 
     // 快照刷新后，抽屉里挂着的是**旧对象**（status 还写着「候选」、边还没转正）。
@@ -264,7 +274,7 @@ fun BrainScreen(
     LaunchedEffect(nodes) {
         val want = pendingOpen
         if (want != null) {
-            nodes.firstOrNull { it.title == want }?.let { sheetNode = it }
+            openSheet(nodes.firstOrNull { it.title == want })
             pendingOpen = null
         }
         sheetNode = sheetNode?.let { old -> nodes.firstOrNull { it.title == old.title } }
@@ -526,13 +536,13 @@ fun BrainScreen(
                         val held = last.uptimeMillis - down.uptimeMillis
                         if (held >= longMs) {
                             Haptics.confirm(view)
-                            sheetNode = nodes.firstOrNull { it.title == title }
+                            openSheet(nodes.firstOrNull { it.title == title })
                             return@awaitEachGesture
                         }
                         if (title == center) {
                             // 中心已被点中：它是「当前在读的那个」，点它看详情
                             Haptics.confirm(view)
-                            sheetNode = nodes.firstOrNull { it.title == center }
+                            openSheet(nodes.firstOrNull { it.title == center })
                             return@awaitEachGesture
                         }
                         Haptics.segmentTick(view)
@@ -1012,7 +1022,8 @@ fun BrainScreen(
                     // focus 档正好铺满这块区域，不会盖住顶部的分段切换。
                     viewportHeightPx = size.height.toFloat(),
                     topbarHeightPx = 0f,
-                    onClose = { sheetNode = null },
+                    onClose = { sheetVisible = false },
+                    visible = sheetVisible,
                     goalId = goalId,
                     goalTitle = goalTitle,
                     goalWeight = goalWeights[sn.title],
