@@ -31,6 +31,7 @@ import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.Proposal
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -56,6 +57,12 @@ fun QualityScreen(
     var generatedAt by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableStateOf(0) }
+    // 进场窗口（S29）：和复习列表同一条规矩——只给第一屏，划进来的一律直接出现。
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay((Motion.STAGGER_MAX * Motion.STAGGER + Motion.FAST).toLong())
+        settled = true
+    }
 
     LaunchedEffect(nodesDir, tick) {
         withContext(Dispatchers.IO) {
@@ -107,7 +114,7 @@ fun QualityScreen(
                         // 交错进场 + 让位动画（S28）：忽略掉一条之后它是「消失」，
                         // 默认实现让剩下的卡片瞬移补位，看着像列表抖了一下。
                         modifier = Modifier
-                            .staggerIn(i, key = p.id)
+                            .staggerIn(i, key = p.id, enabled = !settled, durationMs = Motion.FAST)
                             .animateItem(),
                         onDismiss = { id ->
                             scope.launch {
