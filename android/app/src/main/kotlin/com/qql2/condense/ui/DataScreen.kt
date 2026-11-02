@@ -75,9 +75,11 @@ import androidx.compose.ui.unit.dp
 import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
+import com.qql2.condense.chat.Naming
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.Diagnostics
 import com.qql2.condense.data.Materials
+import com.qql2.condense.data.MaterialName
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.KnowledgeSnapshot
 import com.qql2.condense.data.KnowledgeStore
@@ -1830,7 +1832,21 @@ private fun PasteMaterialDialog(
     var nameEdited by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    /** null = 空闲；"naming" = 正在让模型起名；"saving" = 正在落盘 */
+    var phase by remember { mutableStateOf<String?>(null) }
+    val cfg = remember { ChatSettings.load(ctx) }
     val stamp = remember { LocalDateTime.now().format(DateTimeFormatter.ofPattern("MMdd-HHmm")) }
+
+    /** 让模型起名。失败一律返回 null，调用方退回首行名——起名不该挡住「收材料」。 */
+    suspend fun aiName(body: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+            when (val r = api.complete(Naming.SYSTEM, Naming.user(body), Naming.MAX_TOKENS, Naming.TIMEOUT_MS)) {
+                is ChatResult.Ok -> Naming.parse(r.reply, stamp)
+                is ChatResult.Fail -> null
+            }
+        }.getOrNull()
+    }
 
     fun pasteFromClipboard() {
         val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
@@ -1842,11 +1858,22 @@ private fun PasteMaterialDialog(
             return
         }
         text = clip
-        if (!nameEdited) name = autoMaterialName(clip, stamp)
+        if (!nameEdited) name = MaterialName.fromFirstLine(clip, stamp)
         err = null
         Haptics.tick(ctx)
     }
 
+    /**
+     * 收起材料。**用户没起名时让 AI 起**（S31）。
+     *
+     * 为什么不在提取时顺带起名（那样能省一次调用）：提取提示词第一行就是
+     * 「原材料文件：{name}」，模型会把 name 抄进每条引文。提取完再改名，
+     * 所有引文都指向一个不存在的文件——引文是「可核对」的全部依据。
+     * 名字必须在提取之前定，也就只能在这一刻定。
+     *
+     * 起名失败/没配模型/文本太短，一律**静默退回**首行名：它是「收材料」的辅助，
+     * 不该因为它让材料收不进来。
+     */
     fun submit() {
         if (busy) return
         val body = text.trim()
@@ -1854,18 +1881,31 @@ private fun PasteMaterialDialog(
             err = "还没有内容"
             return
         }
-        val n = normalizeMaterialName(name, body, stamp)
-        if (n in existing) {
-            // 名字冲突在这里先挡一次：内核也会拒，但它只会回一句「同名」，
-            // 而用户真正需要知道的是「名字就是身份，所以它不覆盖」。
-            err = "「$n」已经有一篇了——名字就是材料的身份，不覆盖。换个名字，或者先把旧的归档。"
-            return
-        }
+        val typed = name.trim()
+        val fallback = if (typed.isEmpty()) MaterialName.fromFirstLine(body, stamp) else MaterialName.finish(typed, stamp)
         busy = true
         err = null
         scope.launch {
+            var n = fallback
+            // 「用户没起名」的唯一判据：他没动过那个输入框。动过就是他要的名字，
+            // 不管 AI 觉得多不合适——名字是他的东西，不是我们的。
+            if (!nameEdited && body.length >= Naming.MIN_CHARS && cfg.configured) {
+                phase = "naming"
+                n = aiName(body) ?: fallback
+            }
+            // 查重在**起名之后**：名字可能被 AI 换掉，撞的车也就不一样了
+            if (n in existing) {
+                busy = false
+                phase = null
+                // 内核也会拒，但它只回一句「同名」，而用户真正需要知道的是
+                // 「名字就是身份，所以它不覆盖」。
+                err = "「$n」已经有一篇了——名字就是材料的身份，不覆盖。换个名字，或者先把旧的归档。"
+                return@launch
+            }
+            phase = "saving"
             val e = withContext(Dispatchers.IO) { Materials.put(ctx, n, body) }
             busy = false
+            phase = null
             if (e == null) onImported(n) else err = e
         }
     }
@@ -1919,15 +1959,28 @@ private fun PasteMaterialDialog(
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                     label = { Text("名字（材料靠它区分，重名会被挡）", style = MaterialTheme.typography.labelSmall) },
-                    placeholder = { Text("留空 = 取正文第一行", style = MaterialTheme.typography.labelSmall) },
                     singleLine = true,
                     enabled = !busy,
                 )
+                // 这一行说清「AI 起名」到底什么时候发生（S31）。不写出来，
+                // 用户会以为框里那个首行名就是最终名，收完发现变了会以为是自己点错。
+                Text(
+                    when {
+                        nameEdited -> "用你改过的这个名字"
+                        !cfg.configured -> "没改名字 → 先用正文第一行（配好模型后这里会改由 AI 起名）"
+                        else -> "没改名字 → 收进时由 AI 起一个（正文够长才跑）"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (nameEdited) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 0.dp),
+                )
+                Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = text,
                     onValueChange = {
                         text = it
-                        if (!nameEdited) name = autoMaterialName(it, stamp)
+                        if (!nameEdited) name = MaterialName.fromFirstLine(it, stamp)
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
                     label = { Text("正文", style = MaterialTheme.typography.labelSmall) },
@@ -1935,10 +1988,18 @@ private fun PasteMaterialDialog(
                     enabled = !busy,
                 )
                 Text(
-                    err ?: if (text.isBlank()) "文字不会经过模型，先原样落进 raw/" else "已输入 ${text.length} 字",
+                    err ?: when {
+                        phase == "naming" -> "AI 正在起名…"
+                        phase == "saving" -> "正在写入 raw/…"
+                        text.isBlank() -> "文字不会经过模型，先原样落进 raw/"
+                        else -> "已输入 ${text.length} 字"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (err != null) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        err != null -> MaterialTheme.colorScheme.error
+                        phase != null -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 )
                 Row(
@@ -1954,47 +2015,18 @@ private fun PasteMaterialDialog(
                     }
                     Spacer(Modifier.weight(1f))
                     Button(onClick = { submit() }, enabled = !busy && text.isNotBlank()) {
-                        Text(if (busy) "收取中…" else "收进材料")
+                        Text(
+                            when (phase) {
+                                "naming" -> "AI 起名中…"
+                                "saving" -> "写入中…"
+                                else -> "收进材料"
+                            },
+                        )
                     }
                 }
             }
         }
     }
-}
-
-/**
- * 从正文推一个默认材料名（S30）。
- *
- * 去掉 markdown 行首记号（`#` `>` `-` `*`）——粘贴的文章第一行常常是「## 标题」，
- * 带着井号存成文件名以后，引文里会一直是「## 标题.md:12」那种味道。
- */
-private fun autoMaterialName(text: String, stamp: String): String {
-    val first = text.lineSequence()
-        .map { it.trim().trimStart('#', '>', '-', '*', '·').trim() }
-        .firstOrNull { it.isNotBlank() }
-        .orEmpty()
-    return finishMaterialName(first, stamp)
-}
-
-/** 提交前把名字过一遍：有内容就用用户的，没填才回落到首行。 */
-private fun normalizeMaterialName(raw: String, text: String, stamp: String): String {
-    val t = raw.trim()
-    return if (t.isEmpty()) autoMaterialName(text, stamp) else finishMaterialName(t, stamp)
-}
-
-private fun cleanName(s: String): String =
-    s.replace(Regex("""[\\/:*?"<>|\n\r\t]"""), " ")
-        .replace(Regex("\\s+"), " ")
-        .trim()
-        .take(40)
-        .trim()
-
-/** 补扩展名（默认 .md）。用户自己写了 .md/.txt 就照他的，不给他加一层 `.md.md`。 */
-private fun finishMaterialName(base: String, stamp: String): String {
-    val clean = cleanName(base)
-    if (clean.endsWith(".md") || clean.endsWith(".txt")) return clean
-    val stem = clean.ifBlank { "粘贴-$stamp" }
-    return "$stem.md"
 }
 
 /**

@@ -40,7 +40,11 @@ class Handler(BaseHTTPRequestHandler):
             (m.get("content", "") for m in reversed(req.get("messages", [])) if m.get("role") == "user"),
             "",
         )
-        if "整理员" in system:
+        if "起一个文件名" in system:
+            # 材料起名（S31）：安卓端「粘贴文字」收材料时会问一次。
+            # 故意带一组包裹符号，验证 App 侧的清洗闸门（模型脏输出是常态）。
+            reply = "「手部追踪的光学定位原理」"
+        elif "整理员" in system:
             reply = f"[mock 整理稿] 用户说的是：{last_user[-40:]}"
         else:
             reply = f"[mock 教练] 先别急着看答案——用你自己的话说，这说的是什么？（收到：{last_user[-20:]}）"
