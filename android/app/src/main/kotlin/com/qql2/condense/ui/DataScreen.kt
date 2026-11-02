@@ -1,5 +1,8 @@
 package com.qql2.condense.ui
 
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CancellationException
+import com.qql2.condense.data.TextNoise
 import java.util.Locale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
@@ -186,6 +189,7 @@ fun DataScreen(
     }
     var importMsg by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
+    // 提取过程（S35）：面板只读这份状态，不自己推算进度
 
     // 导入：系统文件选择器多选，逐个校验能不能解析成节点。
     // 选完立刻读内容（ContentResolver 的临时授权只在这一刻有效）。
@@ -1576,8 +1580,19 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     // 抽屉收起不丢稿（S32）：这里的 rememberSaveable 由 SavedSheet 负责存/还。
     val sheetHolder = rememberSaveableStateHolder()
 
+    // 提取过程（S35）：面板只读这份状态，不自己推算进度
+    var extract by remember { mutableStateOf<ExtractRun?>(null) }
+    var showExtract by remember { mutableStateOf(false) }
+    var extractJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
     fun refresh() {
         list = Materials.list(ctx)
+    }
+
+    // 卡片被移出组合时（切库、退出页面）把任务停掉：留着它在后台继续写盘，
+    // 用户以为已经停了，这是最糟的一种「看不见」。
+    DisposableEffect(Unit) {
+        onDispose { extractJob?.cancel() }
     }
 
     LaunchedEffect(libraryKey) { refresh() }
@@ -1622,7 +1637,18 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         }
     }
 
-    /** 逐篇提取。串行是刻意的：并发打网关既容易撞限流，也看不出「卡在哪一篇」。 */
+    /**
+     * 逐篇提取（S35 重写：过程可见、可停）。
+     *
+     * 串行是刻意的：并发打网关既容易撞限流，也看不出「卡在哪一篇」。
+     *
+     * 三件事和以前不一样：
+     *  1. 每一步都把状态写进 [run]（第几篇 / 哪一段 / 带了什么去 / 模型回了什么），
+     *     面板只是**读**它，不做自己的进度推算；
+     *  2. 可以停：停 = 不再开始下一篇。正在等模型的那一篇会完整收尾——
+     *     半途丢掉比多等十几秒更糟（那次调用已经付过钱了）；
+     *  3. 每篇开始前先量一遍原文（行数、疑似噪声行），**发出去之前**就能看到。
+     */
     fun runExtract(targets: List<CoreOps.Material>) {
         if (targets.isEmpty()) return
         val cfg = ChatSettings.load(ctx)
@@ -1634,78 +1660,162 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         busy = true
         isErr = false
         msg = null
-        scope.launch {
+        val t0 = System.currentTimeMillis()
+        extract = ExtractRun(
+            total = targets.size,
+            startedAt = t0,
+            itemStartedAt = t0,
+            log = listOf("${clock(t0)} 开始，共 ${targets.size} 篇"),
+        )
+        showExtract = true
+        extractJob = scope.launch {
             val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
             var nodesNew = 0
             var nodesMerged = 0
             var statements = 0
             var inferred = 0
             var citeWarn = 0
-            val failed = mutableListOf<String>()
             val nodesDir = KnowledgeStore.nodesDir(ctx)
-            for ((i, m) in targets.withIndex()) {
-                progress = "第 ${i + 1}/${targets.size} 篇 · ${m.name}"
-                val r = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val rawDir = Materials.rawDir(ctx)
-                        // 提示词由内核拼（带行号正文 + 已知概念 + 词表），这一侧只负责发请求。
-                        // 分裂成「手机拼一半、内核拼一半」就会有两套粒度判据。
-                        val prompt = CoreOps.extractPrompt(rawDir, nodesDir, m.name).getOrThrow()
-                        val res = api.complete(prompt.system, prompt.user)
-                        // 记账（S34）：提取是最贵的一路（整篇 + 大 token 预算），必须落在账本里
-                        UsageLog.append(
-                            ctx,
-                            UsageEntry(
-                                ts = System.currentTimeMillis(),
-                                tag = "提取",
-                                model = cfg.model,
-                                inTok = (res as? ChatResult.Ok)?.inTokens ?: 0,
-                                outTok = (res as? ChatResult.Ok)?.outTokens ?: 0,
-                                ok = res is ChatResult.Ok,
-                                note = m.name,
-                            ),
-                        )
-                        when (res) {
-                            is ChatResult.Fail -> throw IllegalStateException(res.reason)
-                            is ChatResult.Ok -> {
-                                // 解析 + 合并 + 落盘都在内核，判据（引文逐字、kind、候选态）也在那边。
-                                // outDir 不是可选参数：**落提取缓存就是「已提取」的物证**，
-                                // 不传等于每次都当没提取过，白花一次模型调用。
-                                val st = CoreOps.extractApply(
-                                    rawDir, nodesDir, Materials.outDir(ctx), m.name, res.reply, cfg.model,
-                                ).getOrThrow()
-                                if (st.nodes == 0) throw IllegalStateException("这篇没切出任何节点")
-                                st
-                            }
+            val rawDir = Materials.rawDir(ctx)
+            val failed = mutableListOf<String>()
+            try {
+                for ((i, m) in targets.withIndex()) {
+                    ensureActive() // 上一轮点了停止就不再开始下一篇
+                    val it0 = System.currentTimeMillis()
+                    extract = extract?.copy(
+                        index = i,
+                        name = m.name,
+                        stage = ExtractStage.PREPARE,
+                        itemStartedAt = it0,
+                        facts = PromptFacts(),
+                        promptSystem = "",
+                        promptUser = "",
+                        replyChars = 0,
+                        replyHead = "",
+                        log = (extract?.log ?: emptyList()) + "${clock(it0)} 第 ${i + 1} 篇：${m.name}",
+                    )
+
+                    // ── 1. 准备：读原文 + 扫噪声 + 拼提示词 ──
+                    val prep = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val text = Materials.file(ctx, m.name).readText()
+                            val prompt = CoreOps.extractPrompt(rawDir, nodesDir, m.name).getOrThrow()
+                            Triple(text, prompt, TextNoise.scan(text))
                         }
                     }
+                    val (srcText, prompt, noise) = prep.getOrElse { e ->
+                        val why = e.message ?: e.javaClass.simpleName
+                        extract = failOne(extract, m.name, why)
+                        failed += "${m.name}：$why"
+                        continue
+                    }
+                    // 用户消息里的「已知概念」段：数一下有几个，让摘要说得出话
+                    val concepts = prompt.user.lineSequence()
+                        .count { it.trimStart().startsWith("- ") }
+                    extract = extract?.copy(
+                        promptSystem = prompt.system,
+                        promptUser = prompt.user,
+                        facts = PromptFacts(
+                            sourceLines = srcText.split('\n').size,
+                            systemChars = prompt.system.length,
+                            userChars = prompt.user.length,
+                            knownConcepts = concepts,
+                            noise = noise,
+                        ),
+                        log = (extract?.log ?: emptyList()) + "${clock(System.currentTimeMillis())} 准备好了：原文 ${
+                            srcText.split('\n').size
+                        } 行，疑似噪声 ${noise.noiseLines} 行，概念 $concepts 个",
+                    )
+
+                    // ── 2. 等模型（最久的一段，也是唯一不可细分的等待） ──
+                    extract = extract?.copy(stage = ExtractStage.WAIT)
+                    val sentAt = System.currentTimeMillis()
+                    val res = withContext(Dispatchers.IO) { api.complete(prompt.system, prompt.user) }
+                    UsageLog.append(
+                        ctx,
+                        UsageEntry(
+                            ts = System.currentTimeMillis(),
+                            tag = "提取",
+                            model = cfg.model,
+                            inTok = (res as? ChatResult.Ok)?.inTokens ?: 0,
+                            outTok = (res as? ChatResult.Ok)?.outTokens ?: 0,
+                            ok = res is ChatResult.Ok,
+                            note = m.name,
+                        ),
+                    )
+                    extract = extract?.copy(
+                        log = (extract?.log ?: emptyList()) + "${clock(System.currentTimeMillis())} 模型回了（等 ${
+                            ((System.currentTimeMillis() - sentAt) / 1000)
+                        } 秒）",
+                    )
+                    val reply = when (res) {
+                        is ChatResult.Fail -> {
+                            extract = failOne(extract, m.name, res.reason)
+                            failed += "${m.name}：${res.reason}"
+                            continue
+                        }
+                        is ChatResult.Ok -> res.reply
+                    }
+                    extract = extract?.copy(
+                        replyChars = reply.length,
+                        replyHead = reply.take(4000),
+                        stage = ExtractStage.APPLY,
+                    )
+
+                    // ── 3. 解析 + 合并 + 落盘（内核一次做完，判据也在那边） ──
+                    val applied = withContext(Dispatchers.IO) {
+                        runCatching {
+                            CoreOps.extractApply(
+                                rawDir, nodesDir, Materials.outDir(ctx), m.name, reply, cfg.model,
+                            ).getOrThrow()
+                        }
+                    }
+                    applied.onSuccess { st ->
+                        if (st.nodes == 0) {
+                            extract = failOne(extract, m.name, "这篇没切出任何节点")
+                            failed += "${m.name}：这篇没切出任何节点"
+                        } else {
+                            nodesNew += st.newNodes
+                            nodesMerged += st.mergedNodes
+                            statements += st.statements
+                            inferred += st.inferred
+                            citeWarn += st.citationErrors.size
+                            extract = extract?.copy(
+                                stage = ExtractStage.DONE,
+                                doneNames = (extract?.doneNames ?: emptyList()) + m.name,
+                                log = (extract?.log ?: emptyList()) + "${clock(System.currentTimeMillis())} 完成：新增 ${
+                                    st.newNodes
+                                } 个节点、合并 ${st.mergedNodes} 个、${st.statements} 条陈述" +
+                                    if (st.citationErrors.isNotEmpty()) "，${st.citationErrors.size} 条引文对不上" else "",
+                            )
+                        }
+                    }.onFailure { e ->
+                        val why = e.message ?: e.javaClass.simpleName
+                        extract = failOne(extract, m.name, why)
+                        failed += "${m.name}：$why"
+                    }
+                    refresh()
                 }
-                r.onSuccess { st ->
-                    nodesNew += st.newNodes
-                    nodesMerged += st.mergedNodes
-                    statements += st.statements
-                    inferred += st.inferred
-                    // 内核把「引文对不上原文」的条数放在 citationErrors 里。**只算本篇**动过的节点
-                    // （全库统计会把历史告警算进来，实测误报过一次 1704 条）
-                    citeWarn += st.citationErrors.size
-                }.onFailure { e ->
-                    failed += "${m.name}：${e.message ?: e.javaClass.simpleName}"
+            } catch (e: CancellationException) {
+                extract = extract?.copy(cancelled = true, finished = true)
+                throw e
+            } finally {
+                busy = false
+                onChanged()
+                if (!(extract?.cancelled ?: false)) {
+                    extract = extract?.copy(finished = true)
+                    isErr = failed.isNotEmpty()
+                    msg = buildString {
+                        append("新增 $nodesNew 个节点")
+                        if (nodesMerged > 0) append("、合并进已有 $nodesMerged 个")
+                        append("，涉及 $statements 条陈述")
+                        if (inferred > 0) append("；其中 $inferred 条无引文（进待审）")
+                        if (citeWarn > 0) append("；$citeWarn 条引文对不上原文（请核对）")
+                        if (failed.isNotEmpty()) append("。失败 ${failed.size} 篇：${failed.first()}")
+                    }
+                } else {
+                    msg = "已停止：完成 ${extract?.done ?: 0} 篇，失败 ${failed.size} 篇"
                 }
-                refresh()
-            }
-            busy = false
-            progress = null
-            onChanged()
-            isErr = failed.isNotEmpty()
-            msg = buildString {
-                append("新增 $nodesNew 个节点")
-                if (nodesMerged > 0) append("、合并进已有 $nodesMerged 个")
-                append("，涉及 $statements 条陈述")
-                if (inferred > 0) append("；其中 $inferred 条无引文（进待审）")
-                // 引文对不上原文必须说出来。注意口径：内核**保留**陈述与引文、把问题记进告警，
-                // 不是静默删掉——所以这里说的是「请核对」，不是「已丢弃」。
-                if (citeWarn > 0) append("；$citeWarn 条引文对不上原文（请核对）")
-                if (failed.isNotEmpty()) append("。失败 ${failed.size} 篇：${failed.first()}")
             }
         }
     }
@@ -1805,6 +1915,28 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     OutlinedButton(onClick = { runExtract(pending) }, enabled = !busy && pending.isNotEmpty()) {
                         Text(if (busy) "提取中…" else "提取未提取的（${pending.size}）")
                     }
+                    // 面板收起来时，进度得有个地方能看见、能点回去（S35）。
+                    // 不能只靠「提取中…」四个字——那等于又把它藏起来了。
+                    extract?.takeIf { !it.finished }?.let { r ->
+                        Text(
+                            "第 ${(r.index + 1).coerceAtMost(r.total)}/${r.total} 篇 · ${r.stage.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable { showExtract = true }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                        )
+                    }
+                    if (extract?.finished == true) {
+                        Text(
+                            "看过程",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable { showExtract = true }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                        )
+                    }
                 }
             }
 
@@ -1824,6 +1956,17 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                 )
             }
+        }
+    }
+
+    // 提取面板（S35）：运行时可见、可停；收起只是收起，任务还在跑
+    extract?.let { r ->
+        if (showExtract) {
+            ExtractSheet(
+                run = r,
+                onCancel = { extractJob?.cancel() },
+                onDismiss = { showExtract = false },
+            )
         }
     }
 
@@ -2392,3 +2535,15 @@ private fun CostSheet(onDismiss: () -> Unit) {
 /** `2.0` → `2`：输入框里带着多余的 `.0` 很难看。 */
 private fun trimNum(v: Double): String =
     if (v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
+
+/** 面板上的钟点，`13:41:02`。日志靠它排序，所以只写时刻不写日期。 */
+private fun clock(ts: Long): String =
+    java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date(ts))
+
+/** 记一篇失败：账面上留痕，但整批不停。 */
+private fun failOne(run: ExtractRun?, name: String, why: String): ExtractRun? =
+    run?.copy(
+        stage = ExtractStage.DONE,
+        failed = run.failed + "$name：$why",
+        log = run.log + "${clock(System.currentTimeMillis())} 失败：$name · $why",
+    )

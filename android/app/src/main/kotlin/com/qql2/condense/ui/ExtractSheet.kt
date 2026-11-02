@@ -1,0 +1,440 @@
+package com.qql2.condense.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.qql2.condense.data.TextNoise
+import kotlinx.coroutines.delay
+
+/**
+ * 提取过程（S35）——**把黑盒打开给用户看**。
+ *
+ * ## 为什么不是一根进度条
+ *
+ * 提取一篇的耗时 95% 在「等网关」。一根按时间爬的进度条只能靠猜，
+ * 猜错了就是「卡在 80% 三分钟」——那比什么都不显示更让人失控。
+ * 所以这里用**分段**：4 个阶段，每一段都是真实发生的，卡在哪一段就停在哪一段。
+ * 用户看到的是「现在在等模型，已经等了 42 秒」，这是事实，不是估算。
+ *
+ * ## 为什么要把提示词给用户看
+ *
+ * 用户要看的不是那几千字，而是**确认系统没乱来**：原文有没有被篡改、带了哪些既有概念、
+ * 有没有把噪声喂进去。所以第一层只给**结构摘要**（多少行、多少个概念、多少行疑似噪声），
+ * 想看全文再展开。事前可见，才是可控；事后才给日志，那是追责。
+ *
+ * ## 口径
+ *
+ * - 阶段只前进不后退，取消/失败都会写明「第几篇没做完」。
+ * - 预计剩余**只在已有完成样本时**给，且带「约」；样本不足就老实说「还剩 N 篇」。
+ */
+enum class ExtractStage(val label: String) {
+    PREPARE("准备"),
+    WAIT("等模型"),
+    APPLY("解析落盘"),
+    DONE("完成"),
+}
+
+/** 一篇的「这次带去了什么」。全部是拼提示词时顺手量出来的事实。 */
+data class PromptFacts(
+    val sourceLines: Int = 0,
+    val systemChars: Int = 0,
+    val userChars: Int = 0,
+    val knownConcepts: Int = 0,
+    val noise: TextNoise.Report? = null,
+)
+
+data class ExtractRun(
+    val total: Int = 0,
+    /** 当前第几篇（0 起）：完成后 == total */
+    val index: Int = 0,
+    val name: String = "",
+    val stage: ExtractStage = ExtractStage.PREPARE,
+    val startedAt: Long = 0,
+    val itemStartedAt: Long = 0,
+    val facts: PromptFacts = PromptFacts(),
+    val promptSystem: String = "",
+    val promptUser: String = "",
+    /** 模型回了多少字（拿到回答后才有） */
+    val replyChars: Int = 0,
+    val replyHead: String = "",
+    val log: List<String> = emptyList(),
+    val doneNames: List<String> = emptyList(),
+    val failed: List<String> = emptyList(),
+    val finished: Boolean = false,
+    val cancelled: Boolean = false,
+) {
+    val done: Int get() = doneNames.size
+
+    /** 整批的进度（只按篇算，不含篇内的小数——不假装精确）。 */
+    val overall: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
+}
+
+private fun secs(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return if (s < 60) "${s} 秒" else "${s / 60} 分 ${s % 60} 秒"
+}
+
+/**
+ * 提取面板。
+ *
+ * 用 `fullHeight = true`：提示词全文要能滚，半屏不够。
+ */
+@Composable
+fun ExtractSheet(
+    run: ExtractRun,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(run.finished, run.stage) {
+        // 只在没结束时走表。500ms 够看，也不至于让整块每帧重组。
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(500)
+        }
+    }
+
+    val title = when {
+        run.cancelled -> "已停止"
+        run.finished -> "提取完成"
+        else -> "正在提取"
+    }
+    val sub = when {
+        run.total > 0 -> "第 ${(run.index + 1).coerceAtMost(run.total)} / ${run.total} 篇 · 已用 ${
+            secs(if (run.startedAt > 0) now - run.startedAt else 0)
+        }"
+        else -> ""
+    }
+
+    CondenseSheet(
+        title = title,
+        subtitle = sub,
+        onDismiss = onDismiss,
+        // 不用 fullHeight：内容少时撑满一屏就是一块空板。展开提示词时它自己会长，
+        // 超过 92% 由 CondenseSheet 的内容区滚。
+        fullHeight = false,
+        headerActions = {
+            if (!run.finished) {
+                OutlinedButton(onClick = onCancel) { Text("停止") }
+            }
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+            // ── 总进度：按篇，方块 ──
+            if (run.total > 0) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    repeat(run.total) { i ->
+                        val filled = i < run.done
+                        val current = i == run.index && !run.finished
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(6.dp)
+                                .background(
+                                    when {
+                                        filled -> MaterialTheme.colorScheme.primary
+                                        current -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                        // 未开始的格子必须在深色主题下也看得见：
+                                        // 用 surfaceVariant 时它和背景几乎同色，整条进度看着像只有一格
+                                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                                    },
+                                    RoundedCornerShape(3.dp),
+                                ),
+                        )
+                    }
+                }
+            }
+
+            // ── 当前这一篇 ──
+            if (!run.finished) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    run.name.ifBlank { "…" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "这一篇 ${
+                        secs(if (run.itemStartedAt > 0) now - run.itemStartedAt else 0)
+                    }" + restHint(run),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                StageBar(run.stage)
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+
+            // ── 这次发出去的东西（事前可见） ──
+            Section(
+                head = "这次发出去的东西",
+                hint = factsHint(run.facts),
+                defaultOpen = false,
+            ) {
+                if (run.promptUser.isBlank()) {
+                    Text(
+                        "还没有拼好提示词",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        "系统提示词 ${run.promptSystem.length} 字 · 用户消息 ${run.promptUser.length} 字" +
+                            "（原文 ${run.facts.sourceLines} 行）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val noise = run.facts.noise
+                    if (noise != null && noise.noiseLines > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "其中 ${noise.noiseLines} 行疑似非正文（${(noise.ratio * 100).toInt()}%）：" +
+                                noise.byRule().joinToString("、") { (r, n) -> "${r.label} $n" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                        noise.hits.take(12).forEach { h ->
+                            Text(
+                                "  第 ${h.line} 行 · ${h.text.take(28)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (noise.hits.size > 12) {
+                            Text(
+                                "  …还有 ${noise.hits.size - 12} 行",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    MonoBlock(run.promptSystem + "\n\n──────── 以下是发给模型的消息 ────────\n\n" + run.promptUser)
+                }
+            }
+
+            // ── 模型回来的 ──
+            if (run.replyChars > 0) {
+                Section(
+                    head = "模型回来的",
+                    hint = "${run.replyChars} 字",
+                    defaultOpen = false,
+                ) {
+                    MonoBlock(run.replyHead)
+                }
+            }
+
+            // ── 日志 ──
+            if (run.log.isNotEmpty()) {
+                Section(head = "过程", hint = "${run.log.size} 条", defaultOpen = true) {
+                    run.log.forEach {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+
+            // ── 结果 ──
+            if (run.finished || run.cancelled) {
+                Spacer(Modifier.height(10.dp))
+                if (run.doneNames.isNotEmpty()) {
+                    Text(
+                        "已提取 ${run.done} 篇：${run.doneNames.joinToString("、")}",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                if (run.failed.isNotEmpty()) {
+                    Text(
+                        "失败 ${run.failed.size} 篇：${run.failed.joinToString("；")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (run.cancelled) {
+                    Text(
+                        "停止是「不再开始下一篇」：正在等模型的那一篇会完整收尾，" +
+                            "已经写进去的节点不会回退。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+/** 剩余篇数的说法：有样本才给时间，否则只给篇数。 */
+private fun restHint(run: ExtractRun): String {
+    val left = run.total - run.done - 1
+    if (left <= 0) return ""
+    val spent = run.done
+    if (spent <= 0) return " · 还剩 $left 篇"
+    val per = ((System.currentTimeMillis() - run.startedAt).coerceAtLeast(0)) / spent
+    return " · 还剩 $left 篇，约 ${secs(per * left)}"
+}
+
+private fun factsHint(f: PromptFacts): String {
+    if (f.sourceLines <= 0) return "还没开始"
+    val n = f.noise?.noiseLines ?: 0
+    return "原文 ${f.sourceLines} 行 · 既有概念 ${f.knownConcepts} 个" +
+        if (n > 0) " · 疑似噪声 $n 行" else ""
+}
+
+/**
+ * 四段进度：**每段都是真的发生过的事**，不含插值动画。
+ *
+ * 等模型那段会停很久——这是对的，它本来就在等。用户看到「等模型 42 秒」
+ * 比看到「进度 63%」更安心，因为前者可解释。
+ */
+@Composable
+private fun StageBar(stage: ExtractStage) {
+    val stages = listOf(ExtractStage.PREPARE, ExtractStage.WAIT, ExtractStage.APPLY, ExtractStage.DONE)
+    val at = stages.indexOf(stage).coerceAtLeast(0)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        stages.forEachIndexed { i, s ->
+            val done = i < at
+            val current = i == at
+            Column(Modifier.weight(1f)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .background(
+                            when {
+                                done -> MaterialTheme.colorScheme.primary
+                                current -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                            },
+                            RoundedCornerShape(2.dp),
+                        ),
+                )
+                Text(
+                    s.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (current) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 可折叠的一段。默认收起，除了日志——日志是用来扫的，不是用来点开的。 */
+@Composable
+private fun Section(
+    head: String,
+    hint: String,
+    defaultOpen: Boolean = false,
+    body: @Composable ColumnScope.() -> Unit,
+) {
+    var open by remember { mutableStateOf(defaultOpen) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .background(
+                        if (open) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        CircleShape,
+                    ),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(head, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                hint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (open) "收起" else "展开",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        if (open) body()
+    }
+}
+
+/** 等宽可选中：提示词是给人**核对**的，不是给人看的，所以能选中复制。 */
+@Composable
+private fun MonoBlock(text: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SelectionContainer {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .heightIn(max = 300.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(10.dp),
+            )
+        }
+    }
+}

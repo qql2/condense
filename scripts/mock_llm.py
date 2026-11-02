@@ -15,6 +15,7 @@
 """
 
 import json
+import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -40,7 +41,11 @@ class Handler(BaseHTTPRequestHandler):
             (m.get("content", "") for m in reversed(req.get("messages", [])) if m.get("role") == "user"),
             "",
         )
-        if "起一个文件名" in system:
+        if "原材料文件：" in last_user:
+            # 提取（S35）：把材料开头的几行原样做成「一条陈述 + 引文」，
+            # 好让手机端的提取面板能完整跑到「完成」——面板要验的是过程，不是质量。
+            reply = build_extract_reply(last_user)
+        elif "起一个文件名" in system:
             # 材料起名（S31）：安卓端「粘贴文字」收材料时会问一次。
             # 故意带一组包裹符号，验证 App 侧的清洗闸门（模型脏输出是常态）。
             reply = "「手部追踪的光学定位原理」"
@@ -62,6 +67,34 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):  # 别往 stderr 刷
         pass
+
+
+def build_extract_reply(user):
+    m = re.search(r"原材料文件：(.+)", user)
+    name = m.group(1).strip() if m else "mock.md"
+    body = user.split("（每行行号|原文）", 1)[-1]
+    rows = []
+    for line in body.split("\n"):
+        mm = re.match(r"^(\d+)\|(.*)$", line)
+        if mm and mm.group(2).strip():
+            rows.append((int(mm.group(1)), mm.group(2).strip()))
+        if len(rows) >= 3:
+            break
+    if not rows:
+        rows = [(1, "mock")]
+    stmts = [
+        {
+            "content": "这一行讲的是：" + t[:40],
+            "question": "这一段在说什么？",
+            "kind": "ai_written",
+            "citations": [{"file": name, "line": n, "quote": t}],
+        }
+        for n, t in rows
+    ]
+    return json.dumps(
+        {"nodes": [{"title": "Mock 提取节点", "statements": stmts}], "edges": []},
+        ensure_ascii=False,
+    )
 
 
 if __name__ == "__main__":
