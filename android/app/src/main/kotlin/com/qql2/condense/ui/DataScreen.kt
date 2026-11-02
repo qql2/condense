@@ -17,34 +17,45 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import com.qql2.condense.haptic.Haptics
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1534,6 +1545,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     var msg by remember { mutableStateOf<String?>(null) }
     var isErr by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
+    // 粘贴文字导入（S30）
+    var showPaste by remember { mutableStateOf(false) }
 
     fun refresh() {
         list = Materials.list(ctx)
@@ -1660,21 +1673,46 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
     ) {
         Column(Modifier.clip(RoundedCornerShape(12.dp))) {
-            Row(
-                Modifier.fillMaxWidth().clickable(enabled = !busy && !importing) {
-                    picker.launch(arrayOf("*/*"))
-                }.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (importing) "收取中…" else "导入材料（原文 .md / .txt）",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
+            // 两个入口**同级**（S30）：原来只有「选择文件」，用户每次都要去文件管理器里翻一遍。
+            // 粘一段文字和挑一个文件是同一件事的两种来源，不该一个露在面上、另一个干脆没有。
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clickable(enabled = !busy && !importing) { picker.launch(arrayOf("*/*")) }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                ) {
+                    Text(
+                        if (importing) "收取中…" else "导入材料 · 选文件",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Box(
+                    Modifier
+                        .width(1.dp)
+                        .height(20.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
                 )
-                Text("选择文件", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clickable(enabled = !busy && !importing) {
+                            Haptics.tick(ctx)
+                            showPaste = true
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Text(
+                        "粘贴文字",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             Text(
-                "提取在手机上跑（逐篇调模型，一篇几十秒）；同名不覆盖，已提取的会跳过",
+                "原文 .md / .txt，或者直接粘一段文字。提取在手机上跑（逐篇调模型，一篇几十秒）；同名不覆盖",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
@@ -1746,6 +1784,217 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             }
         }
     }
+
+    // 粘贴导入（S30）：**落在 Card 外面**——它在 Dialog 里，不该被卡片的布局约束。
+    if (showPaste) {
+        PasteMaterialDialog(
+            existing = list.map { it.name }.toSet(),
+            onDismiss = { showPaste = false },
+            onImported = { name ->
+                showPaste = false
+                refresh()
+                isErr = false
+                // 说清下一步：材料进库 ≠ 进图谱。不说这句，用户会以为导入完就等于加进去了，
+                // 然后去脑图里找不到——这条提示比「已收 1 篇」重要。
+                msg = "已收 1 篇材料：$name · 点下面「提取未提取的」才会进图谱"
+            },
+        )
+    }
+}
+
+/**
+ * 粘贴一段文字收成材料（S30）。
+ *
+ * 为什么是「材料」而不是「节点」：材料是原文，节点是提炼过的结构。粘进来的通常是
+ * 别人的文章或一段笔记——它是原料，要走同一套「提取」才会变成图谱（逐篇调模型、
+ * 出候选、带引文）。绕过提取直接建节点，等于跳过了「可核对」那一步。
+ *
+ * 三条口径：
+ *  1. **名字就是身份**（内核按名字判重，引文也靠它对回原文），所以名字露出来让用户改，
+ *     而不是替他编一个——编出来的名字以后会出现在每条引文里。
+ *  2. **默认名取正文第一行**：粘贴一整篇文章时，第一行几乎总是标题；
+ *     不是标题也不亏，改一个字比从零起名便宜。
+ *  3. 用户一旦自己改过名字，就不再跟着正文自动变（否则打着字名字一直在跳）。
+ */
+@Composable
+private fun PasteMaterialDialog(
+    /** 库里已有的材料名。本地先查一遍，给的话比内核的 ERR 更好读 */
+    existing: Set<String>,
+    onDismiss: () -> Unit,
+    onImported: (String) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var nameEdited by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val stamp = remember { LocalDateTime.now().format(DateTimeFormatter.ofPattern("MMdd-HHmm")) }
+
+    fun pasteFromClipboard() {
+        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager
+        val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(ctx)?.toString()
+        if (clip.isNullOrBlank()) {
+            err = "剪贴板里没有文字"
+            return
+        }
+        text = clip
+        if (!nameEdited) name = autoMaterialName(clip, stamp)
+        err = null
+        Haptics.tick(ctx)
+    }
+
+    fun submit() {
+        if (busy) return
+        val body = text.trim()
+        if (body.isEmpty()) {
+            err = "还没有内容"
+            return
+        }
+        val n = normalizeMaterialName(name, body, stamp)
+        if (n in existing) {
+            // 名字冲突在这里先挡一次：内核也会拒，但它只会回一句「同名」，
+            // 而用户真正需要知道的是「名字就是身份，所以它不覆盖」。
+            err = "「$n」已经有一篇了——名字就是材料的身份，不覆盖。换个名字，或者先把旧的归档。"
+            return
+        }
+        busy = true
+        err = null
+        scope.launch {
+            val e = withContext(Dispatchers.IO) { Materials.put(ctx, n, body) }
+            busy = false
+            if (e == null) onImported(n) else err = e
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            // 让 imePadding 真的生效：不加这条，键盘弹起时底部的「收进材料」会被盖住。
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Surface(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .imePadding()
+                // 状态栏也用 pad 躲开，而不是拍一个固定的 28dp：刘海/挖孔机型的
+                // 状态栏高度差得很远，固定值在真机上会让标题压到时间那一行。
+                .statusBarsPadding()
+                .padding(top = 8.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            tonalElevation = 3.dp,
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "粘贴文字",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "存成一篇原材料；点「提取」之后才会进图谱",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { if (!busy) onDismiss() }) { Text("取消") }
+                }
+                HorizontalDivider()
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        nameEdited = true
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    label = { Text("名字（材料靠它区分，重名会被挡）", style = MaterialTheme.typography.labelSmall) },
+                    placeholder = { Text("留空 = 取正文第一行", style = MaterialTheme.typography.labelSmall) },
+                    singleLine = true,
+                    enabled = !busy,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        if (!nameEdited) name = autoMaterialName(it, stamp)
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                    label = { Text("正文", style = MaterialTheme.typography.labelSmall) },
+                    placeholder = { Text("把文章 / 笔记整段粘到这里…", style = MaterialTheme.typography.labelSmall) },
+                    enabled = !busy,
+                )
+                Text(
+                    err ?: if (text.isBlank()) "文字不会经过模型，先原样落进 raw/" else "已输入 ${text.length} 字",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (err != null) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(onClick = { pasteFromClipboard() }, enabled = !busy) {
+                        Text("从剪贴板粘贴")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(onClick = { submit() }, enabled = !busy && text.isNotBlank()) {
+                        Text(if (busy) "收取中…" else "收进材料")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 从正文推一个默认材料名（S30）。
+ *
+ * 去掉 markdown 行首记号（`#` `>` `-` `*`）——粘贴的文章第一行常常是「## 标题」，
+ * 带着井号存成文件名以后，引文里会一直是「## 标题.md:12」那种味道。
+ */
+private fun autoMaterialName(text: String, stamp: String): String {
+    val first = text.lineSequence()
+        .map { it.trim().trimStart('#', '>', '-', '*', '·').trim() }
+        .firstOrNull { it.isNotBlank() }
+        .orEmpty()
+    return finishMaterialName(first, stamp)
+}
+
+/** 提交前把名字过一遍：有内容就用用户的，没填才回落到首行。 */
+private fun normalizeMaterialName(raw: String, text: String, stamp: String): String {
+    val t = raw.trim()
+    return if (t.isEmpty()) autoMaterialName(text, stamp) else finishMaterialName(t, stamp)
+}
+
+private fun cleanName(s: String): String =
+    s.replace(Regex("""[\\/:*?"<>|\n\r\t]"""), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(40)
+        .trim()
+
+/** 补扩展名（默认 .md）。用户自己写了 .md/.txt 就照他的，不给他加一层 `.md.md`。 */
+private fun finishMaterialName(base: String, stamp: String): String {
+    val clean = cleanName(base)
+    if (clean.endsWith(".md") || clean.endsWith(".txt")) return clean
+    val stem = clean.ifBlank { "粘贴-$stamp" }
+    return "$stem.md"
 }
 
 /**
