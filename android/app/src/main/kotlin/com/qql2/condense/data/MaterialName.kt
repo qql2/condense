@@ -34,7 +34,11 @@ object MaterialName {
     fun fromFirstLine(text: String, stamp: String): String {
         val first = text.lineSequence()
             .map { it.trim().trimStart(*LEAD).trim() }
-            .firstOrNull { it.isNotBlank() }
+            .filter { it.isNotBlank() }
+            // 纯图片占位不是标题（S36）：`〔图：架构图〕`、`![](a.png)` 拿来当文件名
+            // 会变成「〔图：arch〕.md」这种谁也认不出的东西。跳过它，用下面那行。
+            .filterNot { it.matches(Regex("""^〔图[^〕]*〕$""")) || it.matches(Regex("""^!\[.*]\(.*\)$""")) }
+            .firstOrNull()
             .orEmpty()
         return finish(first, stamp)
     }

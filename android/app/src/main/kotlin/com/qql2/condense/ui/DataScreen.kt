@@ -88,6 +88,7 @@ import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.Naming
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.Diagnostics
+import com.qql2.condense.data.ImageCaption
 import com.qql2.condense.data.Materials
 import com.qql2.condense.data.UsageLog
 import com.qql2.condense.data.AppPrefs
@@ -2026,6 +2027,9 @@ private fun PasteMaterialDialog(
     // 粘贴进来的往往是整页网页（S35）：进来之前就告诉用户「这里面有多少是外壳、有多少是图」，
     // 而不是等提取完了再说。防抖 300ms —— 正文可能是几万字，每敲一个字扫一遍受不了。
     var scan by remember { mutableStateOf<TextNoise.Report?>(null) }
+    // 粘贴时补了图注要说出来，并且给一键撤销（S36）。改了用户的字，必须能退回去。
+    var clipNote by remember { mutableStateOf<String?>(null) }
+    var undoClipText by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(text) {
         if (text.isBlank()) {
             scan = null
@@ -2059,17 +2063,37 @@ private fun PasteMaterialDialog(
         }.getOrNull()
     }
 
+    /**
+     * 从剪贴板取正文（S36）。
+     *
+     * 网页复制会丢掉图片，只留文字；有的站点会留 `![说明](url)`。
+     * 两条路都接住，但**位置只在自己能给的时候才给**：
+     *  - 正文里本来就带 `![](…)` 的，就地换成 `〔图：说明〕`，位置不变；
+     *  - 只有 HTML 里有 `<img alt>` 的，位置对不上（纯文本里它根本不存在）→ 追加在末尾。
+     * 改了用户的字，就给撤销。
+     */
     fun pasteFromClipboard() {
         val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
             as? android.content.ClipboardManager
-        val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)?.coerceToText(ctx)?.toString()
-        if (clip.isNullOrBlank()) {
+        val item = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+        val plain = item?.coerceToText(ctx)?.toString()
+        if (plain.isNullOrBlank()) {
             err = "剪贴板里没有文字"
             return
         }
-        text = clip
-        if (!nameEdited) name = MaterialName.fromFirstLine(clip, stamp)
+        val (inline, replaced) = ImageCaption.inlineize(plain)
+        val captions = ImageCaption.fromHtml(runCatching { item?.htmlText }.getOrNull())
+        val merged = inline + ImageCaption.appendix(captions)
+        text = merged
+        if (!nameEdited) name = MaterialName.fromFirstLine(merged, stamp)
+        clipNote = when {
+            captions.isNotEmpty() && replaced > 0 ->
+                "已把 $replaced 处图片换成图注，并在末尾补了 ${captions.size} 条图片说明"
+            captions.isNotEmpty() -> "已在末尾补了 ${captions.size} 条图片说明（来自网页的图注）"
+            replaced > 0 -> "已把 $replaced 处图片标记换成图注"
+            else -> null
+        }
+        undoClipText = if (clipNote != null) plain else null
         err = null
         Haptics.tick(ctx)
     }
@@ -2195,6 +2219,32 @@ private fun PasteMaterialDialog(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        )
+                    }
+                }
+                // 粘贴时补了图注要说出来，并且能一键退回去（S36）：动过用户的字，就得能还原
+                clipNote?.let { note ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "撤销",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable {
+                                    undoClipText?.let { text = it }
+                                    clipNote = null
+                                    undoClipText = null
+                                }
+                                .padding(6.dp),
                         )
                     }
                 }

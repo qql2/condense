@@ -106,4 +106,11 @@ class NamingTest {
         assertTrue("长文本要告诉模型后面被截断了", msg.contains("后面还有"))
         assertTrue("别把整篇文章发过去：实际 ${msg.length} 字", msg.length < Naming.HEAD_CHARS + 100)
     }
+
+    @Test
+    fun `纯图片占位不当标题`() {
+        // S36：从网页粘来的第一行常常是图注占位，拿它当文件名谁也认不出
+        assertEquals("手部追踪原理.md", MaterialName.fromFirstLine("〔图：架构图〕\n手部追踪原理", stamp))
+        assertEquals("手部追踪原理.md", MaterialName.fromFirstLine("![](a.png)\n手部追踪原理", stamp))
+    }
 }
