@@ -1,5 +1,9 @@
 package com.qql2.condense
 
+import com.qql2.condense.ui.UndoHost
+import com.qql2.condense.ui.UndoController
+import com.qql2.condense.ui.LocalUndo
+import androidx.compose.runtime.CompositionLocalProvider
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -305,6 +309,9 @@ private fun AppRoot(
     //
     // 这一层是**最外层**的 BackHandler：抽屉/冲突页先注册、后注册的优先，
     // 所以它们开着时返回键仍然是「关掉它」，落不到这里。
+    // 全局撤销（S41）：任何页面都能 offer 一个可撤销动作，条子挂在这一层。
+    val undo = remember { UndoController() }
+
     var exitConfirm by remember { mutableStateOf(AppPrefs.exitConfirm(context)) }
     var exitArmed by remember { mutableStateOf(false) }
     // 上一次「架起来」的时刻。**故意用普通数组而不是 State**：
@@ -386,6 +393,7 @@ private fun AppRoot(
     }
 
     Box(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalUndo provides undo) {
     Column(Modifier.fillMaxSize()) {
         // 状态栏 inset 由这个顶栏负责；各屏只处理导航栏——两处都加会变成双倍留白
         Row(
@@ -682,6 +690,15 @@ private fun AppRoot(
         }
     }
 
+    // 撤销条（S41）：比退出提示高一点，两条同时出现时不叠在一起
+    UndoHost(
+        controller = undo,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 118.dp),
+    )
+    }
     // 退出提示条（S33）：从底部升起来的一小条，两秒后自己走。
     // 它不是在问「要不要退出」——问句会逼人回答；它只是把「刚才那下按到了返回」说清楚。
     AnimatedVisibility(

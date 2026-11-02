@@ -158,6 +158,9 @@ fun DataScreen(
     /** 成本明细抽屉（S34） */
     var showCost by remember { mutableStateOf(false) }
 
+    /** 切库抽屉。提到页面级（S41）：页头状态条上的「库」也要能点开它。 */
+    var pick by remember { mutableStateOf(false) }
+
     val s = snapshot
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -283,18 +286,25 @@ fun DataScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("凝结 · 本地知识库", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    s?.root?.absolutePath ?: "读取中…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Text("凝结", style = Ty.screen())
+                // 状态条（S41）：一屏只此一条，永远在同一位置。
+                // 以前这里是**目录绝对路径**——一条既读不懂也用不上的灰字，
+                // 占着最贵的那行位置。路径挪到设置卡里当元信息。
+                val total = s?.nodes?.size ?: 0
+                val cand = s?.nodes?.count { it.status != com.qql2.condense.data.NodeStatus.FORMAL } ?: 0
+                StatusStrip(
+                    segments = buildList {
+                        add(Triple("库", libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认", { pick = true }))
+                        add(Triple("节点", "$total", null))
+                        if (cand > 0) add(Triple("候选", "$cand", null))
+                    },
                 )
             }
-            OutlinedButton(onClick = onReload, enabled = !loading) {
-                Text(if (loading) "读取中…" else "重新读取")
-            }
+            ActionPill(
+                text = if (loading) "读取中…" else "重新读取",
+                onClick = onReload,
+                enabled = !loading,
+            )
         }
 
         // 多库切换（S11-5，S22 改）。
@@ -304,7 +314,6 @@ fun DataScreen(
         // 反馈成了「Web 有切换知识库，安卓没有」——功能在，只是被数据挡在门外。
         // 入口该由功能决定，不该由当前数据决定。
         run {
-            var pick by remember { mutableStateOf(false) }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -696,7 +705,11 @@ fun DataScreen(
         // 只列最近 5 条，按更新时间倒序——手机上一屏放不下更多，也没必要。
         // 诊断日志：Web 端有 DiagPanel（客户端错误上报），手机端的 Diagnostics 一直在写盘，
         // 但没有任何「看」的入口——排查时只能 adb logcat，而 vivo 之类的机器会屏蔽第三方日志。
+        // 诊断日志（S41）：默认**收起**。
+        // 它原来一次铺 40 行，把整个知识库页推到第二屏以后——开发者诊断主导了主界面，
+        // 这本身就是最严重的一处"主次不分"。
         if (debug && diagTail.isNotEmpty()) {
+            var diagOpen by remember { mutableStateOf(false) }
             Card(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 colors = CardDefaults.cardColors(
@@ -704,7 +717,10 @@ fun DataScreen(
                 ),
             ) {
                 Column(Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.clickable { diagOpen = !diagOpen },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
                             "诊断日志",
                             style = MaterialTheme.typography.labelMedium,
@@ -712,12 +728,12 @@ fun DataScreen(
                         )
                         Spacer(Modifier.weight(1f))
                         Text(
-                            "最近 ${diagTail.size} 行",
+                            if (diagOpen) "收起" else "最近 ${diagTail.size} 行 · 展开",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    diagTail.forEach { line ->
+                    if (diagOpen) diagTail.forEach { line ->
                         Text(
                             line,
                             style = MaterialTheme.typography.labelSmall,
@@ -896,6 +912,19 @@ fun DataScreen(
         ) {
             // 卡是圆角、行是矩形：不裁的话上/下两行按下去，涟漪会盖到圆角外面去
             Column(Modifier.clip(RoundedCornerShape(12.dp))) {
+                // 标题（S41）：这张卡原来没有名字，一上来就是「导入 .md 节点文件」——
+                // 跟旁边有名字的「材料」「用量与成本」并排，像两张不同应用里的卡。
+                Text(
+                    "设置",
+                    style = Ty.section(),
+                    modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 2.dp),
+                )
+                Text(
+                    "这台机器的偏好，不同步",
+                    style = Ty.caption(),
+                    modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
+                )
+                HorizontalDivider(Modifier.padding(vertical = 2.dp))
                 // 导入：这是手机上「把外面的 md 拿进来」的唯一入口（另一个是电脑端提取）
                 Row(
                     Modifier.fillMaxWidth().clickable(enabled = !importing) {
@@ -966,6 +995,18 @@ fun DataScreen(
                         )
                     }
                     Switch(checked = exitConfirm, onCheckedChange = onToggleExitConfirm)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                // 库路径（S41）：从页头挪进来的。它是**元信息**，不是状态——
+                // 页头那行留给了状态条。
+                s?.root?.absolutePath?.let { path ->
+                    Text(
+                        path,
+                        style = Ty.caption(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    )
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 // 调试模式：默认关。关着时顶部不出现「手感」这类开发者页面。
@@ -1588,6 +1629,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     var showExtract by remember { mutableStateOf(false) }
     /** 正在等第二下的材料名（移除是两下确认，S39） */
     var confirmRemove by remember { mutableStateOf<String?>(null) }
+    /** 全局撤销条（S41）：移除是可撤销的，条子挂在 AppRoot 上 */
+    val undo = LocalUndo.current
     var extractJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     fun refresh() {
@@ -1837,49 +1880,29 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         }
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+    SectionCard(
+        title = "材料",
+        subtitle = "导入 → 提取 → 进图谱",
+        trailing = {
+            // 两个入口**同级**（S30）：粘一段文字和挑一个文件是同一件事的两种来源。
+            // S41 起它们从「卡片第一行的分栏按钮」变成标题右侧的两个药丸：
+            // 卡片终于有了标题，动作也终于和「这张卡在讲什么」分开了。
+            ActionPill(
+                text = if (importing) "收取中…" else "导入",
+                onClick = { picker.launch(arrayOf("*/*")) },
+                enabled = !busy && !importing,
+            )
+            Spacer(Modifier.width(6.dp))
+            ActionPill(
+                text = "粘贴",
+                onClick = { Haptics.tick(ctx); showPaste = true },
+                tone = PillTone.PRIMARY,
+                enabled = !busy && !importing,
+            )
+        },
     ) {
-        Column(Modifier.clip(RoundedCornerShape(12.dp))) {
             // 两个入口**同级**（S30）：原来只有「选择文件」，用户每次都要去文件管理器里翻一遍。
             // 粘一段文字和挑一个文件是同一件事的两种来源，不该一个露在面上、另一个干脆没有。
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clickable(enabled = !busy && !importing) { picker.launch(arrayOf("*/*")) }
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                ) {
-                    Text(
-                        if (importing) "收取中…" else "导入材料 · 选文件",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Box(
-                    Modifier
-                        .width(1.dp)
-                        .height(20.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant),
-                )
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clickable(enabled = !busy && !importing) {
-                            Haptics.tick(ctx)
-                            showPaste = true
-                        }
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    Text(
-                        "粘贴文字",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
             Text(
                 "原文 .md / .txt，或者直接粘一段文字。提取在手机上跑（逐篇调模型，一篇几十秒）；同名不覆盖",
                 style = MaterialTheme.typography.labelSmall,
@@ -1902,19 +1925,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 // 全部列出（S39）：以前只显示前 8 篇，第 9 篇起连「移除」都够不着。
                 // 材料一般只有几篇到几十篇，整页本来就会滚，截断没有收益。
                 list.forEach { m ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    RowItem(
+                        title = m.name,
+                        hint = if (m.extracted) "已提取" else "未提取",
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(m.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                if (m.extracted) "已提取" else "未提取",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (m.extracted) MaterialTheme.colorScheme.onSurfaceVariant
-                                else MaterialTheme.colorScheme.primary,
-                            )
-                        }
                         // 移除（S39）：**两下确认**——第一下把按钮变成「确认移除」，3 秒不动自己撤回。
                         // 不弹确认框：材料列表一行行挨在一起，误触到隔壁行是很正常的手指抖动，
                         // 而这个动作本身可逆（移到 raw/.archive，不删）。
@@ -1932,20 +1946,24 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                     }
                                     confirmRemove = null
                                     val err = Materials.archive(ctx, m.name)
-                                    msg = if (err == null) {
+                                    if (err == null) {
                                         refresh()
-                                        // 已提取过的要说清「节点还在」：移除材料不等于撤销知识，
-                                        // 不说明的话，用户会以为图谱里那批节点也跟着没了。
-                                        if (m.extracted) {
-                                            "已移除「${m.name}」：文件在 raw/.archive（可找回）；" +
-                                                "提取出来的节点仍在图谱里"
-                                        } else {
-                                            "已移除「${m.name}」：文件在 raw/.archive（可找回）"
+                                        // 不写「已移除」的静态提示，改成**可撤销的条子**（S41）：
+                                        // 能点回去，比读一句话有用。已提取的补一句「节点仍在」，
+                                        // 否则用户会以为图谱里那批节点也跟着消失了。
+                                        undo.offer(
+                                            if (m.extracted) "已移除「${m.name}」（节点仍在图谱）"
+                                            else "已移除「${m.name}」",
+                                        ) {
+                                            val back = Materials.unarchive(ctx, m.name)
+                                            msg = if (back == null) "已恢复「${m.name}」" else "撤销失败：$back"
+                                            isErr = back != null
+                                            refresh()
                                         }
                                     } else {
-                                        "移除失败：$err"
+                                        msg = "移除失败：$err"
+                                        isErr = true
                                     }
-                                    isErr = err != null
                                 }
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                         )
@@ -2002,7 +2020,6 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 )
             }
         }
-    }
 
     // 提取面板（S35）：运行时可见、可停；收起只是收起，任务还在跑
     extract?.let { r ->
