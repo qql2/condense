@@ -151,6 +151,9 @@ object LibraryRoot {
             ?: throw IllegalStateException("内核没回应（建库）")
         if (raw.startsWith("ERR:")) throw IllegalStateException(raw.removePrefix("ERR:"))
         val r = json.decodeFromString<PathReply>(raw)
+        // 内核只保证 nodes/（S38）：raw / out 要在手机这一侧补齐，
+        // 否则「新建库 → 收第一篇材料」会撞上 op 入口的「目录不存在」。
+        Materials.ensureDirsFor(context, File(r.root))
         return File(r.root)
     }
 
