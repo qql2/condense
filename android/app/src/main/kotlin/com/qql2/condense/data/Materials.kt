@@ -75,6 +75,23 @@ object Materials {
         return runCatching { CoreOps.materialPut(rawDir(context), name, text) }.exceptionOrNull()?.message
     }
 
+    /**
+     * 把一份材料从 `raw/.archive` 拿回来（撤销移除，S41）。
+     *
+     * **不覆盖**：目标位置已有同名文件就报错。撤销不能把别的东西顶掉——
+     * 那种"撤销反而毁掉一份材料"的情况，比不能撤销更糟。
+     */
+    fun unarchive(context: Context, name: String): String? {
+        ensureDirs(context)
+        return runCatching {
+            val from = File(File(rawDir(context), ".archive"), name)
+            val to = File(rawDir(context), name)
+            if (!from.isFile) return "归档里没有这份材料"
+            if (to.exists()) return "同名材料又出现了，不敢覆盖"
+            from.renameTo(to).let { if (!it) "移回失败" else null }
+        }.getOrElse { it.message ?: "移回失败" }
+    }
+
     /** 把一份材料移进 `raw/.archive`。成功返回 null。**归档不删除**，可找回。 */
     fun archive(context: Context, name: String): String? =
         runCatching { CoreOps.materialArchive(rawDir(context), name) }.exceptionOrNull()?.message
