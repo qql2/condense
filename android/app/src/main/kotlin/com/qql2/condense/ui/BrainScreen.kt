@@ -1153,17 +1153,16 @@ private fun LayersDialog(
     onChange: (BrainLayers) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("完成") }
-        },
-        dismissButton = {
+    // 弹窗 → 抽屉（S32）：开关一拨就要看图上变化，弹窗正好把图盖住了一半。
+    CondenseSheet(
+        title = "图上显示什么",
+        subtitle = "关掉的图层不画；选择存在这台机器上",
+        onDismiss = onDismiss,
+        headerActions = {
             TextButton(onClick = { onChange(BrainLayers.DEFAULT) }) { Text("恢复默认") }
         },
-        title = { Text("图上显示什么") },
-        text = {
-            Column {
+    ) {
+            Column(Modifier.padding(horizontal = 18.dp)) {
                 Text(
                     "关掉的图层不画。选择存在这台机器上。",
                     style = MaterialTheme.typography.labelSmall,
@@ -1201,8 +1200,7 @@ private fun LayersDialog(
                     layers.legend,
                 ) { onChange(layers.copy(legend = it)) }
             }
-        },
-    )
+    }
 }
 
 @Composable

@@ -62,6 +62,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -564,10 +566,12 @@ fun DataScreen(
                 }
             }
             if (pickGoal) {
-                AlertDialog(
-                    onDismissRequest = { pickGoal = false },
-                    title = { Text("切换目标") },
-                    text = {
+                // 弹窗 → 抽屉（S32）：目标是「学习计划」这一层，删了不影响节点和陈述。
+                CondenseSheet(
+                    title = "切换目标",
+                    subtitle = "只删这层学习计划，节点和陈述不动",
+                    onDismiss = { pickGoal = false },
+                ) {
                         Column {
                             @Composable
                             fun row(label: String, id: String?) {
@@ -664,11 +668,7 @@ fun DataScreen(
                                 )
                             }
                         }
-                    },
-                    confirmButton = {
-                        Text("关闭", modifier = Modifier.clickable { pickGoal = false }.padding(8.dp))
-                    },
-                )
+                }
             }
         }
 
@@ -1538,6 +1538,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     var importing by remember { mutableStateOf(false) }
     // 粘贴文字导入（S30）
     var showPaste by remember { mutableStateOf(false) }
+    // 抽屉收起不丢稿（S32）：这里的 rememberSaveable 由 SavedSheet 负责存/还。
+    val sheetHolder = rememberSaveableStateHolder()
 
     fun refresh() {
         list = Materials.list(ctx)
@@ -1777,7 +1779,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     }
 
     // 粘贴导入（S30）：**落在 Card 外面**——它在 Dialog 里，不该被卡片的布局约束。
-    if (showPaste) {
+    // 误触遮罩/滑一下就把抽屉收起来是常事——粘了一半的正文不能因此丢掉。
+    SavedSheet(sheetHolder, "data.pasteMaterial", showPaste) {
         PasteMaterialDialog(
             existing = list.map { it.name }.toSet(),
             onDismiss = { showPaste = false },
@@ -1816,9 +1819,11 @@ private fun PasteMaterialDialog(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var nameEdited by remember { mutableStateOf(false) }
+    // 草稿用 rememberSaveable（S32）：误触收起时 SavedSheet 会把它存下来，
+    // 再拉开就是刚才那段文字，不用重新粘一遍。
+    var text by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var nameEdited by rememberSaveable { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     /** null = 空闲；"naming" = 正在让模型起名；"saving" = 正在落盘 */
@@ -1899,47 +1904,15 @@ private fun PasteMaterialDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            // 让 imePadding 真的生效：不加这条，键盘弹起时底部的「收进材料」会被盖住。
-            decorFitsSystemWindows = false,
-        ),
+    // 弹窗 → 抽屉（S32）：粘贴是「往库里放东西」的连续动作，不该把人钉在一个盖住上下文的框里。
+    // fullHeight 是因为正文框要吃满剩余高度；误触收起后文字还在（状态由 SavedSheet 保住）。
+    CondenseSheet(
+        title = "粘贴文字",
+        subtitle = "存成一篇原材料；点「提取」之后才会进图谱",
+        onDismiss = { if (!busy) onDismiss() },
+        fullHeight = true,
     ) {
-        Surface(
-            Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .imePadding()
-                // 状态栏也用 pad 躲开，而不是拍一个固定的 28dp：刘海/挖孔机型的
-                // 状态栏高度差得很远，固定值在真机上会让标题压到时间那一行。
-                .statusBarsPadding()
-                .padding(top = 8.dp),
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-            tonalElevation = 3.dp,
-        ) {
             Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "粘贴文字",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            "存成一篇原材料；点「提取」之后才会进图谱",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { if (!busy) onDismiss() }) { Text("取消") }
-                }
-                HorizontalDivider()
                 OutlinedTextField(
                     value = name,
                     onValueChange = {
@@ -2014,7 +1987,6 @@ private fun PasteMaterialDialog(
                     }
                 }
             }
-        }
     }
 }
 
@@ -2031,14 +2003,17 @@ private fun SyncGuideDialog(
     err: String?,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("配置微力同步") },
-        text = {
+    // 弹窗 → 抽屉（S32）：这是一篇要照着做的长文，抽屉里能一口气滚到底，
+    // 弹窗只能在一个 480dp 的小框里滚。
+    CondenseSheet(
+        title = "配置微力同步",
+        subtitle = "文案来自内核，和电脑端逐字相同",
+        onDismiss = onDismiss,
+    ) {
             Column(
                 Modifier
-                    .heightIn(max = 480.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
             ) {
                 when {
                     err != null -> Text(
@@ -2098,16 +2073,5 @@ private fun SyncGuideDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            Text(
-                "知道了",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .clickable { onDismiss() }
-                    .padding(8.dp),
-            )
-        },
-    )
+    }
 }
