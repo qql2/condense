@@ -1586,10 +1586,21 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     // 提取过程（S35）：面板只读这份状态，不自己推算进度
     var extract by remember { mutableStateOf<ExtractRun?>(null) }
     var showExtract by remember { mutableStateOf(false) }
+    /** 正在等第二下的材料名（移除是两下确认，S39） */
+    var confirmRemove by remember { mutableStateOf<String?>(null) }
     var extractJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     fun refresh() {
         list = Materials.list(ctx)
+    }
+
+    // 确认态 5 秒后自己撤回：用户点了「移除」又改主意，不留一个一直等着被点的按钮。
+    // 5 秒而不是 3 秒：3 秒是「刚看清这几个字就得抬手」，实测自己都会错过（见 progress S39）。
+    LaunchedEffect(confirmRemove) {
+        if (confirmRemove != null) {
+            delay(5_000)
+            confirmRemove = null
+        }
     }
 
     // 卡片被移出组合时（切库、退出页面）把任务停掉：留着它在后台继续写盘，
@@ -1888,7 +1899,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
 
             if (list.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                list.take(8).forEach { m ->
+                // 全部列出（S39）：以前只显示前 8 篇，第 9 篇起连「移除」都够不着。
+                // 材料一般只有几篇到几十篇，整页本来就会滚，截断没有收益。
+                list.forEach { m ->
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1902,15 +1915,41 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                 else MaterialTheme.colorScheme.primary,
                             )
                         }
+                        // 移除（S39）：**两下确认**——第一下把按钮变成「确认移除」，3 秒不动自己撤回。
+                        // 不弹确认框：材料列表一行行挨在一起，误触到隔壁行是很正常的手指抖动，
+                        // 而这个动作本身可逆（移到 raw/.archive，不删）。
+                        val pending = confirmRemove == m.name
+                        Text(
+                            if (pending) "确认移除" else "移除",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (pending) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clickable(enabled = !busy) {
+                                    if (!pending) {
+                                        confirmRemove = m.name
+                                        return@clickable
+                                    }
+                                    confirmRemove = null
+                                    val err = Materials.archive(ctx, m.name)
+                                    msg = if (err == null) {
+                                        refresh()
+                                        // 已提取过的要说清「节点还在」：移除材料不等于撤销知识，
+                                        // 不说明的话，用户会以为图谱里那批节点也跟着没了。
+                                        if (m.extracted) {
+                                            "已移除「${m.name}」：文件在 raw/.archive（可找回）；" +
+                                                "提取出来的节点仍在图谱里"
+                                        } else {
+                                            "已移除「${m.name}」：文件在 raw/.archive（可找回）"
+                                        }
+                                    } else {
+                                        "移除失败：$err"
+                                    }
+                                    isErr = err != null
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
                     }
-                }
-                if (list.size > 8) {
-                    Text(
-                        "…还有 ${list.size - 8} 篇",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                    )
                 }
                 val pending = list.filter { !it.extracted }
                 Row(
