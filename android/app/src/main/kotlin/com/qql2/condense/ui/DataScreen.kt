@@ -311,10 +311,13 @@ fun DataScreen(
                 )
             }
             if (pick) {
-                AlertDialog(
-                    onDismissRequest = { pick = false },
-                    title = { Text("切换知识库") },
-                    text = {
+                // 弹窗 → 抽屉（S32）：上面那行「知识库 默认 / 切换」正被弹窗盖住，
+                // 而用户恰恰要看着它确认自己在哪个库。
+                CondenseSheet(
+                    title = "切换知识库",
+                    subtitle = "库的身份就是目录名；换库等于换一整套 nodes/raw",
+                    onDismiss = { pick = false },
+                ) {
                         Column {
                             if (libraries.size <= 1) {
                                 Text(
@@ -408,14 +411,7 @@ fun DataScreen(
                                 )
                             }
                         }
-                    },
-                    confirmButton = {
-                        Text("关闭", modifier = Modifier.clickable { pick = false }.padding(8.dp))
-                    },
-                    // 新建：与 Web 端 /api/repos/create 同一个落点（<base>/repos/<name>/nodes），
-                    // 手机建的库插上同步之后 PC 端也能看见。
-                    dismissButton = null,
-                )
+                }
             }
 
             // 改名对话框（S24）：改的是目录名——库的身份就是目录，显示名和目录名分家

@@ -70,7 +70,9 @@ import com.qql2.condense.ui.NodeSheetActions
 import com.qql2.condense.ui.QualityScreen
 import com.qql2.condense.ui.ReviewScreen
 import com.qql2.condense.ui.ThemeMode
+import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -199,6 +201,17 @@ private fun AppRoot(
         snapshotFlow { pager.currentPage }.collect { i ->
             if (scrollingByCode) return@collect
             visibleScreens.getOrNull(i)?.let { if (it != screen) screen = it }
+        }
+    }
+    // 切页的触感（S32）：点胶囊和手指横滑走**同一条出口**。
+    //
+    // 挂在 `settledPage` 而不是 `currentPage`：后者在 animateScrollToPage 路过中间页时
+    // 会连续变，一次点击能震两三下。settledPage 只在真正停稳时变一次。
+    // `drop(1)` 丢掉首帧那个初值——否则每次冷启动都会先震一下，像点到了什么。
+    val hapticView = LocalView.current
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.drop(1).collect {
+            Haptics.segmentTick(hapticView)
         }
     }
 
