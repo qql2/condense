@@ -417,10 +417,11 @@ fun DataScreen(
             // 改名对话框（S24）：改的是目录名——库的身份就是目录，显示名和目录名分家
             // 之后，PC 端、换台手机、手动看目录三处会各说各话。
             renameTarget?.let { lib ->
-                AlertDialog(
-                    onDismissRequest = { renameTarget = null },
-                    title = { Text("给知识库改名") },
-                    text = {
+                // 弹窗 → 抽屉（S32）：改名要一边看着目录名一边改，弹窗正好把那行盖住。
+                CondenseSheet(
+                    title = "给知识库改名",
+                    onDismiss = { renameTarget = null },
+                ) {
                         Column {
                             Text(
                                 "会把目录名一起改掉（${lib.root.name} → 新名字）。" +
@@ -448,34 +449,26 @@ fun DataScreen(
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
                             }
-                        }
-                    },
-                    confirmButton = {
-                        Text(
-                            "确定",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable {
-                                    runCatching { onRenameLibrary(lib.root, renameDraft) }
-                                        .onSuccess {
-                                            renameTarget = null
-                                            renameErr = null
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    "确定改名",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clickable {
+                                            runCatching { onRenameLibrary(lib.root, renameDraft) }
+                                                .onSuccess {
+                                                    renameTarget = null
+                                                    renameErr = null
+                                                }
+                                                .onFailure { renameErr = it.message ?: "改名失败" }
                                         }
-                                        .onFailure { renameErr = it.message ?: "改名失败" }
-                                }
-                                .padding(8.dp),
-                        )
-                    },
-                    dismissButton = {
-                        Text(
-                            "取消",
-                            modifier = Modifier
-                                .clickable { renameTarget = null }
-                                .padding(8.dp),
-                        )
-                    },
-                )
+                                        .padding(8.dp),
+                                )
+                            }
+                        }
+                }
             }
         }
 
