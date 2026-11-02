@@ -118,6 +118,9 @@ fun DataScreen(
     /** 调试模式：决定「手感」这类开发者页面是否出现在顶部 Tab 里。 */
     debug: Boolean = false,
     onToggleDebug: (Boolean) -> Unit = {},
+    /** 返回键退出前要不要再确认一次（S33）。本机偏好，不同步。 */
+    exitConfirm: Boolean = true,
+    onToggleExitConfirm: (Boolean) -> Unit = {},
     /** 点列表里的一行：跳到脑图并把这个节点放到中心。 */
     onOpenNode: (String) -> Unit = {},
     /** 可切换的知识库（>1 才显示切换入口）。 */
@@ -929,6 +932,23 @@ fun DataScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                // 退出前确认（S33）：默认开。关掉就是按一下返回直接走。
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("退出前确认", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "按返回键先出「再按一次退出」，两秒内没再按就撤回。" +
+                                "关掉则按一下直接退出",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = exitConfirm, onCheckedChange = onToggleExitConfirm)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 // 调试模式：默认关。关着时顶部不出现「手感」这类开发者页面。

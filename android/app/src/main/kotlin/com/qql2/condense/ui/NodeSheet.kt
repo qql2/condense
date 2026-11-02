@@ -1,5 +1,6 @@
 package com.qql2.condense.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -289,6 +290,10 @@ fun NodeSheet(
         dragDy = 0f
         onClose() // 上层把 visible 置 false，由 [enter] 把整块送下去
     }
+
+    // 返回键先关抽屉（S33）。不接这一下，返回键会一路落到首页的「再按一次退出」上——
+    // 抽屉开着却弹出「退出应用」，是这类层级最容易出的错。
+    BackHandler(enabled = visible && !closing) { dismiss() }
 
     fun settle(target: Snap?) {
         if (target == null) {

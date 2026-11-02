@@ -30,6 +30,7 @@ object AppPrefs {
     private const val K_LIBRARY = "library_path"
     private const val K_BRAIN_LAYERS = "brain_layers"
     private const val K_BRAIN_ZOOM = "brain_zoom"
+    private const val K_EXIT_CONFIRM = "exit_confirm"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -105,6 +106,24 @@ object AppPrefs {
 
     fun setBrainLayers(ctx: Context, layers: BrainLayers) {
         p(ctx).edit().putString(K_BRAIN_LAYERS, layers.encode()).apply()
+    }
+
+    /* ── 退出前确认（S33） ── */
+
+    /**
+     * 返回键退出 App 前要不要再确认一次。**默认开**。
+     *
+     * 为什么默认开：返回键在首页是最容易误触的一颗键——手指从屏幕右边缘往里划
+     * 划深了一点、或者只是想「回到上一层」结果已经在第一层。退出的代价是
+     * 「重新打开 + 等一次 500 多个节点的解析」（实测 8~15 秒），一次误触就赔掉这些。
+     *
+     * 为什么给开关：有人就是天天按返回退出，每次都要按两下会烦。
+     * 这是本机偏好，不同步——它跟屏幕尺寸和握持习惯有关，跟知识库无关。
+     */
+    fun exitConfirm(ctx: Context): Boolean = p(ctx).getBoolean(K_EXIT_CONFIRM, true)
+
+    fun setExitConfirm(ctx: Context, on: Boolean) {
+        p(ctx).edit().putBoolean(K_EXIT_CONFIRM, on).apply()
     }
 
     /* ── 脑图缩放档位（S21） ── */

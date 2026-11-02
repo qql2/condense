@@ -1,5 +1,19 @@
 package com.qql2.condense
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.navigationBarsPadding
+import com.qql2.condense.ui.Motion
+import kotlinx.coroutines.delay
 import android.os.Bundle
 import java.io.File
 import androidx.activity.ComponentActivity
@@ -283,6 +297,39 @@ private fun AppRoot(
     var migrateMsg by remember { mutableStateOf<String?>(null) }
     var showConflicts by remember { mutableStateOf(false) }
 
+    /* ── 退出前确认（S33） ── */
+    //
+    // 不做成弹窗/抽屉，而是「再按一次」：从首页退出是**高频且低后果意图**的动作，
+    // 用一个要点按钮才能消掉的面板去拦它，等于每次退出都多一次点击 + 一次视觉打断。
+    // 「再按一次」本身就是二次确认，而且不占屏幕、不需要被关掉。
+    //
+    // 这一层是**最外层**的 BackHandler：抽屉/冲突页先注册、后注册的优先，
+    // 所以它们开着时返回键仍然是「关掉它」，落不到这里。
+    var exitConfirm by remember { mutableStateOf(AppPrefs.exitConfirm(context)) }
+    var exitArmed by remember { mutableStateOf(false) }
+    // 上一次「架起来」的时刻。**故意用普通数组而不是 State**：
+    // 返回键可能连按两下而中间没有一次重组（真机上少见，但连点/长按自动重复会出现），
+    // 读 State 会读到旧值，于是两次都被当成「第一次」。这里要的是立即生效的读写。
+    val lastBackAt = remember { longArrayOf(0L) }
+    val act = remember(context) { context.findActivity() }
+    BackHandler(enabled = exitConfirm) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackAt[0] in 1..2_000) {
+            act?.finish()
+        } else {
+            lastBackAt[0] = now
+            exitArmed = true
+            Haptics.tick(context)
+        }
+    }
+    // 两秒内没有再按就算撤回。时间到自动收掉，不留一个「随时等着你按」的提示。
+    LaunchedEffect(exitArmed) {
+        if (exitArmed) {
+            delay(2_000)
+            exitArmed = false
+        }
+    }
+
     /**
      * 拿到「所有文件访问」权限后，把旧数据搬到公共目录（只复制不删除）。
      *
@@ -338,6 +385,7 @@ private fun AppRoot(
         onDispose { owner?.lifecycle?.removeObserver(observer) }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         // 状态栏 inset 由这个顶栏负责；各屏只处理导航栏——两处都加会变成双倍留白
         Row(
@@ -558,6 +606,13 @@ private fun AppRoot(
                         debug = on
                         AppPrefs.setDebug(context, on)
                     },
+                    exitConfirm = exitConfirm,
+                    onToggleExitConfirm = { on ->
+                        AppPrefs.setExitConfirm(context, on)
+                        exitConfirm = on
+                        // 关掉时立刻撤回已经架着的那次「再按一次」，否则要等两秒才失效
+                        if (!on) exitArmed = false
+                    },
                     // 用户去系统设置开完权限切回来：搬一次再重扫，不然界面还停在旧路径
                     onAccessGranted = {
                         scope.launch {
@@ -626,6 +681,37 @@ private fun AppRoot(
             }
         }
     }
+
+    // 退出提示条（S33）：从底部升起来的一小条，两秒后自己走。
+    // 它不是在问「要不要退出」——问句会逼人回答；它只是把「刚才那下按到了返回」说清楚。
+    AnimatedVisibility(
+        visible = exitArmed,
+        enter = fadeIn(tween(Motion.FAST, easing = Motion.EASE)) +
+            slideInVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
+        exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
+            slideOutVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            // 抬到 92dp：再低就会压住脑图底下那排「缩放 / 显示」控件，
+            // 而那条提示正好出现在用户刚松手的时刻，压住按钮比不提示更烦
+            .padding(bottom = 92.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 3.dp,
+            shadowElevation = 8.dp,
+        ) {
+            Text(
+                "再按一次退出",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+            )
+        }
+    }
+    }
 }
 
 @Composable
@@ -654,4 +740,20 @@ private fun Empty() {
             modifier = Modifier.padding(24.dp),
         )
     }
+}
+
+/**
+ * 从 Compose 拿到的 Context 往上找 Activity（S33）。
+ *
+ * 不能直接 `context as? Activity`：Activity 里套了主题包装时拿到的是
+ * `ContextThemeWrapper`，那个转换会静默失败——表现就是「点了没反应」，
+ * 而日志里什么都没有。退出一类动作最怕这种静默失败。
+ */
+private fun Context.findActivity(): Activity? {
+    var c: Context = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
 }

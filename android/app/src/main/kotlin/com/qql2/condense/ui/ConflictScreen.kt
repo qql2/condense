@@ -1,5 +1,6 @@
 package com.qql2.condense.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -70,6 +71,9 @@ fun ConflictScreen(
     onClose: () -> Unit,
     onDone: () -> Unit,
 ) {
+    // 返回键先关这一页（S33）：否则首页的「再按一次退出」会在这里先弹出来
+    BackHandler { onClose() }
+
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
