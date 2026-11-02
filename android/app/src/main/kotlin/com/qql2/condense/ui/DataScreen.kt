@@ -320,7 +320,7 @@ fun DataScreen(
                     subtitle = "库的身份就是目录名；换库等于换一整套 nodes/raw",
                     onDismiss = { pick = false },
                 ) {
-                        Column {
+                        Column(Modifier.padding(horizontal = 18.dp)) {
                             if (libraries.size <= 1) {
                                 Text(
                                     "现在只有一个库。新建一个就能在多个知识库之间切换" +
@@ -424,7 +424,7 @@ fun DataScreen(
                     title = "给知识库改名",
                     onDismiss = { renameTarget = null },
                 ) {
-                        Column {
+                        Column(Modifier.padding(horizontal = 18.dp)) {
                             Text(
                                 "会把目录名一起改掉（${lib.root.name} → 新名字）。" +
                                     "同步到别的设备时，那边看到的是一个新库名。",
@@ -572,7 +572,7 @@ fun DataScreen(
                     subtitle = "只删这层学习计划，节点和陈述不动",
                     onDismiss = { pickGoal = false },
                 ) {
-                        Column {
+                        Column(Modifier.padding(horizontal = 18.dp)) {
                             @Composable
                             fun row(label: String, id: String?) {
                                 val on = currentGoalId == id

@@ -1174,12 +1174,7 @@ private fun LayersDialog(
         },
     ) {
             Column(Modifier.padding(horizontal = 18.dp)) {
-                Text(
-                    "关掉的图层不画。选择存在这台机器上。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
+                // 这句已经写在抽屉副标题里了，正文不再重复一遍
                 LayerRow(
                     "节点状态",
                     "候选虚线 / 正式绿线 / 你的双圈",

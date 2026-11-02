@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -50,6 +51,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.haptic.Haptics
@@ -114,7 +117,21 @@ fun CondenseSheet(
     // 返回键 = 收起，而不是退出 App。**不是"关掉"**：状态还在，再拉开就是刚才那一步。
     BackHandler(enabled = !closing) { dismiss() }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // 宿主用 Dialog 的窗口，而不是在调用方的位置铺一层 Box（S32 修）。
+    //
+    // 为什么：抽屉经常是从**可滚动的页面内部**打开的（数据页整页 verticalScroll），
+    // 那里的子节点拿到的高度约束是**无限**——自己铺 Box 会直接崩
+    // （"Vertically scrollable component was measured with an infinity maximum height"）。
+    // Dialog 给的是一个有边界的全屏窗口，遮罩、拖拽、返回键、键盘都正常；
+    // 用户看到的是从底部升起的抽屉，不是居中的方框。
+    Dialog(
+        onDismissRequest = { dismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
         val maxH = maxHeight * 0.92f
         val dragState = rememberDraggableState { d ->
             dragDy = (dragDy + d).coerceIn(0f, if (sheetPx > 0f) sheetPx else Float.MAX_VALUE)
@@ -139,7 +156,6 @@ fun CondenseSheet(
                     .fillMaxWidth()
                     .then(if (fullHeight) Modifier.fillMaxHeight(0.94f) else Modifier.heightIn(max = maxH))
                     .onSizeChanged { sheetPx = it.height.toFloat() }
-                    .imePadding()
                     // 进场：从屏幕外弹上来（和节点抽屉同一套物理，不再用透明度冒充）
                     .slideUpFrom({ enter.value }, { sheetPx })
                     .offset { IntOffset(0, dragDy.roundToInt()) },
@@ -224,12 +240,15 @@ fun CondenseSheet(
                             Modifier
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
+                                // 手势条那一条也要让开：最后一行的动作按钮贴着它点不准
+                                .navigationBarsPadding()
                                 .padding(bottom = 8.dp),
                         ) { content() }
                     }
                 }
             }
         }
+    }
     }
 }
 
