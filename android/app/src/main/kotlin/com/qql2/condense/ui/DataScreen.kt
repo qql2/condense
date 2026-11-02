@@ -1,5 +1,6 @@
 package com.qql2.condense.ui
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import com.qql2.condense.data.TextNoise
@@ -2022,6 +2023,17 @@ private fun PasteMaterialDialog(
     var phase by remember { mutableStateOf<String?>(null) }
     val cfg = remember { ChatSettings.load(ctx) }
     val stamp = remember { LocalDateTime.now().format(DateTimeFormatter.ofPattern("MMdd-HHmm")) }
+    // 粘贴进来的往往是整页网页（S35）：进来之前就告诉用户「这里面有多少是外壳、有多少是图」，
+    // 而不是等提取完了再说。防抖 300ms —— 正文可能是几万字，每敲一个字扫一遍受不了。
+    var scan by remember { mutableStateOf<TextNoise.Report?>(null) }
+    LaunchedEffect(text) {
+        if (text.isBlank()) {
+            scan = null
+            return@LaunchedEffect
+        }
+        delay(300)
+        scan = withContext(Dispatchers.IO) { TextNoise.scan(text) }
+    }
 
     /** 让模型起名。失败一律返回 null，调用方退回首行名——起名不该挡住「收材料」。 */
     suspend fun aiName(body: String): String? = withContext(Dispatchers.IO) {
@@ -2169,6 +2181,23 @@ private fun PasteMaterialDialog(
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 )
+                // 材料体检（S35）：网页全选复制会带进导航、页脚、脚注、图片标记。
+                // 这里先摊开说清楚——想在导入前自己删掉也来得及。
+                scan?.let { r ->
+                    if (r.noiseLines > 0 || r.images > 0) {
+                        Text(
+                            buildString {
+                                append("体检：${r.totalLines} 行里 ${r.noiseLines} 行像网页外壳")
+                                append("（${(r.ratio * 100).toInt()}%）")
+                                if (r.images > 0) append("，含 ${r.images} 处图片（图里的内容不会进库）")
+                                append("。提取时按外壳跳过，原文不动")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        )
+                    }
+                }
                 Row(
                     Modifier
                         .fillMaxWidth()

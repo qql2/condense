@@ -26,6 +26,10 @@ object TextNoise {
     enum class Rule(val label: String) {
         COPYRIGHT("版权 / 许可"),
         NAVIGATION("导航 / 引导语"),
+        CHROME("网页控件 / 元信息"),
+        BREADCRUMB("面包屑 / 栏目路径"),
+        FOOTNOTE("脚注 / 注释标记"),
+        IMAGE("图片占位"),
         URL("链接"),
         LOG("日志 / 时间戳行"),
         DIVIDER("分隔线 / 纯符号"),
@@ -45,6 +49,9 @@ object TextNoise {
         /** 占比。空文档算 0，不要出现 NaN。 */
         val ratio: Double get() = if (totalLines <= 0) 0.0 else noiseLines.toDouble() / totalLines
 
+        /** 图里的内容系统读不到，要单独说出来，不能混进「噪声」一锅烩。 */
+        val images: Int get() = hits.count { it.rule == Rule.IMAGE }
+
         fun byRule(): List<Pair<Rule, Int>> =
             hits.groupBy { it.rule }.map { (r, l) -> r to l.size }.sortedByDescending { it.second }
     }
@@ -59,6 +66,39 @@ object TextNoise {
         "上一篇", "下一篇", "返回顶部", "回到顶部", "目录", "导航", "首页",
         "相关阅读", "推荐阅读", "更多精彩", "阅读原文", "加星标", "点赞", "在看",
     )
+
+    /**
+     * 网页控件与元信息。**这一组全是「从一个网页全选复制」才会带进来的东西**：
+     * 登录/注册、分享到、责任编辑、来源、阅读量……它们在任何页面上都长这样，
+     * 而且没有一个是知识。
+     */
+    private val CHROME = listOf(
+        "登录", "注册", "分享到", "收藏", "评论区", "发表评论", "点赞", "举报",
+        "字号", "打印", "复制链接", "责任编辑", "来源：", "作者：", "发布时间",
+        "浏览量", "阅读量", "转载自", "原文链接", "扫码查看", "APP内打开",
+    )
+
+    /**
+     * 英文网页的控件行（`Login / Register`、`Share to WeChat`、`Sign in`）。
+     *
+     * 用**词边界**匹配而不是 contains：`share` 出现在正文里太常见了
+     * （"the share of GPU time"），而控件行是「短、且整行就是这个动作」。
+     * 所以再加两条约束：整行 < 60 字、且没有任何中文句末标点。
+     */
+    private val CHROME_EN = Regex(
+        """\b(login|log in|sign in|sign up|register|subscribe|newsletter|cookie|privacy policy|terms of service|share to|advertisement|sponsored)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** 面包屑：`首页 > 技术 > 正文`、`首页 › 教程 › 第三章`。特征是分隔符 + 没有句末标点。 */
+    private val BREADCRUMB = Regex("""^(首页|主页|首页\s*[>›»/])|(\s*[>›»]\s*\S+\s*){2,}$""")
+
+    /** 脚注记号：`[1]` 开头的行、`注：`、`* 原文如此`。`1.` 不算——那多半是正文的有序列表。 */
+    private val FOOTNOTE = Regex("""^\s*(\[\d+]|注[:：]|注释[:：]|脚注|\*\s)""")
+
+    /** markdown 图片 / HTML 图片。**它们会被算作「图片占位」，单独计数给人看**。 */
+    private val IMAGE_MD = Regex("""!\[[^\]]*]\([^)]*\)""")
+    private val IMAGE_HTML = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
 
     private val URL = Regex("""^(https?://|www\.)|\S+\.(com|cn|net|org|io)/\S*""", RegexOption.IGNORE_CASE)
 
@@ -89,8 +129,17 @@ object TextNoise {
             val no = i + 1
             val lower = t.lowercase()
 
+            val hasImage = IMAGE_MD.containsMatchIn(t) || IMAGE_HTML.containsMatchIn(t)
             when {
+                // 图片行优先单独归类：它承载的信息（图里画了什么）**系统根本读不到**，
+                // 混在「版权」里会让人以为只是一行垃圾。要单独说清楚。
+                hasImage && t.length < 200 -> hits += Hit(no, Rule.IMAGE, t)
                 DIVIDER.matches(t) -> hits += Hit(no, Rule.DIVIDER, t)
+                FOOTNOTE.containsMatchIn(t) && t.length < 200 -> hits += Hit(no, Rule.FOOTNOTE, t)
+                BREADCRUMB.containsMatchIn(t) && t.length < 80 -> hits += Hit(no, Rule.BREADCRUMB, t)
+                CHROME.any { t.contains(it) } && t.length < 40 -> hits += Hit(no, Rule.CHROME, t)
+                CHROME_EN.containsMatchIn(t) && t.length < 60 &&
+                    t.none { it in "。！？；，" } -> hits += Hit(no, Rule.CHROME, t)
                 COPYRIGHT.any { lower.contains(it) } && t.length < 80 ->
                     hits += Hit(no, Rule.COPYRIGHT, t)
                 NAVIGATION.any { t.contains(it) } && t.length < 30 ->

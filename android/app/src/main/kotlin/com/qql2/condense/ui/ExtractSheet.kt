@@ -226,6 +226,16 @@ fun ExtractSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     val noise = run.facts.noise
+                    // 图片单独说：它承载的信息系统根本读不到，不能混在「噪声」里一句带过
+                    if (noise != null && noise.images > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "含 ${noise.images} 处图片：图里的内容系统读不到，不会进知识库" +
+                                "（要保留就把图里的关键信息写成一句话放进正文）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     if (noise != null && noise.noiseLines > 0) {
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -325,8 +335,10 @@ private fun restHint(run: ExtractRun): String {
 private fun factsHint(f: PromptFacts): String {
     if (f.sourceLines <= 0) return "还没开始"
     val n = f.noise?.noiseLines ?: 0
+    val img = f.noise?.images ?: 0
     return "原文 ${f.sourceLines} 行 · 既有概念 ${f.knownConcepts} 个" +
-        if (n > 0) " · 疑似噪声 $n 行" else ""
+        (if (n > 0) " · 疑似噪声 $n 行" else "") +
+        (if (img > 0) " · 图片 $img 处（读不到）" else "")
 }
 
 /**
