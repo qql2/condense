@@ -1,0 +1,241 @@
+package com.qql2.condense.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.NodeSearch
+import com.qql2.condense.data.NodeStatus
+
+/**
+ * 节点搜索（S40）。
+ *
+ * ## 它补的是脑图的一个结构性缺口
+ *
+ * 脑图固定视口、只画「中心 + 一跳邻居」。孤立节点（没有任何连线）**永远画不出来**，
+ * 离得远的节点要一跳一跳跳过去、而中间那跳可能没被画出来。所以搜索不只是"便利功能"，
+ * 它是**让每个节点都可达**的唯一入口。
+ *
+ * ## 空查询时给什么
+ *
+ * 给「孤立节点」+「全部节点」。前者是上面那个洞的直接答案（这些节点平时在图上看不到），
+ * 后者让这个抽屉兼作**索引**——不想搜、只想翻的时候也能用。
+ *
+ * ## 为什么正文也进索引
+ *
+ * 「我记得有句话说过 X，但那节点叫什么我忘了」是查证时最常见的状态。
+ * 命中标题时高亮那几个字；命中正文时把**那一句**带出来，用户一眼能确认是不是要找的。
+ */
+@Composable
+fun BrainSearchSheet(
+    nodes: List<CondenseNode>,
+    /** 当前中心：列表里标出来，省得「搜到了自己现在站的地方」 */
+    current: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var q by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    // 打开就能打字：搜索面板最烦的是「先点一下输入框」
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+
+    val hits = remember(q, nodes) { NodeSearch.search(nodes, q, limit = 40) }
+    val iso = remember(nodes) { NodeSearch.isolated(nodes) }
+    val isoAlone = if (iso.isEmpty()) emptyList() else iso
+
+    CondenseSheet(
+        title = "找节点",
+        subtitle = if (q.isBlank()) {
+            "搜节点名或正文里的一句话；孤立节点也在下面"
+        } else {
+            "找到 ${hits.size} 个"
+        },
+        onDismiss = onDismiss,
+        fullHeight = true,
+        headerActions = {
+            if (q.isNotBlank()) {
+                TextButton(onClick = { q = "" }) { Text("清空") }
+            }
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+            OutlinedTextField(
+                value = q,
+                onValueChange = { q = it },
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                placeholder = {
+                    Text("例如：手部追踪 / 延迟预算", style = MaterialTheme.typography.labelSmall)
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                label = { Text("搜索", style = MaterialTheme.typography.labelSmall) },
+            )
+            Spacer(Modifier.height(8.dp))
+
+            LazyColumn(Modifier.fillMaxWidth()) {
+                if (q.isBlank()) {
+                    // ── 孤立节点 ──
+                    if (isoAlone.isNotEmpty()) {
+                        item {
+                            SectionHead(
+                                "孤立节点 ${isoAlone.size} 个",
+                                "没有任何连线，平时在图上看不到",
+                            )
+                        }
+                        items(isoAlone) { title ->
+                            RowItem(title, current, null, q, onPick)
+                        }
+                        item { HorizontalDivider(Modifier.padding(vertical = 6.dp)) }
+                    }
+                    item { SectionHead("全部节点 ${nodes.size} 个", "按名字排") }
+                    items(nodes.sortedBy { it.title }) { n ->
+                        RowItem(n.title, current, null, q, onPick, status = n.status)
+                    }
+                } else if (hits.isEmpty()) {
+                    item {
+                        Text(
+                            "没有匹配。换个说法试试——正文里的原话也算。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                } else {
+                    items(hits) { h ->
+                        val n = nodes.firstOrNull { it.title == h.title }
+                        RowItem(
+                            title = h.title,
+                            current = current,
+                            snippet = h.snippet,
+                            needle = q,
+                            onPick = onPick,
+                            inTitle = h.inTitle,
+                            status = n?.status,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionHead(title: String, hint: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.fillMaxWidth(0.02f))
+        Text(
+            hint,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun RowItem(
+    title: String,
+    current: String,
+    snippet: String?,
+    needle: String,
+    onPick: (String) -> Unit,
+    inTitle: Boolean = true,
+    status: NodeStatus? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onPick(title) }
+            .padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                highlight(title, if (inTitle) needle else "", MaterialTheme.colorScheme.primary),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (snippet != null) {
+                Text(
+                    "…${snippet.take(60)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (title == current) {
+            Text(
+                "现在这里",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        } else if (status != null && status != NodeStatus.FORMAL) {
+            Text(
+                status.wire,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * 标题里命中的那几个字染色加粗。
+ *
+ * 做**字符级**而不是整段：一串相似标题里（「手部追踪的一个坑」「手部追踪的实现」），
+ * 整段加粗等于没加粗——眼睛分不出哪几个字是你打的。
+ */
+private fun highlight(title: String, needle: String, accent: androidx.compose.ui.graphics.Color): AnnotatedString {
+    if (needle.isBlank()) return AnnotatedString(title)
+    val at = title.lowercase().indexOf(needle.lowercase())
+    if (at < 0) return AnnotatedString(title)
+    val end = (at + needle.length).coerceAtMost(title.length)
+    return buildAnnotatedString {
+        append(title.substring(0, at))
+        withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold)) {
+            append(title.substring(at, end))
+        }
+        append(title.substring(end))
+    }
+}

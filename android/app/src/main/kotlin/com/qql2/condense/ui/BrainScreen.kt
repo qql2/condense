@@ -212,6 +212,8 @@ fun BrainScreen(
     var sheetNode by remember { mutableStateOf<CondenseNode?>(null) }
     // 「收起」和「销毁」分开（S32）：收起只把抽屉滑到屏幕外，内容和状态都还在。
     var sheetVisible by remember { mutableStateOf(false) }
+    /** 搜索面板（S40）：孤立节点在图上永远画不出来，只能靠它落到 */
+    var showSearch by remember { mutableStateOf(false) }
     // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
     var pendingOpen by remember { mutableStateOf<String?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -984,6 +986,23 @@ fun BrainScreen(
                     onZoom(zoom.zoomIn())
                 },
             )
+            // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
+            // 放在「显示」左边——两个都是「对这张图的操作」，并排放着才找得到。
+            Box(
+                Modifier
+                    .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable {
+                        Haptics.tick(hapticCtx)
+                        showSearch = true
+                    }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    "搜索",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Box(
                 Modifier
                     .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
@@ -999,6 +1018,25 @@ fun BrainScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+
+        if (showSearch) {
+            BrainSearchSheet(
+                nodes = nodes,
+                current = center,
+                onPick = { title ->
+                    // 和「从知识库点一行跳过来」走同一条路：记来路、换中心，动画自己会跑
+                    if (title != center) {
+                        from = center
+                        prevCenter = center
+                        center = title
+                        onCenterChange(title)
+                        Haptics.segmentTick(hapticView)
+                    }
+                    showSearch = false
+                },
+                onDismiss = { showSearch = false },
+            )
         }
 
         if (showLayers) {
