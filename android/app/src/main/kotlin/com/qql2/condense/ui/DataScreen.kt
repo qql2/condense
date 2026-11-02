@@ -90,6 +90,7 @@ import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.Diagnostics
 import com.qql2.condense.data.ImageCaption
 import com.qql2.condense.data.Materials
+import com.qql2.condense.data.SafName
 import com.qql2.condense.data.UsageLog
 import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.UsageEntry
@@ -204,7 +205,7 @@ fun DataScreen(
                 val ok = mutableListOf<Pair<String, String>>()
                 var bad = 0
                 for (u in uris) {
-                    val name = u.lastPathSegment?.substringAfterLast('/') ?: "(未命名)"
+                    val name = SafName.displayName(ctx, u) ?: "(未命名)"
                     val text = runCatching {
                         ctx.contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) }
                     }.getOrNull()
@@ -1608,9 +1609,12 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 var added = 0
                 val problems = mutableListOf<String>()
                 for (u in uris) {
-                    val name = u.lastPathSegment?.substringAfterLast('/') ?: "material.md"
-                    if (!name.endsWith(".md") && !name.endsWith(".txt")) {
-                        problems += "$name 不是 .md/.txt"
+                    // 名字必须查 OpenableColumns（S37）：`lastPathSegment` 在 SAF 里是
+                    // provider 的内部 id（`msf:1000000184`），拿它判扩展名会把**所有**文件拒掉。
+                    val picked = SafName.displayName(ctx, u)
+                    val name = SafName.materialName(picked)
+                    if (name == null) {
+                        problems += "「${picked ?: "未命名"}」不是 .md / .txt"
                         continue
                     }
                     val text = runCatching {
