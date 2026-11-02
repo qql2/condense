@@ -213,6 +213,14 @@ fun NodeSheet(
     /** 正在播收起动画。播完才真的通知 `onClose`（见 [dismiss]）。 */
     var closing by remember { mutableStateOf(false) }
 
+    // 进场（S29）：**从屏幕下方弹上来**，全程不碰透明度。
+    //
+    // 上一版是「淡入 0.4→1 + 上移 28dp + 放大 0.985」。28dp 在 2400px 的屏上占 1%，
+    // 位移几乎看不见，剩下的就只有透明度变化——用户的原话是「我看抽屉怎么是渐变展现的」。
+    // 现在位移 = 抽屉自己的高度 + 24dp 余量，弹簧刚度 1200（约 190ms 到位，末尾一下回弹）。
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { enter.animateTo(1f, Motion.popUp()) }
+
     /**
      * 当前是抽屉里的哪一屏。**状态在这里持有、DetailBody 只负责画**：
      * 标题行的横滑也要能切屏，而标题行在 DetailBody 外面。
@@ -251,10 +259,10 @@ fun NodeSheet(
         if (dragDy != 0f) SheetMath.dragHeight(hs[snap], dragDy, hs) else height.value
 
     /**
-     * 收起（S28）：先把抽屉滑下去，再通知外面「可以把它移出组合了」。
+     * 收起（S28，S29 改成对称的下落）：把抽屉**整块**送下去，再通知外面移除。
      *
-     * 原来松手判成收起时直接 `onClose()`，抽屉在抬手那一帧就没了——
-     * 手指跟了半天，最后一次动作是硬切。既然展开是滑上来的，收起就该滑下去。
+     * 上一版是高度缩到 0——那会让内容一路被压扁（列表在缩的过程中不停重排），
+     * 而且收起的「动作」和展开的「动作」方向不一致。现在两个方向都是位移。
      */
     fun dismiss() {
         if (closing) return
@@ -262,7 +270,7 @@ fun NodeSheet(
         Haptics.segmentTick(view)
         scope.launch {
             dragDy = 0f
-            height.animateTo(0f, tween(Motion.BASE, easing = Motion.EASE))
+            enter.animateTo(0f, tween(Motion.BASE, easing = Motion.EASE))
             onClose()
         }
     }
@@ -462,20 +470,13 @@ fun NodeSheet(
         }
     }
 
-    // 进场动效（S27）：抽屉不是「突然出现一块面板」，而是从底部抽上来。
-    // 只做一次（首次组合），后续改高度仍由 Animatable 负责。
-    var sheetShown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { sheetShown = true }
-    val enterMod = Modifier.enterSheet(sheetShown)
+    // 进场位移的行程：抽屉自身高度之外再加 24dp，保证起点**完全**在屏幕外
+    val travelPx = hs[snap] + 24f * density
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .height((shownHeight() / density).dp)
-            .then(enterMod)
-            // 收起时同时淡掉：只缩高度的话，最后几帧剩下的是一窄条被切开的文字
-            .graphicsLayer {
-                if (closing) alpha = (height.value / hs[snap]).coerceIn(0f, 1f)
-            },
+            .slideUpFrom({ enter.value }, { travelPx }),
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp,
@@ -515,9 +516,9 @@ fun NodeSheet(
                     // 方向不同的手势不会同时成立（横的走这里，竖的走 draggable）。
                     .swipeTabs(tab, SHEET_TABS.size)
                     .then(dragArea())
-                    // 分段进场（S28）：抽屉立刻到，内容一点点来。三块按 24ms 错开，
-                    // 读起来是「抽屉里装的东西正在就位」，而不是「一整个面板闪现」。
-                    .staggerIn(0, key = node.title, distanceDp = 6f)
+                    // 分段进场（S28 加，S29 撤）：位移只有 8dp + 220ms 淡入，
+                    // 叠在「抽屉整个弹上来」上面，读起来是「内容在渐变出现」而不是「抽屉弹上来」。
+                    // 一块面板就一个动作——要么整块动，要么分块动，不能两个都动。
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -589,8 +590,7 @@ fun NodeSheet(
                 Modifier
                     .fillMaxWidth()
                     .then(headerHeightMod)
-                    .clipToBounds()
-                    .staggerIn(1, key = node.title, distanceDp = 8f),
+                    .clipToBounds(),
             ) {
                 Column(
                     Modifier
@@ -616,8 +616,7 @@ fun NodeSheet(
             Box(
                 Modifier
                     .weight(1f)
-                    .nestedScroll(contentNested)
-                    .staggerIn(2, key = node.title, distanceDp = 10f),
+                    .nestedScroll(contentNested),
             ) {
                 DetailBody(
                     node = node,

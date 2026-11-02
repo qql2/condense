@@ -513,6 +513,13 @@ private fun QueuePage(
     onSelectGoal: (String?) -> Unit,
     onStart: () -> Unit,
 ) {
+    // 进场窗口（S29）：这段时间内的条目按序号错开，之后划进来的一律直接出现。
+    // 窗口 = 最后一条的延迟 + 一档淡入（6×20 + 120 = 240ms）。
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay((Motion.STAGGER_MAX * Motion.STAGGER + Motion.FAST).toLong())
+        settled = true
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("复习", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
@@ -592,11 +599,19 @@ private fun QueuePage(
             Spacer(Modifier.height(8.dp))
             LazyColumn {
                 itemsIndexed(queue) { i, n ->
-                    // 队列条目也做交错进场：一屏 10 来条同时出现会糊成一片
+                    // 队列条目也做交错进场：一屏 10 来条同时出现会糊成一片。
+                    // **只在进场窗口内**（S29）：窗口过了再划进来的直接出现，
+                    // 否则滑快一点就是半屏空白（用户报的就是这个）。
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .staggerIn(i, key = n.title, distanceDp = 6f)
+                            .staggerIn(
+                                index = i,
+                                key = n.title,
+                                distanceDp = 6f,
+                                enabled = !settled,
+                                durationMs = Motion.FAST,
+                            )
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -644,6 +659,14 @@ private fun CardPage(
     /** 考试面板（S19/D18）：由 ReviewScreen 提供，状态也留在那边，这里只给位置 */
     quizSlot: @Composable () -> Unit = {},
 ) {
+    // 进场窗口（S29）：一张卡有二十几条，绝大多数是划进来的。
+    // 只在开卡后的第一屏做交错，之后划到第 30 条也直接出现——
+    // 否则每条都要先透明再淡入（6×20 + 120 = 240ms），滑快半屏全是空的。
+    var settled by remember(node.title) { mutableStateOf(false) }
+    LaunchedEffect(node.title) {
+        delay((Motion.STAGGER_MAX * Motion.STAGGER + Motion.FAST).toLong())
+        settled = true
+    }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().padding(bottom = 76.dp)) {
             item {
@@ -668,6 +691,7 @@ private fun CardPage(
                     node = node,
                     item = item,
                     index = i,
+                    animate = !settled,
                     done = item.id in handled,
                     expanded = item.id in expanded,
                     result = results[item.id],
@@ -865,8 +889,10 @@ private fun QuizPanel(
 private fun ReviewItemCard(
     node: CondenseNode,
     item: PendingItem,
-    /** 在列表里的序号：交错进场用（每项晚 24ms，最多叠 8 项） */
+    /** 在列表里的序号：交错进场用（每项晚 20ms，最多叠 6 项） */
     index: Int = 0,
+    /** 还在进场窗口内吗（S29）。false = 直接出现，不走淡入。 */
+    animate: Boolean = true,
     done: Boolean,
     expanded: Boolean,
     result: Pair<Rating, Srs>?,
@@ -900,18 +926,21 @@ private fun ReviewItemCard(
         animationSpec = tween(Motion.BASE, easing = Motion.EASE),
         label = "itemDone",
     )
-    var entered by remember(item.id) { mutableStateOf(false) }
-    LaunchedEffect(item.id) {
-        delay(index.coerceIn(0, Motion.STAGGER_MAX) * Motion.STAGGER.toLong())
-        entered = true
-    }
     // 评完这一下用它染一层档位色（S28）：整行变淡只说清「它退到后面去了」，
     // 说不出「你点的是哪一档」。染色 + 触感强度，两个通道一起说这句话。
     val washColor = result?.first?.let { ratingColor(it) } ?: Color.Transparent
     Column(
         Modifier
             .fillMaxWidth()
-            .enterFrom(entered, distanceDp = 8f)
+            // 划进屏幕的条目直接出现（S29）：只在开卡第一屏做交错，
+            // 否则滑到第 30 条也要先透明 120ms——用户看到的就是「半屏没加载」。
+            .staggerIn(
+                index = index,
+                key = item.id,
+                distanceDp = 8f,
+                enabled = animate,
+                durationMs = Motion.FAST,
+            )
             .washOn(result?.first?.name, washColor)
             .graphicsLayer {
                 alpha = 1f - 0.45f * doneP

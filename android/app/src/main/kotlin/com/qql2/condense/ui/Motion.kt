@@ -25,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.delay
@@ -52,16 +51,16 @@ object Motion {
     /**
      * 交错进场的间隔。列表一次性出现会「糊」成一片，错开一点才看得出「一条一条来的」。
      *
-     * 为什么是 24ms：一屏 8 条走完是 192ms，正好落在 [BASE] 一档以内——
-     * 整屏看完的时间仍然像「一次出现」，而不是「排队出现」。
+     * 为什么是 20ms（S29 从 24 调下来）：一屏 6 条走完是 120ms，正好等于 [FAST] 一档。
+     * 上一版 8 条 × 24ms 加上 220ms 淡入要 412ms——用户的原话是「还没加载出来」。
      */
-    const val STAGGER = 24
+    const val STAGGER = 20
 
     /**
      * 交错最多叠几项。列表很长时不能让第 40 条等 960ms——
      * 那时候用户已经在滑了，晚到的条目看起来就像「加载慢」。
      */
-    const val STAGGER_MAX = 8
+    const val STAGGER_MAX = 6
 
     /** 起步快、收尾慢。短时长里比 Material 默认的更容易读成「动作」而不是「渐变」。 */
     val EASE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
@@ -84,6 +83,15 @@ object Motion {
         dampingRatio = 0.9f,
         stiffness = Spring.StiffnessMediumLow,
     )
+
+    /**
+     * 「弹上来」用的弹簧（抽屉进场）。
+     *
+     * 和 [springy] 的区别是刚度：那个是机械件归位（慢、稳），这个是**一整块面板被推上来**。
+     * 刚度 1200 + 阻尼 0.72 大约 190ms 到位，末尾有一下很小的回弹——
+     * 这一下就是「弹」的来源。换成 tween 无论多快都只是「滑」。
+     */
+    fun popUp() = spring<Float>(dampingRatio = 0.72f, stiffness = 1200f)
 }
 
 /**
@@ -124,10 +132,14 @@ fun Modifier.enterFrom(
     shown: Boolean,
     distanceDp: Float = 10f,
     delayMs: Int = 0,
+    durationMs: Int = Motion.BASE,
 ): Modifier {
     val p by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(Motion.BASE + delayMs.coerceAtMost(120), easing = Motion.EASE),
+        animationSpec = tween(
+            (durationMs + delayMs).coerceAtMost(520),
+            easing = Motion.EASE,
+        ),
         label = "enterFrom",
     )
     return graphicsLayer {
@@ -137,22 +149,19 @@ fun Modifier.enterFrom(
 }
 
 /**
- * 大块内容进场（抽屉、整页）：比 [enterFrom] 多走一点距离，慢一档。
+ * 从屏幕下方弹上来（抽屉进场，S29）。
+ *
+ * [progress] 0 = 整块还在屏幕外，1 = 到位。
+ *
+ * 为什么改成位移驱动、**不再带透明度**：上一版是「淡入 0.4→1 + 上移 28dp」。
+ * 28dp 在 2400px 的屏上只占 1%，肉眼几乎看不到位移，剩下的就只有透明度——
+ * 用户的原话是「我看抽屉怎么是渐变展现的」。要弹起来，位移就得等于它的整个高度。
+ *
+ * 两个参数都收 lambda：读数发生在图层里（`graphicsLayer` 的 block），
+ * 每帧只更新图层、不重组那整棵抽屉树。
  */
-@Composable
-fun Modifier.enterSheet(shown: Boolean): Modifier {
-    val p by animateFloatAsState(
-        targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
-        label = "enterSheet",
-    )
-    return graphicsLayer {
-        alpha = 0.4f + 0.6f * p
-        translationY = (1f - p) * 28f * density
-        scaleX = 0.985f + 0.015f * p
-        scaleY = 0.985f + 0.015f * p
-        transformOrigin = TransformOrigin(0.5f, 1f)
-    }
+fun Modifier.slideUpFrom(progress: () -> Float, travelPx: () -> Float): Modifier = graphicsLayer {
+    translationY = (1f - progress()) * travelPx()
 }
 
 /**
@@ -184,20 +193,32 @@ fun Modifier.enterFromX(shown: Boolean, distanceDp: Float = 26f): Modifier {
  * 做减法时没法一键调。
  *
  * [key] 变化时重放一次。列表项用条目 id 当 key：序号变了但同一条内容不该重放。
+ *
+ * **[enabled] = false 时不进场，直接以最终状态出现。**
+ * 这条是为滚动加的（S29）：`LazyColumn` 里新划进屏幕的条目会**重新组合**，
+ * 于是每一条都要先透明 20~120ms 再淡 120ms。用户滑得快时半屏都是空的——
+ * 他报的原话是「滚动到差不多半屏了，一半以上的列表项都没加载出来」。
+ * 进场只该发生在「这一屏第一次出现」，不该发生在「你划到了第 30 条」。
  */
 @Composable
 fun Modifier.staggerIn(
     index: Int,
     key: Any? = Unit,
     distanceDp: Float = 8f,
+    enabled: Boolean = true,
+    durationMs: Int = Motion.BASE,
 ): Modifier {
-    var shown by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(key) {
+    var shown by remember(key) { mutableStateOf(!enabled) }
+    LaunchedEffect(key, enabled) {
+        if (!enabled) {
+            shown = true
+            return@LaunchedEffect
+        }
         val wait = index.coerceIn(0, Motion.STAGGER_MAX) * Motion.STAGGER
         if (wait > 0) delay(wait.toLong())
         shown = true
     }
-    return enterFrom(shown, distanceDp = distanceDp)
+    return enterFrom(shown, distanceDp = distanceDp, durationMs = durationMs)
 }
 
 /**
