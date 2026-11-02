@@ -522,7 +522,7 @@ private fun QueuePage(
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
-        Text("复习", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Text("复习", style = Ty.screen())
         // 学习目标：一行胶囊选择器。**选中就按它过滤**，不需要再配一个开关。
         // 原来是「展示 active 目标 + 只看目标/全部」——两个控件说的是同一件事，
         // 而且只能看到 goals.json 里标着 active 的那一个。
@@ -546,8 +546,7 @@ private fun QueuePage(
                         g.nodes.entries.sortedByDescending { it.value }
                             .take(3)
                             .joinToString("、") { "${it.key}(${levelLabel(it.value)})" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -556,10 +555,10 @@ private fun QueuePage(
         Spacer(Modifier.height(6.dp))
         Text(
             if (queue.isEmpty()) "队列是空的" else "本轮 ${queue.size} 张 · ${queue.sumOf { com.qql2.condense.review.pendingItems(it, today, LocalDateTime.now()).size }} 条要过",
-            style = MaterialTheme.typography.bodyMedium,
+            style = Ty.row(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(Sp.xl))
         if (queue.isEmpty()) {
             Text(
                 if (activeGoal != null) {
@@ -593,8 +592,7 @@ private fun QueuePage(
             Spacer(Modifier.height(20.dp))
             Text(
                 "顺序：没复习过的新卡在前，其余按最早到期升序。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
             )
             Spacer(Modifier.height(8.dp))
             LazyColumn {
@@ -617,20 +615,19 @@ private fun QueuePage(
                     ) {
                         Text(
                             "${i + 1}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.width(20.dp),
+                            style = Ty.caption(),
+                            modifier = Modifier.width(22.dp),
                         )
                         Text(
                             n.title,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = Ty.row(),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
                             "${com.qql2.condense.review.pendingItems(n, today, LocalDateTime.now()).size} 条",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.num(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -678,8 +675,7 @@ private fun CardPage(
                     )
                     Text(
                         "${node.status.label} · ${todo.size} 条要过",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                 }
                 // 考试面板放在条目之前：先自己回忆（或让 AI 出题考），再逐条核对
@@ -802,8 +798,7 @@ private fun QuizPanel(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (q.cached) "上次生成的题目（省一次调用）" else "刚出的新题",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
@@ -863,8 +858,7 @@ private fun QuizPanel(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "建议档位仅供参考——分数你自己点下面条目的四档，AI 的建议不算数。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -979,8 +973,7 @@ private fun ReviewItemCard(
             } else {
                 Text(
                     if (expanded) "收起" else "核对",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                 )
             }
         }
@@ -1010,8 +1003,7 @@ private fun ReviewItemCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "关系",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -1030,8 +1022,7 @@ private fun ReviewItemCard(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "依据 ${cites.joinToString("；") { "${it.file}:${it.line}" }}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                 )
                 cites.firstOrNull()?.quote?.takeIf { it.isNotBlank() }?.let { q ->
                     Text(

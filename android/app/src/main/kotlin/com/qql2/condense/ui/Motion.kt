@@ -208,7 +208,11 @@ fun Modifier.staggerIn(
     enabled: Boolean = true,
     durationMs: Int = Motion.BASE,
 ): Modifier {
-    var shown by remember(key) { mutableStateOf(!enabled) }
+    // **remember 的 key 必须带上 enabled**（S43）：
+    // 只按 key 记的话，`enabled` 从 true 变 false 时 remember 不会重算，
+    // 而 `shown` 那一刻可能还是 false（动画还没跑到），于是列表项永远是透明的——
+    // 复习页的队列预览就这样整片看不见，只剩几条分隔线。
+    var shown by remember(key, enabled) { mutableStateOf(!enabled) }
     LaunchedEffect(key, enabled) {
         if (!enabled) {
             shown = true
