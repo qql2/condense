@@ -555,15 +555,12 @@ fun NodeSheet(
                     // 代价说清楚：抽屉高度是固定的，标题多占的行从内容区扣。peek 档遇上
                     // 极端长标题会显得挤——但那是「少数节点 + 最矮档位」的组合，
                     // 往上拖一档就好了；把名字藏起来才是真损失。
-                    Text(
-                        node.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    // 抽屉标题（S41）：比屏幕标题小一档——标题占三行就把内容挤没了
+                    Text(node.title, style = Ty.sheetTitle())
                     Text(
                         "${node.status.label} · ${node.statements.size} 条陈述 · ${relations.size} 条关系",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                 }
                 // 目标权重 chip：只有「有当前目标」时才出现。
@@ -581,14 +578,11 @@ fun NodeSheet(
                     )
                     Spacer(Modifier.width(4.dp))
                 }
-                Text(
-                    "收起",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        // 走 dismiss（不是 onClose）：收起也要有下滑动画
-                        .clickable { dismiss() }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ActionPill(
+                    text = "收起",
+                    // 走 dismiss（不是 onClose）：收起也要有下滑动画
+                    onClick = { dismiss() },
+                    tone = PillTone.PRIMARY,
                 )
             }
 

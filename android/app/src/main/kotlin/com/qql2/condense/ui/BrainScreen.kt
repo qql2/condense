@@ -939,17 +939,18 @@ fun BrainScreen(
             // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
             Text(
                 "还有 $hiddenAnim 个未展开 · 缩小看更多",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
                 modifier = Modifier.padding(top = 3.dp),
             )
         }
         }
 
-        // 右下角：缩放 −/百分比/+，加一枚「显示」。
+        // 右下角：一组图上的操作（S41 重排）。
         //
-        // 为什么把缩放放这儿：它是「看多少」的唯一入口，得在第一屏就能点到；
-        // 左下已经被图例/未展开计数/手势导航条占满，所以整组靠右。
+        // 改法：**缩放三格装进一个药丸**，它是一件事（「看多少」），
+        // 不是"一个减号 + 一个数字 + 一个加号"三个独立物件；
+        // 「搜索」「显示」用统一的 ActionPill，和知识库页那几个动作同一种形状。
+        // 以前这里是 5 个松散的胶囊并排，右边缘参差不齐，扫一眼不知道哪些是一组。
         Row(
             Modifier
                 .align(Alignment.BottomEnd)
@@ -958,84 +959,53 @@ fun BrainScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ZoomStep(
-                label = "−",
-                enabled = zoom != BrainZoom.MAP,
-                onClick = {
-                    Haptics.segmentTick(hapticView)
-                    onZoom(zoom.zoomOut())
-                },
-            )
-            // 百分比同时是「回标准」的按钮：档位只有三档，点中间那个数字最直觉
-            Text(
-                zoom.percent,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clickable {
-                        Haptics.tick(hapticCtx)
-                        onZoom(BrainZoom.STANDARD)
-                    }
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-            )
-            ZoomStep(
-                label = "+",
-                enabled = zoom != BrainZoom.STANDARD,
-                onClick = {
-                    Haptics.segmentTick(hapticView)
-                    onZoom(zoom.zoomIn())
-                },
-            )
-            // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
-            // 放在「显示」左边——两个都是「对这张图的操作」，并排放着才找得到。
-            Box(
-                Modifier
-                    .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable {
-                        Haptics.tick(hapticCtx)
-                        showSearch = true
-                    }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            Row(
+                Modifier.pillSurface(MaterialTheme.colorScheme.surfaceVariant),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "搜索",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Box(
-                Modifier
-                    .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable {
-                        Haptics.tick(hapticCtx)
-                        showLayers = true
-                    }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-            ) {
-                Text(
-                    "显示",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        if (showSearch) {
-            BrainSearchSheet(
-                nodes = nodes,
-                current = center,
-                onPick = { title ->
-                    // 和「从知识库点一行跳过来」走同一条路：记来路、换中心，动画自己会跑
-                    if (title != center) {
-                        from = center
-                        prevCenter = center
-                        center = title
-                        onCenterChange(title)
+                ZoomStep(
+                    label = "−",
+                    enabled = zoom != BrainZoom.MAP,
+                    onClick = {
                         Haptics.segmentTick(hapticView)
-                    }
-                    showSearch = false
+                        onZoom(zoom.zoomOut())
+                    },
+                )
+                // 百分比同时是「回标准」的按钮：档位只有三档，点中间那个数字最直觉
+                Text(
+                    zoom.percent,
+                    style = Ty.num(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clickable {
+                            Haptics.tick(hapticCtx)
+                            onZoom(BrainZoom.STANDARD)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                )
+                ZoomStep(
+                    label = "+",
+                    enabled = zoom != BrainZoom.STANDARD,
+                    onClick = {
+                        Haptics.segmentTick(hapticView)
+                        onZoom(zoom.zoomIn())
+                    },
+                )
+            }
+            // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
+            ActionPill(
+                text = "搜索",
+                onClick = {
+                    Haptics.tick(hapticCtx)
+                    showSearch = true
                 },
-                onDismiss = { showSearch = false },
+            )
+            ActionPill(
+                text = "显示",
+                onClick = {
+                    Haptics.tick(hapticCtx)
+                    showLayers = true
+                },
             )
         }
 
@@ -1280,12 +1250,11 @@ private fun LayerRow(
 /** 缩放步进按钮（S21）。到顶/到底时变淡且不响应——比直接消失更容易理解「已经到头了」。 */
 @Composable
 private fun ZoomStep(label: String, enabled: Boolean, onClick: () -> Unit) {
+    // 不再自带胶囊（S41）：外层那个药丸就是它和百分比按钮共同的家，
+    // 里面再套一层会让三个格子各有一条边，看着像三块拼起来的。
     Box(
         Modifier
             .size(34.dp)
-            .pillSurface(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 1f else 0.4f),
-            )
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {

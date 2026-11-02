@@ -68,6 +68,19 @@ object Ty {
         color = MaterialTheme.colorScheme.onSurface,
     )
 
+    /**
+     * 抽屉标题。比 [screen] 小一档：抽屉里标题下面是内容，标题占三行就等于把内容挤没了。
+     * 18sp 仍然明显大于行标题（14sp），层次还在。
+     */
+    @Composable
+    @ReadOnlyComposable
+    fun sheetTitle(): TextStyle = MaterialTheme.typography.titleMedium.copy(
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
+
     /** 卡片标题 / 分区标题 */
     @Composable
     @ReadOnlyComposable
