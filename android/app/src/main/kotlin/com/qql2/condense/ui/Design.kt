@@ -109,6 +109,30 @@ object Ty {
         color = MaterialTheme.colorScheme.onSurface,
     )
 
+    /**
+     * 阅读正文：陈述、答案、选项。
+     *
+     * 比 [body] 大一档、行高 1.6：这些字是**要被读进去的**，
+     * 说明文字那种 12~13sp 在这里会显得"待办清单"，读三行就累。
+     */
+    @Composable
+    @ReadOnlyComposable
+    fun content(): TextStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = 15.sp,
+        lineHeight = 24.sp,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
+
+    /** 卡片上的主问题：一张卡上最重的那句话（比 [section] 大一档、比 [screen] 小） */
+    @Composable
+    @ReadOnlyComposable
+    fun question(): TextStyle = MaterialTheme.typography.titleMedium.copy(
+        fontSize = 18.sp,
+        lineHeight = 26.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
+
     /** 说明 / 元信息：**全系统唯一的灰** */
     @Composable
     @ReadOnlyComposable

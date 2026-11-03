@@ -670,7 +670,7 @@ private fun CardPage(
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                     Text(
                         node.title,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = Ty.question(),
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
@@ -719,7 +719,7 @@ private fun CardPage(
             ) {
                 Text(
                     if (ready) "下一张" else "把这一卡的条目过完再走",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = Ty.section(),
                     fontWeight = FontWeight.SemiBold,
                     color = if (ready) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -811,7 +811,7 @@ private fun QuizPanel(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(q.question, style = MaterialTheme.typography.bodyLarge)
+                Text(q.question, style = Ty.content())
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = draft,
@@ -850,7 +850,7 @@ private fun QuizPanel(
             is QuizUi.Graded -> {
                 Text(
                     "AI 判卷 · ${suggestedLabel(q.suggested)}",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = Ty.section(),
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(6.dp))
@@ -948,9 +948,13 @@ private fun ReviewItemCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (item.isStatement) "陈述" else "关系",
-                style = MaterialTheme.typography.labelSmall,
+                style = Ty.caption(),
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.width(34.dp),
+                // 宽度从 34 加到 42 且不换行（S45）：换成 caption 后字变宽，
+                // 34dp 装不下「陈述」两个字，会竖着排成「陈/述」——比不显示还糟。
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.width(42.dp),
             )
             Text(
                 face,
@@ -996,7 +1000,7 @@ private fun ReviewItemCard(
         Column {
             Spacer(Modifier.height(8.dp))
             stmt?.let {
-                Text(it.text, style = MaterialTheme.typography.bodyLarge)
+                Text(it.text, style = Ty.content())
             }
             // 展开态才是答案：关系类型 + 这条关系的说明
             edge?.let { e ->
@@ -1014,7 +1018,7 @@ private fun ReviewItemCard(
                 }
                 if (e.noteText.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
-                    Text(e.noteText, style = MaterialTheme.typography.bodyLarge)
+                    Text(e.noteText, style = Ty.content())
                 }
             }
             val cites = fn?.citations.orEmpty()
@@ -1090,7 +1094,7 @@ private fun DonePage(rated: Int, skipped: Int, onFinish: () -> Unit) {
         // 一起出现像一张静态截图；错开 24ms 就有了「刚结算完」的节奏。
         Text(
             "本轮完成",
-            style = MaterialTheme.typography.headlineSmall,
+            style = Ty.screen(),
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.staggerIn(0, distanceDp = 14f),
         )
