@@ -87,17 +87,15 @@ fun HapticsLab(onReload: () -> Unit = {}) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("凝结 · 手感实验室", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Text("手感实验室", style = Ty.screen())
         Text(
             "S0 验收用：确认 Compose 能做到「跟手 + 物理回弹 + 触感」，再往下做脑图。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = Ty.caption(),
         )
 
         // ── 设备能力 ──
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("设备能力", fontWeight = FontWeight.Medium)
+        SectionCard(title = "设备能力") {
+            Column(verticalArrangement = Arrangement.spacedBy(Sp.xs)) {
                 Text("Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）", style = MaterialTheme.typography.bodySmall)
                 Text("马达：${if (hasVibrator) "有" else "没有（触感会静默失效）"}", style = MaterialTheme.typography.bodySmall)
                 Text("振幅控制：${if (hasAmplitude) "支持（能表达强弱）" else "不支持（强度会被拉满）"}", style = MaterialTheme.typography.bodySmall)
@@ -112,7 +110,7 @@ fun HapticsLab(onReload: () -> Unit = {}) {
                         coreError != null -> "未加载 · $coreError"
                         else -> "未加载"
                     },
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = if (coreVersion != null) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.error,
                 )
@@ -135,8 +133,7 @@ fun HapticsLab(onReload: () -> Unit = {}) {
                 Text("内核自检", fontWeight = FontWeight.Medium)
                 Text(
                     "读一遍整库，报节点/陈述/边与耗时。读不出来会直接显示原因。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                 )
                 val ctx = LocalContext.current
                 val scope = rememberCoroutineScope()
@@ -176,7 +173,7 @@ fun HapticsLab(onReload: () -> Unit = {}) {
                 report?.let {
                     Text(
                         it,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = Ty.body(),
                         color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     )
                 }
@@ -195,13 +192,13 @@ fun HapticsLab(onReload: () -> Unit = {}) {
             OutlinedButton(onClick = { Haptics.dragResistance(context, 0.5f); lastAction = "阻尼 50%（envelope）" }) { Text("阻尼 50%") }
             OutlinedButton(onClick = { Haptics.dragResistance(context, 1f); lastAction = "阻尼 100%（envelope）" }) { Text("阻尼 100%") }
         }
-        Text("最近一次：$lastAction", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("最近一次：$lastAction", style = Ty.body(), color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         // ── 跟手 + 回弹 ──
         Text("跟手与回弹", fontWeight = FontWeight.Medium)
         Text(
             "往上拖（像拉开抽屉），越界会按比例给阻尼触感；松手交给弹簧并带上手指速度。",
-            style = MaterialTheme.typography.bodySmall,
+            style = Ty.body(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Box(
@@ -261,7 +258,7 @@ fun HapticsLab(onReload: () -> Unit = {}) {
                     Spacer(Modifier.size(6.dp))
                     Text(
                         "阈值 ${96}dp · 当前 ${(-offsetY.value).roundToInt()}px",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = Ty.body(),
                     )
                 }
             }
@@ -270,7 +267,7 @@ fun HapticsLab(onReload: () -> Unit = {}) {
         Text(
             "验收标准：① 四种触感闭眼能区分；② 拖动时卡片跟手指在同一像素上（不是「追」）；" +
                 "③ 松手没有一帧回跳；④ 连续拖 30 秒不掉帧。",
-            style = MaterialTheme.typography.bodySmall,
+            style = Ty.body(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
