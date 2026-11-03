@@ -331,7 +331,7 @@ fun DataScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = Ty.row(),
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
                 )
@@ -354,7 +354,7 @@ fun DataScreen(
                                 Text(
                                     "现在只有一个库。新建一个就能在多个知识库之间切换" +
                                         "（与 Web 端的「仓库」是同一套约定，插上同步两边都看得见）。",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = Ty.caption(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(bottom = 6.dp),
                                 )
@@ -367,7 +367,7 @@ fun DataScreen(
                                 ) {
                                     Text(
                                         (if (on) "✓ " else "   ") + lib.label,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = Ty.row(),
                                         color = if (on) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier
@@ -381,7 +381,7 @@ fun DataScreen(
                                     // 改名：显式入口，不做隐藏手势（长按在对话框里没人会想到）
                                     Text(
                                         "改名",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = Ty.caption(),
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier
                                             .clickable {
@@ -413,7 +413,7 @@ fun DataScreen(
                             newErr?.let {
                                 Text(
                                     it,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = Ty.caption(),
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
@@ -457,7 +457,7 @@ fun DataScreen(
                             Text(
                                 "会把目录名一起改掉（${lib.root.name} → 新名字）。" +
                                     "同步到别的设备时，那边看到的是一个新库名。",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(8.dp))
@@ -475,7 +475,7 @@ fun DataScreen(
                             renameErr?.let {
                                 Text(
                                     it,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = Ty.caption(),
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
@@ -540,7 +540,7 @@ fun DataScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "用微力同步把手机和电脑连起来",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = Ty.row(),
                     modifier = Modifier.weight(1f),
                 )
                 Text(
@@ -582,7 +582,7 @@ fun DataScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         cur?.title ?: "不限目标",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = Ty.row(),
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
@@ -607,7 +607,7 @@ fun DataScreen(
                                 val on = currentGoalId == id
                                 Text(
                                     (if (on) "✓ " else "   ") + label,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = Ty.row(),
                                     color = if (on) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier
@@ -634,7 +634,7 @@ fun DataScreen(
                                         Text(
                                             (if (currentGoalId == g.id) "✓ " else "   ") +
                                                 "${g.title}（${g.nodes.size} 个节点）",
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = Ty.row(),
                                             color = if (currentGoalId == g.id) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
@@ -668,7 +668,7 @@ fun DataScreen(
                             newGoalErr?.let {
                                 Text(
                                     it,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = Ty.caption(),
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
@@ -729,14 +729,14 @@ fun DataScreen(
                         Spacer(Modifier.weight(1f))
                         Text(
                             if (diagOpen) "收起" else "最近 ${diagTail.size} 行 · 展开",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
                     if (diagOpen) diagTail.forEach { line ->
                         Text(
                             line,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp),
                         )
@@ -744,7 +744,7 @@ fun DataScreen(
                     Diagnostics.filePath()?.let {
                         Text(
                             it,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 8.dp),
                         )
@@ -761,7 +761,7 @@ fun DataScreen(
                 text = {
                     Text(
                         "「${g.title}」会被删掉。节点和陈述不受影响，只删这层学习计划。这一步不可撤销。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = Ty.body(),
                     )
                 },
                 confirmButton = {
@@ -801,7 +801,7 @@ fun DataScreen(
                         Spacer(Modifier.weight(1f))
                         Text(
                             "${sessions.size} 个",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -815,12 +815,12 @@ fun DataScreen(
                         ) {
                             Text(
                                 m.node.ifBlank { "（未命名）" },
-                                style = MaterialTheme.typography.bodySmall,
+                                style = Ty.body(),
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
                                 "${m.turns} 条 · ${m.updated.take(16).replace('T', ' ')}",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -862,7 +862,7 @@ fun DataScreen(
                         label = {
                             Text(
                                 st ?: "全部",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = Ty.caption(),
                             )
                         },
                     )
@@ -877,23 +877,21 @@ fun DataScreen(
             if (hits.isEmpty()) {
                 Text(
                     if (q.isEmpty()) "没有「${statusFilter}」状态的节点" else "没有匹配「$q」的节点",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                 )
             } else {
                 Text(
                     if (q.isEmpty()) "${hits.size} 个${statusFilter}" else "${hits.size} 个匹配",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                 )
                 hits.forEach { n -> NodeRow(n, onOpenNode) }
                 if (hits.size >= 60) {
                     Text(
                         "只显示前 60 个，把条件写具体些",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
                 }
@@ -934,7 +932,7 @@ fun DataScreen(
                 ) {
                     Text(
                         if (importing) "导入中…" else "导入 .md 节点文件",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = Ty.row(),
                         modifier = Modifier.weight(1f),
                     )
                     Text(
@@ -954,15 +952,13 @@ fun DataScreen(
                 ) {
                     Text(
                         importMsg.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
                     )
                 }
                 Text(
                     "只收凝结生成的节点文件（要有 title、陈述和脚注）；已有同名节点会跳过，不覆盖",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
                 )
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -972,7 +968,7 @@ fun DataScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("外观", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text("外观", style = Ty.row(), modifier = Modifier.weight(1f))
                     Text(
                         themeMode.label,
                         style = MaterialTheme.typography.labelMedium,
@@ -990,7 +986,7 @@ fun DataScreen(
                         Text(
                             "按返回键先出「再按一次退出」，两秒内没再按就撤回。" +
                                 "关掉则按一下直接退出",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -1018,7 +1014,7 @@ fun DataScreen(
                         Text("调试模式", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "打开后顶部多出「手感」页，这里也会显示解析耗时、回传与失败明细",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -1111,7 +1107,7 @@ private fun SyncCard() {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
     ) {
         Column(Modifier.padding(14.dp)) {
-            Text("回传到电脑", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("回传到电脑", style = Ty.section(), fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
 
             val b = baseline
@@ -1122,14 +1118,14 @@ private fun SyncCard() {
                 Text(
                     "还没标记过同步起点。先点「标记已同步」——它把现在这份当成「和电脑一致」的起点，" +
                         "之后导出改动包才说得清改了哪些。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 Text(
                     if (c.isEmpty) "和上次同步一致（起点 ${b.at}）"
                     else "相对上次同步（${b.at}）：新增 ${c.added.size} · 修改 ${c.modified.size} · 删除 ${c.deleted.size}",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = if (c.isEmpty) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.primary,
                 )
@@ -1140,7 +1136,7 @@ private fun SyncCard() {
                     preview.take(6).forEach {
                         Text(
                             it,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1149,7 +1145,7 @@ private fun SyncCard() {
                     if (preview.size > 6) {
                         Text(
                             "…还有 ${preview.size - 6} 个",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -1160,7 +1156,7 @@ private fun SyncCard() {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     it,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 )
             }
@@ -1213,8 +1209,7 @@ private fun SyncCard() {
             Text(
                 "包里是 nodes/ 下改动过的文件 + 一份 CHANGES.md。拿到电脑后先 git status 看一眼，" +
                     "再决定怎么合——同一个文件两边都改过的情况要人来判断，机械覆盖会丢东西。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
             )
         }
     }
@@ -1279,7 +1274,7 @@ private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
                 Text(
                     "Android 11 起才有「所有文件访问」这个权限。当前版本下知识库留在 App 私有目录，" +
                         "微力同步读不到，所以同步用不了——数据本身、改、复习都正常。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -1297,7 +1292,7 @@ private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
             Text(
                 m,
                 modifier = Modifier.padding(14.dp),
-                style = MaterialTheme.typography.bodySmall,
+                style = Ty.body(),
             )
         }
         return
@@ -1313,14 +1308,13 @@ private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
                 "App 私有目录从 Android 11 起对其它应用完全不可见，微力同步读不到它。" +
                     "授权后知识库会放到 " + LibraryRoot.publicRoot().absolutePath +
                     "，微力那边指向同一个目录就行。",
-                style = MaterialTheme.typography.bodySmall,
+                style = Ty.body(),
             )
             Text(
                 "现有数据会被复制过去（旧目录留着当退路，确认无误后你自己删）。" +
                     "代价要说清楚：这个权限是「所有文件访问」，范围是全机，不是只有这个目录——" +
                     "本应用只会碰 Condense 这一个子目录，但权限本身收不窄。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
             )
             OutlinedButton(onClick = { LibraryRoot.openSettings(context) }) {
                 Text("去系统设置授权")
@@ -1357,13 +1351,13 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
                     "同一个文件两边都改过，同步工具没有合并，只把其中一边另存成了副本。" +
                         "这些副本没有被当成节点（否则会出现两个同名节点），" +
                         "但里面的改动也还没进来。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                 )
                 // 只列前 5 份：这一页是验收页，不是日志查看器
                 s.conflicts.take(5).forEach {
                     Text(
                         "· $it",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = Ty.caption(),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1389,7 +1383,7 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "能自动合的直接合；同一处两边都改了，逐条选保留哪一版。副本会移进备份目录，合错了还能找回。",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                 )
             }
             if (s.duplicateTitles.isNotEmpty()) {
@@ -1398,12 +1392,12 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
                 Text(
                     "两个文件声明了同一个标题。写操作靠标题反推文件名，这时只能命中其中一个，" +
                         "另一个改不到。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                 )
                 s.duplicateTitles.entries.take(3).forEach { (title, files) ->
                     Text(
                         "「$title」← ${files.joinToString(" / ")}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = Ty.caption(),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1437,13 +1431,13 @@ private fun StatsCard(s: KnowledgeSnapshot, debug: Boolean) {
             else "扫描 ${s.scanMs}ms · 解析 ${s.parseMs}ms · ${s.fileCount} 个文件" +
                         (if (s.skippedJunk > 0) " · 忽略 ${s.skippedJunk} 个系统元数据（._*）" else "") +
                         (if (s.errors.isEmpty()) "" else " · ${s.errors.size} 个失败"),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else if (s.errors.isNotEmpty()) {
                 Text(
                     "${s.errors.size} 个文件读不出来，展开「调试模式」能看是哪些",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = MaterialTheme.colorScheme.error,
                 )
             }
@@ -1451,7 +1445,7 @@ private fun StatsCard(s: KnowledgeSnapshot, debug: Boolean) {
             if (s.errors.isNotEmpty()) {
                 Text(
                     "解析失败（这些文件在手机上读不出来，PC 上可能是正常的）",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = MaterialTheme.colorScheme.error,
                 )
             }
@@ -1462,8 +1456,8 @@ private fun StatsCard(s: KnowledgeSnapshot, debug: Boolean) {
 @Composable
 private fun Stat(label: String, value: String) {
     Column {
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = Ty.section(), fontWeight = FontWeight.SemiBold)
+        Text(label, style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -1510,23 +1504,23 @@ private fun EmptyHint(s: KnowledgeSnapshot, debug: Boolean) {
             if (debug) {
                 Text(
                     "把 PC 上的节点目录推进来就行（不需要转格式，md 本身就是真相源）：",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                 )
                 Text(
                     "adb push <PC 的 nodes 目录>/. ${s.root.absolutePath}/",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                 )
                 Text(
                     "推完点右上角「重新读取」。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 Text(
                     "两个办法：上面「导入 .md 节点文件」把别处的节点拿进来；" +
                         "或者配好微力同步，电脑上的知识库会自己同步过来。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                 )
             }
         }
@@ -1580,8 +1574,7 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
             Text(
                 "${n.status.label} · ${n.statements.size} 条陈述" +
                     if (n.edges.isEmpty()) "" else " · ${n.edges.size} 条边",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
             )
         }
         if (n.built.isNotEmpty()) {
@@ -1905,8 +1898,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             // 粘一段文字和挑一个文件是同一件事的两种来源，不该一个露在面上、另一个干脆没有。
             Text(
                 "原文 .md / .txt，或者直接粘一段文字。提取在手机上跑（逐篇调模型，一篇几十秒）；同名不覆盖",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
             )
             // 材料读写只有内核一份实现（S12-6）。内核没加载时列表是空的，
@@ -1914,7 +1906,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             Materials.unavailableReason()?.let { why ->
                 Text(
                     "材料读写不可用：$why",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
                 )
@@ -1935,7 +1927,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         val pending = confirmRemove == m.name
                         Text(
                             if (pending) "确认移除" else "移除",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = if (pending) MaterialTheme.colorScheme.error
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
@@ -1983,7 +1975,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     extract?.takeIf { !it.finished }?.let { r ->
                         Text(
                             "第 ${(r.index + 1).coerceAtMost(r.total)}/${r.total} 篇 · ${r.stage.label}",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .clickable { showExtract = true }
@@ -1993,7 +1985,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     if (extract?.finished == true) {
                         Text(
                             "看过程",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .clickable { showExtract = true }
@@ -2006,15 +1998,14 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             progress?.let {
                 Text(
                     it,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
                 )
             }
             msg?.let {
                 Text(
                     it,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                 )
@@ -2233,7 +2224,7 @@ private fun PasteMaterialDialog(
                         !cfg.configured -> "没改名字 → 先用正文第一行（配好模型后这里会改由 AI 起名）"
                         else -> "没改名字 → 收进时由 AI 起一个（正文够长才跑）"
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = if (nameEdited) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 0.dp),
@@ -2257,7 +2248,7 @@ private fun PasteMaterialDialog(
                         text.isBlank() -> "文字不会经过模型，先原样落进 raw/"
                         else -> "已输入 ${text.length} 字"
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = when {
                         err != null -> MaterialTheme.colorScheme.error
                         phase != null -> MaterialTheme.colorScheme.primary
@@ -2276,7 +2267,7 @@ private fun PasteMaterialDialog(
                                 if (r.images > 0) append("，含 ${r.images} 处图片（图里的内容不会进库）")
                                 append("。提取时按外壳跳过，原文不动")
                             },
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         )
@@ -2290,13 +2281,13 @@ private fun PasteMaterialDialog(
                     ) {
                         Text(
                             note,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
                             "撤销",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .clickable {
@@ -2362,18 +2353,18 @@ private fun SyncGuideDialog(
                 when {
                     err != null -> Text(
                         "读不到指引：$err",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = Ty.body(),
                         color = MaterialTheme.colorScheme.error,
                     )
                     guide == null -> Text(
                         "正在读…",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = Ty.body(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     else -> {
                         Text(
                             guide.intro,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = Ty.body(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(10.dp))
@@ -2388,12 +2379,12 @@ private fun SyncGuideDialog(
                                 Column {
                                     Text(
                                         title,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = Ty.row(),
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     Text(
                                         body,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = Ty.body(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -2409,7 +2400,7 @@ private fun SyncGuideDialog(
                         guide.cautions.forEach {
                             Text(
                                 "· $it",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = Ty.body(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(bottom = 6.dp),
                             )
@@ -2455,8 +2446,7 @@ private fun UsageCard(refreshKey: Any?, onOpen: () -> Unit) {
                     } else {
                         "今天 ${today.size} 次 · ${fmtTok(inT)} 输入 / ${fmtTok(outT)} 输出 · ≈ ${fmtMoney(cost)}"
                     },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                     // 一行截断：右边还有个「明细」，挤上去会连成一个词
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2512,13 +2502,12 @@ private fun CostSheet(onDismiss: () -> Unit) {
                 Text(label, style = MaterialTheme.typography.bodyMedium)
                 Text(
                     "${list.size} 次 · 输入 ${fmtTok(i)} / 输出 ${fmtTok(o)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                 )
             }
             Text(
                 "≈ ${fmtMoney(UsageLog.cost(list, pin, pout))}",
-                style = MaterialTheme.typography.bodyMedium,
+                style = Ty.row(),
                 fontWeight = FontWeight.Medium,
             )
         }
@@ -2546,31 +2535,30 @@ private fun CostSheet(onDismiss: () -> Unit) {
             if (tags.isEmpty()) {
                 Text(
                     "本月还没有调用",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 6.dp),
                 )
             } else {
                 tags.forEach { (tag, count, toks) ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Text(tag, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(64.dp))
+                        Text(tag, style = Ty.body(), modifier = Modifier.width(64.dp))
                         Text(
                             "$count 次 · ${fmtTok(toks.first)} / ${fmtTok(toks.second)}",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = Ty.body(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
                             "≈ ${fmtMoney(UsageLog.cost(month.filter { it.tag == tag }, pin, pout))}",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = Ty.body(),
                         )
                     }
                 }
             }
             Text(
                 "判卷由内核直接调模型，用量记不到这一侧，所以不在上表里",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
                 modifier = Modifier.padding(top = 4.dp),
             )
 
@@ -2618,19 +2606,18 @@ private fun CostSheet(onDismiss: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                     Text(
                         UsageLog.stamp(e.ts),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                         modifier = Modifier.width(84.dp),
                     )
                     Text(
                         e.tag,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = Ty.caption(),
                         modifier = Modifier.width(40.dp),
                     )
                     Text(
                         if (e.ok) "${fmtTok(e.inTok.toLong())} / ${fmtTok(e.outTok.toLong())}"
                         else "失败（可能已计费）",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = Ty.caption(),
                         color = if (e.ok) MaterialTheme.colorScheme.onSurfaceVariant
                         else MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f),
@@ -2638,7 +2625,7 @@ private fun CostSheet(onDismiss: () -> Unit) {
                     if (e.note.isNotEmpty()) {
                         Text(
                             e.note,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

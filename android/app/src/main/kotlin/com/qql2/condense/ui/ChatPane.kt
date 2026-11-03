@@ -265,7 +265,7 @@ fun ChatPane(
             ) {
                 Text(
                     err,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f),
                 )
@@ -315,19 +315,19 @@ fun ChatPane(
                 Column {
                     Text(
                         text,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = Ty.body(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (node.statements.isEmpty()) {
                         Text(
                             "这个节点还没有陈述，会直接加第一条。",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             modifier = Modifier.padding(top = 10.dp),
                         )
                     } else {
                         Text(
                             "这段话覆盖了哪几条旧陈述？（不选 = 只追加，一条都不动）",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
                         )
                         node.statements.forEach { st ->
@@ -348,7 +348,7 @@ fun ChatPane(
                                 )
                                 Text(
                                     st.text.take(40) + if (st.text.length > 40) "…" else "",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = Ty.caption(),
                                 )
                             }
                         }
@@ -399,7 +399,7 @@ private fun NoticeBar(text: String, action: String? = null, onAction: (() -> Uni
     ) {
         Text(
             text,
-            style = MaterialTheme.typography.labelSmall,
+            style = Ty.caption(),
             color = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = Modifier.weight(1f),
         )
@@ -412,18 +412,17 @@ private fun NoticeBar(text: String, action: String? = null, onAction: (() -> Uni
 @Composable
 private fun EmptyChat(node: CondenseNode) {
     Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("跟教练说说你的理解", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("跟教练说说你的理解", style = Ty.section(), fontWeight = FontWeight.SemiBold)
         Text(
             "他会先判定你哪句对、哪句错，再给正确答案——不会只反问你。" +
                 "他说的话不会自动写进你的知识库，要入库得你自己动手。",
-            style = MaterialTheme.typography.bodySmall,
+            style = Ty.body(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
         Text(
             "这个节点有 ${node.statements.size} 条陈述，教练能看到它们的依据原文。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = Ty.caption(),
         )
     }
 }
@@ -499,7 +498,7 @@ private fun Bubble(m: ChatMsg) {
             // 按 markdown 解释成强调是纯伤害（PC 端同一条判断）。
             Text(
                 if (mine) androidx.compose.ui.text.AnnotatedString(m.text) else MiniMd.render(m.text),
-                style = MaterialTheme.typography.bodyMedium,
+                style = Ty.row(),
                 color = if (mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
             )
         }
@@ -518,8 +517,7 @@ private fun SettingsDialog(cfg: ChatConfig, onDismiss: () -> Unit, onSave: (Chat
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     "Key 只存在这台手机上，不经过任何服务器。手机直连模型网关，电脑关机也能用。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                 )
                 OutlinedTextField(
                     value = endpoint,

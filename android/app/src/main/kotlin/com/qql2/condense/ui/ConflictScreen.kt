@@ -106,14 +106,13 @@ fun ConflictScreen(
             Column(Modifier.weight(1f)) {
                 Text(
                     if (current == null) "同步冲突" else "处理冲突",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = Ty.section(),
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     if (waiting) "读取中…"
                     else "还剩 ${pendings.size} 份" + (if (handled > 0) " · 已处理 $handled" else ""),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                 )
             }
             OutlinedButton(onClick = { if (current != null) current = null else onClose() }) {
@@ -126,7 +125,7 @@ fun ConflictScreen(
             Text(
                 it,
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.labelSmall,
+                style = Ty.caption(),
                 color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         }
@@ -142,7 +141,7 @@ fun ConflictScreen(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "冲突副本都进了备份目录（backup/），合错了还能找回。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = Ty.body(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(14.dp))
@@ -229,14 +228,14 @@ private fun ConflictList(
                 ),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(p.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                    Text(p.title, style = Ty.section(), fontWeight = FontWeight.Medium)
                     Text(
                         when {
                             p.mineMissing -> "本机还没有这个节点 · 直接采用副本内容"
                             p.clean -> "改动不重叠，可以自动合并"
                             else -> "有 ${p.conflicts.size} 处需要你定"
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = Ty.body(),
                         color = if (p.clean) MaterialTheme.colorScheme.onSurfaceVariant
                         else MaterialTheme.colorScheme.error,
                     )
@@ -249,8 +248,7 @@ private fun ConflictList(
                         // 两处以前都叫「基线」，同一屏上就会出现「有基线」和「还没建立过同步基线」
                         // 并存——用户不知道该信谁，而它们其实都对。
                         if (p.hasBase) "有合并基线 · 三方合并" else "没有合并基线 · 退化成两边并集（不会丢内容）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                 }
             }
@@ -260,7 +258,7 @@ private fun ConflictList(
                 Text(
                     "${badNames.size} 份打不开（文件本身坏了，只能去电脑上看）",
                     Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = MaterialTheme.colorScheme.error,
                 )
             }
@@ -268,8 +266,7 @@ private fun ConflictList(
                 Text(
                     "· $name\n  $err",
                     Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -294,15 +291,14 @@ private fun ConflictDetail(
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(10.dp))
-            Text(pending.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(pending.title, style = Ty.section(), fontWeight = FontWeight.SemiBold)
 
             if (pending.merge.notes.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 pending.merge.notes.forEach {
                     Text(
                         "· $it",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                 }
             }
@@ -317,7 +313,7 @@ private fun ConflictDetail(
                         Text(
                             "两边的改动落在不同地方，合并后两边的都会保留。" +
                                 "副本会移进备份目录，合错了还能找回。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = Ty.body(),
                         )
                     }
                 }
@@ -325,7 +321,7 @@ private fun ConflictDetail(
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "下面 ${pending.conflicts.size} 处两边都改了，逐条选保留哪一边。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = Ty.body(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -466,8 +462,7 @@ private fun OptionRow(tag: String, body: String, selected: Boolean, onClick: () 
         Column(Modifier.weight(1f)) {
             Text(
                 tag,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
             )
             Text(body, style = MaterialTheme.typography.bodySmall)
         }

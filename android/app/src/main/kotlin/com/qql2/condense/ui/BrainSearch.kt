@@ -129,7 +129,7 @@ fun BrainSearchSheet(
                     item {
                         Text(
                             "没有匹配。换个说法试试——正文里的原话也算。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = Ty.body(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 12.dp),
                         )
@@ -164,8 +164,7 @@ private fun SectionHead(title: String, hint: String) {
         Spacer(Modifier.fillMaxWidth(0.02f))
         Text(
             hint,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = Ty.caption(),
         )
     }
 }
@@ -190,15 +189,14 @@ private fun RowItem(
         Column(Modifier.weight(1f)) {
             Text(
                 highlight(title, if (inTitle) needle else "", MaterialTheme.colorScheme.primary),
-                style = MaterialTheme.typography.bodyMedium,
+                style = Ty.row(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (snippet != null) {
                 Text(
                     "…${snippet.take(60)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -207,14 +205,13 @@ private fun RowItem(
         if (title == current) {
             Text(
                 "现在这里",
-                style = MaterialTheme.typography.labelSmall,
+                style = Ty.caption(),
                 color = MaterialTheme.colorScheme.primary,
             )
         } else if (status != null && status != NodeStatus.FORMAL) {
             Text(
                 status.wire,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
             )
         }
     }

@@ -802,7 +802,7 @@ private fun ApproveBar(
             Spacer(Modifier.height(4.dp))
             Text(
                 m,
-                style = MaterialTheme.typography.labelSmall,
+                style = Ty.caption(),
                 color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         }
@@ -910,14 +910,13 @@ private fun RenameDialog(
                 Text(
                     "会级联改掉全图里指向这个名字的边——不改那些线就断了。" +
                         "旧名自动进别名，被改动的每个文件都先留一份备份（能在「历史」里退回去）。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                 )
                 error?.let {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         it,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = Ty.caption(),
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
@@ -965,8 +964,7 @@ private fun HistoryDialog(
                 } else {
                     Text(
                         "${node.title} · ${backups.size} 份（最新在前）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                     Spacer(Modifier.height(8.dp))
                     backups.forEach { b ->
@@ -985,12 +983,12 @@ private fun HistoryDialog(
                         ) {
                             Text(
                                 prettyStamp(b.stamp) + if (b.stamp.length > 15) " (2)" else "",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = Ty.row(),
                             )
                             Spacer(Modifier.weight(1f))
                             Text(
                                 "${b.size} 字节",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -1000,7 +998,7 @@ private fun HistoryDialog(
                         Spacer(Modifier.height(10.dp))
                         Text(
                             "恢复会用这一份覆盖当前内容（当前版本也会先备一份，能退回来）。",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
@@ -1187,8 +1185,7 @@ private fun StatementList(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "${i + 1}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                         modifier = Modifier.width(18.dp),
                     )
                     KindBadge(f?.kind)
@@ -1197,16 +1194,14 @@ private fun StatementList(
                     // 比 kind·at·by 对人更有意义。
                     Text(
                         f?.text?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
                         if (open) "收起" else "展开",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                 }
                 Spacer(Modifier.height(4.dp))
@@ -1216,8 +1211,7 @@ private fun StatementList(
                     Spacer(Modifier.height(3.dp))
                     Text(
                         "依据 $cites 处 · ${f?.by.orEmpty()}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                 }
 
@@ -1227,7 +1221,7 @@ private fun StatementList(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "依据《${c.file}:${c.line}》",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (c.quote.isNotBlank()) {
@@ -1250,7 +1244,7 @@ private fun StatementList(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "历史 ${f.history.size} 条（改过 ${f.history.count { it.depth == 0 }} 次）",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -1288,7 +1282,7 @@ private fun StatementList(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "旧版会自动进历史（含原引文），可退回",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
@@ -1327,7 +1321,7 @@ private fun StatementList(
             item {
                 Text(
                     m,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
                 )
@@ -1350,7 +1344,7 @@ private fun KindBadge(kind: SourceKind?) {
     Box(
         Modifier.background(bg, RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
-        Text(KIND_LABEL[kind].orEmpty(), style = MaterialTheme.typography.labelSmall, color = fg)
+        Text(KIND_LABEL[kind].orEmpty(), style = Ty.caption(), color = fg)
     }
 }
 
@@ -1461,19 +1455,19 @@ private fun EdgeList(
                         Row(verticalAlignment = Alignment.Top) {
                             Text(
                                 r.label,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.width(56.dp),
                             )
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     r.target + if (r.dir == "in") "  ←" else "",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = Ty.row(),
                                 )
                                 if (r.note.isNotBlank()) {
                                     Text(
                                         r.note,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = Ty.caption(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = if (open) Int.MAX_VALUE else 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -1482,14 +1476,14 @@ private fun EdgeList(
                                 if (r.dir == "in") {
                                     Text(
                                         "写在「${r.target}」里，去那边改",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = Ty.caption(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
                             Text(
                                 r.status,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = Ty.caption(),
                                 color = statusColor(NodeStatus.parse(r.status)),
                             )
                         }
@@ -1547,7 +1541,7 @@ private fun EdgeList(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     "改内容是改内容，认可状态不变",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = Ty.caption(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -1603,7 +1597,7 @@ private fun EdgeList(
             msg?.let {
                 Text(
                     it,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .background(
@@ -1672,7 +1666,7 @@ private fun EdgeTypeChips(selected: String?, onPick: (String) -> Unit) {
             ) {
                 Text(
                     EDGE_TYPE_LABEL[t] ?: t,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -1759,14 +1753,14 @@ private fun AddEdgeDialog(
                                 ) {
                                     Text(
                                         n.title,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = Ty.row(),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
                                         n.status.label,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = Ty.caption(),
                                         color = statusColor(n.status),
                                     )
                                 }
@@ -1793,15 +1787,14 @@ private fun AddEdgeDialog(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             it,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "新边是「候选」，认可节点时会一起转正",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                 }
             }

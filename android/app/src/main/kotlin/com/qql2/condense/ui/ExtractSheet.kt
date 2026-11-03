@@ -188,7 +188,7 @@ fun ExtractSheet(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     run.name.ifBlank { "…" },
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = Ty.row(),
                     fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -197,8 +197,7 @@ fun ExtractSheet(
                     "这一篇 ${
                         secs(if (run.itemStartedAt > 0) now - run.itemStartedAt else 0)
                     }" + restHint(run),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = Ty.caption(),
                 )
                 Spacer(Modifier.height(8.dp))
                 StageBar(run.stage)
@@ -215,15 +214,13 @@ fun ExtractSheet(
                 if (run.promptUser.isBlank()) {
                     Text(
                         "还没有拼好提示词",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                 } else {
                     Text(
                         "系统提示词 ${run.promptSystem.length} 字 · 用户消息 ${run.promptUser.length} 字" +
                             "（原文 ${run.facts.sourceLines} 行）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                     val noise = run.facts.noise
                     // 图片单独说：它承载的信息系统根本读不到，不能混在「噪声」里一句带过
@@ -232,7 +229,7 @@ fun ExtractSheet(
                         Text(
                             "含 ${noise.images} 处图片：图里的内容系统读不到，不会进知识库" +
                                 "（要保留就把图里的关键信息写成一句话放进正文）",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.tertiary,
                         )
                     }
@@ -241,13 +238,13 @@ fun ExtractSheet(
                         Text(
                             "其中 ${noise.noiseLines} 行疑似非正文（${(noise.ratio * 100).toInt()}%）：" +
                                 noise.byRule().joinToString("、") { (r, n) -> "${r.label} $n" },
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.tertiary,
                         )
                         noise.hits.take(12).forEach { h ->
                             Text(
                                 "  第 ${h.line} 行 · ${h.text.take(28)}",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -256,7 +253,7 @@ fun ExtractSheet(
                         if (noise.hits.size > 12) {
                             Text(
                                 "  …还有 ${noise.hits.size - 12} 行",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -283,7 +280,7 @@ fun ExtractSheet(
                     run.log.forEach {
                         Text(
                             it,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 1.dp),
                         )
@@ -297,13 +294,13 @@ fun ExtractSheet(
                 if (run.doneNames.isNotEmpty()) {
                     Text(
                         "已提取 ${run.done} 篇：${run.doneNames.joinToString("、")}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = Ty.caption(),
                     )
                 }
                 if (run.failed.isNotEmpty()) {
                     Text(
                         "失败 ${run.failed.size} 篇：${run.failed.joinToString("；")}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = Ty.caption(),
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
@@ -311,8 +308,7 @@ fun ExtractSheet(
                     Text(
                         "停止是「不再开始下一篇」：正在等模型的那一篇会完整收尾，" +
                             "已经写进去的节点不会回退。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
@@ -371,7 +367,7 @@ private fun StageBar(stage: ExtractStage) {
                 )
                 Text(
                     s.label,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = Ty.caption(),
                     color = if (current) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 3.dp),
@@ -405,19 +401,18 @@ private fun Section(
                     ),
             )
             Spacer(Modifier.width(8.dp))
-            Text(head, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+            Text(head, style = Ty.body(), fontWeight = FontWeight.Medium)
             Spacer(Modifier.width(8.dp))
             Text(
                 hint,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 if (open) "收起" else "展开",
-                style = MaterialTheme.typography.labelSmall,
+                style = Ty.caption(),
                 color = MaterialTheme.colorScheme.primary,
             )
         }
