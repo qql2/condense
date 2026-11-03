@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -76,20 +77,22 @@ fun QualityScreen(
         }
     }
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    // **fillMaxSize 不能省**（S44）：只写 fillMaxWidth 时，这一列会被分页容器居中，
+    // 整页内容浮在屏幕中间（标题在 55% 高度处），看起来像加载失败。
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("质检台", style = MaterialTheme.typography.titleMedium)
+            Text("质检台", style = Ty.screen())
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { tick++ }) { Text("重新读取") }
+            ActionPill(text = "重新读取", onClick = { tick++ })
         }
 
         err?.let {
             Text(
                 "读不出提案：$it",
-                style = MaterialTheme.typography.bodySmall,
+                style = Ty.body(),
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
@@ -97,14 +100,13 @@ fun QualityScreen(
 
         val list = items
         when {
-            list == null -> Text("读取中…", style = MaterialTheme.typography.bodySmall)
+            list == null -> Text("读取中…", style = Ty.caption())
             list.isEmpty() -> EmptyProposals()
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Text(
                         "${list.size} 条待裁决" + (generatedAt?.let { " · 比对于 $it" } ?: ""),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.caption(),
                     )
                 }
                 itemsIndexed(list, key = { _, p -> p.id }) { i, p ->
@@ -137,13 +139,12 @@ fun QualityScreen(
 @Composable
 private fun EmptyProposals() {
     Column(Modifier.padding(top = 40.dp)) {
-        Text("没有待裁决的提案", style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(6.dp))
+        Text("没有待裁决的提案", style = Ty.row())
+        Spacer(Modifier.height(Sp.xs))
         Text(
             "AI 在提取新材料时会跟现有图谱比对。没有问题就没有提案——" +
                 "这是常态，不是「功能没生效」。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = Ty.caption(),
         )
     }
 }
@@ -155,52 +156,36 @@ private fun ProposalCard(
     modifier: Modifier = Modifier,
     onDismiss: (String) -> Unit,
 ) {
-    Card(
-        modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        ),
+    // 提案卡（S44）：统一到 SectionCard。标题是提案类型，副标题把「新材料侧 ↔ 图谱那侧」
+    // 这一对关系说在一行里——它原来是散在卡片右上角的一枚小字，读起来像注解。
+    SectionCard(
+        title = p.kindLabel,
+        subtitle = "${p.newTitle}  ↔  ${p.oldTitle.ifBlank { "（图谱里还没有）" }}",
+        modifier = modifier,
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    p.kindLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.weight(1f))
-                Text("新材料侧", style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text(
-                "${p.newTitle}  ↔  ${p.oldTitle.ifBlank { "（图谱里还没有）" }}",
-                style = MaterialTheme.typography.bodySmall,
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(Sp.xs)) {
             if (p.rationale.isNotBlank()) {
-                Text(p.rationale, style = MaterialTheme.typography.bodySmall)
+                Text(p.rationale, style = Ty.body())
             }
             if (p.suggestion.isNotBlank()) {
-                Text(
-                    "建议：${p.suggestion}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text("建议：${p.suggestion}", style = Ty.caption())
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
+                ActionPill(
+                    text = "新材料侧",
                     onClick = { onOpenNode(p.newTitle) },
                     enabled = p.newTitle.isNotBlank(),
-                ) { Text("看新材料那侧") }
+                )
                 if (p.oldTitle.isNotBlank()) {
-                    OutlinedButton(onClick = { onOpenNode(p.oldTitle) }) { Text("看图谱那侧") }
+                    ActionPill(text = "图谱那侧", onClick = { onOpenNode(p.oldTitle) })
                 }
                 // 忽略：从 proposals.json 删掉这条（与 Web 端的「忽略」同一个内核实现）。
                 // 语义是「这条我看过了，不用改」——不是「这条不存在」。
-                OutlinedButton(
+                ActionPill(
+                    text = "忽略",
                     onClick = { onDismiss(p.id) },
                     enabled = p.id.isNotBlank(),
-                ) { Text("忽略") }
+                )
             }
         }
     }
