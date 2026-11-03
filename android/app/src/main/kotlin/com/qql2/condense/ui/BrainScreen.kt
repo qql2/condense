@@ -705,6 +705,13 @@ fun BrainScreen(
                 // 删掉会让人误判「这个节点是孤立的」；淡掉是「它在，但这次不背」。
                 val gw = if (goalActive) goalWeights[n.title] else null
                 val dim = if (goalActive && gw == null) 0.45f else 1f
+                // 诊断（S47）：空框/极窄框必须留痕，否则只能靠眼睛猜是哪个节点
+                if (b.lines.isEmpty() || b.lines.all { it.isBlank() } || b.w < 30f) {
+                    com.qql2.condense.data.Diagnostics.append(
+                        "脑图可疑空框 title=[${n.title}] w=${b.w} lines=${b.lines.size} " +
+                            "codes=${n.title.map { it.code }}",
+                    )
+                }
                 drawNode(
                     bc = bc,
                     center = c,

@@ -123,7 +123,10 @@ fun BrainSearchSheet(
                     }
                     item { SectionHead("全部节点 ${nodes.size} 个", "按名字排") }
                     items(nodes.sortedBy { it.title }) { n ->
-                        RowItem(n.title, current, null, q, onPick, status = n.status)
+                        RowItem(
+                            n.title.ifBlank { "（未命名节点）" },
+                            current, null, q, onPick, status = n.status,
+                        )
                     }
                 } else if (hits.isEmpty()) {
                     item {

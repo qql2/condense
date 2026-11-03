@@ -56,6 +56,19 @@ object CoreSnapshot {
         val raw = CoreBridge.snapshot(dir.absolutePath) ?: return null
         if (raw.startsWith("ERR:")) return null
         val w = runCatching { json.decodeFromString<Wire>(raw) }.getOrNull() ?: return null
+        // 空标题节点是「图上出现一个空胶囊」的唯一来源（S47）。出现时必须留痕：
+        // 界面会用「（未命名）」兜住它，但**数据坏了这件事不能只靠占位名掩盖**。
+        // 「看不见的字」不一定是空串：零宽空格 U+200B、全角空格 U+3000 这些
+        // `isBlank()` 有的算有的不算，但**画出来都是空的**。按"渲染是否可见"判。
+        fun invisible(t: String) = t.all { it.code < 0x20 || it.isWhitespace() || it.code in 0x200B..0x200F || it.code == 0xFEFF }
+        val blanks = w.nodes.filter { invisible(it.title) }
+        if (blanks.isNotEmpty()) {
+            Diagnostics.append(
+                "快照：${blanks.size}/${w.nodes.size} 个不可见标题（errors=${w.errors.size}，" +
+                    "files=${w.files.size}）首例码点=" +
+                    blanks.first().title.map { it.code.toString(16) }.joinToString(","),
+            )
+        }
         return Result(
             nodes = w.nodes,
             errors = w.errors,

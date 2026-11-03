@@ -179,6 +179,32 @@ class BrainLayoutTest {
  * 这条没有任何报错，只有肉眼可见的丑——真机上看到
  * 「XREAL SDK 的 Hand Tracking（手部追踪」+ 下一行一个「）」，就是这么来的。
  */
+/**
+ * 空框回归（S47）。
+ *
+ * 线上表现：脑图上有一个虚线小胶囊，里面一个字都没有（w=26 = 只剩内边距）。
+ * 纯西文标题（`XREAL AR Lab`）才会中招——中文标题有 CJK 逐字断行兜着，看不出问题。
+ */
+class EmptyBoxTest {
+
+    private val measure = TextWidth { text, center ->
+        val size = if (center) 15f else 13f
+        text.sumOf { c -> if (c in '\u4e00'..'\u9fff') 1.0 else 0.55 }.toFloat() * size
+    }
+
+    @Test
+    fun `纯西文标题不许变成空框`() {
+        val l = layoutBrain(
+            "中心节点",
+            listOf(Neighbor("XREAL AR Lab", Bucket.CHILD, "child", "out", "Child")),
+            390f, 844f, measure,
+        )
+        val b = l.boxes.getValue("XREAL AR Lab")
+        assertTrue("框里必须有至少一行字，实际 ${b.lines}", b.lines.isNotEmpty())
+        assertTrue("有字就不该是只剩内边距的窄框，实际 w=${b.w}", b.w > 30f)
+    }
+}
+
 class CjkBreakTest {
 
     @Test

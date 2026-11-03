@@ -555,8 +555,9 @@ fun NodeSheet(
                     // 代价说清楚：抽屉高度是固定的，标题多占的行从内容区扣。peek 档遇上
                     // 极端长标题会显得挤——但那是「少数节点 + 最矮档位」的组合，
                     // 往上拖一档就好了；把名字藏起来才是真损失。
-                    // 抽屉标题（S41）：比屏幕标题小一档——标题占三行就把内容挤没了
-                    Text(node.title, style = Ty.sheetTitle())
+                    // 抽屉标题（S41）：比屏幕标题小一档——标题占三行就把内容挤没了。
+                    // 空标题兜底（S47）：抽屉里显示一片空白比图上更糟，那是"点开了却什么都没说"。
+                    Text(node.title.ifBlank { "（未命名节点）" }, style = Ty.sheetTitle())
                     Text(
                         "${node.status.label} · ${node.statements.size} 条陈述 · ${relations.size} 条关系",
                         style = Ty.caption(),

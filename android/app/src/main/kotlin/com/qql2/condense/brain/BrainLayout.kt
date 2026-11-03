@@ -154,6 +154,11 @@ object BrainConst {
         /** 缩放档位（S21）：字号已经由调用方缩过，这里缩的是**内边距与行高**。 */
         scale: Float = 1f,
     ): Box {
+        // 空标题的节点**必须**有个占位名（S47）。
+        // 不兜的话：`measure.width("") == 0` → `0 + padX <= maxW` 成立 →
+        // 走单行分支，lines 是 [""]，于是画出一个**只有虚线框、没有一个字**的小胶囊。
+        // 用户看到的就是"图上有个空节点"，无从判断它是数据坏了还是渲染坏了。
+        val title = title.ifBlank { "（未命名）" }
         val maxW = if (center) MAXW_C * scale else capN
         val padX = (if (center) 34f else 26f) * scale
         val fontH = (if (center) FONT_C else FONT_N)
@@ -198,6 +203,16 @@ object BrainConst {
         val fixed = applyCjkBreaks(lines)
         lines.clear()
         lines.addAll(fixed)
+        // 兜底（S47）：任何情况下都不许出现「有框没字」。
+        // 空框在界面上是最难查的一种坏——它既不报错也点不动（命中框宽=内边距），
+        // 用户只能看见一个空胶囊。宁可让文字溢出一点，也不能一个字都不画。
+        if (lines.isEmpty()) {
+            com.qql2.condense.data.Diagnostics.append(
+                "空框兜底 title=[$title] toks=${tokenize(title).size} fixed=${fixed.size} " +
+                    "maxW=$maxW padX=$padX tw=$tw",
+            )
+            lines.add(title)
+        }
         val lw = lines.maxOfOrNull { measure.width(it, center) } ?: 0f
 
         // 单行截断版（飞行中的淡影 / 命中测试的近似框用）
