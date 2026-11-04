@@ -1,5 +1,9 @@
 package com.qql2.condense.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import com.qql2.condense.ExtractService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
@@ -1631,6 +1635,11 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     // S53：当前在飞的请求对象。取消 / 硬超时要能 disconnect 它——
     // 协程取消只能把 Job 标成 cancelled，中断不了阻塞的 socket read。
     var activeApi by remember { mutableStateOf<ChatApi?>(null) }
+    // S57：通知权限在点「提取」时才问——此时用户知道为什么要通知。
+    // 拒绝也不拦提取：前台服务的保活不依赖通知能不能显示，只是用户看不见进度。
+    val notifPerm = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* 拒绝就拒绝，不二次打扰 */ }
 
     fun refresh() {
         list = Materials.list(ctx)
@@ -1651,6 +1660,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         onDispose {
             activeApi?.cancel()
             extractJob?.cancel()
+            ExtractService.stop(ctx)
         }
     }
 
@@ -1711,6 +1721,19 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
      *     半途丢掉比多等十几秒更糟（那次调用已经付过钱了）；
      *  3. 每篇开始前先量一遍原文（行数、疑似噪声行），**发出去之前**就能看到。
      */
+    // S57：提取状态一变就更新**同一条**常驻通知，不重新弹一条。
+    // 用具体字段做 key，避免每次 copy 都刷一遍（那会持续唤醒通知栏）。
+    val notifRun = extract
+    LaunchedEffect(notifRun?.index, notifRun?.stage, notifRun?.total, busy, showExtract) {
+        val r = notifRun ?: return@LaunchedEffect
+        if (busy && showExtract && !r.finished && !r.cancelled) {
+            ExtractService.update(
+                ctx,
+                "第 ${(r.index + 1).coerceAtMost(r.total)} / ${r.total} 篇 · ${r.stage.label}",
+            )
+        }
+    }
+
     fun runExtract(targets: List<CoreOps.Material>) {
         if (targets.isEmpty()) return
         val cfg = ChatSettings.load(ctx)
@@ -1730,6 +1753,15 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             log = listOf("${clock(t0)} 开始，共 ${targets.size} 篇"),
         )
         showExtract = true
+        // S57：S56 在 Realme 上 4/4 复现——点完提取只要切走（哪怕 30 秒），
+        // 回来那一秒连接就被系统 abort。提取一开始就抬成前台服务，
+        // 让这几分钟里进程一直保持前台优先级。
+        ExtractService.start(ctx, "第 1 / ${targets.size} 篇 · 准备")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         extractJob = scope.launch {
             val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
             // S53：把 api 暴露给「停止」按钮和超时看门狗，好让它们能真正断开连接。
@@ -1906,6 +1938,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 extract = extract?.copy(cancelled = true, finished = true)
                 throw e
             } finally {
+                // S57：成功、失败、取消都走这里，通知不能留在栏里假装还在跑。
+                ExtractService.stop(ctx)
                 busy = false
                 // S51：每次提取留一行账。diag.log 是唯一能事后回答
                 // 「这次为什么一条关系都没有」的地方——vivo 屏蔽第三方 logcat。
@@ -2098,6 +2132,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 onCancel = {
                     activeApi?.cancel()
                     extractJob?.cancel()
+                    ExtractService.stop(ctx)
                 },
                 onDismiss = { showExtract = false },
             )

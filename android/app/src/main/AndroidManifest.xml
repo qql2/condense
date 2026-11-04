@@ -6,6 +6,15 @@
          不需要这个权限，但 envelope / 原语组合走 Vibrator.vibrate，必须有。 -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- S57：提取一篇要 2~4 分钟，用户会切走。前台服务让进程保持前台优先级，
+         常驻通知让用户知道它还在跑、点一下就能回来。
+         FOREGROUND_SERVICE_DATA_SYNC：API 34+ 对 dataSync 类型的硬性要求。
+         POST_NOTIFICATIONS：API 33+ 通知可见的运行时权限；拒绝对保活本身无效，
+         只是看不到通知——所以拒绝时也不拦提取。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- 对话要联网（模型在远端）。**但不连 PC 后端**：手机自己直连模型网关，
          用户的要求是「手机能独立使用，不依赖外部服务器」。
          明文 HTTP 仍放行，只为开发期把地址指到本机 mock。 -->
@@ -45,5 +54,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 不导出：只有本 App 自己会启动它。dataSync 对应「把模型回复同步进本地知识库」，
+             不是媒体播放 / 定位，别用错类型导致系统给更严的限制。 -->
+        <service
+            android:name=".ExtractService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>
