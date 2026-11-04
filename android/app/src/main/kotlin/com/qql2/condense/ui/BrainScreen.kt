@@ -1011,6 +1011,27 @@ fun BrainScreen(
             )
         }
 
+        // 搜索面板（S40 写好了实现，S50 才接上）。
+        // 之前点「搜索」只把 `showSearch` 置 true，而这个状态**没有任何地方读**——
+        // `BrainSearchSheet` 一行调用点都没有，所以按钮看起来完全没反应。
+        if (showSearch) {
+            BrainSearchSheet(
+                nodes = nodes,
+                current = center,
+                onPick = { title ->
+                    showSearch = false
+                    if (title != center) {
+                        // 与点邻居走同一条路：先记来路再换中心，
+                        // 否则穿梭动画会退化成「旧节点消失、新节点凭空出现」。
+                        Haptics.segmentTick(hapticView)
+                        from = center
+                        prevCenter = center
+                        center = title
+                    }
+                },
+                onDismiss = { showSearch = false },
+            )
+        }
         if (showLayers) {
             LayersDialog(
                 layers = layers,
