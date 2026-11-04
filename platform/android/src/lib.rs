@@ -91,6 +91,14 @@ pub fn extract_apply(
         if i > 0 { out.push(','); }
         out.push_str(&jstr(n));
     }
+    // S51：边也要报账。以前只报节点/陈述/引文，手机端看不到「落了几条边、丢了几条」，
+    // 用户报「一条关系都没有」时只能靠猜——桌面端早就在打印这些了。
+    out.push_str(&format!("],\"edges\":{},\"dupEdges\":{}", st.edges, st.dup_edges));
+    out.push_str(",\"dangling\":[");
+    for (i, n) in st.dangling_edges.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&jstr(n));
+    }
     out.push_str("]}");
     Ok(out)
 }

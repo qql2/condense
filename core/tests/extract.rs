@@ -126,6 +126,45 @@ fn 边分配_命中_去重_悬空() {
     assert_eq!(store.notes.dup_edges, 1);
 }
 
+/// S51 回归：模型常在 edges 里只写简称，节点 title 却带括号补充。
+/// 实测形状：「信息」→「信息（外部符号与载体）」。
+/// 归一化只去 ASCII 标点、保留中文括号，所以这种边以前全被判悬空，
+/// 用户看到的就是「一条关系都没有」。
+#[test]
+fn 边分配_from用简称_挂到唯一带括号的节点上() {
+    let mut store = NodeStore::new();
+    let a = llm_json(
+        "信息（外部符号与载体）", "信息是外部符号与其载体。", "信息是什么？", 1,
+        r#"{"from":"信息","to":"知识","type":"Base","note":"知识以信息为材料。"}"#,
+    );
+    let b = llm_json("知识", "知识是组织后的信息。", "知识是什么？", 2, "");
+    process_content(&mut store, "a.md", &a, "deepseek-flash", "t", false).unwrap();
+    process_content(&mut store, "b.md", &b, "deepseek-flash", "t", false).unwrap();
+    store.apply_edges();
+    let key = normalize_name("信息（外部符号与载体）");
+    let node = store.nodes.get(&key).expect("节点应在");
+    assert_eq!(node.edges.len(), 1, "简称该挂到那个唯一带括号的节点上");
+    assert_eq!(node.edges[0].r#type, "Base");
+    assert_eq!(store.notes.dangling_edges.len(), 0, "不该再有悬空边: {:?}", store.notes.dangling_edges);
+    assert_eq!(store.notes.edges_applied, 1, "落边计数要准");
+}
+
+/// 反面：去掉括号后撞上多个节点，宁可按悬空记账，也不能猜一个挂上去。
+#[test]
+fn 边分配_去括号后撞名_不瞎挂() {
+    let mut store = NodeStore::new();
+    let a = llm_json("信息（外部符号）", "甲。", "甲？", 1, "");
+    let b = llm_json("信息（神经活动）", "乙。", "乙？", 2, "");
+    process_content(&mut store, "a.md", &a, "m", "t", false).unwrap();
+    process_content(&mut store, "b.md", &b, "m", "t", false).unwrap();
+    store.raw_edges.push(RawEdge {
+        from: "信息".into(), to: "知识".into(), etype: "Base".into(), note: "x".into(),
+    });
+    store.apply_edges();
+    assert_eq!(store.notes.edges_applied, 0, "撞名时不许瞎挂");
+    assert_eq!(store.notes.dangling_edges.len(), 1);
+}
+
 #[test]
 fn 整链_两次提取_写出可读回_引文全绿() {
     let tmp = std::env::temp_dir().join(format!("condense-test-{}", std::process::id()));

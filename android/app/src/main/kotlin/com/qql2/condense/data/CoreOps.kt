@@ -226,6 +226,20 @@ object CoreOps {
         val statements: Int,
         val inferred: Int,
         val citationErrors: List<String>,
+        /**
+         * 本篇**真的挂到节点上**的边数（S51）。
+         * 注意：它为 0 不等于模型没给边——还要看 [danglingEdges]。
+         */
+        val edges: Int = 0,
+        /**
+         * 被丢掉的悬空边（from 找不到节点）。
+         *
+         * 为什么必须传到界面：用户报「一条关系都没有」时，旧版本连「丢了几条」都不说，
+         * 只能靠猜是模型没给还是匹配失败。现在把实物摊出来。
+         */
+        val danglingEdges: List<String> = emptyList(),
+        /** 合并时去重掉的边（同一对概念的同类型边已存在）。 */
+        val dupEdges: Int = 0,
     ) {
         val mergedNodes: Int get() = (nodes - newNodes).coerceAtLeast(0)
     }
@@ -245,6 +259,9 @@ object CoreOps {
         val statements: Int = 0,
         val inferred: Int = 0,
         val citationErrors: List<String> = emptyList(),
+        val edges: Int = 0,
+        val dupEdges: Int = 0,
+        val dangling: List<String> = emptyList(),
     )
 
     /**
@@ -281,7 +298,10 @@ object CoreOps {
         }
         if (!r.ok) return Result.failure(IllegalStateException("落盘失败"))
         return Result.success(
-            ExtractResult(r.nodes, r.newNodes, r.statements, r.inferred, r.citationErrors),
+            ExtractResult(
+                r.nodes, r.newNodes, r.statements, r.inferred, r.citationErrors,
+                r.edges, r.dangling, r.dupEdges,
+            ),
         )
     }
 

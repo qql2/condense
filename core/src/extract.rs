@@ -106,7 +106,10 @@ pub const EXTRACTION_SYSTEM_PROMPT: &str = r#"你是知识图谱编译引擎（�
 pub const FORMAT_ANCHOR: &str = "\n\n输出要求：只输出一个 JSON 对象，禁止 markdown 代码围栏和任何解释文字。结构：\
 {\"nodes\":[{\"title\":\"概念名\",\"statements\":[{\"content\":\"…\",\"question\":\"卡片正面要问的话\",\"kind\":\"ai_written 或 ai_inferred\",\
 \"citations\":[{\"file\":\"文件名\",\"line\":行号,\"quote\":\"逐字原文\"}]}]}],\
-\"edges\":[{\"from\":\"概念A\",\"to\":\"概念B\",\"type\":\"Base|Child|Use|Mention|Contradicts\",\"note\":\"一句话具体关系\"}]}";
+\"edges\":[{\"from\":\"概念A\",\"to\":\"概念B\",\"type\":\"Base|Child|Use|Mention|Contradicts\",\"note\":\"一句话具体关系\"}]}\
+\n\
+边的 from/to 必须与 nodes 里某个 title **逐字相同**（连括号、书名号、标点都一样）。\
+只写简称或另起一个名字，这条边会被整条丢掉——宁可把 title 抄全，也不要缩写。";
 
 /* ────────────────────────── Cortex §3.1 检索原语 ────────────────────────── */
 
@@ -510,6 +513,11 @@ pub struct MergeNote {
     pub dangling_edges: Vec<String>,  // 悬空边（from 节点不存在）
     pub dup_edges: usize,             // 合并时去重掉的边
     pub skipped_contrib: Vec<String>, // 材料级幂等：「<材料> → <节点>」已贡献过，本次跳过
+    /// 本次**真的挂到节点上**的边数（S51）。
+    ///
+    /// 以前只统计「丢了什么」，不统计「成了什么」——手机端因此只能看着
+    /// 「一条关系都没有」发死，分不清是模型没给、还是全被判成悬空。
+    pub edges_applied: usize,
 }
 
 pub struct NodeStore {
@@ -520,7 +528,7 @@ pub struct NodeStore {
 
 impl NodeStore {
     pub fn new() -> Self {
-        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0, skipped_contrib: Vec::new() } }
+        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0, skipped_contrib: Vec::new(), edges_applied: 0 } }
     }
 
     pub fn load_dir(&mut self, dir: &Path) -> Result<(), String> {
@@ -661,14 +669,22 @@ impl NodeStore {
     }
 
     /// 边分配：from 归一化命中哪个节点就挂哪个文件（含本次运行之前已存在的）。
+    ///
+    /// ## S51：多一层「去括号补充」的兜底
+    ///
+    /// 实测模型会这样写：节点 title 是「信息（外部符号与载体）」，edges 里的 from
+    /// 却只写「信息」。`normalize_name` 只去空白和 **ASCII** 标点，中文括号原样保留，
+    /// 于是两边对不上，整篇的边全被判成悬空丢掉 —— 用户看到的就是「一条关系都没有」。
+    /// 所以精确没命中时，再按「去掉末尾括号补充」找一次；**但只有唯一候选才用**，
+    /// 去掉括号后撞名的宁可记悬空，也不能把关系挂到错的节点上。
     pub fn apply_edges(&mut self) {
         let edges = std::mem::take(&mut self.raw_edges);
         for e in edges {
-            let key = normalize_name(&e.from);
-            let Some(node) = self.nodes.get_mut(&key) else {
+            let Some(key) = self.resolve_owner(&e.from) else {
                 self.notes.dangling_edges.push(format!("{} →{}→ {}（from 节点不存在）", e.from, e.etype, e.to));
                 continue;
             };
+            let Some(node) = self.nodes.get_mut(&key) else { continue };
             if node.edges.iter().any(|x| x.r#type == e.etype && normalize_name(&x.to) == normalize_name(&e.to)) {
                 self.notes.dup_edges += 1;
                 continue;
@@ -684,7 +700,27 @@ impl NodeStore {
                 r#type: e.etype.clone(), to: e.to, status: "候选".into(),
                 note_id: id, note_text: e.note,
             });
+            self.notes.edges_applied += 1;
         }
+    }
+
+    /// 「这条边的 from 该挂到哪个节点」——先精确，再退一步按去括号补充找，且必须唯一。
+    fn resolve_owner(&self, from: &str) -> Option<String> {
+        let k = normalize_name(from);
+        if self.nodes.contains_key(&k) {
+            return Some(k);
+        }
+        let target = normalize_name(strip_paren_suffix(from));
+        if target.is_empty() {
+            return None;
+        }
+        let mut hits: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| normalize_name(strip_paren_suffix(&n.title)) == target)
+            .map(|(key, _)| key.clone())
+            .collect();
+        if hits.len() == 1 { hits.pop() } else { None }
     }
 }
 
@@ -853,6 +889,24 @@ pub fn prepare_prompt(raw_dir: &Path, nodes_dir: &Path, name: &str) -> Result<Pr
     Ok(PreparedPrompt { system: EXTRACTION_SYSTEM_PROMPT.to_string(), user, known_dropped: dropped })
 }
 
+/// 去掉标题末尾的括号补充说明：「信息（外部符号与载体）」→「信息」。
+///
+/// 只处理「括号包到结尾」这一种形状。`normalize_name` 保留中文标点是有意的
+/// （标题里带括号是信息，不是噪声），所以只能在**边匹配**这一处松一点，
+/// 不能去改归一化本身——那会影响节点查找、去重、文件名等所有下游。
+fn strip_paren_suffix(s: &str) -> &str {
+    let t = s.trim_end();
+    for (open, close) in [('（', '）'), ('(', ')')] {
+        if let Some(i) = t.find(open) {
+            let (head, tail) = t.split_at(i);
+            if tail.ends_with(close) && !head.trim().is_empty() {
+                return head.trim_end();
+            }
+        }
+    }
+    t
+}
+
 /// 一篇提取的落盘统计（手机端逐篇用）。
 pub struct ApplyStats {
     /// 本篇切出的节点数（含与既有节点合并的）
@@ -864,6 +918,12 @@ pub struct ApplyStats {
     pub written: usize,
     pub renamed: Vec<String>,
     pub citation_errors: Vec<String>,
+    /// 本篇真的挂上节点的边数（S51）。
+    pub edges: usize,
+    /// 被丢掉的悬空边（from 找不到节点）——界面要能看见，否则「0 条关系」永远查不清。
+    pub dangling_edges: Vec<String>,
+    /// 合并时去重掉的边。
+    pub dup_edges: usize,
 }
 
 /// 把模型返回的一段内容落到库里（一篇材料）。
@@ -913,7 +973,11 @@ pub fn apply_extraction(
         let v = validate_citations(node, raw_dir);
         if !v.ok { citation_errors.extend(v.errors); }
     }
-    Ok(ApplyStats { nodes, new_nodes, statements, inferred, written, renamed, citation_errors })
+    let notes = store.notes;
+    Ok(ApplyStats {
+        nodes, new_nodes, statements, inferred, written, renamed, citation_errors,
+        edges: notes.edges_applied, dangling_edges: notes.dangling_edges, dup_edges: notes.dup_edges,
+    })
 }
 
 pub fn run_extract(

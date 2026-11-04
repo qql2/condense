@@ -1726,6 +1726,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             var statements = 0
             var inferred = 0
             var citeWarn = 0
+            // S51：边也要计数。以前只报节点/陈述，用户看到「一条关系都没有」时，
+            // 界面一个字都不解释——分不清是模型没给，还是匹配失败被丢了。
+            var edgesNew = 0
+            var dangling = 0
             val nodesDir = KnowledgeStore.nodesDir(ctx)
             val rawDir = Materials.rawDir(ctx)
             val failed = mutableListOf<String>()
@@ -1831,13 +1835,31 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             statements += st.statements
                             inferred += st.inferred
                             citeWarn += st.citationErrors.size
+                            edgesNew += st.edges
+                            dangling += st.danglingEdges.size
                             extract = extract?.copy(
                                 stage = ExtractStage.DONE,
                                 doneNames = (extract?.doneNames ?: emptyList()) + m.name,
-                                log = (extract?.log ?: emptyList()) + "${clock(System.currentTimeMillis())} 完成：新增 ${
-                                    st.newNodes
-                                } 个节点、合并 ${st.mergedNodes} 个、${st.statements} 条陈述" +
-                                    if (st.citationErrors.isNotEmpty()) "，${st.citationErrors.size} 条引文对不上" else "",
+                                log = (extract?.log ?: emptyList()) + buildString {
+                                    append(clock(System.currentTimeMillis())).append(" 完成：新增 ")
+                                    append(st.newNodes).append(" 个节点、合并 ").append(st.mergedNodes).append(" 个、")
+                                    // S51：关系条数必须写在这里。提取面板是用户唯一能看到「这一篇发生了什么」的地方，
+                                    // 只报节点和陈述，用户就没法判断「0 条关系」是模型没给还是被丢了。
+                                    append(st.edges).append(" 条关系")
+                                    if (st.edges == 0) {
+                                        append(
+                                            if (st.danglingEdges.isNotEmpty()) {
+                                                "（${st.danglingEdges.size} 条因源节点不存在被丢弃）"
+                                            } else {
+                                                "（模型这次没给关系）"
+                                            },
+                                        )
+                                    }
+                                    append("、").append(st.statements).append(" 条陈述")
+                                    if (st.citationErrors.isNotEmpty()) {
+                                        append("，").append(st.citationErrors.size).append(" 条引文对不上")
+                                    }
+                                },
                             )
                         }
                     }.onFailure { e ->
@@ -1852,6 +1874,13 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 throw e
             } finally {
                 busy = false
+                // S51：每次提取留一行账。diag.log 是唯一能事后回答
+                // 「这次为什么一条关系都没有」的地方——vivo 屏蔽第三方 logcat。
+                runCatching {
+                    Diagnostics.append(
+                        "extract 完成：节点+$nodesNew 合并$nodesMerged 关系+$edgesNew 悬空$dangling 失败${failed.size}",
+                    )
+                }
                 onChanged()
                 if (!(extract?.cancelled ?: false)) {
                     extract = extract?.copy(finished = true)
@@ -1859,6 +1888,19 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     msg = buildString {
                         append("新增 $nodesNew 个节点")
                         if (nodesMerged > 0) append("、合并进已有 $nodesMerged 个")
+                        append("，$edgesNew 条关系")
+                        // 0 条关系必须解释：不说清，用户只能以为系统坏了
+                        if (edgesNew == 0 && nodesNew + nodesMerged > 0) {
+                            append(
+                                if (dangling > 0) {
+                                    "（另有 $dangling 条因找不到源节点被丢弃，见诊断日志）"
+                                } else {
+                                    "（这次模型没给出关系——可以重提一次试试）"
+                                },
+                            )
+                        } else if (dangling > 0) {
+                            append("（另有 $dangling 条因找不到源节点被丢弃）")
+                        }
                         append("，涉及 $statements 条陈述")
                         if (inferred > 0) append("；其中 $inferred 条无引文（进待审）")
                         if (citeWarn > 0) append("；$citeWarn 条引文对不上原文（请核对）")
