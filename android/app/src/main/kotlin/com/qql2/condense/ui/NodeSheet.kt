@@ -79,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.brain.Relation
+import com.qql2.condense.brain.edgeTypeName
 import com.qql2.condense.data.ApproveOutcome
 import com.qql2.condense.data.Backup
 import com.qql2.condense.data.CondenseNode
@@ -1454,11 +1455,21 @@ private fun EdgeList(
                             .padding(horizontal = 18.dp, vertical = 10.dp),
                     ) {
                         Row(verticalAlignment = Alignment.Top) {
+                            // 关系类型色：与脑图那条连线、图例、复习卡同一个值。
+                            // 以前这一行用主题紫，用户在抽屉里认不出脑图上那条蓝线。
+                            val rc = relationColor(r.type)
+                            Box(
+                                Modifier
+                                    .padding(top = 5.dp)
+                                    .size(7.dp)
+                                    .background(rc, CircleShape),
+                            )
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 r.label,
                                 style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.width(56.dp),
+                                color = rc,
+                                modifier = Modifier.width(52.dp),
                             )
                             Column(Modifier.weight(1f)) {
                                 Text(
@@ -1645,43 +1656,37 @@ private fun EdgeList(
     }
 }
 
-/** 边类型 chips（5 个）。词表外的类型写不进去，所以只给这几个。 */
+/**
+ * 边类型 chips（5 个）。**每个 chip 都带自己的关系色**：选之前也要看得出
+ * 选的是哪种关系，而不是五个一模一样的灰色药丸（S48）。
+ * 选中态不用实底白字——浅色主题下橙/灰底配白字读不清；改成淡底 + 实色边框。
+ */
 @Composable
 private fun EdgeTypeChips(selected: String?, onPick: (String) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         EDGE_TYPES.forEach { t ->
             val on = t == selected
-            Box(
-                Modifier
-                    .background(
-                        if (on) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        RoundedCornerShape(999.dp),
-                    )
-                    .border(
-                        1.dp,
-                        if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        RoundedCornerShape(999.dp),
-                    )
+            val c = relationColor(t)
+            val shape = RoundedCornerShape(999.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .background(if (on) c.copy(alpha = 0.20f) else Color.Transparent, shape)
+                    .border(1.dp, if (on) c else MaterialTheme.colorScheme.outlineVariant, shape)
                     .clickable { onPick(t) }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
+                Box(Modifier.size(6.dp).background(c, CircleShape))
+                Spacer(Modifier.width(5.dp))
                 Text(
-                    EDGE_TYPE_LABEL[t] ?: t,
+                    edgeTypeName(t),
                     style = Ty.caption(),
-                    color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (on) c else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
     }
 }
-
-private val EDGE_TYPE_LABEL = mapOf(
-    "Child" to "层级",
-    "Base" to "基础",
-    "Use" to "使用",
-    "Mention" to "提及",
-    "Contradicts" to "矛盾",
-)
 
 /**
  * 加一条关系：先选目标节点（可搜索），再选类型 + 写说明。

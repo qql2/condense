@@ -62,6 +62,21 @@ class RelationsTest {
     }
 
     @Test
+    fun `入边也必须带关系类型，否则抽屉没法跟脑图同色`() {
+        // S48：relationsOf 的入边以前漏传 type，抽屉里所有入边都取不到颜色，
+        // 而脑图上那条线是有颜色的——等于同一个关系在两个视图里对不上。
+        val hub = n("枢纽")
+        val leaf = n("叶子", listOf(Edge("Base", "枢纽", "正式", "e-1", "")))
+        val all = listOf(hub, leaf)
+
+        val inEdge = relationsOf(hub, all)
+        assertEquals("in", inEdge[0].dir)
+        assertEquals("Base", inEdge[0].type)
+        // 出边别只修一半
+        assertEquals("Base", relationsOf(leaf, all)[0].type)
+    }
+
+    @Test
     fun `双向边会各列一条，方向不同词也不同`() {
         val a = n("A", listOf(Edge("Use", "B", "候选", "e-1", "")))
         val b = n("B", listOf(Edge("Use", "A", "候选", "e-2", "")))

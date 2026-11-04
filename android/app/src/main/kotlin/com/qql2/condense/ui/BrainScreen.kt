@@ -74,12 +74,14 @@ import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.TextWidth
 import com.qql2.condense.brain.buildNeighbors
 import com.qql2.condense.brain.edgeLabel
+import com.qql2.condense.brain.edgeTypeName
 import com.qql2.condense.brain.relationsOf
 import com.qql2.condense.brain.layoutBrain
 import com.qql2.condense.data.ApproveOutcome
 import com.qql2.condense.brain.BrainZoom
 import com.qql2.condense.data.BrainLayers
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.EDGE_TYPES
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.haptic.Haptics
 import kotlin.math.hypot
@@ -649,7 +651,7 @@ fun BrainScreen(
                 // 图层「关系类型」关掉时：五色、粗细、虚线全部收成一条统一的淡灰线。
                 // 只关颜色不关粗细的话，矛盾仍是 2.4dp —— 图上还在用另一种语言说同一件事。
                 drawLine(
-                    color = (if (layers.edgeTypes) edgeColor(bc, n.edgeType) else bc.jump)
+                    color = (if (layers.edgeTypes) bc.relation(n.edgeType) else bc.jump)
                         .copy(alpha = lineAlpha * if (layers.edgeTypes) 1f else 0.55f),
                     start = centerPt,
                     end = at(n.title),
@@ -746,7 +748,7 @@ fun BrainScreen(
                     drawText(
                         textLayoutResult = tl,
                         topLeft = Offset(c.x - tl.size.width / 2f, c.y - tl.size.height / 2f),
-                        color = edgeColor(bc, neighbors.firstOrNull { it.title == title }?.edgeType ?: ""),
+                        color = bc.relation(neighbors.firstOrNull { it.title == title }?.edgeType),
                     )
                 }
             }
@@ -874,17 +876,12 @@ fun BrainScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                listOf(
-                    "Base" to "基础",
-                    "Child" to "上下级",
-                    "Use" to "使用",
-                    "Mention" to "提及",
-                    "Contradicts" to "矛盾",
-                ).forEach { (type, name) ->
+                // 与类型 chips / 复习卡 / 写盘词表同一份名字（S48），不再抄一份
+                EDGE_TYPES.map { it to edgeTypeName(it) }.forEach { (type, name) ->
                     Box(
                         Modifier
                             .size(6.dp)
-                            .background(edgeColor(bc, type), CircleShape),
+                            .background(bc.relation(type), CircleShape),
                     )
                     Text(
                         name,
@@ -1062,17 +1059,9 @@ fun BrainScreen(
  * 与抽屉、数据页的圆点是同一个值。
  */
 
-/**
- * 边类型 → 颜色（S11）。**五类各自一个色**，不是「父/子/跳」三桶：
- * 强类型词表（Base/Child/Use/Mention/Contradicts）不在视觉上分开，等于白建。
- */
-private fun edgeColor(bc: BrainColors, type: String): Color = when (type) {
-    "Base" -> bc.edgeBase      // 蓝：基座
-    "Child" -> bc.parent       // 紫：上下级
-    "Use" -> bc.child          // 绿：使用
-    "Contradicts" -> bc.warn   // 橙：矛盾
-    else -> bc.jump            // 灰：提及 / 未知
-}
+/* 边类型 → 颜色已收进 Theme.kt 的 BrainColors.relation()（S48）。
+ * 原来这份 private when 只活在脑图一个文件里，抽屉和复习卡根本取不到，
+ * 于是同一条 Base 关系在脑图是蓝线、在抽屉是主题紫。 */
 
 private fun DrawScope.drawNode(
     bc: BrainColors,

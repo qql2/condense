@@ -1,5 +1,6 @@
 package com.qql2.condense.chat
 
+import com.qql2.condense.brain.edgeLabel
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.SourceKind
 
@@ -80,7 +81,7 @@ object Coach {
         if (node.edges.isNotEmpty()) {
             sb.append("\n关系：\n")
             node.edges.forEach { e ->
-                sb.append("- ").append(edgeLabel(e.type)).append(' ').append(e.to)
+                sb.append("- ").append(edgeLabel(e.type, "out")).append(' ').append(e.to)
                 if (e.noteText.isNotBlank()) sb.append(" —— ").append(oneLine(e.noteText, 120))
                 sb.append('\n')
             }
@@ -102,12 +103,5 @@ object Coach {
         return if (t.length <= max) t else t.take(max) + "…"
     }
 
-    private fun edgeLabel(type: String): String = when (type) {
-        "Child" -> "父话题"
-        "Base" -> "基座"
-        "Use" -> "被用到"
-        "Mention" -> "被提及"
-        "Contradicts" -> "矛盾"
-        else -> type
-    }
+    /* 方向词统一走 brain/Relations.edgeLabel(type, "out")（S48），这里原样复刻了一遍。 */
 }

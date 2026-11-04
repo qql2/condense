@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.animation.AnimatedContent
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.brain.edgeTypeName
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.CondenseNode
@@ -440,15 +442,7 @@ private sealed interface QuizUi {
     data class Graded(val feedback: String, val suggested: String?) : QuizUi
 }
 
-/** 关系类型 → 人话。与脑图连线标签同一套词表，避免同一种关系两个叫法。 */
-private fun edgeLabel(type: String): String = when (type) {
-    "Base" -> "基座"
-    "Child" -> "上下级"
-    "Use" -> "使用"
-    "Contradicts" -> "矛盾"
-    "Mention" -> "提及"
-    else -> type.ifBlank { "未分类" }
-}
+/* 关系词表统一走 brain/Relations.edgeTypeName()（S48），原来这里又抄了一份。 */
 
 private fun suggestedLabel(s: String?): String = when (s) {
     "good" -> "✓ 回答得不错"
@@ -1010,10 +1004,13 @@ private fun ReviewItemCard(
                         style = Ty.caption(),
                     )
                     Spacer(Modifier.width(6.dp))
+                    // 复习卡问的就是「那条边是什么类型」，颜色必须与脑图连线一致
+                    Box(Modifier.size(6.dp).background(relationColor(e.type), CircleShape))
+                    Spacer(Modifier.width(4.dp))
                     Text(
-                        edgeLabel(e.type),
+                        edgeTypeName(e.type),
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = relationColor(e.type),
                     )
                 }
                 if (e.noteText.isNotBlank()) {

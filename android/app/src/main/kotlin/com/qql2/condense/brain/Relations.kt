@@ -56,7 +56,9 @@ fun relationsOf(node: CondenseNode, all: List<CondenseNode>): List<Relation> {
         .filter { (_, e) -> e.to == node.title }
         .map { (other, e) ->
             // 入边不带 noteId：它写在别人的文件里，在这个节点上改不了
-            Relation(LABEL_IN[e.type] ?: e.type, other.title, e.noteText, e.status, "in")
+            // type 一定要带上：入边只是「写在别人的文件里」，关系类型仍是同一个。
+            // 以前漏传，抽屉里所有入边都拿不到类型，也就没法跟脑图那条线同色。
+            Relation(LABEL_IN[e.type] ?: e.type, other.title, e.noteText, e.status, "in", type = e.type)
         }
         .toList()
     // 出边在前（这是节点文件里自己写的），入边在后
