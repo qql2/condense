@@ -78,3 +78,20 @@ fun edgeLabel(type: String, dir: String): String = when (type) {
     "Contradicts" -> "矛盾"
     else -> type
 }
+
+/**
+ * 关系类型 → **中性短名**（S48）。图例、类型 chips、复习卡共用这一份。
+ *
+ * 与 [edgeLabel] 的分工：脑图连线上要写「对面那个节点是什么」（父话题 / 子话题），
+ * 那是带方向的；图例和选择器只说「这是哪一类关系」，不该带方向。
+ * 以前这四种场合各抄一份词表，同一个 `Base` 出现「基座 / 基础」两种叫法，
+ * 颜色挂在没有统一名字的东西上，一致性就无从谈起。
+ */
+fun edgeTypeName(type: String): String = when (type) {
+    "Base" -> "基座"
+    "Child" -> "层级"
+    "Use" -> "使用"
+    "Mention" -> "提及"
+    "Contradicts" -> "矛盾"
+    else -> type.ifBlank { "未分类" }
+}

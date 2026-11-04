@@ -10,10 +10,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import com.qql2.condense.data.NodeStatus
 
 /**
  * 主题（S9）：浅色 / 深色 / 跟随系统。
@@ -112,7 +114,49 @@ data class BrainColors(
     val nodeBg: Color,
     val dashed: Color,
     val yoursColor: Color,
-)
+
+    /* ── 语义色（S48）─────────────────────────────────────────────
+     * 以前「关系类型色」和「节点状态色」散在 4 个文件里各写一份 when，
+     * 结果是同一个「候选」节点在脑图上是灰、在抽屉里是紫。
+     * 这 9 个字段全部**从上面的既有色派生**，浅/深两套自动各自适配，
+     * 不重新配色、不抄第二份色值；要换色相时只改这一处。
+     *
+     * 通道分工（不要在别的通道复用）：
+     *   关系类型 = 连线 / 关系标签 / 图例 / 关系行色点
+     *   节点状态 = 节点描边 / 状态圆点
+     *   目标档位 = 右上角角标点；评分 = 复习卡反馈色。
+     */
+    val relChild: Color = parent,
+    val relBase: Color = edgeBase,
+    val relUse: Color = child,
+    val relMention: Color = jump,
+    val relContradicts: Color = warn,
+    val stCandidate: Color = parent,
+    val stFormal: Color = child,
+    val stYours: Color = yoursColor,
+    val stUnknown: Color = jump,
+) {
+    /**
+     * 关系类型 → 颜色。**全 App 唯一入口**。
+     * 未知/空类型回退中性灰：内核以后加新类型不该让界面崩，也不该假装成某一类。
+     * 普通成员函数（不依赖 Composable）：DrawScope 和 JVM 单测都能直接调。
+     */
+    fun relation(type: String?): Color = when (type) {
+        "Base" -> relBase
+        "Child" -> relChild
+        "Use" -> relUse
+        "Contradicts" -> relContradicts
+        else -> relMention
+    }
+
+    /** 节点状态 → 颜色。**全 App 唯一入口**（脑图描边 / 抽屉 / 数据页）。 */
+    fun status(s: NodeStatus): Color = when (s) {
+        NodeStatus.CANDIDATE -> stCandidate
+        NodeStatus.FORMAL -> stFormal
+        NodeStatus.YOURS -> stYours
+        else -> stUnknown
+    }
+}
 
 val LightBrainColors = BrainColors(
     accent = Color(0xFF7C5CFF),
@@ -147,6 +191,19 @@ val DarkBrainColors = BrainColors(
 )
 
 val LocalBrainColors = staticCompositionLocalOf { LightBrainColors }
+
+/**
+ * 组合期取关系色。UI 组件用这个；Canvas 的 DrawScope 里用已取到的 `bc.relation(type)`
+ * ——DrawScope 不是 Composable，读不了 CompositionLocal。
+ */
+@Composable
+@ReadOnlyComposable
+fun relationColor(type: String?): Color = LocalBrainColors.current.relation(type)
+
+/** 组合期取节点状态色：抽屉、数据页、搜索结果共用，不再各写一份 when。 */
+@Composable
+@ReadOnlyComposable
+fun nodeStatusColor(s: NodeStatus): Color = LocalBrainColors.current.status(s)
 
 /* ────────────────── 来源 / 状态标签的底色 ────────────────── */
 
