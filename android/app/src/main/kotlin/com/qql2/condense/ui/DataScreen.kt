@@ -104,6 +104,7 @@ import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.data.Sync
 import com.qql2.condense.data.SyncBaseline
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -1591,6 +1592,10 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
  *  2. 提取是**逐篇串行**：一篇失败不拖累整批，进度必须看得见（模型一篇要几十秒）；
  *  3. 出来的节点一律「候选」，且每条陈述带引文或明确标成推断——「可核对」是底线。
  */
+/** S53：单篇提取的硬超时。正常耗时实测 22~190 秒，这里留足余量，
+ * 但远早于「让人等一小时」—— 实测出现过 5055 秒才抛超时的情形。 */
+private const val EXTRACT_HARD_TIMEOUT_MS = 10 * 60 * 1000L
+
 @Composable
 private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: () -> Unit) {
     val ctx = LocalContext.current
@@ -1623,6 +1628,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     /** 全局撤销条（S41）：移除是可撤销的，条子挂在 AppRoot 上 */
     val undo = LocalUndo.current
     var extractJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    // S53：当前在飞的请求对象。取消 / 硬超时要能 disconnect 它——
+    // 协程取消只能把 Job 标成 cancelled，中断不了阻塞的 socket read。
+    var activeApi by remember { mutableStateOf<ChatApi?>(null) }
 
     fun refresh() {
         list = Materials.list(ctx)
@@ -1640,7 +1648,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     // 卡片被移出组合时（切库、退出页面）把任务停掉：留着它在后台继续写盘，
     // 用户以为已经停了，这是最糟的一种「看不见」。
     DisposableEffect(Unit) {
-        onDispose { extractJob?.cancel() }
+        onDispose {
+            activeApi?.cancel()
+            extractJob?.cancel()
+        }
     }
 
     LaunchedEffect(libraryKey) { refresh() }
@@ -1721,6 +1732,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         showExtract = true
         extractJob = scope.launch {
             val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+            // S53：把 api 暴露给「停止」按钮和超时看门狗，好让它们能真正断开连接。
+            activeApi = api
             var nodesNew = 0
             var nodesMerged = 0
             var statements = 0
@@ -1787,7 +1800,22 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     // ── 2. 等模型（最久的一段，也是唯一不可细分的等待） ──
                     extract = extract?.copy(stage = ExtractStage.WAIT)
                     val sentAt = System.currentTimeMillis()
-                    val res = withContext(Dispatchers.IO) { api.complete(prompt.system, prompt.user) }
+                    // S53：硬超时看门狗。readTimeout=900s 在真实网络里靠不住——实测有一次
+                    // 挂到 5055 秒（84 分钟）才抛 SocketTimeoutException，用户眼里就是「一直在跑」。
+                    // 而且协程取消中断不了阻塞的 socket，所以从另一条协程调 cancel() 断开连接。
+                    val watchdog = launch {
+                        delay(EXTRACT_HARD_TIMEOUT_MS)
+                        Diagnostics.append("extract 硬超时 ${EXTRACT_HARD_TIMEOUT_MS / 1000} 秒，主动断开")
+                        api.cancel()
+                    }
+                    val res = try {
+                        // NonCancellable：用户点停止（或看门狗断开）后，这一块要把结果跑完再退出。
+                        // 否则协程一取消就抛 CancellationException，下面的 UsageLog.append 永不执行——
+                        // 实测 21:04 那次超时在 usage.jsonl 里就没落账，账单上凭空少了一次调用。
+                        withContext(Dispatchers.IO + NonCancellable) { api.complete(prompt.system, prompt.user) }
+                    } finally {
+                        watchdog.cancel()
+                    }
                     UsageLog.append(
                         ctx,
                         UsageEntry(
@@ -2065,7 +2093,12 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         if (showExtract) {
             ExtractSheet(
                 run = r,
-                onCancel = { extractJob?.cancel() },
+                // S53：先断开连接再取消协程。只 cancel 协程的话，阻塞的 read 还在跑，
+                // 用户以为停了，请求其实继续占着网络（还可能继续计费）。
+                onCancel = {
+                    activeApi?.cancel()
+                    extractJob?.cancel()
+                },
                 onDismiss = { showExtract = false },
             )
         }

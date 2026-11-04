@@ -102,6 +102,32 @@ class ChatApi(
     private val retryBackoffMs = 1_500L
 
     /**
+     * 当前在飞的连接（S53）。
+     *
+     * 为什么需要它：**协程取消中断不了阻塞的 socket read**。
+     * 用户点了「停止」只是把 Coroutine 标成 cancelled，底层 HTTP 线程还在读，
+     * 实测能挂到 5055 秒（84 分钟）才抛超时——用户看到的就是「一直在跑」。
+     * 只有从另一个线程 `disconnect()` 才能真正把阻塞的读打醒。
+     */
+    @Volatile
+    private var active: HttpURLConnection? = null
+
+    /** 是否被主动取消（用户点停止 / 硬超时看门狗）。取消后不再重试。 */
+    @Volatile
+    private var cancelled = false
+
+    /**
+     * 主动中断当前请求。可以从任意线程调：`disconnect()` 会关掉 socket，
+     * 阻塞中的 `read()` 立即抛异常，请求当场结束。
+     */
+    fun cancel() {
+        if (cancelled) return
+        cancelled = true
+        runCatching { Diagnostics.append("chat 被主动取消（用户停止 / 硬超时）") }
+        runCatching { active?.disconnect() }
+    }
+
+    /**
      * 真正的 HTTP。chat 与 complete 只在这里汇合，免得两份超时/错误处理各错一次。
      *
      * ## S49：外面再包一层重试
@@ -114,8 +140,15 @@ class ChatApi(
      * 只试一次：单篇提取本来就要等 2~3 分钟，再翻一倍用户会以为死机。
      */
     private fun post(body: String, timeoutMs: Int): ChatResult {
+        // S53：开始就要有一行账。以前只在结束时写，于是「跑了 84 分钟」那段时间
+        // 日志里一片空白，事后分不清是发送卡住、还是已经发完在等。
+        val host = runCatching { URL(endpoint).host }.getOrDefault("?")
+        Diagnostics.append("chat 开始 host=$host body=${body.length}字 读超时=${timeoutMs / 1000}s 重试上限=$maxRetry")
         var last: ChatResult.Fail? = null
         for (attempt in 0..maxRetry) {
+            if (cancelled) {
+                return ChatResult.Fail("已取消")
+            }
             if (attempt > 0) {
                 Diagnostics.append("chat 第 ${attempt + 1} 次尝试（上次：${last?.reason}）")
                 Thread.sleep(retryBackoffMs)
@@ -173,6 +206,7 @@ class ChatApi(
         }
 
         return try {
+            active = conn
             phase = Phase.WRITE
             val bytes = body.toByteArray(Charsets.UTF_8)
             conn.outputStream.use { it.write(bytes) }
@@ -196,6 +230,11 @@ class ChatApi(
             ChatResult.Fail("网关证书和域名对不上（当前网络可能有代理/劫持）：换网络或换接口地址")
         } catch (e: IOException) {
             val secs = (System.currentTimeMillis() - t0) / 1000
+            // 主动取消不记成「网络断了」：那是我们自己的决定，重试也没意义。
+            if (cancelled) {
+                note(t0, attempt, phase, sent, e)
+                return ChatResult.Fail("已取消：等了 $secs 秒，被主动断开", retryable = false)
+            }
             // HttpURLConnection 是**懒连接**：openConnection() 只是造对象，真正建 TCP 发生在
             // 第一次 I/O（也就是 outputStream 那里）。所以「域名解析不了 / 对方拒连」会落在
             // WRITE 阶段——按异常类型纠回来，否则界面会说「请求没发完」，把用户引到错的方向。
@@ -222,6 +261,7 @@ class ChatApi(
             note(t0, attempt, phase, sent, e)
             ChatResult.Fail("请求出错（${e.javaClass.simpleName}）：${e.message ?: "无详情"}")
         } finally {
+            active = null
             conn.disconnect()
         }
     }

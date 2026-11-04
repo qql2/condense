@@ -170,4 +170,46 @@ class ChatApiTest {
         val q = ChatApi.quote("他说\"好\"\n第二行\tTab")
         assertEquals("\"他说\\\"好\\\"\\n第二行\\tTab\"", q)
     }
+
+    /**
+     * S53 的核心：**协程取消中断不了阻塞的 socket**，只有从外部 `disconnect()` 才行。
+     *
+     * 实测现场：点「停止」后请求继续跑了 5055 秒（84 分钟）才抛超时，用户以为「一直在跑」。
+     * 这个用例用一个「收到请求后睡 30 秒才回」的假网关钉住：cancel() 之后必须几秒内结束，
+     * 而不是等到对端自己回。
+     */
+    @Test
+    fun `cancel 能中断阻塞中的请求`() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val s = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        s.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        s.createContext("/v1/chat/completions") { ex ->
+            gate.await(30, java.util.concurrent.TimeUnit.SECONDS)
+            runCatching {
+                val b = okBody("晚到的回复").toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(200, b.size.toLong())
+                ex.responseBody.use { it.write(b) }
+            }
+        }
+        s.start()
+        server = s
+
+        val api = ChatApi("http://127.0.0.1:${s.address.port}/v1/chat/completions", "k", "m")
+        val result = AtomicReference<ChatResult?>(null)
+        val t0 = System.currentTimeMillis()
+        val th = Thread { result.set(api.chat("s", emptyList(), "q")) }
+        th.start()
+        Thread.sleep(600)          // 让它真的进到「等回复」那一段
+        api.cancel()
+        th.join(8_000)             // 8 秒还没结束就算失败
+        val dt = System.currentTimeMillis() - t0
+        gate.countDown()
+
+        assertTrue("cancel 后应该几秒内返回，实际 ${dt}ms 仍未结束", !th.isAlive)
+        assertTrue("返回的应该是失败", result.get() is ChatResult.Fail)
+        assertTrue(
+            "文案要说清是被取消的：${(result.get() as ChatResult.Fail).reason}",
+            (result.get() as ChatResult.Fail).reason.contains("取消"),
+        )
+    }
 }
