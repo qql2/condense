@@ -1527,18 +1527,8 @@ private fun EmptyHint(s: KnowledgeSnapshot, debug: Boolean) {
     }
 }
 
-@Composable
-private fun statusColor(s: NodeStatus): Color {
-    // 和抽屉、脑图读同一份调色板：同一个节点在三处必须同一个颜色
-    val bc = LocalBrainColors.current
-    return when (s) {
-        NodeStatus.CANDIDATE -> bc.parent
-        NodeStatus.FORMAL -> bc.child
-        NodeStatus.YOURS -> bc.yoursColor
-        // NodeStatus 是「包着原文的值类」，不认识的状态会走到这里（灰点），不会炸
-        else -> bc.jump
-    }
-}
+/* 状态色统一走 Theme.kt 的 nodeStatusColor()（S48）：原来这里和抽屉各有一份
+ * 相同的 when，脑图还有第三份，改一处必然漏另外两处。 */
 
 @Composable
 private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
@@ -1562,7 +1552,7 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
             .padding(horizontal = 20.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(8.dp).background(statusColor(n.status), CircleShape))
+        Box(Modifier.size(8.dp).background(nodeStatusColor(n.status), CircleShape))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(

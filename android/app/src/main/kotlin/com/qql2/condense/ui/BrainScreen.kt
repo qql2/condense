@@ -781,15 +781,13 @@ fun BrainScreen(
             drawRoundRect(bc.centerBg.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs))
             // 中心的描边**也要说状态**（S23）。原来固定紫实线：候选和正式在中心看起来一样，
             // 而中心恰恰是你正在读的那个节点——它是什么状态反而最需要一眼看出来。
-            // 规矩与邻居一致：候选虚线紫、正式绿实线、「你的」用双圈色；图层关掉时退回中性紫。
+            // S48：与邻居节点、抽屉、数据页同取 BrainColors.status()，不再另写一份 when。
+            // 图层关掉时退回中性紫（那不是状态色，是「不显示状态」）。
             val cStatus = nodes.firstOrNull { it.title == center }?.status ?: NodeStatus.UNKNOWN
             val (cStroke, cDashed) = if (!layers.status) {
                 bc.accent to false
-            } else when (cStatus) {
-                NodeStatus.FORMAL -> bc.child to false
-                NodeStatus.YOURS -> bc.yoursColor to false
-                NodeStatus.CANDIDATE -> bc.jump to true
-                else -> bc.accent to false
+            } else {
+                bc.status(cStatus) to (cStatus == NodeStatus.CANDIDATE)
             }
             drawRoundRect(
                 cStroke.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs),
@@ -806,7 +804,7 @@ fun BrainScreen(
             if (layers.status && cStatus == NodeStatus.YOURS) {
                 val inset = 3.dp.toPx()
                 drawRoundRect(
-                    bc.yoursColor.copy(alpha = 0.7f),
+                    bc.stYours.copy(alpha = 0.7f),
                     Offset(tl.x + inset, tl.y + inset),
                     Size(sz.width - inset * 2, sz.height - inset * 2),
                     CornerRadius(13.dp.toPx()),
@@ -1060,7 +1058,8 @@ fun BrainScreen(
 /**
  * 节点框：填充 + 描边。描边只讲**状态**，不讲别的——
  * v0.9.39 定下的纪律：一个视觉通道只承载一个维度。
- * 候选虚线 / 正式绿实线 / 你的双圈。
+ * 候选虚线 / 正式实线 / 你的双圈；颜色一律取 [BrainColors.status]（S48），
+ * 与抽屉、数据页的圆点是同一个值。
  */
 
 /**
@@ -1102,13 +1101,9 @@ private fun DrawScope.drawNode(
     val (stroke, dashed) = if (!showStatus) {
         bc.jump.copy(alpha = 0.35f) to false
     } else {
-        when (status) {
-            NodeStatus.FORMAL -> bc.child to false
-            NodeStatus.YOURS -> bc.yoursColor to false
-            NodeStatus.CANDIDATE -> bc.jump to true
-            // 未知状态（手改的「草案」之类）画实线紫框：和「候选」（虚线，可升级）区分开
-            else -> bc.jump to false
-        }
+        // S48：以前这里 CANDIDATE 用灰、抽屉用紫——同一个节点在两个视图里两个颜色。
+        // 现在只认 BrainColors.status()，虚线仍由「是不是候选」决定（形状是另一个通道）。
+        bc.status(status) to (status == NodeStatus.CANDIDATE)
     }
     drawRoundRect(
         color = stroke.copy(alpha = alpha),
@@ -1124,7 +1119,7 @@ private fun DrawScope.drawNode(
         // 「你的」= 双圈：内缩一道淡一点的线
         val inset = 3.dp.toPx()
         drawRoundRect(
-            color = bc.yoursColor.copy(alpha = alpha * 0.7f),
+            color = bc.stYours.copy(alpha = alpha * 0.7f),
             topLeft = Offset(topLeft.x + inset, topLeft.y + inset),
             size = Size(size.width - inset * 2, size.height - inset * 2),
             cornerRadius = r,

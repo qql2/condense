@@ -542,7 +542,7 @@ fun NodeSheet(
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(8.dp).background(statusColor(node.status), CircleShape))
+                Box(Modifier.size(8.dp).background(nodeStatusColor(node.status), CircleShape))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     // 标题**不省略**（S19）。
@@ -744,9 +744,9 @@ private fun ApproveBar(
             .padding(horizontal = 18.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(7.dp).background(statusColor(status), CircleShape))
+            Box(Modifier.size(7.dp).background(nodeStatusColor(status), CircleShape))
             Spacer(Modifier.width(8.dp))
-            Text(status.label, style = MaterialTheme.typography.labelMedium, color = statusColor(status))
+            Text(status.label, style = MaterialTheme.typography.labelMedium, color = nodeStatusColor(status))
             Spacer(Modifier.weight(1f))
             // 历史版本：只在真的动过这个节点（有备份）之后才有意义，
             // 但按钮常驻——第一次改之前点开是「还没有历史版本」，比按钮时隐时现好懂
@@ -1485,7 +1485,7 @@ private fun EdgeList(
                             Text(
                                 r.status,
                                 style = Ty.caption(),
-                                color = statusColor(NodeStatus.parse(r.status)),
+                                color = nodeStatusColor(NodeStatus.parse(r.status)),
                             )
                         }
 
@@ -1762,7 +1762,7 @@ private fun AddEdgeDialog(
                                     Text(
                                         n.status.label,
                                         style = Ty.caption(),
-                                        color = statusColor(n.status),
+                                        color = nodeStatusColor(n.status),
                                     )
                                 }
                             }
@@ -1827,23 +1827,10 @@ private fun AddEdgeDialog(
 
 
 /**
- * 状态 → 颜色。**必须走主题调色板**：脑图和抽屉是同一个节点的两个视图，
- * 颜色不一致的话用户会当成两个东西；深色下那几颗紫/绿/蓝也得重新提亮，
- * 直接写死浅色值在深背景上要么刺眼、要么分不出。
- *
- * 之前这里有一份 `statusColorOf` 想给外部复用，实际没有调用方（脑图自己读
- * `LocalBrainColors`），一并删掉——留着只会有第三个颜色来源。
+ * 状态色已收进 `Theme.kt` 的 `nodeStatusColor()`（S48）。
+ * 这里曾经有一份 `when`，和脑图、数据页各写各的，导致「候选」在脑图是灰、
+ * 在抽屉是紫。删掉第三份来源，以后只有一处能改。
  */
-@Composable
-private fun statusColor(s: NodeStatus): Color {
-    val bc = LocalBrainColors.current
-    return when (s) {
-        NodeStatus.CANDIDATE -> bc.parent
-        NodeStatus.FORMAL -> bc.child
-        NodeStatus.YOURS -> bc.yoursColor
-        else -> bc.jump
-    }
-}
 
 @Suppress("unused")
 private fun unusedHeightsGuard(h: SheetHeights) = h.peek
