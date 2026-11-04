@@ -99,6 +99,13 @@ pub fn extract_apply(
         if i > 0 { out.push(','); }
         out.push_str(&jstr(n));
     }
+    // S52：解析阶段跳过的条目也要报。这些是「模型给了、但字段名/取值不对」的实物，
+    // 以前只 eprintln! 到 stderr（vivo 屏蔽第三方 logcat），等于没记。
+    out.push_str("],\"skipped\":[");
+    for (i, n) in st.skipped.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&jstr(n));
+    }
     out.push_str("]}");
     Ok(out)
 }

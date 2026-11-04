@@ -1730,6 +1730,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             // 界面一个字都不解释——分不清是模型没给，还是匹配失败被丢了。
             var edgesNew = 0
             var dangling = 0
+            // S52：模型给了、但字段名/取值不对被解析跳过的条目数
+            var skippedItems = 0
             val nodesDir = KnowledgeStore.nodesDir(ctx)
             val rawDir = Materials.rawDir(ctx)
             val failed = mutableListOf<String>()
@@ -1837,6 +1839,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             citeWarn += st.citationErrors.size
                             edgesNew += st.edges
                             dangling += st.danglingEdges.size
+                            skippedItems += st.skipped.size
                             extract = extract?.copy(
                                 stage = ExtractStage.DONE,
                                 doneNames = (extract?.doneNames ?: emptyList()) + m.name,
@@ -1848,10 +1851,12 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                     append(st.edges).append(" 条关系")
                                     if (st.edges == 0) {
                                         append(
-                                            if (st.danglingEdges.isNotEmpty()) {
-                                                "（${st.danglingEdges.size} 条因源节点不存在被丢弃）"
-                                            } else {
-                                                "（模型这次没给关系）"
+                                            when {
+                                                st.skipped.isNotEmpty() ->
+                                                    "（${st.skipped.size} 个条目字段名不对被跳过）"
+                                                st.danglingEdges.isNotEmpty() ->
+                                                    "（${st.danglingEdges.size} 条因源节点不存在被丢弃）"
+                                                else -> "（模型这次没给关系）"
                                             },
                                         )
                                     }
@@ -1878,7 +1883,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 // 「这次为什么一条关系都没有」的地方——vivo 屏蔽第三方 logcat。
                 runCatching {
                     Diagnostics.append(
-                        "extract 完成：节点+$nodesNew 合并$nodesMerged 关系+$edgesNew 悬空$dangling 失败${failed.size}",
+                        "extract 完成：节点+$nodesNew 合并$nodesMerged 关系+$edgesNew 悬空$dangling 跳过$skippedItems 失败${failed.size}",
                     )
                 }
                 onChanged()
@@ -1892,10 +1897,13 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // 0 条关系必须解释：不说清，用户只能以为系统坏了
                         if (edgesNew == 0 && nodesNew + nodesMerged > 0) {
                             append(
-                                if (dangling > 0) {
-                                    "（另有 $dangling 条因找不到源节点被丢弃，见诊断日志）"
-                                } else {
-                                    "（这次模型没给出关系——可以重提一次试试）"
+                                when {
+                                    skippedItems > 0 ->
+                                        "（$skippedItems 个条目字段名不对被跳过，见诊断日志）"
+                                    dangling > 0 ->
+                                        "（另有 $dangling 条因找不到源节点被丢弃，见诊断日志）"
+                                    else ->
+                                        "（这次模型没给出关系——可以重提一次试试）"
                                 },
                             )
                         } else if (dangling > 0) {

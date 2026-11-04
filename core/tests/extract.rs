@@ -165,6 +165,22 @@ fn 边分配_去括号后撞名_不瞎挂() {
     assert_eq!(store.notes.dangling_edges.len(), 1);
 }
 
+/// S52 回归：模型把边的 from/to 写成 source/target 时，整批边不能丢。
+/// 实测一篇笔记输出 30 条边全用 source/target，解析只认 from/to → 全部跳过 →
+/// 用户看到「一条关系都没有」。
+#[test]
+fn 边解析_认_source_target_别名() {
+    let mut store = NodeStore::new();
+    let a = r#"{"nodes":[{"title":"学习","statements":[{"content":"学习分编码、巩固、提取三步。","kind":"ai_written","citations":[{"file":"m.md","line":1,"quote":"学习分三步"}]}]}],
+"edges":[{"source":"学习","target":"编码","type":"Use","note":"编码是第一步。"}]}"#.to_string();
+    let b = llm_json("编码", "编码是第一步。", "编码是第几步？", 2, "");
+    process_content(&mut store, "a.md", &a, "m", "t", false).unwrap();
+    process_content(&mut store, "b.md", &b, "m", "t", false).unwrap();
+    store.apply_edges();
+    assert_eq!(store.notes.edges_applied, 1, "source/target 也要认");
+    assert!(store.notes.dangling_edges.is_empty(), "{:?}", store.notes.dangling_edges);
+}
+
 #[test]
 fn 整链_两次提取_写出可读回_引文全绿() {
     let tmp = std::env::temp_dir().join(format!("condense-test-{}", std::process::id()));

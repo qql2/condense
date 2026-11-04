@@ -109,7 +109,8 @@ pub const FORMAT_ANCHOR: &str = "\n\n输出要求：只输出一个 JSON 对象�
 \"edges\":[{\"from\":\"概念A\",\"to\":\"概念B\",\"type\":\"Base|Child|Use|Mention|Contradicts\",\"note\":\"一句话具体关系\"}]}\
 \n\
 边的 from/to 必须与 nodes 里某个 title **逐字相同**（连括号、书名号、标点都一样）。\
-只写简称或另起一个名字，这条边会被整条丢掉——宁可把 title 抄全，也不要缩写。";
+只写简称或另起一个名字，这条边会被整条丢掉——宁可把 title 抄全，也不要缩写。\
+字段名固定是 from / to / type / note，不许写成 source / target——换了名字同样会被丢掉。";
 
 /* ────────────────────────── Cortex §3.1 检索原语 ────────────────────────── */
 
@@ -338,12 +339,18 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
     if let Some(arr) = obj.get("edges").and_then(|v| v.as_arr()) {
         for (i, e) in arr.iter().enumerate() {
             let ctx = format!("{src_file} edges[{i}]");
-            let (Some(from), Some(to), Some(etype)) = (
-                e.get("from").and_then(|x| x.as_str()),
-                e.get("to").and_then(|x| x.as_str()),
-                e.get("type").and_then(|x| x.as_str()),
-            ) else {
-                skip(format!("{ctx} 缺 from/to/type，跳过")); continue;
+            // S52：模型经常把 from/to 写成 source/target。
+            // 实测一篇笔记输出 30 条边全用 source/target，而解析只认 from/to，
+            // 于是 30 条全被跳过——用户看到的就是「一条关系都没有」。
+            // 这里是**外部输入**，宽容读取比让整篇丢关系划算：优先 from/to，退回 source/target。
+            let from = e.get("from").and_then(|x| x.as_str())
+                .or_else(|| e.get("source").and_then(|x| x.as_str()));
+            let to = e.get("to").and_then(|x| x.as_str())
+                .or_else(|| e.get("target").and_then(|x| x.as_str()));
+            let etype = e.get("type").and_then(|x| x.as_str());
+            let (Some(from), Some(to), Some(etype)) = (from, to, etype) else {
+                skip(format!("{ctx} 缺 from/to/type（也没有 source/target），跳过"));
+                continue;
             };
             edges.push(RawEdge {
                 from: from.to_string(),
@@ -745,6 +752,8 @@ pub struct ExtractReport {
 pub struct Processed {
     pub nodes: usize,
     pub titles: Vec<String>,
+    /// 解析阶段丢掉的条目（S52）：缺字段 / 非法值。要在界面上报出来。
+    pub skipped: Vec<String>,
 }
 
 /// 单文件的处理单元，独立出来便于测试（不打真 API：传 dry 内容）。
@@ -772,7 +781,7 @@ pub fn process_content(
         }
     }
     store.raw_edges.extend(edges);
-    Ok(Processed { nodes: count, titles })
+    Ok(Processed { nodes: count, titles, skipped })
 }
 
 /// 逐篇提取进度（D12）：每完成一篇（含缓存命中）回调一次。
@@ -924,6 +933,11 @@ pub struct ApplyStats {
     pub dangling_edges: Vec<String>,
     /// 合并时去重掉的边。
     pub dup_edges: usize,
+    /// 解析阶段被跳过的条目（S52）。
+    ///
+    /// 以前只 `eprintln!` 到 stderr，而 vivo 屏蔽第三方 logcat —— 等于没记。
+    /// 现在传出去，界面能说「这次跳过了 N 个条目」。
+    pub skipped: Vec<String>,
 }
 
 /// 把模型返回的一段内容落到库里（一篇材料）。
@@ -977,6 +991,7 @@ pub fn apply_extraction(
     Ok(ApplyStats {
         nodes, new_nodes, statements, inferred, written, renamed, citation_errors,
         edges: notes.edges_applied, dangling_edges: notes.dangling_edges, dup_edges: notes.dup_edges,
+        skipped: processed.skipped,
     })
 }
 

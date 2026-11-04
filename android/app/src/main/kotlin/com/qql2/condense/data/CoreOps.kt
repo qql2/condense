@@ -240,6 +240,13 @@ object CoreOps {
         val danglingEdges: List<String> = emptyList(),
         /** 合并时去重掉的边（同一对概念的同类型边已存在）。 */
         val dupEdges: Int = 0,
+        /**
+         * 解析阶段被跳过的条目（S52）：模型给了，但缺字段 / 字段名不对。
+         *
+         * 实测：模型把边的 from/to 写成 source/target，30 条边全部在这里被跳过，
+         * 用户看到「一条关系都没有」。现在必须把实物报到界面上。
+         */
+        val skipped: List<String> = emptyList(),
     ) {
         val mergedNodes: Int get() = (nodes - newNodes).coerceAtLeast(0)
     }
@@ -262,6 +269,7 @@ object CoreOps {
         val edges: Int = 0,
         val dupEdges: Int = 0,
         val dangling: List<String> = emptyList(),
+        val skipped: List<String> = emptyList(),
     )
 
     /**
@@ -300,7 +308,7 @@ object CoreOps {
         return Result.success(
             ExtractResult(
                 r.nodes, r.newNodes, r.statements, r.inferred, r.citationErrors,
-                r.edges, r.dangling, r.dupEdges,
+                r.edges, r.dangling, r.dupEdges, r.skipped,
             ),
         )
     }
