@@ -8,8 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 
 /**
  * 提取期间的前台服务（S57）。
@@ -131,6 +133,39 @@ class ExtractService : Service() {
         }
     }
 
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        // 第二层保活：厂商 ROM（Realme/ColorOS 有 cached_apps_freezer）即使承认
+        // 前台服务，也可能把进程冻结、或让 Wi-Fi 掉进省电态。网盘类应用通常
+        // 同时持有 CPU 锁与 Wi-Fi 锁，这里补上，且只在提取这几分钟里持有。
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "condense:extract").apply {
+                setReferenceCounted(false)
+                // 带超时获取：万一四条收尾路径全漏了，系统也会在 11 分钟后自动放掉，
+                // 不会因为一个 bug 把手机整夜挂着。
+                acquire(11 * 60 * 1000L)
+            }
+        }
+        runCatching {
+            // 必须用 applicationContext：WifiManager 直接绑 Service 会泄漏。
+            val wm = applicationContext.getSystemService(WifiManager::class.java)
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "condense:extract").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val text = intent?.getStringExtra(EXTRA_TEXT) ?: "正在提取…"
         runCatching {
@@ -153,6 +188,10 @@ class ExtractService : Service() {
 
     override fun onDestroy() {
         running = false
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        wakeLock = null
+        wifiLock = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {

@@ -1,8 +1,12 @@
 package com.qql2.condense.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import com.qql2.condense.ExtractService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -1634,6 +1638,34 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     var extractJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // S53：当前在飞的请求对象。取消 / 硬超时要能 disconnect 它——
     // 协程取消只能把 Job 标成 cancelled，中断不了阻塞的 socket read。
+    // S57 最后一环：Realme/ColorOS 的后台管控无视前台服务 + CPU/Wi-Fi 锁
+    // （实测三层全在仍 95 秒 abort），只有进了电池优化白名单才能后台跑完
+    // （实测加白名单后 187 秒 HTTP 200）。所以面板里要给用户一个可执行的入口。
+    val powerMgr = ctx.getSystemService(PowerManager::class.java)
+    val batteryWarning = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+        !powerMgr.isIgnoringBatteryOptimizations(ctx.packageName)
+
+    fun openBatterySettings() {
+        runCatching {
+            ctx.startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${ctx.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure {
+            // 部分 ROM 没有这个直达入口，退到应用详情页让用户自己找「电池」。
+            runCatching {
+                ctx.startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${ctx.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
+
     var activeApi by remember { mutableStateOf<ChatApi?>(null) }
     // S57：通知权限在点「提取」时才问——此时用户知道为什么要通知。
     // 拒绝也不拦提取：前台服务的保活不依赖通知能不能显示，只是用户看不见进度。
@@ -2127,6 +2159,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         if (showExtract) {
             ExtractSheet(
                 run = r,
+                batteryWarning = batteryWarning,
+                onOpenBatterySettings = { openBatterySettings() },
                 // S53：先断开连接再取消协程。只 cancel 协程的话，阻塞的 read 还在跑，
                 // 用户以为停了，请求其实继续占着网络（还可能继续计费）。
                 onCancel = {

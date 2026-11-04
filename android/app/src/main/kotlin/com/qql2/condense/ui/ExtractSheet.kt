@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -119,6 +120,9 @@ fun ExtractSheet(
     run: ExtractRun,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
+    /** S57：厂商 ROM 的后台管控无视前台服务，没进电池优化白名单就会掉连接。 */
+    batteryWarning: Boolean = false,
+    onOpenBatterySettings: () -> Unit = {},
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(run.finished, run.stage) {
@@ -155,6 +159,28 @@ fun ExtractSheet(
         },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+            // S57：白名单是厂商 ROM 上的硬门槛，光靠前台服务挡不住。
+            // 只在任务没结束时提示，不弹窗、不拦截提取，用户自己决定去不去开。
+            if (batteryWarning && !run.finished) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "切到后台会被这台手机掐断连接，请允许「忽略电池优化」。",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onOpenBatterySettings) { Text("去开启") }
+                    }
+                }
+            }
             // ── 总进度：按篇，方块 ──
             if (run.total > 0) {
                 Row(

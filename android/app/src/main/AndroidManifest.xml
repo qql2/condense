@@ -14,6 +14,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- S57 第二层：CPU 锁 + Wi-Fi 锁，只在提取期间持有（WifiLock 也走这个权限）。 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 让提取面板能一键打开「忽略电池优化」的系统弹窗（normal 权限，不弹权限框）。 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- 对话要联网（模型在远端）。**但不连 PC 后端**：手机自己直连模型网关，
          用户的要求是「手机能独立使用，不依赖外部服务器」。
