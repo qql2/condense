@@ -1598,6 +1598,14 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     // 用库路径做 key：切库之后材料列表必须重读，否则显示的是上一个库的原材料
     var list by remember(libraryKey) { mutableStateOf(Materials.list(ctx)) }
     var busy by remember { mutableStateOf(false) }
+    // S49：提取一篇要等 2~3 分钟，屏幕一灭 App 就退到后台，长连接容易被系统回收。
+    // 只在提取/导入期间保持常亮，结束立刻放开——这是 App 自己的窗口属性，
+    // 不碰用户的系统设置（屏幕超时、亮度一律不动）。
+    val rootView = LocalView.current
+    DisposableEffect(busy) {
+        rootView.keepScreenOn = busy
+        onDispose { rootView.keepScreenOn = false }
+    }
     var progress by remember { mutableStateOf<String?>(null) }
     var msg by remember { mutableStateOf<String?>(null) }
     var isErr by remember { mutableStateOf(false) }

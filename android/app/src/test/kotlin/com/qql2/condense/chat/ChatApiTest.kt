@@ -2,6 +2,7 @@ package com.qql2.condense.chat
 
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -94,12 +95,65 @@ class ChatApiTest {
     }
 
     @Test
-    fun `连不上时是失败而不是抛异常`() {
+    fun `连不上时是失败而不是抛异常，且说清是没连上`() {
         // 用一个必然关闭的端口（1 号端口不会有人监听）
         val r = ChatApi("http://127.0.0.1:1/v1/chat/completions", "k", "m").chat("s", emptyList(), "q")
         assertTrue(r is ChatResult.Fail)
-        val reason = (r as ChatResult.Fail).reason
-        assertTrue("文案要说「没有收到回复」而不是「发送失败」：$reason", reason.contains("没有收到回复"))
+        val f = r as ChatResult.Fail
+        // S49：以前三种断法都只说「没有收到回复」，分不出是没连上、没发完、还是发出去没回。
+        assertTrue("要说清断在连接阶段：${f.reason}", f.reason.contains("没连上网关"))
+        assertTrue("重试过就要说：${f.reason}", f.reason.contains("重试"))
+    }
+
+    /**
+     * S49 的核心行为：网络层断了要**换一条连接重来**，且第二次成功就正常返回。
+     * 用「第一次 503、第二次 200」的假网关钉住：请求次数必须是 2，不是 1 也不是 3。
+     */
+    @Test
+    fun `5xx 换连接重试一次，第二次成功就正常返回`() {
+        val hits = AtomicInteger(0)
+        val s = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        s.createContext("/v1/chat/completions") { ex ->
+            ex.requestBody.readBytes()
+            val n = hits.incrementAndGet()
+            if (n == 1) {
+                val b = "upstream down".toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(503, b.size.toLong())
+                ex.responseBody.use { it.write(b) }
+            } else {
+                val b = okBody("第二次成功").toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, b.size.toLong())
+                ex.responseBody.use { it.write(b) }
+            }
+        }
+        s.start()
+        server = s
+        val r = ChatApi("http://127.0.0.1:${s.address.port}/v1/chat/completions", "k", "m")
+            .chat("s", emptyList(), "q")
+        assertTrue("第二次该成功：$r", r is ChatResult.Ok)
+        assertEquals("第二次成功", (r as ChatResult.Ok).reply)
+        assertEquals("应该恰好请求两次", 2, hits.get())
+    }
+
+    /** 4xx 是请求本身不对，重发只会再错一次还多扣一次钱——必须只请求一次。 */
+    @Test
+    fun `4xx 不重试，只请求一次`() {
+        val hits = AtomicInteger(0)
+        val s = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        s.createContext("/v1/chat/completions") { ex ->
+            ex.requestBody.readBytes()
+            hits.incrementAndGet()
+            val b = """{"error":{"message":"bad request"}}""".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(400, b.size.toLong())
+            ex.responseBody.use { it.write(b) }
+        }
+        s.start()
+        server = s
+        val r = ChatApi("http://127.0.0.1:${s.address.port}/v1/chat/completions", "k", "m")
+            .chat("s", emptyList(), "q")
+        assertTrue(r is ChatResult.Fail)
+        assertEquals("4xx 不该重试", 1, hits.get())
     }
 
     @Test

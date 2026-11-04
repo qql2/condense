@@ -1,5 +1,6 @@
 package com.qql2.condense.chat
 
+import com.qql2.condense.data.Diagnostics
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -20,7 +21,12 @@ sealed interface ChatResult {
      * 不要按字数估一个看起来很像的数字，那个数字会被拿去算钱。
      */
     data class Ok(val reply: String, val inTokens: Int = 0, val outTokens: Int = 0) : ChatResult
-    data class Fail(val reason: String) : ChatResult
+
+    /**
+     * [retryable] 由 [ChatApi] 内部判断：**网络层断了**才算可重试，请求本身有问题（4xx）不算，
+     * 重发只会再错一次还多扣一次钱。默认 false，老调用点不用改。
+     */
+    data class Fail(val reason: String, val retryable: Boolean = false) : ChatResult
 }
 
 /**
@@ -91,8 +97,61 @@ class ChatApi(
         return post(body, timeoutMs)
     }
 
-    /** 真正的 HTTP。chat 与 complete 只在这里汇合，免得两份超时/错误处理各错一次。 */
+    /** 网络层失败最多再试 1 次（见 [post]）。 */
+    private val maxRetry = 1
+    private val retryBackoffMs = 1_500L
+
+    /**
+     * 真正的 HTTP。chat 与 complete 只在这里汇合，免得两份超时/错误处理各错一次。
+     *
+     * ## S49：外面再包一层重试
+     *
+     * 真机上出现「等 40 秒后 SocketException: Software caused connection abort」，两次都断；
+     * 而**同一时刻同一台手机**用 curl 打同一个网关能跑满 103 秒，同一个 APK 在模拟器上
+     * 等满 154 秒也拿到了回复。也就是说：不是网络不通、不是网关掐长请求、不是这版代码。
+     * 断的是**那一条 TCP 连接**。换一条连接大概率就过去了，所以值得再试一次。
+     *
+     * 只试一次：单篇提取本来就要等 2~3 分钟，再翻一倍用户会以为死机。
+     */
     private fun post(body: String, timeoutMs: Int): ChatResult {
+        var last: ChatResult.Fail? = null
+        for (attempt in 0..maxRetry) {
+            if (attempt > 0) {
+                Diagnostics.append("chat 第 ${attempt + 1} 次尝试（上次：${last?.reason}）")
+                Thread.sleep(retryBackoffMs)
+            }
+            when (val r = postOnce(body, timeoutMs, attempt)) {
+                is ChatResult.Ok -> return r
+                is ChatResult.Fail -> {
+                    last = r
+                    if (!r.retryable) return r
+                }
+            }
+        }
+        return last ?: ChatResult.Fail("请求失败（无详情）")
+    }
+
+    /**
+     * 一次请求分三段。断在哪一段，对用户的含义完全不同，所以不能只报异常名：
+     * 没连上 = 网络/域名/网关挂了；没发完 = body 被拒或连接半路断；
+     * 发出去没回 = 请求可能已经在模型那侧跑起来了（这种重发要小心重复计费）。
+     */
+    private enum class Phase(val label: String) {
+        CONNECT("连接"),
+        WRITE("发送"),
+        READ("等回复"),
+    }
+
+    private fun phaseText(p: Phase): String = when (p) {
+        Phase.CONNECT -> "没连上网关"
+        Phase.WRITE -> "请求没发完"
+        Phase.READ -> "发出去了但没等到回复"
+    }
+
+    private fun postOnce(body: String, timeoutMs: Int, attempt: Int): ChatResult {
+        val t0 = System.currentTimeMillis()
+        var phase = Phase.CONNECT
+        var sent = 0
         val conn = try {
             (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -101,18 +160,31 @@ class ChatApi(
                 readTimeout = timeoutMs
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Authorization", "Bearer $apiKey")
+                // 不复用连接池里的旧连接。长请求最容易踩「对端已经把连接关了、池里还留着」，
+                // 复用它会在发请求第一步直接断，看起来像网关挂了。
+                setRequestProperty("Connection", "close")
+                // 明确自报身份：不是伪装，是说清楚是谁在请求。
+                // 某些网关/CDN 对空 UA、默认 Dalvik UA 的策略更严。
+                setRequestProperty("User-Agent", "Condense-Android/0.1")
             }
         } catch (e: Exception) {
+            note(t0, attempt, phase, sent, e)
             return ChatResult.Fail("接口地址不合法：${e.message}")
         }
 
         return try {
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            phase = Phase.WRITE
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            conn.outputStream.use { it.write(bytes) }
+            sent = bytes.size
+            phase = Phase.READ
             val code = conn.responseCode
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            note(t0, attempt, phase, sent, null, code)
             if (code !in 200..299) {
-                ChatResult.Fail("${code} ${shortError(text)}")
+                // 5xx 是服务端自己出事，值得重试；4xx 是请求本身不对，重发只会再错一次。
+                ChatResult.Fail("${code} ${shortError(text)}", retryable = code >= 500)
             } else {
                 val (tin, tout) = extractUsage(text)
                 ChatResult.Ok(extractContent(text), tin, tout)
@@ -120,18 +192,57 @@ class ChatApi(
         } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
             // 真机实测踩到：某些网络下网关出示的证书 SAN 只有 IP，域名对不上。
             // 原文「Hostname www.packyapi.ai not verified」对用户毫无意义，说清是什么事。
+            note(t0, attempt, phase, sent, e)
             ChatResult.Fail("网关证书和域名对不上（当前网络可能有代理/劫持）：换网络或换接口地址")
         } catch (e: IOException) {
-            // 超时不等于失败：请求可能已经在模型那侧跑完了。文案要说清"没有回复"，
-            // 而不是"发送失败"，否则用户会重发一次，两次都扣钱。
-            ChatResult.Fail("没有收到回复（${e.javaClass.simpleName}）：${e.message}")
+            val secs = (System.currentTimeMillis() - t0) / 1000
+            // HttpURLConnection 是**懒连接**：openConnection() 只是造对象，真正建 TCP 发生在
+            // 第一次 I/O（也就是 outputStream 那里）。所以「域名解析不了 / 对方拒连」会落在
+            // WRITE 阶段——按异常类型纠回来，否则界面会说「请求没发完」，把用户引到错的方向。
+            val p = when (e) {
+                is java.net.ConnectException,
+                is java.net.UnknownHostException,
+                is java.net.NoRouteToHostException,
+                -> Phase.CONNECT
+                else -> phase
+            }
+            note(t0, attempt, p, sent, e)
+            // 说清断在哪一段、等了多久——「没有收到回复」查不出东西。
+            ChatResult.Fail(
+                buildString {
+                    append(phaseText(p)).append('，').append(secs).append(" 秒后断开")
+                    append("（").append(e.javaClass.simpleName).append("）：").append(e.message)
+                    if (attempt >= maxRetry) append("。已自动换连接重试 ").append(maxRetry).append(" 次仍失败")
+                },
+                retryable = true,
+            )
         } catch (e: Exception) {
             // message 可能为 null（NetworkOnMainThreadException 就是），
             // 那就把异常类型说出来——「请求出错：null」等于没说。
+            note(t0, attempt, phase, sent, e)
             ChatResult.Fail("请求出错（${e.javaClass.simpleName}）：${e.message ?: "无详情"}")
         } finally {
             conn.disconnect()
         }
+    }
+
+    /**
+     * 一条请求一行账，写进 diag.log：第几次、断在哪段、多少毫秒、发了多少字节、HTTP 码、异常。
+     *
+     * 为什么必须落盘：vivo 屏蔽第三方 logcat（这台的 pid 日志行数就是 0），
+     * 上次排查只剩「SocketException」六个字可用，其余全靠猜。
+     */
+    private fun note(t0: Long, attempt: Int, phase: Phase, sent: Int, e: Throwable?, code: Int? = null) {
+        val ms = System.currentTimeMillis() - t0
+        Diagnostics.append(
+            buildString {
+                append("chat #").append(attempt + 1).append(' ').append(phase.label)
+                append(' ').append(ms).append("ms")
+                if (sent > 0) append(" 已发").append(sent).append('B')
+                if (code != null) append(" HTTP=").append(code)
+                append(' ').append(e?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "完成")
+            },
+        )
     }
 
     /**
