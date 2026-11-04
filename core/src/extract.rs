@@ -109,6 +109,7 @@ pub const FORMAT_ANCHOR: &str = "\n\n输出要求：只输出一个 JSON 对象�
 \"edges\":[{\"from\":\"概念A\",\"to\":\"概念B\",\"type\":\"Base|Child|Use|Mention|Contradicts\",\"note\":\"一句话具体关系\"}]}\
 \n\
 边的 from/to 必须与 nodes 里某个 title **逐字相同**（连括号、书名号、标点都一样）。\
+也可以写它在 nodes 里的 id（两种都认），但必须与被引用的那个节点一致。\
 只写简称或另起一个名字，这条边会被整条丢掉——宁可把 title 抄全，也不要缩写。\
 字段名固定是 from / to / type / note，不许写成 source / target——换了名字同样会被丢掉。";
 
@@ -283,6 +284,10 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
     let mut skipped = Vec::new();
     let mut skip = |ctx: String| skipped.push(ctx);
     let mut nodes = Vec::new();
+    // S55：模型常给每个节点一个 snake_case 的 `id`，edges 里用 id 引用而不是 title。
+    // 实测三篇共 170 条边，70 条（41%）因为只认 title 被判悬空——它们写的全是 id。
+    // 这里先建 id → title 的映射，解析边时先把 id 换回 title。
+    let mut id_to_title: BTreeMap<String, String> = BTreeMap::new();
     if let Some(arr) = obj.get("nodes").and_then(|v| v.as_arr()) {
         for (i, n) in arr.iter().enumerate() {
             let ctx = format!("{src_file} nodes[{i}]");
@@ -290,6 +295,12 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
                 skip(format!("{ctx} 缺 title，整节点跳过")); continue;
             };
             let title = title.to_string();
+            if let Some(id) = n.get("id").and_then(|x| x.as_str()) {
+                let k = normalize_name(id);
+                if !k.is_empty() {
+                    id_to_title.insert(k, title.clone());
+                }
+            }
             let mut statements = Vec::new();
             if let Some(ss) = n.get("statements").and_then(|v| v.as_arr()) {
                 for (j, s) in ss.iter().enumerate() {
@@ -336,6 +347,14 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
         }
     }
     let mut edges = Vec::new();
+    // 端点先过一道 id → title：模型用 id 引用时在这里换成 title，
+    // 后续 apply_edges 的匹配逻辑一行不用改。
+    let resolve = |v: &str| -> String {
+        id_to_title
+            .get(&normalize_name(v))
+            .cloned()
+            .unwrap_or_else(|| v.to_string())
+    };
     if let Some(arr) = obj.get("edges").and_then(|v| v.as_arr()) {
         for (i, e) in arr.iter().enumerate() {
             let ctx = format!("{src_file} edges[{i}]");
@@ -353,8 +372,8 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
                 continue;
             };
             edges.push(RawEdge {
-                from: from.to_string(),
-                to: to.to_string(),
+                from: resolve(from),
+                to: resolve(to),
                 etype: etype.to_string(),
                 note: e.get("note").and_then(|x| x.as_str()).unwrap_or("").to_string(),
             });

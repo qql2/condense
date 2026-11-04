@@ -181,6 +181,32 @@ fn 边解析_认_source_target_别名() {
     assert!(store.notes.dangling_edges.is_empty(), "{:?}", store.notes.dangling_edges);
 }
 
+/// S55 回归：模型给节点 `id`（snake_case），边用 id 引用而不是 title。
+/// 实测三篇共 170 条边、70 条因「只认 title」被判悬空，占 41%。
+#[test]
+fn 边解析_用节点id引用时先换成title() {
+    let a = r#"{"nodes":[
+        {"id":"info","title":"信息","statements":[{"content":"信息是外部符号。","kind":"ai_written","citations":[{"file":"m.md","line":1,"quote":"信息是外部符号"}]}]},
+        {"id":"knowledge","title":"知识","statements":[{"content":"知识是组织后的信息。","kind":"ai_written","citations":[{"file":"m.md","line":2,"quote":"知识是组织后的信息"}]}]}
+    ],"edges":[{"source":"info","target":"knowledge","type":"Base","note":"知识以信息为材料。"}]}"#;
+    let (nodes, edges, skipped) = parse_extraction(a, "x.md").expect("解析");
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].from, "信息", "id 应换成 title");
+    assert_eq!(edges[0].to, "知识", "target 也要换");
+    assert!(skipped.is_empty(), "{skipped:?}");
+}
+
+/// 反面：边直接用 title 时不受伤（没有 id 或 id 对不上时原样保留）。
+#[test]
+fn 边解析_直接用title时不受id映射影响() {
+    let a = r#"{"nodes":[{"id":"x1","title":"甲","statements":[]}],
+        "edges":[{"from":"乙","to":"甲","type":"Use","note":"n"}]}"#;
+    let (_, edges, _) = parse_extraction(a, "x.md").expect("解析");
+    assert_eq!(edges[0].from, "乙", "对不上的端点保持原样，交给后续当悬空记账");
+    assert_eq!(edges[0].to, "甲");
+}
+
 #[test]
 fn 整链_两次提取_写出可读回_引文全绿() {
     let tmp = std::env::temp_dir().join(format!("condense-test-{}", std::process::id()));
