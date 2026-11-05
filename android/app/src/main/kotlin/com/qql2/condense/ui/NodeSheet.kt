@@ -1495,13 +1495,10 @@ private fun EdgeList(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (r.dir == "in") {
-                                    Text(
-                                        "写在「${r.target}」里，去那边改",
-                                        style = Ty.caption(),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                // 入边这里原来还有一句「写在「X」里，去那边改」（S66 去掉）。
+                                // 理由：每条入边都挂一句同样的话，一屏里全是这行灰字，
+                                // 把真正有用的「关系是什么」淹掉了；而「←」已经说明了方向，
+                                // 想过去改点开这颗关系就有「跳到「X」」——该说的话在那一步说。
                             }
                             Text(
                                 r.status,
