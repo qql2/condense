@@ -1607,10 +1607,12 @@ private const val EXTRACT_HARD_TIMEOUT_MS = 10 * 60 * 1000L
 @Composable
 private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    // S59：**不能是 rememberCoroutineScope()**。切 tab 时 Pager 把这页从组合里摘掉，
+    // Composable 的 scope 跟着取消，提取就成了半截。交给进程级的 ExtractRunner。
+    val scope = ExtractRunner.scope
     // 用库路径做 key：切库之后材料列表必须重读，否则显示的是上一个库的原材料
     var list by remember(libraryKey) { mutableStateOf(Materials.list(ctx)) }
-    var busy by remember { mutableStateOf(false) }
+    var busy by ExtractRunner.busyState
     // S49：提取一篇要等 2~3 分钟，屏幕一灭 App 就退到后台，长连接容易被系统回收。
     // 只在提取/导入期间保持常亮，结束立刻放开——这是 App 自己的窗口属性，
     // 不碰用户的系统设置（屏幕超时、亮度一律不动）。
@@ -1629,13 +1631,15 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     val sheetHolder = rememberSaveableStateHolder()
 
     // 提取过程（S35）：面板只读这份状态，不自己推算进度
-    var extract by remember { mutableStateOf<ExtractRun?>(null) }
-    var showExtract by remember { mutableStateOf(false) }
+    // S59：这三个原本是 remember —— 切 tab 回来全变回 null/false，
+    // 任务还在后台跑，面板却是空的。委托到进程级单例，与 scope 同生命周期。
+    var extract by ExtractRunner.runState
+    var showExtract by ExtractRunner.showState
     /** 正在等第二下的材料名（移除是两下确认，S39） */
     var confirmRemove by remember { mutableStateOf<String?>(null) }
     /** 全局撤销条（S41）：移除是可撤销的，条子挂在 AppRoot 上 */
     val undo = LocalUndo.current
-    var extractJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var extractJob by ExtractRunner.jobState
     // S53：当前在飞的请求对象。取消 / 硬超时要能 disconnect 它——
     // 协程取消只能把 Job 标成 cancelled，中断不了阻塞的 socket read。
     // S57 最后一环：Realme/ColorOS 的后台管控无视前台服务 + CPU/Wi-Fi 锁
@@ -1666,7 +1670,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         }
     }
 
-    var activeApi by remember { mutableStateOf<ChatApi?>(null) }
+    var activeApi by ExtractRunner.apiState
     // S57：通知权限在点「提取」时才问——此时用户知道为什么要通知。
     // 拒绝也不拦提取：前台服务的保活不依赖通知能不能显示，只是用户看不见进度。
     val notifPerm = rememberLauncherForActivityResult(
