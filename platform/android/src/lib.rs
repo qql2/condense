@@ -638,6 +638,54 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 .map_err(|e| format!("写 goals: {e}"))?;
             Ok(format!("{{\"ok\":true,\"what\":{}}}", jstr(&what)))
         }
+        "goal_draft_prompt" => {
+            // AI 起草目标：手机端自己发请求，内核只负责**说什么**。
+            // 与 extract_prompt 同一个分法（手机已有可用的网络栈，内核不养第二套 HTTP）。
+            // 提示词与节点清单拼法来自 core（PC 的 /api/goal/draft 用同一份），
+            // 两边同一句话必须挑出同一批核心节点。
+            let root = session_root(dir);
+            let desc = str_arg("description")?.trim().to_string();
+            if desc.is_empty() {
+                return Err("先说一句你想学什么".into());
+            }
+            let digest = condense::goals::node_digest_at(&root.join("nodes"))?;
+            let (system, user) = condense::dialogue::goal_draft_messages(&digest, &desc);
+            Ok(format!("{{\"system\":{},\"user\":{}}}", jstr(&system), jstr(&user)))
+        }
+        "goal_save" => {
+            // 保存目标（AI 起草你认可 / 手动建都走这里）。
+            // 逻辑在 core（goals::save_goal_at）：校验、排序、新建即激活、日志文案都只有一处，
+            // PC 的 /api/goal/save 用的是同一份。
+            let root = session_root(dir);
+            let title = str_arg("title")?;
+            let via = opt_str_arg("via").unwrap_or_else(|| "manual".into());
+            let nodes = a
+                .get("nodes")
+                .and_then(|v| v.as_arr())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|e| {
+                            let t = e.get("title")?.as_str()?.to_string();
+                            let w = e.get("weight").and_then(|v| v.as_i64()).unwrap_or(3);
+                            Some((t, w))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let gf = condense::goals::save_goal_at(
+                &root.join("goals.json"),
+                &title,
+                nodes,
+                &via,
+                None,
+            )?;
+            let id = gf.active.clone().unwrap_or_default();
+            Ok(format!(
+                "{{\"ok\":true,\"id\":{},\"count\":{}}}",
+                jstr(&id),
+                gf.goals.len()
+            ))
+        }
         "goal_create" => {
             // 手机端新建学习目标。不写 Repo（那要整个仓库上下文），
             // 直接读-改-写 <库根>/goals.json，与 goals::save 同一套纪律：

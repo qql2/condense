@@ -30,7 +30,7 @@ use condense::edge_types;
 use condense::dialogue;
 use condense::repos::{lock_recover, ExtractProgressState, JobOutcome, Repo, RepoRegistry};
 use condense::extract::{now_shanghai, run_export, run_extract, ExtractProgress, DEFAULT_MODEL};
-use condense::goals::{self, GoalLog};
+use condense::goals::{self};
 use condense::json_mini::{parse_json, JsonValue};
 use condense::node_file::{read_node, title_to_filename, CondenseNode};
 use condense::node_file::NodeFileError;
@@ -2478,40 +2478,28 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
             let mut nodes: Vec<(String, i64)> = nodes_map
                 .iter()
                 .filter_map(|(t, w)| w.as_i64().map(|w| (t.clone(), w)))
-                .filter(|(_, w)| (1..=3).contains(w))
                 .collect();
-            if nodes.is_empty() {
-                respond_json(&mut stream, 400, "Bad Request", r#"{"ok":false,"error":"nodes 为空——目标里至少要有一个节点"}"#);
-                return;
-            }
             nodes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            let mut gf = goals::load(&repo).unwrap_or_default();
-            let mut log = Vec::new();
-            log.push(goals::stamp_log(if via == "draft" { "AI 起草，你认可后保存" } else { "手动创建" }));
-            if let Some(note) = field_str(&j, "note") {
-                if !note.is_empty() {
-                    log.push(GoalLog { at: now_shanghai(), by: "你".into(), what: format!("目标备注：{note}") });
-                }
-            }
-            let g = goals::Goal {
-                id: goals::new_goal_id(),
-                title,
-                created: now_shanghai(),
-                note: field_str(&j, "note"),
+            // 逻辑在 core（goals::save_goal_at）：手机端 AI 起草后保存走的是同一份
+            // ——校验、排序、新建即激活、日志文案都只有一处。
+            match goals::save_goal_at(
+                &goals::goals_path(&repo),
+                &title,
                 nodes,
-                log,
-            };
-            gf.goals.push(g);
-            let new_id = gf.goals.last().unwrap().id.clone();
-            gf.active = Some(new_id); // 新建即激活
-            let content = gf.to_json();
-            match goals::save(&repo, &gf) {
-                Ok(_) => {
-                    // goals 嵌在 graph.json 顶层——写完立刻刷快照，前端 reload 才拿得到
+                &via,
+                field_str(&j, "note"),
+            ) {
+                Ok(gf) => {
                     snapshot_after_write(&repo);
+                    let content = gf.to_json();
                     respond_json(&mut stream, 200, "OK", &format!(r#"{{"ok":true,"goals":{content}}}"#))
                 }
-                Err(e) => respond_json(&mut stream, 500, "Internal Server Error", &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e))),
+                Err(e) => respond_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+                ),
             }
         }
         ("POST", "/api/goal/adjust") => {

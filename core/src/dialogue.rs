@@ -772,17 +772,23 @@ pub const GOAL_DRAFT_SYSTEM_PROMPT: &str = r#"你是「凝结」的目标规划�
 - 与目标无关的领域一律不挑"#;
 
 /// AI 起草：目标描述 + 节点清单（title·度数 一行一个）→ (目标短名, 核心节点标题集)
+/// 起草要发给模型的两条消息。**PC 与手机共用这一份**——手机端没有 HTTP 客户端，
+/// 但提示词与拼法必须一致，否则同一句话在两边挑出的核心集不一样。
+pub fn goal_draft_messages(node_digest: &str, description: &str) -> (String, String) {
+    (
+        GOAL_DRAFT_SYSTEM_PROMPT.to_string(),
+        format!(
+            "===== 知识库节点清单（标题 · 连接数） =====\n{node_digest}\n\n===== 学习目标 =====\n{description}"
+        ),
+    )
+}
+
 pub fn goal_draft(api_key: &str, model: &str, node_digest: &str, description: &str) -> Result<(String, Vec<String>), String> {
-    let user = format!(
-        "===== 知识库节点清单（标题 · 连接数） =====\n{node_digest}\n\n===== 学习目标 =====\n{description}"
-    );
+    let (system, user) = goal_draft_messages(node_digest, description);
     let content = call_chat(
         api_key,
         model,
-        &[
-            ("system".into(), GOAL_DRAFT_SYSTEM_PROMPT.to_string()),
-            ("user".into(), user),
-        ],
+        &[("system".into(), system), ("user".into(), user)],
         0.2,
         16384,
         "goal-draft",

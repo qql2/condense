@@ -55,30 +55,42 @@ pub fn goals_path(repo: &Repo) -> PathBuf {
 /// 文件存在但解析失败（历史坏数据）→ 也按空目标集降级并提示——
 /// 用户不该被一份坏文件锁死（D27 note 缺引号事故：save 先写盘后响应，坏文件会留下）
 pub fn load(repo: &Repo) -> Result<GoalsFile, String> {
-    let p = goals_path(repo);
-    match fs::read_to_string(&p) {
+    Ok(load_at(&goals_path(repo)))
+}
+
+/// 按**文件路径**读（手机端只有库根目录，没有 Repo）。语义与 `load` 完全一致：
+/// 没有文件 = 空；有文件但坏 = 降到空并提示，而不是把用户锁死。
+pub fn load_at(path: &std::path::Path) -> GoalsFile {
+    let p = path;
+    match fs::read_to_string(p) {
         Ok(s) => match GoalsFile::parse(&s) {
-            Ok(g) => Ok(g),
+            Ok(g) => g,
             Err(e) => {
                 eprintln!("[goals] {} 解析失败，按空目标集降级: {e}", p.display());
-                Ok(GoalsFile::default())
+                GoalsFile::default()
             }
         },
-        Err(_) => Ok(GoalsFile::default()),
+        Err(_) => GoalsFile::default(),
     }
 }
 
 pub fn save(repo: &Repo, g: &GoalsFile) -> Result<PathBuf, String> {
+    let p = goals_path(repo);
+    save_at(&p, g)?;
+    Ok(p)
+}
+
+/// 按文件路径写（手机端入口）。自校验那一步与 `save` 共用，不各写一份。
+pub fn save_at(p: &std::path::Path, g: &GoalsFile) -> Result<(), String> {
     let content = g.to_json();
     // 写盘自校验：手拼 JSON 一旦漂移（漏引号/坏转义），当场报错而不是写坏文件
     // 让 GET/前端 JSON.parse 全线炸（D27 note 缺引号事故的教训）
     parse_json(&content).map_err(|e| format!("goals 序列化结果非法，拒绝写盘: {e}"))?;
-    let p = goals_path(repo);
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("建 {parent:?}: {e}"))?;
     }
-    atomic_write(&p, &content).map_err(|e| format!("写 {p:?}: {e}"))?;
-    Ok(p)
+    atomic_write(p, &content).map_err(|e| format!("写 {p:?}: {e}"))?;
+    Ok(())
 }
 
 impl GoalsFile {
@@ -221,6 +233,58 @@ pub fn set_weight(
     Ok(what)
 }
 
+/// 保存一个目标：AI 起草你认可 / 手动创建都走这里（PC 的 /api/goal/save 与手机同一个实现）。
+///
+/// 三条纪律与 PC 端一致：
+/// - 权重只收 1/2/3（别的值直接丢，不猜）
+/// - 排序权重降序、同权重按标题升序——目标里节点列表是给人看的，换顺序像"我加的东西跑位了"
+/// - **新建即激活**：刚建完就去复习，不用再点一次切换
+pub fn save_goal_at(
+    goals_path: &std::path::Path,
+    title: &str,
+    mut nodes: Vec<(String, i64)>,
+    via: &str,
+    note: Option<String>,
+) -> Result<GoalsFile, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("目标名字不能为空".into());
+    }
+    nodes.retain(|(_, w)| (1..=3).contains(w));
+    if nodes.is_empty() {
+        return Err("目标里至少要有一个节点".into());
+    }
+    nodes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut gf = load_at(goals_path);
+    if gf.goals.iter().any(|g| g.title == title) {
+        return Err(format!("已经有叫「{title}」的目标了"));
+    }
+    let mut log = vec![stamp_log(if via == "draft" {
+        "AI 起草，你认可后保存"
+    } else {
+        "手动创建"
+    })];
+    if let Some(n) = note.as_ref().filter(|s| !s.is_empty()) {
+        log.push(GoalLog {
+            at: crate::extract::now_shanghai(),
+            by: "你".into(),
+            what: format!("目标备注：{n}"),
+        });
+    }
+    gf.goals.push(Goal {
+        id: new_goal_id(),
+        title: title.to_string(),
+        created: crate::extract::now_shanghai(),
+        note,
+        nodes,
+        log,
+    });
+    gf.active = gf.goals.last().map(|g| g.id.clone());
+    save_at(goals_path, &gf)?;
+    Ok(gf)
+}
+
 pub fn stamp_log(what: &str) -> GoalLog {
     GoalLog { at: now_shanghai(), by: "你".into(), what: what.to_string() }
 }
@@ -237,9 +301,14 @@ pub fn new_goal_id() -> String {
 /// 节点清单 digest：`标题 · 连接数`（出+入），连接数降序——给模型「多枢纽」的直觉。
 /// 用于 AI 起草核心集（D27）。读 nodes 目录全量（537 个也就毫秒级）。
 pub fn node_digest(repo: &Repo) -> Result<String, String> {
+    node_digest_at(&repo.nodes)
+}
+
+/// 按目录生成 digest（手机端没有 Repo）。逻辑只有这一份，`node_digest` 委托到它。
+pub fn node_digest_at(nodes_dir: &std::path::Path) -> Result<String, String> {
     use crate::node_file::{is_node_path, read_node};
     let mut ns = Vec::new();
-    let rd = fs::read_dir(&repo.nodes).map_err(|e| format!("读 nodes 目录: {e}"))?;
+    let rd = fs::read_dir(nodes_dir).map_err(|e| format!("读 nodes 目录: {e}"))?;
     for p in rd.filter_map(|e| e.ok().map(|e| e.path())) {
         if is_node_path(&p) {
             let md = fs::read_to_string(&p).map_err(|e| format!("读 {:?}: {e}", p))?;
@@ -251,7 +320,7 @@ pub fn node_digest(repo: &Repo) -> Result<String, String> {
     let mut ind: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     // 出度已经在 ns 里，入度需要再扫一遍边——但边在节点文件里，上面已经读过；
     // 为了不再读一轮，把 (title, 出边列表) 也带上太重——直接第二遍轻扫即可。
-    for p in fs::read_dir(&repo.nodes).map_err(|e| format!("读 nodes 目录: {e}"))?.filter_map(|e| e.ok().map(|e| e.path())) {
+    for p in fs::read_dir(nodes_dir).map_err(|e| format!("读 nodes 目录: {e}"))?.filter_map(|e| e.ok().map(|e| e.path())) {
         if is_node_path(&p) {
             if let Ok(md) = fs::read_to_string(&p) {
                 if let Ok(n) = read_node(&md) {
@@ -272,4 +341,53 @@ pub fn node_digest(repo: &Repo) -> Result<String, String> {
         .map(|(t, deg)| format!("{} · {}", t, deg + ind.get(&t).copied().unwrap_or(0)))
         .collect::<Vec<_>>()
         .join("\n"))
+}
+
+#[cfg(test)]
+mod save_goal_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("condense-goals-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("goals.json")
+    }
+
+    #[test]
+    fn 保存时丢掉非法权重并降序排列() {
+        let p = tmp("order");
+        let gf = save_goal_at(
+            &p,
+            "本月目标",
+            vec![
+                ("低".into(), 1),
+                ("核心".into(), 3),
+                ("坏的".into(), 9),
+                ("相关".into(), 2),
+            ],
+            "draft",
+            None,
+        )
+        .expect("应当保存成功");
+        let g = &gf.goals[0];
+        let titles: Vec<&str> = g.nodes.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(titles, vec!["核心", "相关", "低"]);
+        assert_eq!(gf.active.as_deref(), Some(g.id.as_str()));
+        assert!(g.log[0].what.contains("AI 起草"));
+        // 落盘后能被读回（序列化没漂）
+        let back = load_at(&p);
+        assert_eq!(back.goals.len(), 1);
+        assert_eq!(back.goals[0].nodes.len(), 3);
+    }
+
+    #[test]
+    fn 重名与空节点都被拒绝() {
+        let p = tmp("dup");
+        save_goal_at(&p, "重名", vec![("甲".into(), 3)], "manual", None).unwrap();
+        assert!(save_goal_at(&p, "重名", vec![("乙".into(), 3)], "manual", None).is_err());
+        assert!(save_goal_at(&p, "空", vec![], "manual", None).is_err());
+        // 权重全非法 = 空
+        assert!(save_goal_at(&p, "全非法", vec![("丙".into(), 7)], "manual", None).is_err());
+    }
 }
