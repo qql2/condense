@@ -16,8 +16,8 @@ import org.junit.Test
  * 上下文构建与提示词的测试。
  *
  * 上下文是"模型能看到什么"的唯一来源：**它漏了什么，模型就答不出什么**。
- * 而提示词里那几条纪律（先判定、追问最多一个、不许输出提案块）都是用户抱怨过
- * 或能力边界决定的，写成断言防止以后被"顺手优化"掉。
+ * 而提示词里那几条纪律（先判定、追问最多一个、只放行两个写入 op、必须融合去重）
+ * 都是用户抱怨过或能力边界决定的，写成断言防止以后被"顺手优化"掉。
  */
 class CoachTest {
 
@@ -60,9 +60,11 @@ class CoachTest {
         assertTrue(c.contains("节点：XREAL 1S"))
         assertTrue(c.contains("状态：候选"))
         assertTrue(c.contains("别名：1S"))
-        // 每条陈述都要带来源标记——模型得知道哪句是 AI 写的、哪句是学生自己说的
-        assertTrue(c.contains("1. [AI 写的/deepseek-flash] 它是 AR 眼镜。"))
-        assertTrue(c.contains("2. [学生自己说的/deepseek-flash] 主打影院体验。"))
+        // 每条陈述都要带**脚注 id** + 来源：id 是模型写 absorbs 时唯一能指认的凭据
+        // （S68 写入通道），来源让它知道哪句是 AI 写的、哪句是学生自己说的。
+        // 格式与 PC 端 build_context 一致：`1. [id/kind] 文本`（不带模型名）。
+        assertTrue(c.contains("1. [s1/AI 写的] 它是 AR 眼镜。"))
+        assertTrue(c.contains("2. [s2/学生自己说的] 主打影院体验。"))
         // 依据必须带文件名与行号，否则教练没法"引材料"
         assertTrue(c.contains("依据《产品页.md:9》"))
         assertTrue(c.contains("«AR 眼镜»"))
@@ -114,8 +116,15 @@ class CoachTest {
         assertTrue(p.contains("追问最多一个"))
         // 不许只说"你理解得有点问题"——没有落点的评价
         assertTrue(p.contains("没有落点"))
-        // 能力边界：手机端还不能改数据，必须明确告诉模型别输出提案块
-        assertTrue(p.contains("不要输出 ```condense 提案块"))
+        // 写入通道（S68）：只放行两个 op，且必须靠学生确认才写盘
+        assertTrue(p.contains("写入正文"))
+        assertTrue(p.contains("\"op\":\"absorb\""))
+        assertTrue(p.contains("add_stmt"))
+        // 融合纪律：新话不能当第三条堆上去
+        assertTrue(p.contains("融合后的一条陈述"))
+        assertTrue(p.contains("不是把新句子接在旧句子后面"))
+        // 手机端执行不了的 op 不许提，免得给一颗点了没反应的按钮
+        assertTrue(p.contains("不要输出手机端执行不了的 op"))
         // 讲解档是默认，不许反问
         assertTrue(p.contains("直接给答案，不许反问他"))
         assertFalse("提示词里不该出现「用提问引导」这种把反问当默认的旧纪律", p.contains("用提问引导"))
