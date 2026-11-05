@@ -1122,6 +1122,8 @@ private fun StatementList(
     var isError by remember(node.title) { mutableStateOf(false) }
     // 改完的条目在快照刷新前先用本地文本显示（写盘已经成功，这是事实不是乐观更新）
     var replaced by remember(node.title) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // 哪条陈述的历史面板开着（按脚注 id）
+    var historyId by remember(node.title) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(msg, isError) {
         if (msg != null && !isError) {
@@ -1249,11 +1251,27 @@ private fun StatementList(
                     }
                     if (f?.history?.isNotEmpty() == true) {
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            "历史 ${f.history.size} 条（改过 ${f.history.count { it.depth == 0 }} 次）",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        // 只给数字等于「说了有，却不给看」（S69）。这里直接当成入口：
+                        // 点开是时间轴，能看到每一代是谁写的、什么时候、依据哪份材料。
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { historyId = st.footnoteId }
+                                .padding(vertical = 4.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "历史 ${f.history.size} 条（改过 ${f.history.count { it.depth == 0 }} 次）",
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "查看",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -1335,10 +1353,23 @@ private fun StatementList(
             }
         }
     }
+
+    // 构建历史（S69）：点「历史 N 条 · 查看」打开。放在 LazyColumn 外面——
+    // 它是 Dialog，塞进 item 里会跟着列表一起被回收。
+    historyId?.let { id ->
+        val st = node.statements.firstOrNull { it.footnoteId == id }
+        if (st != null) {
+            StatementHistorySheet(
+                statement = replaced[id] ?: st.text,
+                footnote = fn[id],
+                onDismiss = { historyId = null },
+            )
+        }
+    }
 }
 
 @Composable
-private fun KindBadge(kind: SourceKind?) {
+internal fun KindBadge(kind: SourceKind?) {
     if (kind == null) return
     val chip = LocalChipColors.current
     // 深色下必须反过来（深底浅字）：浅色的淡底标签糊在深色卡片上就是一块白斑
