@@ -176,7 +176,12 @@ class ChatApi(
         // S53：开始就要有一行账。以前只在结束时写，于是「跑了 84 分钟」那段时间
         // 日志里一片空白，事后分不清是发送卡住、还是已经发完在等。
         val host = runCatching { URL(endpoint).host }.getOrDefault("?")
-        Diagnostics.append("chat 开始 host=$host body=${body.length}字 读超时=${timeoutMs / 1000}s 重试上限=$maxRetry")
+        // 流式下实际生效的是 120 秒 idle（不是这里的总预算），日志必须说清哪个是真值，
+        // 否则事后看「读超时=900s」会以为流式没生效。
+        val effTimeout = if (stream) "120s(空闲)" else "${timeoutMs / 1000}s"
+        Diagnostics.append(
+            "chat 开始 host=$host body=${body.length}字 stream=$stream 读超时=$effTimeout 重试上限=$maxRetry",
+        )
         var last: ChatResult.Fail? = null
         for (attempt in 0..maxRetry) {
             if (cancelled) {
@@ -375,6 +380,9 @@ class ChatApi(
                 append("chat #").append(attempt + 1).append(' ').append(phase.label)
                 append(' ').append(ms).append("ms")
                 if (sent > 0) append(" 已发").append(sent).append('B')
+                // 流式的帧数是最有价值的一列：0 帧 = 一个字都没收到（对端没开始写），
+                // 几百帧 = 收到了但中途断（网络/省电），两者处置完全不同。
+                if (frames > 0) append(" 帧=").append(frames)
                 if (code != null) append(" HTTP=").append(code)
                 append(' ').append(e?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "完成")
             },

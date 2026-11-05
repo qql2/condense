@@ -147,18 +147,21 @@ class ExtractService : Service() {
                 setReferenceCounted(false)
                 // 带超时获取：万一四条收尾路径全漏了，系统也会在 11 分钟后自动放掉，
                 // 不会因为一个 bug 把手机整夜挂着。
-                acquire(11 * 60 * 1000L)
+                // 40 分钟不是拍脑袋：日志里单篇最长跑过 1646 秒（27 分钟），
+                // 原来是 11 分钟——**锁在 11 分钟时就自动放了**，之后 CPU 可以休眠、
+                // 网络被挂起，流式读到一半就断。这是「切后台一会儿回来就失败」的直接原因。
+                acquire(40 * 60 * 1000L)
             }
         }
         runCatching {
             // 必须用 applicationContext：WifiManager 直接绑 Service 会泄漏。
             val wm = applicationContext.getSystemService(WifiManager::class.java)
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                @Suppress("DEPRECATION")
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
-            }
+            // 用 HIGH_PERF 而不是 LOW_LATENCY（S64）：
+            // LOW_LATENCY 的语义是「屏幕亮着时压低延迟」，**锁屏后不保证保持高功耗**，
+            // 而提取恰恰是在屏幕熄灭时跑。HIGH_PERF 虽然被标 deprecated，但它的行为
+            // 就是「别让 Wi-Fi 进省电」，正是这里要的。
+            @Suppress("DEPRECATION")
+            val mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF
             wifiLock = wm.createWifiLock(mode, "condense:extract").apply {
                 setReferenceCounted(false)
                 acquire()
