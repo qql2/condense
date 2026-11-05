@@ -1644,7 +1644,7 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
  */
 /** S53：单篇提取的硬超时。正常耗时实测 22~190 秒，这里留足余量，
  * 但远早于「让人等一小时」—— 实测出现过 5055 秒才抛超时的情形。 */
-private const val EXTRACT_HARD_TIMEOUT_MS = 10 * 60 * 1000L
+private const val EXTRACT_HARD_TIMEOUT_MS = 20 * 60 * 1000L
 
 @Composable
 private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: () -> Unit) {
@@ -1936,7 +1936,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     val watchdog = launch {
                         delay(EXTRACT_HARD_TIMEOUT_MS)
                         Diagnostics.append("extract 硬超时 ${EXTRACT_HARD_TIMEOUT_MS / 1000} 秒，主动断开")
-                        api.cancel()
+                        // 明确标成超时：用户没点停止，报「已取消」会让他以为自己取消了
+                        api.cancel(ChatApi.CancelReason.TIMEOUT)
                     }
                     val res = try {
                         // NonCancellable：用户点停止（或看门狗断开）后，这一块要把结果跑完再退出。

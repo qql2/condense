@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只在 debug 包允许明文 HTTP（S63）。
+
+  用处：把接口地址临时指向本机的假网关，复现「连上了但一个字不回」这类问题——
+  否则只能拿真网关试，既慢又花钱，而且没法控制它什么时候回。
+
+  release 包不带这个文件，线上仍然只走 HTTPS。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:usesCleartextTraffic="true" />
+</manifest>

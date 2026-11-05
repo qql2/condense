@@ -128,17 +128,29 @@ class ChatApi(
     @Volatile
     private var active: HttpURLConnection? = null
 
+    /**
+     * 取消的两种来源（S64）。**必须分开**：用户点停止是「你自己不要了」，
+     * 看门狗超时是「对端一直没响应，我们替你放弃」。两者都报「已取消」，
+     * 用户就会以为是自己点了什么——真机上他盯着屏幕等了 10 分钟，看到「已取消」很自然
+     * 会以为 App 自己放弃了，而不是「网关一个字都没回」。
+     */
+    enum class CancelReason { USER, TIMEOUT }
+
     /** 是否被主动取消（用户点停止 / 硬超时看门狗）。取消后不再重试。 */
     @Volatile
     private var cancelled = false
+
+    @Volatile
+    private var cancelReason: CancelReason? = null
 
     /**
      * 主动中断当前请求。可以从任意线程调：`disconnect()` 会关掉 socket，
      * 阻塞中的 `read()` 立即抛异常，请求当场结束。
      */
-    fun cancel() {
+    fun cancel(reason: CancelReason = CancelReason.USER) {
         if (cancelled) return
         cancelled = true
+        cancelReason = reason
         runCatching { Diagnostics.append("chat 被主动取消（用户停止 / 硬超时）") }
         runCatching { active?.disconnect() }
     }
@@ -168,7 +180,12 @@ class ChatApi(
         var last: ChatResult.Fail? = null
         for (attempt in 0..maxRetry) {
             if (cancelled) {
-                return ChatResult.Fail("已取消")
+                return ChatResult.Fail(
+                    when (cancelReason) {
+                        CancelReason.TIMEOUT -> "还没开始发就超时了（看门狗已触发）"
+                        else -> "已取消（你点了停止）"
+                    },
+                )
             }
             if (attempt > 0) {
                 Diagnostics.append("chat 第 ${attempt + 1} 次尝试（上次：${last?.reason}）")
@@ -298,7 +315,13 @@ class ChatApi(
             // 主动取消不记成「网络断了」：那是我们自己的决定，重试也没意义。
             if (cancelled) {
                 note(t0, attempt, phase, sent, e)
-                return ChatResult.Fail("已取消：等了 $secs 秒，被主动断开", retryable = false)
+                val why = when (cancelReason) {
+                    CancelReason.TIMEOUT ->
+                        "等了 $secs 秒网关一个字都没回，已主动断开。" +
+                            "不是网络断，是对端一直没响应——模型可能排队、卡住，或者这个接口不回这个模型。"
+                    else -> "已取消（你点了停止），等了 $secs 秒"
+                }
+                return ChatResult.Fail(why, retryable = false)
             }
             // HttpURLConnection 是**懒连接**：openConnection() 只是造对象，真正建 TCP 发生在
             // 第一次 I/O（也就是 outputStream 那里）。所以「域名解析不了 / 对方拒连」会落在
