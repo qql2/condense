@@ -131,6 +131,8 @@ fun ReviewScreen(
     onCreateGoal: (String) -> Unit = {},
     /** 删除目标。不可撤销，只删这层计划。 */
     onDeleteGoal: (String) -> Unit = {},
+    /** 重新读库（AI 起草完目标要刷新快照里的 goals） */
+    onReload: () -> Unit = {},
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -320,6 +322,7 @@ fun ReviewScreen(
             onSelectGoal = { id -> onSwitchGoal(id) },
             onCreateGoal = onCreateGoal,
             onDeleteGoal = onDeleteGoal,
+            onReload = onReload,
             onStart = ::start,
         )
         "card" -> {
@@ -513,6 +516,7 @@ private fun QueuePage(
     onSelectGoal: (String?) -> Unit,
     onCreateGoal: (String) -> Unit,
     onDeleteGoal: (String) -> Unit,
+    onReload: () -> Unit = {},
     onStart: () -> Unit,
 ) {
     // 进场窗口（S29）：这段时间内的条目按序号错开，之后划进来的一律直接出现。
@@ -557,6 +561,7 @@ private fun QueuePage(
                     onSwitch = onSelectGoal,
                     onCreate = onCreateGoal,
                     onDelete = onDeleteGoal,
+                    onReload = onReload,
                     onDismiss = { showGoals = false },
                 )
             }

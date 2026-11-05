@@ -589,6 +589,7 @@ fun DataScreen(
                     onSwitch = onSwitchGoal,
                     onCreate = onCreateGoal,
                     onDelete = onDeleteGoal,
+                    onReload = onReload,
                     onDismiss = { pickGoal = false },
                 )
             }

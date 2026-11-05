@@ -695,6 +695,7 @@ private fun AppRoot(
                         onSwitchGoal = switchGoal,
                         onCreateGoal = createGoal,
                         onDeleteGoal = deleteGoal,
+                        onReload = ::reload,
                     )
                 }
                 Screen.DATA -> DataScreen(

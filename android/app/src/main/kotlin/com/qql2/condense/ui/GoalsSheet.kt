@@ -1,5 +1,7 @@
 package com.qql2.condense.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,8 +23,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.qql2.condense.data.Goal
 
 /**
@@ -51,6 +55,8 @@ internal fun GoalsSheet(
     onSwitch: (String?) -> Unit,
     onCreate: (String) -> Unit,
     onDelete: (String) -> Unit,
+    /** 起草出目标并保存后调用方的重扫（快照里的 goals 才会更新） */
+    onReload: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var draft by remember { mutableStateOf("") }
@@ -60,6 +66,57 @@ internal fun GoalsSheet(
     // 用标题匹配（名字唯一由内核保证），reload 之后 goals 里就会多出这一条。
     var pendingTitle by remember { mutableStateOf<String?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
+
+    // ── AI 起草（S71）──
+    //
+    // 「目标」这件事最费劲的不是点选，而是**挑哪些节点**。所以给你一个说人话的入口：
+    // 说一句「这个月想搞懂 XREAL 的渲染管线」，模型从全库节点里挑核心集，你确认才落盘。
+    // 与 PC 的 /api/goal/draft 同一个提示词（core 里那一份），两端挑出来的应该一致。
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var ask by remember { mutableStateOf("") }
+    var drafting by remember { mutableStateOf(false) }
+    var aiDraft by remember { mutableStateOf<com.qql2.condense.chat.DraftGoal?>(null) }
+    var draftErr by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    fun runDraft() {
+        val text = ask.trim()
+        if (text.isEmpty() || drafting) return
+        val cfg = com.qql2.condense.chat.ChatSettings.load(ctx)
+        if (!cfg.configured) {
+            draftErr = "还没配模型。先到 设置 → 模型 填一次 Key。"
+            return
+        }
+        drafting = true
+        draftErr = null
+        aiDraft = null
+        scope.launch {
+            runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val (system, user) = com.qql2.condense.data.CoreOps.goalDraftPrompt(
+                        com.qql2.condense.data.KnowledgeStore.nodesDir(ctx),
+                        text,
+                    )
+                    com.qql2.condense.chat.ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+                        .chat(system, emptyList(), user)
+                }
+            }.onSuccess { r ->
+                when (r) {
+                    is com.qql2.condense.chat.ChatResult.Ok -> {
+                        val g = com.qql2.condense.chat.GoalDraft.parse(r.reply)
+                        if (g == null) {
+                            draftErr = "AI 这次没给出能用的结果（可能被截断）。再试一次，或改成手动新建。"
+                        } else {
+                            aiDraft = g
+                        }
+                    }
+                    is com.qql2.condense.chat.ChatResult.Fail -> draftErr = "起草失败：${r.reason}"
+                }
+            }.onFailure { draftErr = "起草失败：${it.message ?: it.javaClass.simpleName}" }
+            drafting = false
+        }
+    }
 
     LaunchedEffect(goals.size, pendingTitle) {
         val t = pendingTitle ?: return@LaunchedEffect
@@ -76,6 +133,141 @@ internal fun GoalsSheet(
         onDismiss = onDismiss,
     ) {
         Column(Modifier.padding(horizontal = 18.dp)) {
+            // ── AI 起草 ──
+            Text(
+                "让 AI 起草",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                "说一句你想学什么，AI 从全库挑出「不掌握就做不成」的核心节点。它只出草稿，" +
+                    "你点「创建」才写进 goals.json；节点权重默认「核心」，之后在脑图里能改。",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+            )
+            OutlinedTextField(
+                value = ask,
+                onValueChange = {
+                    ask = it
+                    draftErr = null
+                },
+                placeholder = {
+                    Text("比如：这个月想搞懂 XREAL 的渲染管线", style = Ty.caption())
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        drafting -> "正在挑…（要等十几秒）"
+                        saving -> "正在创建…"
+                        else -> "AI 挑节点"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (ask.isBlank() || drafting || saving) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier
+                        .clickable(enabled = ask.isNotBlank() && !drafting && !saving) { runDraft() }
+                        .padding(vertical = 6.dp, horizontal = 2.dp),
+                )
+                Spacer(Modifier.weight(1f))
+                if (aiDraft != null || draftErr != null) {
+                    Text(
+                        "清掉",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clickable {
+                                aiDraft = null
+                                draftErr = null
+                            }
+                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                    )
+                }
+            }
+            draftErr?.let {
+                Text(
+                    it,
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            aiDraft?.let { g ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .background(
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                            RoundedCornerShape(10.dp),
+                        )
+                        .padding(12.dp),
+                ) {
+                    Text(g.title, style = Ty.row(), fontWeight = FontWeight.Medium)
+                    Text(
+                        "${g.cores.size} 个核心节点",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    g.cores.take(8).forEach { c ->
+                        Text("· $c", style = Ty.caption(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (g.cores.size > 8) {
+                        Text(
+                            "…还有 ${g.cores.size - 8} 个",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (saving) "创建中…" else "创建这个目标",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (saving) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable(enabled = !saving) {
+                                    val nodes = g.cores.associateWith { 3 }
+                                    saving = true
+                                    draftErr = null
+                                    scope.launch {
+                                        runCatching {
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                com.qql2.condense.data.CoreOps.goalSave(
+                                                    com.qql2.condense.data.KnowledgeStore.nodesDir(ctx),
+                                                    g.title,
+                                                    nodes,
+                                                    "draft",
+                                                )
+                                            }
+                                        }.onSuccess { id ->
+                                            onSwitch(id)
+                                            onReload()
+                                            hint = "已创建「${g.title}」· ${g.cores.size} 个核心节点，已切过去"
+                                            aiDraft = null
+                                            ask = ""
+                                        }.onFailure {
+                                            draftErr = "创建失败：${it.message ?: it.javaClass.simpleName}"
+                                        }
+                                        saving = false
+                                    }
+                                }
+                                .padding(8.dp),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+
             if (goals.isEmpty()) {
                 Text(
                     "还没有目标。\n\n" +

@@ -447,6 +447,42 @@ object CoreOps {
         return Srs(due = r.due, interval = r.interval, ease = r.ease, reps = r.reps)
     }
 
+    @Serializable
+    private data class DraftPromptReply(val system: String = "", val user: String = "")
+
+    /**
+     * AI 起草目标的提示词（两段：system / user）。
+     *
+     * **内核只负责说什么，不负责发**：手机已有能用的网络栈（ChatApi），
+     * 内核里再养一套 HTTP + TLS 只会在 NDK 上多一类坑。与 `extract_prompt` 同一个分法。
+     * 提示词与节点清单拼法来自 core，PC 的 `/api/goal/draft` 用的是同一份。
+     */
+    fun goalDraftPrompt(dir: File, description: String): Pair<String, String> {
+        val raw = call(
+            dir,
+            "goal_draft_prompt",
+            "{\"description\":\"${esc(description)}\"}",
+            "起草目标",
+        )
+        val r = decode<DraftPromptReply>(raw, "起草目标")
+        return r.system to r.user
+    }
+
+    /** 保存目标（AI 起草 / 手动都走这里），返回新目标 id（内核把它设为 active）。 */
+    fun goalSave(dir: File, title: String, nodes: Map<String, Int>, via: String): String {
+        val arr = nodes.entries.joinToString(",") { (t, w) ->
+            "{\"title\":\"${esc(t)}\",\"weight\":$w}"
+        }
+        val args = "{\"title\":\"${esc(title)}\",\"via\":\"${esc(via)}\",\"nodes\":[$arr]}"
+        val raw = call(dir, "goal_save", args, "保存目标")
+        val r = decode<GoalSaved>(raw, "保存目标")
+        if (!r.ok) throw IllegalStateException("保存目标失败")
+        return r.id
+    }
+
+    @Serializable
+    private data class GoalSaved(val ok: Boolean = false, val id: String = "", val count: Int = 0)
+
     /**
      * 调整某节点在目标里的权重：3 核心 / 2 相关 / 1 了解，**0 = 移出**。
      * 返回内核给的人话（「「X」设为核心」），界面直接显示。
