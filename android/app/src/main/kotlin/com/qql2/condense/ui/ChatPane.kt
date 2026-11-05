@@ -253,8 +253,25 @@ fun ChatPane(
                     overscrollEffect = null,
                 ) {
                     itemsIndexed(msgs) { _, m ->
+                        // AI 的回复里可能带 ```condense 提案块：把它从正文里摘掉，
+                        // 换成气泡下面的一颗「写入正文」按钮（S68）。
+                        // 学生自己的话不解析——万一他手打了一段 JSON，也只当普通文本。
+                        val split = if (m.role == "user") {
+                            m.text to emptyList<com.qql2.condense.chat.WriteProposal>()
+                        } else {
+                            com.qql2.condense.chat.Proposals.split(m.text)
+                        }
                         Bubble(
                             m,
+                            body = split.first,
+                            proposals = split.second,
+                            onApply = { prop ->
+                                // 只认这个节点里真实存在的脚注 id：模型可能编、也可能
+                                // 引用了已经被覆盖掉的旧 id。多选框中不存在的那几条直接丢。
+                                val known = node.statements.map { it.footnoteId }.toSet()
+                                absorbSel = prop.absorbs.filter { it in known }.toSet()
+                                pendingText = prop.text
+                            },
                             onCopied = {
                                 copyNote = "已复制"
                                 scope.launch {
@@ -501,7 +518,14 @@ private fun TypingBubble() {
 }
 
 @Composable
-private fun Bubble(m: ChatMsg, onCopied: () -> Unit, onQuote: (String) -> Unit) {
+private fun Bubble(
+    m: ChatMsg,
+    body: String,
+    proposals: List<com.qql2.condense.chat.WriteProposal>,
+    onCopied: () -> Unit,
+    onQuote: (String) -> Unit,
+    onApply: (com.qql2.condense.chat.WriteProposal) -> Unit,
+) {
     val mine = m.role == "user"
     val ctx = LocalContext.current
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -535,7 +559,7 @@ private fun Bubble(m: ChatMsg, onCopied: () -> Unit, onQuote: (String) -> Unit) 
                     // 只有 AI 侧按 markdown 渲染：学生自己打的 `2 * 3`、`max_tokens` 是正常文本，
                     // 按 markdown 解释成强调是纯伤害（PC 端同一条判断）。
                     Text(
-                        if (mine) androidx.compose.ui.text.AnnotatedString(m.text) else MiniMd.render(m.text),
+                        if (mine) androidx.compose.ui.text.AnnotatedString(body) else MiniMd.render(body),
                         style = Ty.row(),
                         color = if (mine) {
                             MaterialTheme.colorScheme.onPrimaryContainer
@@ -544,6 +568,35 @@ private fun Bubble(m: ChatMsg, onCopied: () -> Unit, onQuote: (String) -> Unit) 
                         },
                     )
                 }
+                // 写入提案（S68）：AI 已经想好怎么融合，但写盘要人点头。
+                // 按钮上直接写清「会覆盖几条」——不写清楚的确认框，用户只会盲点。
+                proposals.forEach { prop ->
+                    Row(
+                        Modifier
+                            .padding(top = 8.dp)
+                            .fillMaxWidth()
+                            .background(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable { onApply(prop) }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (prop.absorbs.isEmpty()) "写入正文" else "写入正文 · 覆盖 ${prop.absorbs.size} 条",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "→",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
                 // 整条的动作：长按选词是「挑一句」，这里是「整段拿走」。
                 // 两个 ⋯ 都很小、很淡，不抢正文——它们只在需要时才被找。
                 Row(

@@ -1,0 +1,78 @@
+package com.qql2.condense.chat
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/**
+ * 一条「写入正文」的提案：AI 说完了，但它要改的那一步等学生点确认。
+ *
+ * 为什么要有这东西（S68）：提示词原来明写着「本轮是只读对话……你要改什么，就用文字说清
+ * 该怎么改，让学生自己动手」。于是学生说「帮我整理并记到这个节点」，AI 规规矩矩只给了建议——
+ * 它**没有违背指令，是指令本身把能力关掉了**。
+ *
+ * 现在给一条受控的写入通道：
+ * - 模型输出 ```condense 提案块（与 PC 端同一个围栏，op 是 add_stmt / absorb）
+ * - 手机端把块从正文里抹掉，在气泡下面长出一颗按钮
+ * - 学生点按钮 → 走现有的「入正文」确认框（还能改勾选）→ 才真正写盘
+ *
+ * 为什么不让模型直接写：它会看错、会自己加料。写盘是不可撤销的知识变更，
+ * **提议和执行必须分开**，这也是 PC 端动手模式一直以来的规矩。
+ */
+data class WriteProposal(
+    /** 融合后的那一条陈述（不是原始输入照抄） */
+    val text: String,
+    /** 被这条新陈述取代的旧陈述脚注 id（空 = 纯追加） */
+    val absorbs: List<String>,
+)
+
+object Proposals {
+
+    private val FENCE = Regex("```condense\\s*\\n?(.*?)```", setOf(RegexOption.DOT_MATCHES_ALL))
+
+    /**
+     * 把回复拆成「给人看的正文」和「提案」。
+     *
+     * 坏块**直接丢掉而不是报错**：模型偶尔会多写一个逗号、或者把 absorbs 写成字符串。
+     * 这种时候用户该看到的是一段正常的回答，而不是一个「解析失败」的红条 ——
+     * 抓不到提案的代价只是「这一条要手动入正文」，比整段回复作废轻得多。
+     */
+    fun split(reply: String): Pair<String, List<WriteProposal>> {
+        if (!reply.contains("```condense")) return reply to emptyList()
+        val found = mutableListOf<WriteProposal>()
+        val visible = FENCE.replace(reply) { m ->
+            val prop = parse(m.groupValues[1].trim())
+            if (prop == null) {
+                // 解析不出来就**原样留着**：模型写了什么，用户有权看见。
+                // 抹掉等于「它说了话，App 替你藏了」——比看到一段丑 JSON 糟。
+                m.value
+            } else {
+                found.add(prop)
+                ""
+            }
+        }
+        // 抹掉块之后常留下连续空行，收一下
+        return visible.replace(Regex("\n{3,}"), "\n\n").trim() to found
+    }
+
+    /** 单块解析。认 `add_stmt`（纯追加）与 `absorb`（覆盖 + 融合）。 */
+    fun parse(raw: String): WriteProposal? = runCatching {
+        val o = Json.parseToJsonElement(raw).jsonObject
+        val text = o["text"]?.jsonPrimitive?.content?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        when (o["op"]?.jsonPrimitive?.content) {
+            "add_stmt" -> WriteProposal(text, emptyList())
+            "absorb" -> WriteProposal(
+                text,
+                o["absorbs"]?.jsonArray
+                    ?.mapNotNull { runCatching { it.jsonPrimitive.content.trim() }.getOrNull() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty(),
+            )
+            // 别的 op（rename / add_edge…）手机端没有对应写回，静默忽略：
+            // 认了却做不了，等于给用户一个点了没反应的按钮。
+            else -> null
+        }
+    }.getOrNull()
+}
