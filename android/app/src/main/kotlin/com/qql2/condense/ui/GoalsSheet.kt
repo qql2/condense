@@ -113,7 +113,9 @@ internal fun GoalsSheet(
                     }
                     is com.qql2.condense.chat.ChatResult.Fail -> draftErr = "起草失败：${r.reason}"
                 }
-            }.onFailure { draftErr = "起草失败：${it.message ?: it.javaClass.simpleName}" }
+            // 不再加「起草失败：」——`call()` 抛出的 message 已经带「起草目标：」前缀，
+            // 两层拼起来会变成「起草失败：起草目标：…」，反而把真正的原因挤到后面。
+            }.onFailure { draftErr = it.message ?: it.javaClass.simpleName }
             drafting = false
         }
     }

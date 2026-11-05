@@ -341,7 +341,16 @@ object CoreOps {
         val raw = CoreBridge.op(dir.absolutePath, op, argsJson)
             ?: throw IllegalStateException("$what：内核没回应")
         if (raw.startsWith("ERR:")) {
-            throw IllegalStateException("$what：${raw.removePrefix("ERR:")}")
+            val msg = raw.removePrefix("ERR:")
+            // 「未知 op」只有一种成因：装进来的 .so 比这版 Kotlin 旧——内核改动做在了
+            // 另一条分支上、或 so 忘了重编（S71 就这样：op 在 kernel-unify，so 却从
+            // android-dev 编出来，真机上点「让 AI 起草」只看到一句「未知 op」）。
+            // 这跟用户填的内容无关，原样抛出去只会让人以为是自己操作错了，所以换成
+            // 一句能照着做的话，并把 op 名留在括号里方便对日志。
+            if (msg.startsWith("未知 op")) {
+                throw IllegalStateException("$what：内核里没有「$op」（App 与内核不是同一版，重装一次；还报就是 .so 没重编）")
+            }
+            throw IllegalStateException("$what：$msg")
         }
         return raw
     }
