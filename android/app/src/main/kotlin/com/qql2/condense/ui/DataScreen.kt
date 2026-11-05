@@ -1857,6 +1857,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         ) {
             notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        // 流式节流：IO 线程算时间戳，主线程写 state
+        var lastDeltaPush = 0L
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         extractJob = scope.launch {
             val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
             // S53：把 api 暴露给「停止」按钮和超时看门狗，好让它们能真正断开连接。
@@ -1939,7 +1942,32 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // NonCancellable：用户点停止（或看门狗断开）后，这一块要把结果跑完再退出。
                         // 否则协程一取消就抛 CancellationException，下面的 UsageLog.append 永不执行——
                         // 实测 21:04 那次超时在 usage.jsonl 里就没落账，账单上凭空少了一次调用。
-                        withContext(Dispatchers.IO + NonCancellable) { api.complete(prompt.system, prompt.user) }
+                        // S63：改成流式。非流式时这条 TCP 上 16 分钟没有一个字节，
+                        // NAT / 运营商 / 省电任何一环都能把它当空闲连接回收
+                        // （实测 994 秒后 SocketException: Software caused connection abort）。
+                        // 流式后每几十毫秒有 data: 帧流过，连接不会被判空闲；
+                        // 顺带把「模型正在写什么」显示给用户。
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            api.complete(
+                                prompt.system,
+                                prompt.user,
+                                stream = true,
+                                onDelta = { total, chunk ->
+                                    // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写；
+                                    // 每 600ms 才推一次，避免每帧都重组整个面板。
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - lastDeltaPush >= 600) {
+                                        lastDeltaPush = nowMs
+                                        mainHandler.post {
+                                            extract = extract?.copy(
+                                                streamChars = total,
+                                                streamTail = chunk.takeLast(90),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     } finally {
                         watchdog.cancel()
                     }

@@ -84,6 +84,20 @@ class ChatApi(
         user: String,
         maxTokens: Int = 65536,
         timeoutMs: Int = 900_000,
+        /**
+         * 流式（S63）。**提取默认开**。
+         *
+         * 非流式的死法：请求发出去之后一个字都不回来，要等到整段 JSON 生成完。
+         * 真机上实测 994 秒后 `SocketException: Software caused connection abort` ——
+         * 中间 16 分钟这条 TCP 上没有任何字节，NAT / 运营商 / 系统省电 任何一环都能
+         * 把它当空闲连接回收。
+         *
+         * 流式之后每几十毫秒就有 `data:` 帧流过，连接不会被判空闲；顺带让用户真的
+         * 看见模型在写什么，而不是盯着一个转圈的进度条。
+         */
+        stream: Boolean = false,
+        /** 流式回调：已收到的总字数 + 这一段新增的原文。UI 拿它显示「正在回…」。 */
+        onDelta: ((totalChars: Int, chunk: String) -> Unit)? = null,
     ): ChatResult {
         if (apiKey.isBlank()) return ChatResult.Fail("还没有填 API Key")
         if (endpoint.isBlank()) return ChatResult.Fail("还没有填接口地址")
@@ -92,9 +106,11 @@ class ChatApi(
             append(",\"messages\":[")
             append("{\"role\":\"system\",\"content\":").append(quote(system)).append('}')
             append(",{\"role\":\"user\",\"content\":").append(quote(user)).append('}')
-            append("],\"temperature\":0.2,\"max_tokens\":").append(maxTokens).append('}')
+            append("],\"temperature\":0.2,\"max_tokens\":").append(maxTokens)
+            if (stream) append(",\"stream\":true")
+            append('}')
         }
-        return post(body, timeoutMs)
+        return post(body, timeoutMs, stream, onDelta)
     }
 
     /** 网络层失败最多再试 1 次（见 [post]）。 */
@@ -139,7 +155,12 @@ class ChatApi(
      *
      * 只试一次：单篇提取本来就要等 2~3 分钟，再翻一倍用户会以为死机。
      */
-    private fun post(body: String, timeoutMs: Int): ChatResult {
+    private fun post(
+        body: String,
+        timeoutMs: Int,
+        stream: Boolean = false,
+        onDelta: ((Int, String) -> Unit)? = null,
+    ): ChatResult {
         // S53：开始就要有一行账。以前只在结束时写，于是「跑了 84 分钟」那段时间
         // 日志里一片空白，事后分不清是发送卡住、还是已经发完在等。
         val host = runCatching { URL(endpoint).host }.getOrDefault("?")
@@ -153,7 +174,7 @@ class ChatApi(
                 Diagnostics.append("chat 第 ${attempt + 1} 次尝试（上次：${last?.reason}）")
                 Thread.sleep(retryBackoffMs)
             }
-            when (val r = postOnce(body, timeoutMs, attempt)) {
+            when (val r = postOnce(body, timeoutMs, attempt, stream, onDelta)) {
                 is ChatResult.Ok -> return r
                 is ChatResult.Fail -> {
                     last = r
@@ -181,7 +202,13 @@ class ChatApi(
         Phase.READ -> "发出去了但没等到回复"
     }
 
-    private fun postOnce(body: String, timeoutMs: Int, attempt: Int): ChatResult {
+    private fun postOnce(
+        body: String,
+        timeoutMs: Int,
+        attempt: Int,
+        stream: Boolean = false,
+        onDelta: ((Int, String) -> Unit)? = null,
+    ): ChatResult {
         val t0 = System.currentTimeMillis()
         var phase = Phase.CONNECT
         var sent = 0
@@ -190,8 +217,11 @@ class ChatApi(
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = connectTimeoutMs
-                readTimeout = timeoutMs
+                // 流式下读超时改成「多久没有新字节才算死」：120 秒没有任何一帧就断开重来，
+                // 比干等 900 秒强得多。非流式仍然用调用方给的总预算。
+                readTimeout = if (stream) 120_000 else timeoutMs
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                if (stream) setRequestProperty("Accept", "text/event-stream")
                 setRequestProperty("Authorization", "Bearer $apiKey")
                 // 不复用连接池里的旧连接。长请求最容易踩「对端已经把连接关了、池里还留着」，
                 // 复用它会在发请求第一步直接断，看起来像网关挂了。
@@ -213,16 +243,51 @@ class ChatApi(
             sent = bytes.size
             phase = Phase.READ
             val code = conn.responseCode
-            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            note(t0, attempt, phase, sent, null, code)
             if (code !in 200..299) {
+                val text = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                note(t0, attempt, phase, sent, null, code)
                 // 5xx 是服务端自己出事，值得重试；4xx 是请求本身不对，重发只会再错一次。
-                ChatResult.Fail("${code} ${shortError(text)}", retryable = code >= 500)
-            } else {
-                val (tin, tout) = extractUsage(text)
-                ChatResult.Ok(extractContent(text), tin, tout)
+                return ChatResult.Fail("${code} ${shortError(text)}", retryable = code >= 500)
             }
+            if (!stream) {
+                val text = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                note(t0, attempt, phase, sent, null, code)
+                val (tin, tout) = extractUsage(text)
+                return ChatResult.Ok(extractContent(text), tin, tout)
+            }
+            // 流式：逐帧读 SSE（`data: {...}` / `data: [DONE]`）。
+            // 每帧都是外部输入，坏帧跳过而不是整体失败——网关偶尔塞一行心跳注释很正常。
+            val answer = StringBuilder()
+            var usageIn = 0
+            var usageOut = 0
+            var frames = 0
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val payload = line.removePrefix("data:").trim()
+                    if (payload.isEmpty()) continue
+                    if (payload == "[DONE]") break
+                    frames++
+                    val delta = extractDelta(payload)
+                    if (delta.isNotEmpty()) {
+                        answer.append(delta)
+                        onDelta?.invoke(answer.length, delta)
+                    }
+                    val (ui, uo) = extractUsage(payload)
+                    if (ui > 0) usageIn = ui
+                    if (uo > 0) usageOut = uo
+                }
+            }
+            note(t0, attempt, phase, sent, null, code, frames)
+            if (answer.isEmpty()) {
+                return ChatResult.Fail(
+                    "流式结束了但一个字的正文都没收到（收到 $frames 帧）。" +
+                        "网关可能不支持 stream，或者把内容放在了别的字段里。",
+                    retryable = false,
+                )
+            }
+            return ChatResult.Ok(answer.toString(), usageIn, usageOut)
         } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
             // 真机实测踩到：某些网络下网关出示的证书 SAN 只有 IP，域名对不上。
             // 原文「Hostname www.packyapi.ai not verified」对用户毫无意义，说清是什么事。
@@ -272,7 +337,15 @@ class ChatApi(
      * 为什么必须落盘：vivo 屏蔽第三方 logcat（这台的 pid 日志行数就是 0），
      * 上次排查只剩「SocketException」六个字可用，其余全靠猜。
      */
-    private fun note(t0: Long, attempt: Int, phase: Phase, sent: Int, e: Throwable?, code: Int? = null) {
+    private fun note(
+        t0: Long,
+        attempt: Int,
+        phase: Phase,
+        sent: Int,
+        e: Throwable?,
+        code: Int? = null,
+        frames: Int = 0,
+    ) {
         val ms = System.currentTimeMillis() - t0
         Diagnostics.append(
             buildString {
@@ -318,6 +391,21 @@ class ChatApi(
      * 认两种写法：`usage.prompt_tokens/completion_tokens`（OpenAI 标准）
      * 和 `usage.input_tokens/output_tokens`（部分网关）。都没有就返回 (0,0)。
      */
+    /**
+     * 从一帧 SSE 里取增量正文：`choices[0].delta.content`。
+     *
+     * 坏帧返回空串而不是抛：网关偶尔发心跳/注释/半截 JSON，一帧坏掉不该让整篇提取失败。
+     * 有些兼容层用 `choices[0].message.content`（非流式形状）回帧，也一并认。
+     */
+    internal fun extractDelta(payload: String): String = runCatching {
+        val obj = json.parseToJsonElement(payload).jsonObject
+        val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return ""
+        val delta = choice["delta"]?.jsonObject
+        val fromDelta = delta?.get("content")?.jsonPrimitive?.content
+        if (!fromDelta.isNullOrEmpty()) return fromDelta
+        choice["message"]?.jsonObject?.get("content")?.jsonPrimitive?.content.orEmpty()
+    }.getOrDefault("")
+
     private fun extractUsage(raw: String): Pair<Int, Int> {
         val usage = runCatching {
             json.parseToJsonElement(raw).jsonObject["usage"]

@@ -98,6 +98,10 @@ data class ExtractRun(
     val failed: List<String> = emptyList(),
     val finished: Boolean = false,
     val cancelled: Boolean = false,
+    /** 流式已收到的正文字数（0 = 还没收到第一帧）。 */
+    val streamChars: Int = 0,
+    /** 最近一小段原文：让用户看见模型真的在写，而不是盯着不动的进度条。 */
+    val streamTail: String = "",
 ) {
     val done: Int get() = doneNames.size
 
@@ -159,6 +163,28 @@ fun ExtractSheet(
         },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+            // 流式进度（S63）：这是「过程透明」的核心——
+            // 非流式时这几个字永远不会出现，用户只能看到一个不动的进度条，
+            // 22 分钟里没有任何证据说明模型到底在干活还是已经死了。
+            if (!run.finished && run.streamChars > 0) {
+                Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    Text(
+                        "模型正在回… 已收 ${run.streamChars} 字",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (run.streamTail.isNotBlank()) {
+                        Text(
+                            run.streamTail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
             // S57：白名单是厂商 ROM 上的硬门槛，光靠前台服务挡不住。
             // 只在任务没结束时提示，不弹窗、不拦截提取，用户自己决定去不去开。
             if (batteryWarning && !run.finished) {
