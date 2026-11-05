@@ -187,6 +187,8 @@ fun DataScreen(
     var pickGoal by remember { mutableStateOf(false) }
     // 模型配置（S62）：从数据页也能配 Key
     var showModel by remember { mutableStateOf(false) }
+    // 设置抽屉（S70）：所有配置项都收在这里
+    var showSettings by remember { mutableStateOf(false) }
     var modelCfg by remember { mutableStateOf(com.qql2.condense.chat.ChatSettings.load(ctx)) }
 
     // 诊断日志（对齐 Web 的 DiagPanel）：只在调试模式下出现，看的人只有我一个。
@@ -310,6 +312,10 @@ fun DataScreen(
                     },
                 )
             }
+            // 设置入口放页头（S70）：放页尾得滚过一屏材料才够得着，
+            // 而它是「想改点东西」时第一个要找到的。
+            ActionPill(text = "设置", onClick = { showSettings = true })
+            Spacer(Modifier.width(6.dp))
             ActionPill(
                 text = if (loading) "读取中…" else "重新读取",
                 onClick = onReload,
@@ -317,40 +323,9 @@ fun DataScreen(
             )
         }
 
-        // 多库切换（S11-5，S22 改）。
-        //
-        // 原来这里是 `if (libraries.size > 1)`：只有一个库时整块不渲染。
-        // 结果是「手机上还没建过第二个库」的用户**永远看不到这个入口**，
-        // 反馈成了「Web 有切换知识库，安卓没有」——功能在，只是被数据挡在门外。
-        // 入口该由功能决定，不该由当前数据决定。
+        // 切库入口收进「设置」抽屉（S70）。页头状态条上那个「库」仍然是一键直达，
+        // 这里不再重复铺一行——配置项只留一处。
         run {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { pick = true }
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "知识库",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认",
-                    style = Ty.row(),
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    if (libraries.size > 1) "切换" else "切换 / 新建",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
             if (pick) {
                 // 弹窗 → 抽屉（S32）：上面那行「知识库 默认 / 切换」正被弹窗盖住，
                 // 而用户恰恰要看着它确认自己在哪个库。
@@ -530,35 +505,7 @@ fun DataScreen(
                         .onFailure { syncErr = it.message ?: "读取失败" }
                 }
             }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        com.qql2.condense.haptic.Haptics.tick(ctx)
-                        showSync = true
-                    }
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "同步",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "用微力同步把手机和电脑连起来",
-                    style = Ty.row(),
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "看指引",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
+            // 「同步」入口在设置 → 知识库（S70）；这里只留对话框与取文案的副作用
             if (showSync) {
                 SyncGuideDialog(
                     guide = syncGuide,
@@ -654,51 +601,6 @@ fun DataScreen(
         // 诊断日志（S41）：默认**收起**。
         // 它原来一次铺 40 行，把整个知识库页推到第二屏以后——开发者诊断主导了主界面，
         // 这本身就是最严重的一处"主次不分"。
-        if (debug && diagTail.isNotEmpty()) {
-            var diagOpen by remember { mutableStateOf(false) }
-            Card(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                ),
-            ) {
-                Column(Modifier.padding(14.dp)) {
-                    Row(
-                        Modifier.clickable { diagOpen = !diagOpen },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "诊断日志",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            if (diagOpen) "收起" else "最近 ${diagTail.size} 行 · 展开",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    if (diagOpen) diagTail.forEach { line ->
-                        Text(
-                            line,
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    Diagnostics.filePath()?.let {
-                        Text(
-                            it,
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    }
-                }
-            }
-        }
-
         if (showModel) {
         SettingsDialog(
             cfg = modelCfg,
@@ -830,158 +732,6 @@ fun DataScreen(
 
         // 搜索时不显示设置与状态卡：它们会把结果往下推，而搜索时人只关心结果。
         if (query.isBlank()) {
-        // ── 工具与外观 ──
-        // 导入、外观、调试模式放在一起：它们都是「这台机器的设置」，不是知识库内容。
-        Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-            ),
-        ) {
-            // 卡是圆角、行是矩形：不裁的话上/下两行按下去，涟漪会盖到圆角外面去
-            Column(Modifier.clip(RoundedCornerShape(12.dp))) {
-                // 标题（S41）：这张卡原来没有名字，一上来就是「导入 .md 节点文件」——
-                // 跟旁边有名字的「材料」「用量与成本」并排，像两张不同应用里的卡。
-                Text(
-                    "设置",
-                    style = Ty.section(),
-                    modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 2.dp),
-                )
-                Text(
-                    "这台机器的偏好，不同步",
-                    style = Ty.caption(),
-                    modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
-                )
-                HorizontalDivider(Modifier.padding(vertical = 2.dp))
-                // 模型 Key（S62）：提取、AI 起名、对话全靠它。
-                // 原来只能从「脑图 → 某节点 → 对话 → 设置」摸进去，而用户在数据页
-                // 被提示「还没配模型」时，这里没有任何入口——提示指了个反方向。
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { showModel = true }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("模型", style = Ty.row(), modifier = Modifier.weight(1f))
-                    Text(
-                        if (modelCfg.configured) modelCfg.model else "未配 Key，点这里",
-                        style = Ty.caption(),
-                        color = if (modelCfg.configured) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                HorizontalDivider(Modifier.padding(vertical = 2.dp))
-                // 导入：这是手机上「把外面的 md 拿进来」的唯一入口（另一个是电脑端提取）
-                Row(
-                    Modifier.fillMaxWidth().clickable(enabled = !importing) {
-                        picker.launch(arrayOf("*/*"))
-                    }.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (importing) "导入中…" else "导入 .md 节点文件",
-                        style = Ty.row(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        "选择文件",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                // 导入结果：**撑开**出现，不是插一行（S28）。
-                // 插一行会把下面的「外观」「调试模式」整块顶下去，用户正要点的那一项会跑掉。
-                AnimatedVisibility(
-                    visible = importMsg != null,
-                    enter = expandVertically(tween(Motion.BASE, easing = Motion.EASE)) +
-                        fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
-                    exit = shrinkVertically(tween(Motion.BASE, easing = Motion.EASE)) +
-                        fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
-                ) {
-                    Text(
-                        importMsg.orEmpty(),
-                        style = Ty.caption(),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
-                    )
-                }
-                Text(
-                    "只收凝结生成的节点文件（要有 title、陈述和脚注）；已有同名节点会跳过，不覆盖",
-                    style = Ty.caption(),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
-                )
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                // 外观：点一下循环 跟随系统 → 浅色 → 深色
-                Row(
-                    Modifier.fillMaxWidth().clickable { onCycleTheme(themeMode.next()) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("外观", style = Ty.row(), modifier = Modifier.weight(1f))
-                    Text(
-                        themeMode.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                // 退出前确认（S33）：默认开。关掉就是按一下返回直接走。
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("退出前确认", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "按返回键先出「再按一次退出」，两秒内没再按就撤回。" +
-                                "关掉则按一下直接退出",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = exitConfirm, onCheckedChange = onToggleExitConfirm)
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                // 库路径（S41）：从页头挪进来的。它是**元信息**，不是状态——
-                // 页头那行留给了状态条。
-                s?.root?.absolutePath?.let { path ->
-                    Text(
-                        path,
-                        style = Ty.caption(),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                    )
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                // 调试模式：默认关。关着时顶部不出现「手感」这类开发者页面。
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("调试模式", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "打开后顶部多出「手感」页，这里也会显示解析耗时、回传与失败明细",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = debug, onCheckedChange = onToggleDebug)
-                }
-            }
-        }
-
-        if (showCost) CostSheet(onDismiss = { showCost = false })
-
-        // 用量与成本（S34）：放在设置卡下面——它和「外观/调试」一样属于「这台机器的状态」
-        UsageCard(refreshKey = showCost, onOpen = { showCost = true })
-
         if (s == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("读取中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1008,6 +758,45 @@ fun DataScreen(
         // 「回传到电脑」整块收进调试模式：微力同步已经接管传输（S7），
         // 这里剩下的只有「导出改动包给人手工合」，是开发期的退路，不是普通用户该看见的东西。
         if (debug) SyncCard()
+
+        // 设置抽屉（S70）：入口在页头那枚「设置」药丸
+        if (showSettings) {
+            DataSettingsSheet(
+                model = modelCfg,
+                onOpenModel = {
+                    showSettings = false
+                    showModel = true
+                },
+                onOpenCost = {
+                    showSettings = false
+                    showCost = true
+                },
+                libraryLabel = libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认",
+                libraryPath = s?.root?.absolutePath,
+                onOpenLibraries = {
+                    showSettings = false
+                    pick = true
+                },
+                onImport = { picker.launch(arrayOf("*/*")) },
+                importing = importing,
+                importMsg = importMsg,
+                onOpenSync = {
+                    showSettings = false
+                    showSync = true
+                },
+                themeMode = themeMode,
+                onCycleTheme = { onCycleTheme(themeMode.next()) },
+                exitConfirm = exitConfirm,
+                onToggleExitConfirm = onToggleExitConfirm,
+                debug = debug,
+                onToggleDebug = onToggleDebug,
+                diagTail = diagTail,
+                onDismiss = { showSettings = false },
+            )
+        }
+
+        if (showCost) CostSheet(onDismiss = { showCost = false })
+
 
         if (s.errors.isNotEmpty()) {
             ErrorCard(s)
@@ -2579,48 +2368,6 @@ private fun SyncGuideDialog(
  * 唯一的反馈是「余额怎么没了」。
  */
 @Composable
-private fun UsageCard(refreshKey: Any?, onOpen: () -> Unit) {
-    val ctx = LocalContext.current
-    val entries by produceState(emptyList<UsageEntry>(), refreshKey) {
-        value = withContext(Dispatchers.IO) { UsageLog.read(ctx, 5000) }
-    }
-    val now = System.currentTimeMillis()
-    val today = UsageLog.since(entries, UsageLog.dayStart(now))
-    val (inT, outT) = UsageLog.tokens(today)
-    val cost = UsageLog.cost(today, AppPrefs.priceIn(ctx), AppPrefs.priceOut(ctx))
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        ),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().clickable { onOpen() }.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("用量与成本", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    if (today.isEmpty()) {
-                        "今天还没有调用（只记这台手机发出的请求）"
-                    } else {
-                        "今天 ${today.size} 次 · ${fmtTok(inT)} 输入 / ${fmtTok(outT)} 输出 · ≈ ${fmtMoney(cost)}"
-                    },
-                    style = Ty.caption(),
-                    // 一行截断：右边还有个「明细」，挤上去会连成一个词
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                "明细",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-    }
-}
-
 /** 千分位不搞了：一位小数的 k 足够读，也短。 */
 private fun fmtTok(n: Long): String =
     if (n < 1000) "$n" else String.format(Locale.CHINA, "%.1fk", n / 1000.0)
