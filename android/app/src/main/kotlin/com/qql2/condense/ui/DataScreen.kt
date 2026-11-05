@@ -1681,6 +1681,18 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         list = Materials.list(ctx)
     }
 
+    // 从后台回来时重读一次（S60）。提取可能整炉都在后台跑完，
+    // 那期间的 refresh() 用户没看见；回来时 Activity 只是 resume，
+    // Composable 不重组，list 就一直停在离开前的旧值。
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
     // 确认态 5 秒后自己撤回：用户点了「移除」又改主意，不留一个一直等着被点的按钮。
     // 5 秒而不是 3 秒：3 秒是「刚看清这几个字就得抬手」，实测自己都会错过（见 progress S39）。
     LaunchedEffect(confirmRemove) {
@@ -2162,6 +2174,16 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 )
             }
         }
+
+    // S60：**不管用哪条路径收起抽屉**（点「收起」/ 返回键 / 点遮罩），都重读材料。
+    //
+    // 原来只想在 onDismiss 按钮里刷，实测返回键关抽屉根本不走那个回调
+    // （复现时 refresh 次数纹丝不动）。状态变化才是唯一可靠的观测点。
+    // 抽屉可能在后台提取完成后就一直开着，收起那一刻必须把外面的列表对齐——
+    // 否则「抽屉说完成、卡片说未提取」是同一屏上的两个事实。
+    LaunchedEffect(showExtract) {
+        if (!showExtract && extract?.finished == true) refresh()
+    }
 
     // 提取面板（S35）：运行时可见、可停；收起只是收起，任务还在跑
     extract?.let { r ->
