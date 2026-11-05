@@ -1,0 +1,65 @@
+#!/bin/bash
+# 凝结 · 一键装到主力机
+#
+# 双击运行。做的事：编译 → 装到 vivo PD2408 → 重启 App。
+#
+# 版本号怎么推进（S61）：
+#   versionCode = 分钟级时间戳 —— 每次构建都必然比上次大，覆盖安装不会被判成降级；
+#   versionName = 0.1.<git 提交数>，工作区有未提交改动时带 `+`。
+# 所以「每次修改之后版本都会往前」这件事是自动的，这个脚本不需要改任何文件。
+
+cd "$HOME/code/condense-android/android" 2>/dev/null || {
+    echo "✗ 找不到项目目录：$HOME/code/condense-android/android"
+    read -n 1 -p "按任意键关闭…"; exit 1
+}
+source ./env.sh
+
+PROJ="$(cd .. && pwd)"
+COUNT="$(git -C "$PROJ" rev-list --count HEAD 2>/dev/null || echo '?')"
+DIRTY="$(git -C "$PROJ" status --porcelain 2>/dev/null | head -1)"
+
+echo "────────────────────────────────"
+echo " 凝结 · 装到主力机"
+echo " 代码版本：0.1.$COUNT$([ -n "$DIRTY" ] && echo '  (有未提交改动)')"
+echo "────────────────────────────────"
+
+# 1) 编译
+echo ""
+echo "▶ 编译中…"
+if ! "$GRADLE_BIN" :app:assembleDebug --offline 2>&1 | grep -E "^e: |BUILD (FAILED|SUCCESSFUL)" ; then
+    echo "✗ 编译失败（上面有报错）"
+    read -n 1 -p "按任意键关闭…"; exit 1
+fi
+
+APK="app/build/outputs/apk/debug/app-debug.apk"
+[ -f "$APK" ] || { echo "✗ 没找到 $APK"; read -n 1 -p "按任意键关闭…"; exit 1; }
+
+# 2) 找主力机：按型号认，不硬编码序列号（无线调试的端口每次都可能变）
+DEV="$(adb devices -l | awk '/model:V2408A|model:PD2408/ {print $1; exit}')"
+if [ -z "$DEV" ]; then
+    echo ""
+    echo "✗ 没找到主力机（vivo PD2408 / V2408A）。当前连接的设备："
+    adb devices -l | tail -n +2
+    echo ""
+    echo "  检查：手机和电脑在同一 Wi-Fi，无线调试开着。"
+    read -n 1 -p "按任意键关闭…"; exit 1
+fi
+echo ""
+echo "▶ 装机设备：$DEV"
+
+# 3) 安装
+if ! adb -s "$DEV" install -r "$APK" 2>&1 | tail -2; then
+    echo "✗ 安装失败（可能是手机上没点「继续安装」，或签名不一致）"
+    read -n 1 -p "按任意键关闭…"; exit 1
+fi
+
+# 4) 重启 App：装完不重启的话，跑着的还是旧代码的进程
+adb -s "$DEV" shell am force-stop com.qql2.condense
+adb -s "$DEV" shell am start -n com.qql2.condense/.MainActivity >/dev/null 2>&1
+
+VER="$(adb -s "$DEV" shell dumpsys package com.qql2.condense 2>/dev/null | grep versionName | head -1 | tr -d ' ')"
+echo ""
+echo "✓ 装好了，手机上已经打开。"
+echo "  实际装的版本：${VER:-（读不到，但安装成功）}"
+echo ""
+read -n 1 -p "按任意键关闭…"

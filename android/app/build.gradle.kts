@@ -26,8 +26,31 @@ android {
         minSdk = 26
         // targetSdk 36：Google Play 2026-08-31 起新包必须 ≥ 36
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // 版本号分两件事（S61）：
+        //
+        // **versionCode 给系统看**：必须是单调递增的正整数，覆盖安装时降级会直接失败。
+        // 所以用「分钟级时间戳」而不是提交数——每次构建都必然推进，回退提交也不会变小。
+        // （2026 年的分钟数约 2900 万，离 21 亿的上限还远。）
+        //
+        // **versionName 给人看**：跟着 git 提交数走，一眼能对上「这是第几次提交的构建」。
+        // 工作区有未提交改动就带 `+`：那说明代码比这个版本号新，别被它骗了。
+        //
+        // 也可以用 -PappVersionCode / -PappVersionName 覆盖（发布包要固定版本号时）。
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull()
+            ?: ((System.currentTimeMillis() / 60_000L).toInt())
+        versionName = (project.findProperty("appVersionName") as String?)
+            ?: runCatching {
+                val repo = file("../").absolutePath
+                val count = providers.exec {
+                    workingDir = file("../")
+                    commandLine("git", "rev-list", "--count", "HEAD")
+                }.standardOutput.asText.get().trim()
+                val dirty = providers.exec {
+                    workingDir = file("../")
+                    commandLine("git", "status", "--porcelain")
+                }.standardOutput.asText.get().trim().isNotEmpty()
+                "0.1.$count" + if (dirty) "+" else ""
+            }.getOrDefault("0.1.0")
     }
 
     buildFeatures {
