@@ -529,7 +529,8 @@ private fun Bubble(
     val mine = m.role == "user"
     val ctx = LocalContext.current
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-    var menu by remember { mutableStateOf(false) }
+    // 点「⋯」后原地展开动作行（不用下拉菜单：弹窗锚点在这套嵌套结构里会算错）
+    var actions by remember { mutableStateOf(false) }
     // 新消息淡入 + 上移 6dp。用 key 记住「这条已经进过场」，
     // 否则每次重组（比如打字导致的状态变化）都会重放一次进场动画。
     var inOnce by remember(m) { mutableStateOf(false) }
@@ -598,45 +599,65 @@ private fun Bubble(
                 }
 
                 // 整条的动作：长按选词是「挑一句」，这里是「整段拿走」。
-                // 两个 ⋯ 都很小、很淡，不抢正文——它们只在需要时才被找。
+                //
+                // **不用 DropdownMenu**（S69 修）：它在这套「全屏 Dialog + 底部抽屉 +
+                // LazyColumn」的组合里算错锚点，弹到了屏幕左上角——离那枚「⋯」有半屏远，
+                // 手指得横跨过去点。改成**原地展开**：点 ⋯ 就在气泡里长出一行按钮，
+                // 位置永远贴着它所属的那条消息，也不会有弹窗盖住正文。
                 Row(
                     Modifier.fillMaxWidth().padding(top = 2.dp),
                     horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        "⋯",
-                        style = Ty.caption(),
-                        color = (if (mine) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }).copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .clickable { menu = true }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
+                    val dim = (if (mine) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }).copy(alpha = 0.55f)
+                    if (!actions) {
+                        Text(
+                            "⋯",
+                            style = Ty.caption(),
+                            color = dim,
+                            modifier = Modifier
+                                .clickable { actions = true }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    } else {
+                        Text(
+                            "复制",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable {
+                                    actions = false
+                                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(m.text))
+                                    Haptics.tick(ctx)
+                                    onCopied()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                        Text(
+                            "引用",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable {
+                                    actions = false
+                                    onQuote(m.text)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                        Text(
+                            "收起",
+                            style = Ty.caption(),
+                            color = dim,
+                            modifier = Modifier
+                                .clickable { actions = false }
+                                .padding(start = 6.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                        )
+                    }
                 }
-            }
-            androidx.compose.material3.DropdownMenu(
-                expanded = menu,
-                onDismissRequest = { menu = false },
-            ) {
-                androidx.compose.material3.DropdownMenuItem(
-                    text = { Text("复制全文", style = Ty.row()) },
-                    onClick = {
-                        menu = false
-                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(m.text))
-                        Haptics.tick(ctx)
-                        onCopied()
-                    },
-                )
-                androidx.compose.material3.DropdownMenuItem(
-                    text = { Text("引用到输入框", style = Ty.row()) },
-                    onClick = {
-                        menu = false
-                        onQuote(m.text)
-                    },
-                )
             }
         }
     }
