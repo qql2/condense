@@ -82,6 +82,7 @@ import com.qql2.condense.ui.BrainScreen
 import com.qql2.condense.ui.CondenseTheme
 import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
+import com.qql2.condense.ui.ExtractRunner
 import com.qql2.condense.ui.HapticsLab
 import com.qql2.condense.ui.NodeSheet
 import com.qql2.condense.ui.NodeSheetActions
@@ -660,6 +661,10 @@ private fun AppRoot(
                         reload()
                     },
                     onSwitchLibrary = { dir ->
+                        // 换库前把正在跑的提取停掉：那一炉读的是**旧库**的原材料，
+                        // 结果会写进新库，是「串库」——比停掉糟得多。
+                        // 这是 S59 之后唯一还需要主动停提取的地方（另一处是用户点停止）。
+                        if (ExtractRunner.running()) ExtractRunner.stop()
                         AppPrefs.setLibraryPath(context, dir.absolutePath)
                         reload()
                     },

@@ -1690,15 +1690,20 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         }
     }
 
-    // 卡片被移出组合时（切库、退出页面）把任务停掉：留着它在后台继续写盘，
-    // 用户以为已经停了，这是最糟的一种「看不见」。
-    DisposableEffect(Unit) {
-        onDispose {
-            activeApi?.cancel()
-            extractJob?.cancel()
-            ExtractService.stop(ctx)
-        }
-    }
+    // 这里**不能**取消提取（S59 第二轮修复）。
+    //
+    // 原来写的是「卡片被移出组合时（切库、退出页面）把任务停掉」。问题是
+    // Composable 分不清「切 tab」和「换库」—— Pager 摘页和换库走的是**同一个
+    // onDispose**。用户切几下 tab，提取就在后台被杀，切回来看到「已停止」。
+    //
+    // S59 第一轮只把 scope 和状态搬到进程级（ExtractRunner），漏了这里：
+    // Job 没被 scope 取消，却被 onDispose 主动 cancel 了。上一轮的插桩验证还
+    // 假阳性通过了——因为切得不够狠，数据页压根没被销毁。
+    //
+    // 真正该停的只有两处，都放在明确的地方：
+    //   · 用户点「停止」→ ExtractSheet 的 onCancel
+    //   · 换库 → MainActivity 的切库回调（旧库的提取写不进新库）
+    // 切 tab / 退出页面**不该停**：前台服务还在，用户就该能切回来看进度。
 
     LaunchedEffect(libraryKey) { refresh() }
 
@@ -2329,7 +2334,9 @@ private fun PasteMaterialDialog(
             var n = fallback
             // 「用户没起名」的唯一判据：他没动过那个输入框。动过就是他要的名字，
             // 不管 AI 觉得多不合适——名字是他的东西，不是我们的。
-            if (!nameEdited && body.length >= Naming.MIN_CHARS && cfg.configured) {
+            // 判据是 `typed` 而不是 `nameEdited`：删空之后 nameEdited 已经是 false，
+            // 但这里用 typed 更直白——它问的是「用户到底给了个名字没有」。
+            if (typed.isEmpty() && body.length >= Naming.MIN_CHARS && cfg.configured) {
                 phase = "naming"
                 n = aiName(body) ?: fallback
             }
@@ -2363,7 +2370,10 @@ private fun PasteMaterialDialog(
                     value = name,
                     onValueChange = {
                         name = it
-                        nameEdited = true
+                        // 只有**写了字**才算「用户起了名」。删空是「我不想自己起」，
+                        // 不是「我要一个空名字」—— 那种情况该让 AI 起（S31），
+                        // 而不是拿首行名凑合，更不该在说明里写「用你改过的这个名字」。
+                        nameEdited = it.isNotBlank()
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                     label = { Text("名字（材料靠它区分，重名会被挡）", style = MaterialTheme.typography.labelSmall) },
