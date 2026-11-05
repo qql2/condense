@@ -1,0 +1,259 @@
+package com.qql2.condense.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.qql2.condense.data.Goal
+
+/**
+ * 学习目标管理：切换 / 新建 / 删除。**只有这一份实现**。
+ *
+ * 为什么单独抽出来（S66）：原来这套 UI 只写在「知识库」页里，而且整块被
+ * `if (goals.isNotEmpty())` 包着——**一个目标都没有的时候，连「新建」的入口都不存在**。
+ * 用户换了新库（`repos/通用知识` 没有 goals.json）就完全找不到建目标的地方。
+ *
+ * 现在两个入口共用这一份：
+ * - 知识库页的「目标」卡片（永远显示，空时直接写「新建」）
+ * - 复习页目标胶囊行末尾的「＋」（目标在复习页最有用，就在那儿管）
+ *
+ * 语义（与 Web 端 goals.json 一致）：目标只是**一层筛选**，删掉它不动任何节点和陈述。
+ *
+ * @param goals 全部目标（goals.json 里的）
+ * @param currentGoalId 当前生效的 id，null = 不限目标
+ * @param onSwitch 切换（null = 不限）
+ * @param onCreate 新建，**失败时抛异常**（重名/空名），异常文案直接显示在输入框下面
+ * @param onDelete 删除，不可撤销
+ */
+@Composable
+internal fun GoalsSheet(
+    goals: List<Goal>,
+    currentGoalId: String?,
+    onSwitch: (String?) -> Unit,
+    onCreate: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<Goal?>(null) }
+    // 新建成功后自动切过去：建完还要再点一下才生效，那一步纯属多余。
+    // 用标题匹配（名字唯一由内核保证），reload 之后 goals 里就会多出这一条。
+    var pendingTitle by remember { mutableStateOf<String?>(null) }
+    var hint by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(goals.size, pendingTitle) {
+        val t = pendingTitle ?: return@LaunchedEffect
+        goals.firstOrNull { it.title == t }?.let { g ->
+            onSwitch(g.id)
+            pendingTitle = null
+            hint = "已新建并切到「$t」"
+        }
+    }
+
+    CondenseSheet(
+        title = "学习目标",
+        subtitle = "选中就只看它的节点；删掉只删这层计划，节点和陈述不动",
+        onDismiss = onDismiss,
+    ) {
+        Column(Modifier.padding(horizontal = 18.dp)) {
+            if (goals.isEmpty()) {
+                Text(
+                    "还没有目标。\n\n" +
+                        "目标就是一份学习计划：先建一个（比如「这个月要搞懂 XREAL 的渲染管线」），" +
+                        "再去脑图里给节点标「核心 / 相关 / 了解」，复习和筛选就只看这些节点。",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+
+            GoalRow(
+                label = "不限目标（全部节点）",
+                detail = null,
+                selected = currentGoalId == null,
+                onSelect = {
+                    onDismiss()
+                    onSwitch(null)
+                },
+            )
+
+            goals.forEach { g ->
+                GoalRow(
+                    label = g.title,
+                    detail = "${g.nodes.size} 个节点",
+                    selected = currentGoalId == g.id,
+                    onSelect = {
+                        onDismiss()
+                        onSwitch(g.id)
+                    },
+                    onDelete = { pendingDelete = g },
+                )
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+
+            OutlinedTextField(
+                value = draft,
+                onValueChange = {
+                    draft = it
+                    err = null
+                },
+                label = { Text("新建目标", style = MaterialTheme.typography.labelSmall) },
+                placeholder = { Text("比如：XREAL 渲染管线", style = Ty.caption()) },
+                singleLine = true,
+                isError = err != null,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            err?.let {
+                Text(
+                    it,
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            hint?.let {
+                Text(
+                    it,
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp)) {
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "创建",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (draft.isBlank()) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier
+                        .clickable(enabled = draft.isNotBlank()) {
+                            val name = draft.trim()
+                            runCatching { onCreate(name) }
+                                .onSuccess {
+                                    draft = ""
+                                    err = null
+                                    pendingTitle = name
+                                }
+                                .onFailure { err = it.message ?: "创建失败" }
+                        }
+                        .padding(8.dp),
+                )
+            }
+        }
+    }
+
+    // 删除要问一遍：不可撤销（但只删这层计划，节点和陈述不受影响）
+    pendingDelete?.let { g ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除目标") },
+            text = {
+                Text(
+                    "「${g.title}」会被删掉。节点和陈述不受影响，只删这层学习计划。这一步不可撤销。",
+                    style = Ty.body(),
+                )
+            },
+            confirmButton = {
+                Text(
+                    "删除",
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clickable {
+                            pendingDelete = null
+                            onDelete(g.id)
+                        }
+                        .padding(8.dp),
+                )
+            },
+            dismissButton = {
+                Text("取消", modifier = Modifier.clickable { pendingDelete = null }.padding(8.dp))
+            },
+        )
+    }
+}
+
+/**
+ * 一行目标。整行可点 = 选中并关掉抽屉；右侧「删」是**独立**的点击区，
+ * 不与行点击共用——删是不可撤销的动作，不能落在「点一下目标」的同一条热区里。
+ */
+@Composable
+private fun GoalRow(
+    label: String,
+    detail: String?,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onDelete: (() -> Unit)? = null,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .weight(1f)
+                .clickable { onSelect() }
+                .padding(vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (selected) "✓" else " ",
+                style = Ty.row(),
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                label,
+                style = Ty.row(),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (detail != null) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    detail,
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (onDelete != null) {
+            Text(
+                "删",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .clickable { onDelete() }
+                    .padding(horizontal = 10.dp, vertical = 11.dp),
+            )
+        }
+    }
+    Spacer(Modifier.height(0.dp))
+}

@@ -194,9 +194,6 @@ fun DataScreen(
     LaunchedEffect(debug) {
         if (debug) withContext(Dispatchers.IO) { diagTail = Diagnostics.tail(40) }
     }
-    var newGoalName by remember { mutableStateOf("") }
-    var newGoalErr by remember { mutableStateOf<String?>(null) }
-    var delGoal by remember { mutableStateOf<com.qql2.condense.data.Goal?>(null) }
     // 最近的对话：`sessions/<id>.json` 的摘要（与 Web 端同一批文件）。
     // 换库要重读——不同库的 sessions 目录是分开的。
     var sessions by remember(currentLibrary) { mutableStateOf<List<com.qql2.condense.data.SessionMeta>>(emptyList()) }
@@ -573,9 +570,15 @@ fun DataScreen(
             if (false) scope.launch { }
         }
 
-        // 目标：与复习页**同一份状态**（goalId 由 MainActivity 持有）。
-        // 之前只能进复习页切，数据页看不到「现在你在学哪个目标」。
-        if (goals.goals.isNotEmpty()) {
+        // 目标（S66）：**永远显示**。
+        //
+        // 原来整块被 `if (goals.goals.isNotEmpty())` 包着——新建的库（比如 repos/通用知识）
+        // 里没有 goals.json，于是「建目标」的入口跟着一起消失了。用户换库之后
+        // 无论怎么翻都找不到建目标和切目标的地方：入口被「还没有目标」这个状态本身藏起来了。
+        //
+        // 现在的分工：这里只做「入口 + 当前状态」，切换/新建/删除全在 GoalsSheet 里，
+        // 与复习页共用同一份实现。
+        run {
             val cur = goals.goals.firstOrNull { it.id == currentGoalId }
             Card(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -584,7 +587,10 @@ fun DataScreen(
                 ),
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(14.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { pickGoal = true }
+                        .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -593,124 +599,51 @@ fun DataScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            // 三种状态必须分开说（S66）：
+                            // 有目标但没选 ≠ 一个目标都没有 —— 前者的正确说法是「不限目标」，
+                            // 写成「还没有目标」会让用户以为目标丢了。
+                            when {
+                                cur != null -> cur.title
+                                goals.goals.isEmpty() -> "还没有目标"
+                                else -> "不限目标（全部节点）"
+                            },
+                            style = Ty.row(),
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when {
+                                cur != null -> "${cur.nodes.size} 个节点 · 复习与筛选只看这些"
+                                goals.goals.isEmpty() -> "建一个，把它当成一份学习计划"
+                                else -> "共 ${goals.goals.size} 个目标 · 现在看全部节点"
+                            },
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Text(
-                        cur?.title ?: "不限目标",
-                        style = Ty.row(),
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        "管理",
+                        // 空的时候直接写「新建」，不写「管理」——
+                        // 用户此刻要的是从零建一个，不是去管理一组不存在的东西
+                        if (goals.goals.isEmpty()) "新建" else "切换 / 新建",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { pickGoal = true },
                     )
                 }
             }
             if (pickGoal) {
-                // 弹窗 → 抽屉（S32）：目标是「学习计划」这一层，删了不影响节点和陈述。
-                CondenseSheet(
-                    title = "切换目标",
-                    subtitle = "只删这层学习计划，节点和陈述不动",
+                GoalsSheet(
+                    goals = goals.goals,
+                    currentGoalId = currentGoalId,
+                    onSwitch = onSwitchGoal,
+                    onCreate = onCreateGoal,
+                    onDelete = onDeleteGoal,
                     onDismiss = { pickGoal = false },
-                ) {
-                        Column(Modifier.padding(horizontal = 18.dp)) {
-                            @Composable
-                            fun row(label: String, id: String?) {
-                                val on = currentGoalId == id
-                                Text(
-                                    (if (on) "✓ " else "   ") + label,
-                                    style = Ty.row(),
-                                    color = if (on) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            pickGoal = false
-                                            onSwitchGoal(id)
-                                        }
-                                        .padding(vertical = 10.dp),
-                                )
-                            }
-                            row("不限目标（全部节点）", null)
-                            goals.goals.forEach { g ->
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Row(
-                                        Modifier.weight(1f).clickable {
-                                            pickGoal = false
-                                            onSwitchGoal(g.id)
-                                        }.padding(vertical = 10.dp),
-                                    ) {
-                                        Text(
-                                            (if (currentGoalId == g.id) "✓ " else "   ") +
-                                                "${g.title}（${g.nodes.size} 个节点）",
-                                            style = Ty.row(),
-                                            color = if (currentGoalId == g.id) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                        )
-                                    }
-                                    Text(
-                                        "删",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier
-                                            .clickable { delGoal = g }
-                                            .padding(8.dp),
-                                    )
-                                }
-                            }
-
-                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                            OutlinedTextField(
-                                value = newGoalName,
-                                onValueChange = {
-                                    newGoalName = it
-                                    newGoalErr = null
-                                },
-                                label = { Text("新建目标", style = MaterialTheme.typography.labelSmall) },
-                                singleLine = true,
-                                isError = newGoalErr != null,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            newGoalErr?.let {
-                                Text(
-                                    it,
-                                    style = Ty.caption(),
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                            }
-                            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    "创建",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (newGoalName.isBlank()) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                    modifier = Modifier
-                                        .clickable(enabled = newGoalName.isNotBlank()) {
-                                            runCatching { onCreateGoal(newGoalName.trim()) }
-                                                .onSuccess {
-                                                    newGoalName = ""
-                                                    newGoalErr = null
-                                                    pickGoal = false
-                                                }
-                                                .onFailure { newGoalErr = it.message ?: "创建失败" }
-                                        }
-                                        .padding(8.dp),
-                                )
-                            }
-                        }
-                }
+                )
             }
         }
 
@@ -781,36 +714,6 @@ fun DataScreen(
     }
 
     // 删目标要先问一遍：不可撤销（但节点和陈述不受影响，只删这层「学习计划」）
-        delGoal?.let { g ->
-            AlertDialog(
-                onDismissRequest = { delGoal = null },
-                title = { Text("删除目标") },
-                text = {
-                    Text(
-                        "「${g.title}」会被删掉。节点和陈述不受影响，只删这层学习计划。这一步不可撤销。",
-                        style = Ty.body(),
-                    )
-                },
-                confirmButton = {
-                    Text(
-                        "删除",
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier
-                            .clickable {
-                                val id = g.id
-                                delGoal = null
-                                pickGoal = false
-                                onDeleteGoal(id)
-                            }
-                            .padding(8.dp),
-                    )
-                },
-                dismissButton = {
-                    Text("取消", modifier = Modifier.clickable { delGoal = null }.padding(8.dp))
-                },
-            )
-        }
-
         if (sessions.isNotEmpty()) {
             Card(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),

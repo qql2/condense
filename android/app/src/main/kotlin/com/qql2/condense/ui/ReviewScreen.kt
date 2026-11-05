@@ -127,6 +127,10 @@ fun ReviewScreen(
     /** 当前目标 id（null = 全部）。**由上层持有**：数据页也能切，两处必须是同一份状态。 */
     goalId: String? = null,
     onSwitchGoal: (String?) -> Unit = {},
+    /** 新建目标（S66）：复习页是目标最有用地方，入口就放在胶囊行末尾。失败抛异常。 */
+    onCreateGoal: (String) -> Unit = {},
+    /** 删除目标。不可撤销，只删这层计划。 */
+    onDeleteGoal: (String) -> Unit = {},
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -314,6 +318,8 @@ fun ReviewScreen(
             goals = goals.goals,
             activeGoal = activeGoal,
             onSelectGoal = { id -> onSwitchGoal(id) },
+            onCreateGoal = onCreateGoal,
+            onDeleteGoal = onDeleteGoal,
             onStart = ::start,
         )
         "card" -> {
@@ -505,6 +511,8 @@ private fun QueuePage(
     goals: List<Goal>,
     activeGoal: Goal?,
     onSelectGoal: (String?) -> Unit,
+    onCreateGoal: (String) -> Unit,
+    onDeleteGoal: (String) -> Unit,
     onStart: () -> Unit,
 ) {
     // 进场窗口（S29）：这段时间内的条目按序号错开，之后划进来的一律直接出现。
@@ -518,12 +526,18 @@ private fun QueuePage(
         Spacer(Modifier.height(20.dp))
         Text("复习", style = Ty.screen())
         // 学习目标：一行胶囊选择器。**选中就按它过滤**，不需要再配一个开关。
-        // 原来是「展示 active 目标 + 只看目标/全部」——两个控件说的是同一件事，
-        // 而且只能看到 goals.json 里标着 active 的那一个。
-        if (goals.isNotEmpty()) {
+        // 目标胶囊（S66）：**永远显示**。
+        // 原来整行被 `if (goals.isNotEmpty())` 包着——新库里一个目标都没有时，
+        // 复习页连「建目标」的影子都看不到，用户只能猜「这东西是不是在别处」。
+        //
+        // 末尾那枚「＋」是入口：目标在复习页最有用，就该在这儿能建、能切、能删。
+        // 弹的是与知识库页同一份 GoalsSheet，不是又写一套。
+        run {
+            var showGoals by remember { mutableStateOf(false) }
             Spacer(Modifier.height(10.dp))
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 GoalChip("全部", selected = activeGoal == null) { onSelectGoal(null) }
@@ -532,7 +546,21 @@ private fun QueuePage(
                     val label = if (g.title.length > 12) g.title.take(12) + "…" else g.title
                     GoalChip(label, selected = g.id == activeGoal?.id) { onSelectGoal(g.id) }
                 }
+                // 文案固定写「＋ 新建」，不随状态变：只有一枚「＋」时，
+                // 用户得先猜它是「新建」还是「更多」——而这一枚恰恰是唯一的功能入口。
+                GoalChip("＋ 新建", selected = false) { showGoals = true }
             }
+            if (showGoals) {
+                GoalsSheet(
+                    goals = goals,
+                    currentGoalId = activeGoal?.id,
+                    onSwitch = onSelectGoal,
+                    onCreate = onCreateGoal,
+                    onDelete = onDeleteGoal,
+                    onDismiss = { showGoals = false },
+                )
+            }
+            // 当前目标里放了什么：只列前三名，完整清单在脑图和知识库里
             activeGoal?.let { g ->
                 Spacer(Modifier.height(6.dp))
                 Text(

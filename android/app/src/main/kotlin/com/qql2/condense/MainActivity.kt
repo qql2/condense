@@ -281,6 +281,32 @@ private fun AppRoot(
         }
     }
 
+    // ── 目标的三个动作：**一份实现，两处使用**（复习页 / 知识库页）──
+    //
+    // 原来只有知识库页接了增删、复习页只接了切换，逻辑散在各自的调用点里。
+    // 现在统一在这里，两个页面的入口都指向同一份，不会再出现
+    // 「一处能建、另一处看不见」这种分裂。
+    val switchGoal: (String?) -> Unit = { id ->
+        AppPrefs.setReviewGoal(context, id)
+        goalId = id
+    }
+
+    // 同步执行：读-改-写一份几十 KB 的 goals.json，为它开协程反而拿不到异常
+    val createGoal: (String) -> Unit = { title ->
+        CoreOps.goalCreate(KnowledgeStore.nodesDir(context), title)
+        reload()
+    }
+
+    val deleteGoal: (String) -> Unit = { id ->
+        CoreOps.goalDelete(KnowledgeStore.nodesDir(context), id)
+        // 删掉的正好是当前目标：本地偏好也得清，否则复习页会指向一个不存在的 id
+        if (goalId == id) {
+            AppPrefs.setReviewGoal(context, null)
+            goalId = null
+        }
+        reload()
+    }
+
     /**
      * 自动重扫：进知识库页、以及 App 回到前台时各来一次。
      *
@@ -597,10 +623,9 @@ private fun AppRoot(
                         onSessionEnd = ::reload,
                         goals = s.goals,
                         goalId = goalId,
-                        onSwitchGoal = { id ->
-                            AppPrefs.setReviewGoal(context, id)
-                            goalId = id
-                        },
+                        onSwitchGoal = switchGoal,
+                        onCreateGoal = createGoal,
+                        onDeleteGoal = deleteGoal,
                     )
                 }
                 Screen.DATA -> DataScreen(
@@ -642,24 +667,9 @@ private fun AppRoot(
                     },
                     goals = snapshot?.goals ?: com.qql2.condense.data.GoalsFile.EMPTY,
                     currentGoalId = goalId,
-                    onSwitchGoal = { id ->
-                        AppPrefs.setReviewGoal(context, id)
-                        goalId = id
-                    },
-                    onCreateGoal = { title ->
-                        // 同步：读-改-写一份几十 KB 的 goals.json，为它开协程反而拿不到异常
-                        CoreOps.goalCreate(KnowledgeStore.nodesDir(context), title)
-                        reload()
-                    },
-                    onDeleteGoal = { id ->
-                        CoreOps.goalDelete(KnowledgeStore.nodesDir(context), id)
-                        // 删掉的正好是当前目标：本地偏好也得清，否则复习页会指向一个不存在的 id
-                        if (goalId == id) {
-                            AppPrefs.setReviewGoal(context, null)
-                            goalId = null
-                        }
-                        reload()
-                    },
+                    onSwitchGoal = switchGoal,
+                    onCreateGoal = createGoal,
+                    onDeleteGoal = deleteGoal,
                     onSwitchLibrary = { dir ->
                         // 换库前把正在跑的提取停掉：那一炉读的是**旧库**的原材料，
                         // 结果会写进新库，是「串库」——比停掉糟得多。
