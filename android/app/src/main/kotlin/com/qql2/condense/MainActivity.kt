@@ -46,8 +46,17 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -131,6 +140,74 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 底部导航的图标（S65）——**用 Canvas 画，不引 material-icons**。
+ *
+ * 项目的路线是「能不引就不引」（MiniMd、YamlMini 都是手写的）。material-icons-core
+ * 只为 5 个图标进来，还要跟着 compose 版本走；而这几笔线条加起来不到 40 行，
+ * 也更贴合「脑图/复习/质检/知识库/手感」这个自定义的语义（官方图标里没有「手感」）。
+ *
+ * 颜色统一走 LocalContentColor：NavigationBarItem 会按选中态给我们着色。
+ */
+@Composable
+private fun TabGlyph(s: Screen) {
+    val tint = androidx.compose.material3.LocalContentColor.current
+    val stroke = 1.8.dp
+    androidx.compose.foundation.Canvas(Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = stroke.toPx()
+        when (s) {
+            // 脑图：三个点 + 两条连线（图的结构）
+            Screen.BRAIN -> {
+                val top = Offset(w * 0.5f, h * 0.24f)
+                val l = Offset(w * 0.2f, h * 0.76f)
+                val r = Offset(w * 0.8f, h * 0.76f)
+                drawLine(tint, top, l, sw)
+                drawLine(tint, top, r, sw)
+                drawCircle(tint, w * 0.13f, top)
+                drawCircle(tint, w * 0.13f, l)
+                drawCircle(tint, w * 0.13f, r)
+            }
+            // 复习：环形箭头（循环）
+            Screen.REVIEW -> {
+                drawArc(
+                    color = tint,
+                    startAngle = 40f,
+                    sweepAngle = 285f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.14f, h * 0.14f),
+                    size = Size(w * 0.72f, h * 0.72f),
+                    style = Stroke(sw, cap = StrokeCap.Round),
+                )
+                drawLine(tint, Offset(w * 0.70f, h * 0.16f), Offset(w * 0.88f, h * 0.30f), sw)
+                drawLine(tint, Offset(w * 0.70f, h * 0.16f), Offset(w * 0.58f, h * 0.34f), sw)
+            }
+            // 质检：对勾
+            Screen.QUALITY -> {
+                drawLine(tint, Offset(w * 0.16f, h * 0.52f), Offset(w * 0.42f, h * 0.78f), sw)
+                drawLine(tint, Offset(w * 0.42f, h * 0.78f), Offset(w * 0.86f, h * 0.22f), sw)
+            }
+            // 知识库：三条清单
+            Screen.DATA -> {
+                listOf(0.26f, 0.5f, 0.74f).forEach { y ->
+                    drawLine(tint, Offset(w * 0.16f, h * y), Offset(w * 0.84f, h * y), sw)
+                }
+            }
+            // 手感：两圈涟漪
+            Screen.HAPTICS -> {
+                drawCircle(tint, w * 0.14f, Offset(w * 0.5f, h * 0.5f), style = Stroke(sw))
+                drawCircle(
+                    tint.copy(alpha = 0.45f),
+                    w * 0.34f,
+                    Offset(w * 0.5f, h * 0.5f),
+                    style = Stroke(sw * 0.7f),
+                )
             }
         }
     }
@@ -422,52 +499,14 @@ private fun AppRoot(
     Box(Modifier.fillMaxSize()) {
     CompositionLocalProvider(LocalUndo provides undo) {
     Column(Modifier.fillMaxSize()) {
-        // 状态栏 inset 由这个顶栏负责；各屏只处理导航栏——两处都加会变成双倍留白
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            visibleScreens.forEach { s ->
-                val on = s == screen
-                // 按下去缩 4%：Material 的涟漪只告诉你「按到了」，缩放告诉你「按的是这个」。
-                // 数值小、弹簧硬（stiffness 高），是为了像系统控件那样「贴手」而不是弹一下。
-                val press = remember { MutableInteractionSource() }
-                val pressed by press.collectIsPressedAsState()
-                val scale by animateFloatAsState(
-                    targetValue = if (pressed) 0.94f else 1f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 1200f),
-                    label = "pillPress",
-                )
-                // clip 必须在 background 和 clickable 之前：涟漪按**节点形状**画，
-                // 不裁就是一颗圆药丸配一个方黑块（用户一眼就看出来了）。
-                // 其余「圆角 + 可点」的地方统一走 Modifier.pillSurface。
-                val shape = RoundedCornerShape(999.dp)
-                Box(
-                    Modifier
-                        .graphicsLayer { scaleX = scale; scaleY = scale }
-                        .clip(shape)
-                        .background(
-                            if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        )
-                        .clickable(
-                            interactionSource = press,
-                            indication = LocalIndication.current,
-                        ) { scope.launch { pager.animateScrollToPage(visibleScreens.indexOf(s)) } }
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        s.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        Box(Modifier.weight(1f)) {
+        // 顶部不再放 tab（S65）：底部导航栏是移动端的通用约定，
+        // 而且 5 个 pill 挤在顶部状态栏下面，拇指够不着。
+        // 状态栏 inset 还得占位，否则内容会顶到状态栏底下。
+        Spacer(Modifier.statusBarsPadding())
+
+        // 内容区自己避让键盘：底部导航栏不动（被键盘盖住是系统行为，不用管）。
+        // 输入框在页面里（搜索、对话），不避让就会被键盘吃到底下。
+        Box(Modifier.weight(1f).imePadding()) {
             if (showConflicts) {
                 ConflictScreen(
                     conflicts = snapshot?.conflicts.orEmpty(),
@@ -701,6 +740,22 @@ private fun AppRoot(
                 )
                 Screen.HAPTICS -> HapticsLab(onReload = { reload() })
                 }
+            }
+        }
+
+        // 底部导航（S65）：移动端的通用约定。
+        // 顶部那排 pill 的问题是——它挤在状态栏下面，单手拿手机时拇指根本够不着，
+        // 而切页恰恰是最高频的动作。图标用 material-icons 的基础集（不额外引 extended）。
+        NavigationBar {
+            visibleScreens.forEach { tab ->
+                NavigationBarItem(
+                    selected = tab == screen,
+                    onClick = {
+                        if (tab != screen) scope.launch { pager.animateScrollToPage(visibleScreens.indexOf(tab)) }
+                    },
+                    icon = { TabGlyph(tab) },
+                    label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+                )
             }
         }
     }
