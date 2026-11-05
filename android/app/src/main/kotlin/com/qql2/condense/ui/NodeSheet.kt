@@ -200,6 +200,8 @@ fun NodeSheet(
     goalTitle: String? = null,
     /** 这个节点在当前目标里的权重（null = 不在目标里）。 */
     goalWeight: Int? = null,
+    /** 关系列表里「跳到那个节点」：脑图中心切过去，抽屉收起让出画面。 */
+    onJumpToNode: (String) -> Unit = {},
     /**
      * 抽屉是不是展开着（S32）。
      *
@@ -640,6 +642,7 @@ fun NodeSheet(
                     actions = actions,
                     allNodes = allNodes,
                     tabState = tab,
+                    onJumpToNode = onJumpToNode,
                     onShortPage = { if (headerCollapse > 0f) headerCollapse = 0f },
                 )
             }
@@ -1050,6 +1053,7 @@ private fun DetailBody(
      * 没有 consumed，比例永远不动。切到「关系」这种只有一条的页面就必然踩到。
      */
     onShortPage: () -> Unit = {},
+    onJumpToNode: (String) -> Unit = {},
 ) {
     // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
@@ -1087,7 +1091,7 @@ private fun DetailBody(
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { p ->
             when (p) {
                 0 -> StatementList(node, actions.replace, stmtState)
-                1 -> EdgeList(node, relations, allNodes, actions, edgeState)
+                1 -> EdgeList(node, relations, allNodes, actions, edgeState, onJumpToNode)
                 else -> ChatPane(
                     node = node,
                     onSpeak = { text, absorbs -> actions.speak(node, text, absorbs) },
@@ -1103,6 +1107,7 @@ private fun StatementList(
     onReplace: suspend (CondenseNode, String, String) -> ReplaceOutcome,
     /** 外部传入：上层要靠它判断这一页能不能滚（见 onShortPage） */
     listState: androidx.compose.foundation.lazy.LazyListState,
+    onJumpToNode: (String) -> Unit = {},
 ) {
     val fn = node.statementFootnotes
     val view = LocalView.current
@@ -1364,6 +1369,8 @@ private fun EdgeList(
     actions: NodeSheetActions,
     /** 外部传入：上层要靠它判断这一页能不能滚（见 onShortPage） */
     listState: androidx.compose.foundation.lazy.LazyListState,
+    /** 展开区「跳到那个节点」：脑图中心切过去，不是本页自己改数据。 */
+    onJumpToNode: (String) -> Unit = {},
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -1448,7 +1455,10 @@ private fun EdgeList(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = editable && !editing) {
+                            // 所有关系都能展开：入边也要能跳到对面那个节点。
+                            // **点这一下只展开，不跳转** —— 用户明确要「有个确认的过程」，
+                            // 一碰就飞走会把「想看看说明」变成「不知去哪了」。
+                            .clickable(enabled = !editing) {
                                 openKey = if (open) null else key
                                 msg = null
                             }
@@ -1500,37 +1510,69 @@ private fun EdgeList(
                             )
                         }
 
-                        // 出边展开：换类型 + 改说明 + 删
+                        // 展开 = 第一击，只是把详情和操作亮出来，**不跳转**。
+                        // 真要过去得再点下面那颗「跳到…」——两次独立的意图，误触代价为零。
                         if (open && !editing) {
                             Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    )
+                                    .clickable {
+                                        Haptics.confirm(view)
+                                        onJumpToNode(r.target)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
-                                    "改说明",
+                                    "跳到「${r.target}」",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .clickable {
-                                            editingKey = key
-                                            draft = r.note
-                                            draftType = r.type
-                                            msg = null
-                                        }
-                                        .padding(vertical = 6.dp, horizontal = 2.dp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                Spacer(Modifier.weight(1f))
                                 Text(
-                                    if (busy) "删除中…" else "删掉",
+                                    "→",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier
-                                        .clickable(enabled = !busy) {
-                                            val nid = r.noteId ?: return@clickable
-                                            run("已删掉这条关系") {
-                                                actions.removeEdge(node, nid)
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                            // 出边才归本节点管：入边写在别人的文件里，这里不给改不给删
+                            if (editable) {
+                                Spacer(Modifier.height(2.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "改说明",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clickable {
+                                                editingKey = key
+                                                draft = r.note
+                                                draftType = r.type
+                                                msg = null
                                             }
-                                        }
-                                        .padding(vertical = 6.dp, horizontal = 2.dp),
-                                )
+                                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        if (busy) "删除中…" else "删掉",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier
+                                            .clickable(enabled = !busy) {
+                                                val nid = r.noteId ?: return@clickable
+                                                run("已删掉这条关系") {
+                                                    actions.removeEdge(node, nid)
+                                                }
+                                            }
+                                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                                    )
+                                }
                             }
                         }
 

@@ -1066,6 +1066,20 @@ fun BrainScreen(
                         },
                     ),
                     allNodes = nodes,
+                    onJumpToNode = { title ->
+                        // 只有全库里真有这个节点才跳：关系可能指向一个还没生成的占位名。
+                        if (nodes.any { it.title == title }) {
+                            if (title != center) {
+                                from = center
+                                prevCenter = center
+                                center = title
+                            }
+                            // 抽屉换绑到新节点并收起：收起是为了让出画面看穿梭动画，
+                            // 换绑是为了下次拉开看到的是「刚跳过去的那个」，不是旧的。
+                            sheetNode = nodes.firstOrNull { it.title == title }
+                            sheetVisible = false
+                        }
+                    },
                 )
             }
         }
