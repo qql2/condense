@@ -291,7 +291,11 @@ fun DataScreen(
         Modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            // 顶部安全区**放在 verticalScroll 之后**（S73）：它是滚动内容的内边距，
+            // 滚上去时跟着一起走，页头就能穿过状态栏/挖孔区。
+            // 放到 verticalScroll 前面就变回「固定留白、内容进不去」。
+            .padding(top = topSafeInset()),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),

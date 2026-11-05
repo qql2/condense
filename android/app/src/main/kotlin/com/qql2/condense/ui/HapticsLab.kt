@@ -80,11 +80,17 @@ fun HapticsLab(onReload: () -> Unit = {}) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            // 状态栏 inset 由 MainActivity 顶栏负责（两处都加会双倍留白），
-            // 这里只让开导航栏
+            // 顶部安全区由本页自己留（S73：MainActivity 不再统一留白），
+            // 而且必须放在 verticalScroll **之后**——它是滚动内容的内边距，
+            // 滚上去时跟着走，标题才能穿过状态栏/挖孔区。
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(
+                start = 20.dp,
+                end = 20.dp,
+                top = topSafeInset() + 12.dp,
+                bottom = 12.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text("手感实验室", style = Ty.screen())

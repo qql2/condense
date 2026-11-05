@@ -79,7 +79,15 @@ fun QualityScreen(
 
     // **fillMaxSize 不能省**（S44）：只写 fillMaxWidth 时，这一列会被分页容器居中，
     // 整页内容浮在屏幕中间（标题在 55% 高度处），看起来像加载失败。
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    //
+    // 顶部安全区（S73）：MainActivity 不再统一留白，这一页是「固定标题 + 列表滚动」，
+    // 标题必须自己避开状态栏/挖孔。它不是滚动内容，所以用固定 padding 是对的——
+    // 这一页的标题本来就不该滚走（列表滚动时它要一直在）。
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(start = 16.dp, end = 16.dp, top = topSafeInset()),
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,

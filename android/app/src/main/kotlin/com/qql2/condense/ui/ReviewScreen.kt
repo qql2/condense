@@ -326,7 +326,8 @@ fun ReviewScreen(
             onStart = ::start,
         )
         "card" -> {
-            Column(Modifier.fillMaxSize()) {
+            // 顶部安全区（S73）：卡片的「第几张 / 结束」那一行是固定头，自己避开状态栏。
+            Column(Modifier.fillMaxSize().padding(top = topSafeInset())) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -526,7 +527,13 @@ private fun QueuePage(
         delay((Motion.STAGGER_MAX * Motion.STAGGER + Motion.FAST).toLong())
         settled = true
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+    // 顶部安全区（S73）：MainActivity 不再统一留白。队列页是「标题固定 + 列表滚动」，
+    // 标题自己避开状态栏/挖孔。
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(start = 20.dp, end = 20.dp, top = topSafeInset()),
+    ) {
         Spacer(Modifier.height(20.dp))
         Text("复习", style = Ty.screen())
         // 学习目标：一行胶囊选择器。**选中就按它过滤**，不需要再配一个开关。

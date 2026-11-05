@@ -98,7 +98,8 @@ fun ConflictScreen(
         waiting = false
     }
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+    // 顶部安全区（S73）：MainActivity 不再统一留白，这一页是固定头 + 列表，标题自己避开。
+    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(top = topSafeInset())) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,

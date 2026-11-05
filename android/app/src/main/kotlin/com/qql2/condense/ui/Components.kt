@@ -31,6 +31,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.ui.unit.Dp
 
 /**
  * 组件基元（S41）。
@@ -259,3 +263,18 @@ fun EmptyState(title: String, hint: String, action: (@Composable () -> Unit)? = 
 fun Hairline(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)) {
     Box(modifier.fillMaxWidth().height(1.dp).background(color))
 }
+
+/**
+ * 顶部安全区高度（状态栏 ∪ 挖孔），**给滚动容器当内边距用**（S73）。
+ *
+ * 为什么需要它：`MainActivity` 原来在内容区顶上放了一条固定 `Spacer`，内容只能走到
+ * 那条线下面，滚动时被硬生生裁住——用户报的「内容滚不到挖孔那一栏」就是这个。
+ * 现在留白交给各页自己，且必须是**滚动内容的一部分**：
+ *
+ * - `Column(Modifier.verticalScroll(s).padding(top = topSafeInset()))` ← padding 在滚动之后
+ * - `LazyColumn(contentPadding = PaddingValues(top = topSafeInset()))`
+ *
+ * 顺序反了（padding 在滚动之前）就退回老样子：留白固定，内容照样进不去。
+ */
+@Composable
+fun topSafeInset(): Dp = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()

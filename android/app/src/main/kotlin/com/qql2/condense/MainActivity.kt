@@ -18,8 +18,6 @@ import androidx.compose.animation.core.tween
 import android.os.Build
 import android.view.WindowManager
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.qql2.condense.ui.Motion
@@ -134,7 +132,8 @@ class MainActivity : ComponentActivity() {
         // 于是顶部留一条纯黑的带子——用户看到的就是「顶上多了一条黑边」。
         // API 30+ 用 ALWAYS（最彻底，横竖屏都铺满）；28–29 只有 SHORT_EDGES
         // （竖屏铺满顶部/底部那条窄边，正好是需要的）。
-        // 内容不会被摄像头挡住：见下面用 safeDrawing 而不是 statusBars 留白。
+        // 内容不会被摄像头挡住：顶部安全区的留白现在由各页的滚动容器自己加
+        // （见 UI 里的 topSafeInset()，S73）。这里只负责让窗口**画进**挖孔区。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
@@ -529,10 +528,17 @@ private fun AppRoot(
         // 顶部不再放 tab（S65）：底部导航栏是移动端的通用约定，
         // 而且 5 个 pill 挤在顶部状态栏下面，拇指够不着。
         //
-        // 留白用 **safeDrawing 的顶部**而不是 statusBars（S69）：一旦窗口铺进挖孔区，
-        // 状态栏高度不再等于「摄像头占掉的那一段」——按 statusBars 留，标题会压到
-        // 摄像头底下。safeDrawing = 状态栏 ∪ 挖孔 ∪ 键盘，取顶部就是真正不能碰的高度。
-        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.safeDrawing))
+        // **顶部不再在这里留白（S73）**。S69 在这里放了一条固定高度的
+        // `Spacer(windowInsetsTopHeight(safeDrawing))`：它解决了「标题别压到摄像头」，
+        // 却把内容区整块往下推——滚动时内容最多走到这条线的下边缘，再往上就被裁掉，
+        // 用户看到的就是「被通知栏挡住、滚不上去」。
+        //
+        // 现在改成：内容铺到 y=0，**顶部安全区由各页自己的滚动容器用内边距留**
+        // （`contentPadding` / 把 `padding` 放在 `verticalScroll` 之后）。内边距属于
+        // 滚动内容，滚上去时会跟着走——静止时第一屏仍在状态栏下方，滚动时能穿过去。
+        //
+        // 要不要在这里补一层顶部渐隐遮罩？先不补：底色本来就是深的，白色状态栏图标
+        // 压在深色内容上仍然读得清；真读不清再加，别一上来就把全屏效果吃掉一半。
 
         // 内容区自己避让键盘：底部导航栏不动（被键盘盖住是系统行为，不用管）。
         // 输入框在页面里（搜索、对话），不避让就会被键盘吃到底下。
