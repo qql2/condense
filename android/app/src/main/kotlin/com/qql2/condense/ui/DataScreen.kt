@@ -185,6 +185,10 @@ fun DataScreen(
     var newName by remember { mutableStateOf("") }
     var newErr by remember { mutableStateOf<String?>(null) }
     var pickGoal by remember { mutableStateOf(false) }
+    // 模型配置（S62）：从数据页也能配 Key
+    var showModel by remember { mutableStateOf(false) }
+    var modelCfg by remember { mutableStateOf(com.qql2.condense.chat.ChatSettings.load(ctx)) }
+
     // 诊断日志（对齐 Web 的 DiagPanel）：只在调试模式下出现，看的人只有我一个。
     var diagTail by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(debug) {
@@ -762,7 +766,21 @@ fun DataScreen(
             }
         }
 
-        // 删目标要先问一遍：不可撤销（但节点和陈述不受影响，只删这层「学习计划」）
+        if (showModel) {
+        SettingsDialog(
+            cfg = modelCfg,
+            onDismiss = { showModel = false },
+            onSave = { newCfg ->
+                com.qql2.condense.chat.ChatSettings.save(ctx, newCfg)
+                // 配好就关，不做额外提示：设置卡那一行的副标题会立刻变成模型名，
+                // 那就是反馈。多一个 toast 反而要用户再读一遍同样的信息。
+                modelCfg = com.qql2.condense.chat.ChatSettings.load(ctx)
+                showModel = false
+            },
+        )
+    }
+
+    // 删目标要先问一遍：不可撤销（但节点和陈述不受影响，只删这层「学习计划」）
         delGoal?.let { g ->
             AlertDialog(
                 onDismissRequest = { delGoal = null },
@@ -931,6 +949,30 @@ fun DataScreen(
                     style = Ty.caption(),
                     modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
                 )
+                HorizontalDivider(Modifier.padding(vertical = 2.dp))
+                // 模型 Key（S62）：提取、AI 起名、对话全靠它。
+                // 原来只能从「脑图 → 某节点 → 对话 → 设置」摸进去，而用户在数据页
+                // 被提示「还没配模型」时，这里没有任何入口——提示指了个反方向。
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { showModel = true }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("模型", style = Ty.row(), modifier = Modifier.weight(1f))
+                    Text(
+                        if (modelCfg.configured) modelCfg.model else "未配 Key，点这里",
+                        style = Ty.caption(),
+                        color = if (modelCfg.configured) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 HorizontalDivider(Modifier.padding(vertical = 2.dp))
                 // 导入：这是手机上「把外面的 md 拿进来」的唯一入口（另一个是电脑端提取）
                 Row(

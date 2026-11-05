@@ -505,18 +505,25 @@ private fun Bubble(m: ChatMsg) {
     }
 }
 
+/**
+ * 模型设置（S62）。**两处共用这一份**：脑图对话里的“设置”，和数据页设置卡的「模型」。
+ *
+ * 原来只有对话里能进——用户在数据页被提示「还没配模型：先在脑图里打开一个节点的对话」时，
+ * 得先找到那条路。提取、AI 起名、对话全都依赖这个 Key，它应该待在「设置」里。
+ */
 @Composable
-private fun SettingsDialog(cfg: ChatConfig, onDismiss: () -> Unit, onSave: (ChatConfig) -> Unit) {
+internal fun SettingsDialog(cfg: ChatConfig, onDismiss: () -> Unit, onSave: (ChatConfig) -> Unit) {
     var endpoint by remember { mutableStateOf(cfg.endpoint) }
     var key by remember { mutableStateOf(cfg.apiKey) }
     var model by remember { mutableStateOf(cfg.model) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("对话设置") },
+        title = { Text("模型设置") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Key 只存在这台手机上，不经过任何服务器。手机直连模型网关，电脑关机也能用。",
+                    "提取、对话、AI 起名都走这个 Key。只存在这台手机上，不经过任何服务器 —— " +
+                        "手机直连模型网关，电脑关机也能用。",
                     style = Ty.caption(),
                 )
                 OutlinedTextField(
