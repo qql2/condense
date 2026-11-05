@@ -67,6 +67,7 @@ import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -98,6 +99,8 @@ fun ChatPane(
     var lastError by remember { mutableStateOf<String?>(null) }
     // 「入正文」的结果提示。与 lastError 分开：这不是错误，是一条告知（第几条陈述是你的话）
     var speakNote by remember { mutableStateOf<String?>(null) }
+    // 复制成功的短暂提示：复制是无声动作，不给反馈用户会怀疑「刚才点到了吗」
+    var copyNote by remember { mutableStateOf<String?>(null) }
     // 「入正文」前先让用户决定：这段话覆盖了哪些旧陈述（Web 端 v0.9.37 的去重动作）。
     // pendingText 非空时弹选择框；absorbSel 是勾中的脚注 id。
     var pendingText by remember { mutableStateOf<String?>(null) }
@@ -234,6 +237,7 @@ fun ChatPane(
         // 存档读/写失败必须说出来：对话还在屏幕上，用户以为存住了，下次打开却是空的。
         storeErr?.let { NoticeBar("对话存档有问题：$it") }
         speakNote?.let { NoticeBar(it) }
+        copyNote?.let { NoticeBar(it) }
 
         Box(Modifier.weight(1f)) {
             if (msgs.isEmpty()) {
@@ -248,7 +252,31 @@ fun ChatPane(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     overscrollEffect = null,
                 ) {
-                    itemsIndexed(msgs) { _, m -> Bubble(m) }
+                    itemsIndexed(msgs) { _, m ->
+                        Bubble(
+                            m,
+                            onCopied = {
+                                copyNote = "已复制"
+                                scope.launch {
+                                    delay(1400)
+                                    copyNote = null
+                                }
+                            },
+                            onQuote = { text ->
+                                // 引用整段会很长：只取前 200 字，够定位是哪一段，
+                                // 剩下的交给「你指的是这里吗」这种追问
+                                // 引用的是「人话」，不是 markdown 源码：`**粗体**`、`` `代码` ``
+                                // 这些标记进到输入框里只是噪音，模型照样看得懂去掉后的文字
+                                val plain = text.replace("**", "").replace("`", "")
+                                val q = if (plain.length > 200) plain.take(200) + "…" else plain
+                                draft = if (draft.isBlank()) {
+                                    "> " + q.replace("\n", "\n> ") + "\n\n"
+                                } else {
+                                    draft + "\n> " + q.replace("\n", "\n> ") + "\n\n"
+                                }
+                            },
+                        )
+                    }
                     if (busy) {
                         item { TypingBubble() }
                     }
@@ -473,8 +501,11 @@ private fun TypingBubble() {
 }
 
 @Composable
-private fun Bubble(m: ChatMsg) {
+private fun Bubble(m: ChatMsg, onCopied: () -> Unit, onQuote: (String) -> Unit) {
     val mine = m.role == "user"
+    val ctx = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var menu by remember { mutableStateOf(false) }
     // 新消息淡入 + 上移 6dp。用 key 记住「这条已经进过场」，
     // 否则每次重组（比如打字导致的状态变化）都会重放一次进场动画。
     var inOnce by remember(m) { mutableStateOf(false) }
@@ -494,13 +525,66 @@ private fun Bubble(m: ChatMsg) {
                 )
                 .padding(horizontal = 12.dp, vertical = 9.dp),
         ) {
-            // 只有 AI 侧按 markdown 渲染：学生自己打的 `2 * 3`、`max_tokens` 是正常文本，
-            // 按 markdown 解释成强调是纯伤害（PC 端同一条判断）。
-            Text(
-                if (mine) androidx.compose.ui.text.AnnotatedString(m.text) else MiniMd.render(m.text),
-                style = Ty.row(),
-                color = if (mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-            )
+            Column {
+                // **长按可选、可复制**（S67）。
+                //
+                // 之前这段文字是「死」的：AI 讲了一段想摘一句，只能整屏截图。
+                // SelectionContainer 给的是系统那套选择手柄 + 复制/全选浮条——
+                // 不做自绘工具条，系统的跨 App 习惯比自造的好用。
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    // 只有 AI 侧按 markdown 渲染：学生自己打的 `2 * 3`、`max_tokens` 是正常文本，
+                    // 按 markdown 解释成强调是纯伤害（PC 端同一条判断）。
+                    Text(
+                        if (mine) androidx.compose.ui.text.AnnotatedString(m.text) else MiniMd.render(m.text),
+                        style = Ty.row(),
+                        color = if (mine) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                }
+                // 整条的动作：长按选词是「挑一句」，这里是「整段拿走」。
+                // 两个 ⋯ 都很小、很淡，不抢正文——它们只在需要时才被找。
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text(
+                        "⋯",
+                        style = Ty.caption(),
+                        color = (if (mine) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }).copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .clickable { menu = true }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            androidx.compose.material3.DropdownMenu(
+                expanded = menu,
+                onDismissRequest = { menu = false },
+            ) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("复制全文", style = Ty.row()) },
+                    onClick = {
+                        menu = false
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(m.text))
+                        Haptics.tick(ctx)
+                        onCopied()
+                    },
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("引用到输入框", style = Ty.row()) },
+                    onClick = {
+                        menu = false
+                        onQuote(m.text)
+                    },
+                )
+            }
         }
     }
 }
