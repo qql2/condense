@@ -23,6 +23,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -131,7 +136,15 @@ fun CondenseSheet(
             decorFitsSystemWindows = false,
         ),
     ) {
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+    // **底部留白只能用 safeDrawing 一处**（S69）。原来外层 imePadding、
+    // 内层再 navigationBarsPadding：键盘弹起时两者叠加，抽屉底和键盘之间
+    // 空出一条导航条高的缝，缝里是 Dialog 的遮罩——用户看到的就是「一条黑边」。
+    // safeDrawing 的底部 = max(键盘, 导航条)，取一次就正好贴着。
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+    ) {
         val maxH = maxHeight * 0.92f
         val dragState = rememberDraggableState { d ->
             dragDy = (dragDy + d).coerceIn(0f, if (sheetPx > 0f) sheetPx else Float.MAX_VALUE)
@@ -240,8 +253,7 @@ fun CondenseSheet(
                             Modifier
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
-                                // 手势条那一条也要让开：最后一行的动作按钮贴着它点不准
-                                .navigationBarsPadding()
+                                // 底部安全区由外层 safeDrawing 统一处理，这里只留一点呼吸
                                 .padding(bottom = 8.dp),
                         ) { content() }
                     }

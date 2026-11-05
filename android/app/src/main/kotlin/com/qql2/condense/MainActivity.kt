@@ -15,6 +15,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.tween
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.qql2.condense.ui.Motion
 import kotlinx.coroutines.delay
@@ -47,6 +53,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -121,6 +128,24 @@ class MainActivity : ComponentActivity() {
         // 没有它就只能靠「感觉慢不慢」。放在 setContent 之前，越早开始记越好。
         Diagnostics.init(filesDir)
         enableEdgeToEdge()
+        // 全面屏（S69）：把窗口铺进挖孔/刘海区域。
+        //
+        // 默认的 cutout 模式（DEFAULT）下，系统**不**允许内容进入摄像头那块，
+        // 于是顶部留一条纯黑的带子——用户看到的就是「顶上多了一条黑边」。
+        // API 30+ 用 ALWAYS（最彻底，横竖屏都铺满）；28–29 只有 SHORT_EDGES
+        // （竖屏铺满顶部/底部那条窄边，正好是需要的）。
+        // 内容不会被摄像头挡住：见下面用 safeDrawing 而不是 statusBars 留白。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         setContent {
             // 外观在这里读一次：**首帧就要对**。放到 AppRoot 里异步读的话，
             // 深色用户会先看到一帧白屏再跳黑，比不做还糟。
@@ -498,11 +523,16 @@ private fun AppRoot(
 
     Box(Modifier.fillMaxSize()) {
     CompositionLocalProvider(LocalUndo provides undo) {
+    // 键盘是否弹起：底部导航据此收起（S69）
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Column(Modifier.fillMaxSize()) {
         // 顶部不再放 tab（S65）：底部导航栏是移动端的通用约定，
         // 而且 5 个 pill 挤在顶部状态栏下面，拇指够不着。
-        // 状态栏 inset 还得占位，否则内容会顶到状态栏底下。
-        Spacer(Modifier.statusBarsPadding())
+        //
+        // 留白用 **safeDrawing 的顶部**而不是 statusBars（S69）：一旦窗口铺进挖孔区，
+        // 状态栏高度不再等于「摄像头占掉的那一段」——按 statusBars 留，标题会压到
+        // 摄像头底下。safeDrawing = 状态栏 ∪ 挖孔 ∪ 键盘，取顶部就是真正不能碰的高度。
+        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.safeDrawing))
 
         // 内容区自己避让键盘：底部导航栏不动（被键盘盖住是系统行为，不用管）。
         // 输入框在页面里（搜索、对话），不避让就会被键盘吃到底下。
@@ -746,6 +776,18 @@ private fun AppRoot(
         // 底部导航（S65）：移动端的通用约定。
         // 顶部那排 pill 的问题是——它挤在状态栏下面，单手拿手机时拇指根本够不着，
         // 而切页恰恰是最高频的动作。图标用 material-icons 的基础集（不额外引 extended）。
+        // 键盘弹起时收起底部导航（S69）。
+        //
+        // 它是**导航**，不是输入的一部分：打字时它既用不上，又会被系统顶到键盘上方
+        // 变成一条空黑带（不同 ROM 表现不一致，用户在自己的机器上就看到了这条）。
+        // 收起之后输入区直接贴住键盘，屏幕也省下约 80dp 给正文。
+        AnimatedVisibility(
+            visible = !imeVisible,
+            enter = fadeIn(tween(Motion.FAST, easing = Motion.EASE)) +
+                slideInVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
+            exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
+                slideOutVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
+        ) {
         NavigationBar {
             visibleScreens.forEach { tab ->
                 NavigationBarItem(
@@ -757,6 +799,7 @@ private fun AppRoot(
                     label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
                 )
             }
+        }
         }
     }
 
