@@ -1,19 +1,24 @@
 package com.qql2.condense.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -22,31 +27,47 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.qql2.condense.data.Goal
 
 /**
- * 学习目标管理：切换 / 新建 / **改名** / 删除 / **AI 维护已有目标**。**只有这一份实现**。
+ * 学习目标管理：切换 / 新建 / **改名** / 删除 / **AI 挑节点**。**只有这一份实现**。
  *
- * S85 起顶部的 AI 区有两种模式（新建起草 / 维护已有目标），共用同一套请求、
- * 解析与「学生确认才写盘」链路。知识库会持续摄入新知识，所以已有目标也需要
- * AI 帮忙补节点；按用户裁决它**只建议新增**，绝不删已有标注。
+ * ## 为什么长这样（S86 重排）
  *
- * 为什么单独抽出来（S66）：原来这套 UI 只写在「知识库」页里，而且整块被
- * `if (goals.isNotEmpty())` 包着——**一个目标都没有的时候，连「新建」的入口都不存在**。
- * 用户换了新库（`repos/通用知识` 没有 goals.json）就完全找不到建目标的地方。
+ * 改之前这里是一条等宽流水线：AI 起草（重、低频）→ 切换目标（轻、高频）→ 手动新建。
+ * 后果是**抽屉最该回答的那个问题——「我现在在看哪个目标」——被 AI 结果卡挤到屏幕外**。
+ * 一次实测：第一屏 60% 被 primaryContainer 大色块占掉，目标列表一个都看不见。
  *
- * 现在两个入口共用这一份：
- * - 知识库页的「目标」卡片（永远显示，空时直接写「新建」）
- * - 复习页目标胶囊行末尾的「＋」（目标在复习页最有用，就在那儿管）
+ * 现在按「用得多 → 用得少」从上到下分三层，每层只有一件事：
+ *
+ * 1. **我的目标**：选择点 + 标题 + 规模。「现在是谁」在第一行就能读到。
+ *    行尾「⋯」收改名 / 删除——不可撤销的动作不该常驻在每一次切换的热区旁边。
+ * 2. **＋ 新建目标**：一个按钮，点开才出输入框。原来常驻的输入框既占位，
+ *    又和顶部 AI 区的「新建目标」撞名——两个「新建目标」做两件事。
+ * 3. **让 AI 挑节点**（折叠）：AI 是重操作，默认收起，展开才显示模式切换 / 输入 / 结果。
+ *
+ * ## 令牌纪律
+ *
+ * 本文件只用 [Ty] / [Sp] / [Rd] / [Surface2] / [ActionPill] / [Hairline]。
+ * 改之前这里 20+ 处直接写 `MaterialTheme.typography.labelMedium` + 手配颜色，
+ * 于是「改名」「删」「清掉」「创建」「换目标」全是同一个灰——**八个文字链接同权重**，
+ * 眼睛找不到该点哪个。现在动作一律有壳（药丸 / 描边按钮 / 勾选框）。
  *
  * 语义（与 Web 端 goals.json 一致）：目标只是**一层筛选**，删掉它不动任何节点和陈述。
  *
@@ -70,8 +91,12 @@ internal fun GoalsSheet(
     onReload: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
+    // ── 新建（S86：默认收起，按钮点开）──
+    var creating by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
+    val newFocus = remember { FocusRequester() }
+
     var pendingDelete by remember { mutableStateOf<Goal?>(null) }
     // 改名（S84）：TextFieldValue 而不是 String——打开时把原名**全选**，
     // 直接打字就是替换，不用先手动删一遍。
@@ -83,22 +108,23 @@ internal fun GoalsSheet(
     var pendingTitle by remember { mutableStateOf<String?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
 
-    // ── AI 起草 / 维护（S71 起草，S85 扩展到已有目标）──
+    // ── AI 起草 / 维护（S71 起草，S85 扩展到已有目标，S86 收进折叠区）──
     //
     // 「目标」这件事最费劲的不是点选，而是**挑哪些节点**。所以给你一个说人话的入口：
     // 说一句想学什么，模型从全库节点里挑核心集，你确认才落盘。
-    // S85：知识库会持续摄入新知识，所以同一个入口也能「维护已有目标」——
+    // S85：知识库会持续摄入新知识，所以同一个入口也能「补齐已有目标」——
     // AI 看目标已覆盖什么，只从没纳入的节点里挑该补的，且**只建议新增**（用户裁决）。
     // 两种模式共用同一套请求 / 解析 / 确认链路，不另长一块 UI。
+    var aiOpen by remember { mutableStateOf(false) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     var ask by remember { mutableStateOf("") }
     var drafting by remember { mutableStateOf(false) }
     var aiDraft by remember { mutableStateOf<com.qql2.condense.chat.DraftGoal?>(null) }
     var draftErr by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
 
-    // 当前有激活目标时默认就是「维护它」：知识库新摄入之后，最常做的就是给手头
+    // 当前有激活目标时默认就是「补齐它」：知识库新摄入之后，最常做的就是给手头
     // 这个目标补节点，不该让用户每次先选一遍。
     var aiMaintain by remember {
         mutableStateOf(currentGoalId != null && goals.isNotEmpty())
@@ -130,7 +156,7 @@ internal fun GoalsSheet(
         // 维护模式的补充说明**可以留空**：目标名 + 两段清单已经足够 AI 判断
         val gid: String? = if (aiMaintain) {
             if (effectiveGoalId == null) {
-                draftErr = "先建一个目标，再让 AI 帮你维护它。"
+                draftErr = "先建一个目标，再让 AI 帮你补它。"
                 return
             }
             effectiveGoalId
@@ -166,13 +192,13 @@ internal fun GoalsSheet(
                                 draftErr = "AI 这次没给出能用的结果（可能被截断）。再试一次。"
                             } else {
                                 maintainDraft = d
-                                // 默认全选，但仍要学生点「加进目标」才写盘
+                                // 默认全选，但仍要学生点「加入」才写盘
                                 selectedAdds = d.add.toSet()
                             }
                         } else {
                             val g = com.qql2.condense.chat.GoalDraft.parse(r.reply)
                             if (g == null) {
-                                draftErr = "AI 这次没给出能用的结果（可能被截断）。再试一次，或改成手动新建。"
+                                draftErr = "AI 这次没给出能用的结果（可能被截断）。再试一次，或手动新建。"
                             } else {
                                 aiDraft = g
                             }
@@ -228,333 +254,48 @@ internal fun GoalsSheet(
         }
     }
 
+    // 展开新建才要键盘：不展开的时候不抢焦点，否则一拉抽屉就弹键盘。
+    LaunchedEffect(creating) {
+        if (creating) runCatching { newFocus.requestFocus() }
+    }
+
     CondenseSheet(
         title = "学习目标",
-        subtitle = "选中就只看它的节点；删掉只删这层计划，节点和陈述不动",
+        subtitle = "选中就只看它的节点；删掉不影响节点和陈述",
         onDismiss = onDismiss,
     ) {
-        Column(Modifier.padding(horizontal = 18.dp)) {
-            // ── AI 起草 / 维护 ──
-            Text(
-                if (aiMaintain) "让 AI 协助维护" else "让 AI 起草",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            // 两枚模式 chip：同一块区域、同一套请求链路，不另开第二个入口
-            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "新建目标",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (!aiMaintain) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier
-                        .clickable {
-                            aiMaintain = false
-                            clearAiDraft()
-                        }
-                        .padding(vertical = 6.dp, horizontal = 10.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "维护已有目标",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = when {
-                        goals.isEmpty() -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                        aiMaintain -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier
-                        .clickable(enabled = goals.isNotEmpty()) {
-                            aiMaintain = true
-                            clearAiDraft()
-                        }
-                        .padding(vertical = 6.dp, horizontal = 10.dp),
-                )
-            }
-            if (aiMaintain) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "作用于：$goalName",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "换目标",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clickable { goalMenuOpen = true }
-                            .padding(vertical = 4.dp),
-                    )
-                    DropdownMenu(
-                        expanded = goalMenuOpen,
-                        onDismissRequest = { goalMenuOpen = false },
-                    ) {
-                        goals.forEach { g ->
-                            DropdownMenuItem(
-                                text = { Text(g.title, style = Ty.caption()) },
-                                onClick = {
-                                    maintainGoalId = g.id
-                                    goalMenuOpen = false
-                                    clearAiDraft()
-                                },
-                            )
-                        }
-                    }
-                }
-                Text(
-                    "AI 会看这个目标已覆盖什么，再从新摄入 / 还没纳入的节点里挑该补的。" +
-                        "只建议新增，不会动你已经标好的内容；勾好再点加入。",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
-                )
-            } else {
-                Text(
-                    "说一句你想学什么，AI 从全库挑出「不掌握就做不成」的核心节点。它只出草稿，" +
-                        "你点「创建」才写进 goals.json；之后在脑图里能逐条改。",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
-                )
-            }
-            OutlinedTextField(
-                value = ask,
-                onValueChange = {
-                    ask = it
-                    draftErr = null
-                },
-                placeholder = {
-                    Text(
-                        if (aiMaintain) {
-                            "可留空；想补哪方面就写一句（比如：这次新摄入的图像追踪）"
-                        } else {
-                            "比如：这个月想搞懂 XREAL 的渲染管线"
-                        },
-                        style = Ty.caption(),
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    when {
-                        drafting -> "正在挑…（要等十几秒）"
-                        applying -> "正在加入…"
-                        saving -> "正在创建…"
-                        aiMaintain -> "AI 找要补的节点"
-                        else -> "AI 挑节点"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if ((!aiMaintain && ask.isBlank()) || drafting || saving || applying) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                    modifier = Modifier
-                        .clickable(
-                            enabled = (aiMaintain || ask.isNotBlank()) && !drafting && !saving && !applying,
-                        ) { runDraft() }
-                        .padding(vertical = 6.dp, horizontal = 2.dp),
-                )
-                Spacer(Modifier.weight(1f))
-                if (aiDraft != null || maintainDraft != null || draftErr != null) {
-                    Text(
-                        "清掉",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clickable { clearAiDraft() }
-                            .padding(vertical = 6.dp, horizontal = 2.dp),
-                    )
-                }
-            }
-            draftErr?.let {
+        Column(Modifier.padding(horizontal = Sp.screen)) {
+            hint?.let {
                 Text(
                     it,
                     style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            aiDraft?.let { g ->
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp)
-                        .background(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                            RoundedCornerShape(10.dp),
-                        )
-                        .padding(12.dp),
-                ) {
-                    Text(g.title, style = Ty.row(), fontWeight = FontWeight.Medium)
-                    Text(
-                        "${g.cores.size} 个核心节点",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    g.cores.take(8).forEach { c ->
-                        Text("· $c", style = Ty.caption(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (g.cores.size > 8) {
-                        Text(
-                            "…还有 ${g.cores.size - 8} 个",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            if (saving) "创建中…" else "创建这个目标",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (saving) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable(enabled = !saving) {
-                                    val nodes = g.cores.associateWith { 3 }
-                                    saving = true
-                                    draftErr = null
-                                    scope.launch {
-                                        runCatching {
-                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                com.qql2.condense.data.CoreOps.goalSave(
-                                                    com.qql2.condense.data.KnowledgeStore.nodesDir(ctx),
-                                                    g.title,
-                                                    nodes,
-                                                    "draft",
-                                                )
-                                            }
-                                        }.onSuccess { id ->
-                                            onSwitch(id)
-                                            onReload()
-                                            hint = "已创建「${g.title}」· ${g.cores.size} 个核心节点，已切过去"
-                                            aiDraft = null
-                                            ask = ""
-                                        }.onFailure {
-                                            draftErr = "创建失败：${it.message ?: it.javaClass.simpleName}"
-                                        }
-                                        saving = false
-                                    }
-                                }
-                                .padding(8.dp),
-                        )
-                    }
-                }
-            }
-
-            // S85：维护模式的结果——可勾选的增量建议。默认全选，但仍要学生点「加入」才写盘。
-            maintainDraft?.let { d ->
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp)
-                        .background(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                            RoundedCornerShape(10.dp),
-                        )
-                        .padding(12.dp),
-                ) {
-                    Text(
-                        if (d.add.isEmpty()) "这次没找到该补的节点" else "AI 建议补 ${d.add.size} 个节点",
-                        style = Ty.row(),
-                        fontWeight = FontWeight.Medium,
-                    )
-                    d.why?.let {
-                        Text(
-                            it,
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    if (d.add.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        d.add.forEach { t ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedAdds = if (t in selectedAdds) {
-                                            selectedAdds - t
-                                        } else {
-                                            selectedAdds + t
-                                        }
-                                    }
-                                    .padding(vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    if (t in selectedAdds) "✓" else "＋",
-                                    style = Ty.row(),
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    t,
-                                    style = Ty.caption(),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                if (applying) "加入中…" else "把 ${selectedAdds.size} 个加进目标",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selectedAdds.isEmpty() || applying) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier
-                                    .clickable(
-                                        enabled = selectedAdds.isNotEmpty() && !applying,
-                                    ) { applyAdditions() }
-                                    .padding(8.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(Modifier.padding(vertical = 10.dp))
-
-            if (goals.isEmpty()) {
-                Text(
-                    "还没有目标。\n\n" +
-                        "目标就是一份学习计划：先建一个（比如「这个月要搞懂 XREAL 的渲染管线」），" +
-                        "再去脑图里给节点标「核心 / 相关 / 了解」，复习和筛选就只看这些节点。",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = Sp.sm),
                 )
             }
 
+            // ── 1. 我的目标：抽屉存在的理由，放第一屏 ──
+            Text(
+                "我的目标",
+                style = Ty.caption(),
+                modifier = Modifier.padding(top = Sp.md, bottom = Sp.xs),
+            )
             GoalRow(
-                label = "不限目标（全部节点）",
-                detail = null,
+                label = "全部节点",
+                detail = "不限目标，不筛选",
                 selected = currentGoalId == null,
                 onSelect = {
                     onDismiss()
                     onSwitch(null)
                 },
             )
-
+            if (goals.isEmpty()) {
+                Text(
+                    "还没有目标。目标就是一份学习计划——先建一个，再去脑图里把要学的节点标进目标。",
+                    style = Ty.caption(),
+                    modifier = Modifier.padding(vertical = Sp.sm),
+                )
+            }
             goals.forEach { g ->
                 GoalRow(
                     label = g.title,
@@ -575,60 +316,243 @@ internal fun GoalsSheet(
                 )
             }
 
-            HorizontalDivider(Modifier.padding(vertical = 10.dp))
-
-            OutlinedTextField(
-                value = draft,
-                onValueChange = {
-                    draft = it
-                    err = null
-                },
-                label = { Text("新建目标", style = MaterialTheme.typography.labelSmall) },
-                placeholder = { Text("比如：XREAL 渲染管线", style = Ty.caption()) },
-                singleLine = true,
-                isError = err != null,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            err?.let {
-                Text(
-                    it,
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            hint?.let {
-                Text(
-                    it,
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp)) {
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "创建",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (draft.isBlank()) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.primary
+            Spacer(Modifier.height(Sp.sm))
+            if (!creating) {
+                AddGoalButton { creating = true }
+            } else {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        err = null
                     },
-                    modifier = Modifier
-                        .clickable(enabled = draft.isNotBlank()) {
+                    placeholder = { Text("比如：XREAL 渲染管线", style = Ty.caption()) },
+                    singleLine = true,
+                    isError = err != null,
+                    modifier = Modifier.fillMaxWidth().focusRequester(newFocus),
+                )
+                err?.let {
+                    Text(
+                        it,
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = Sp.xs),
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = Sp.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    ActionPill(
+                        "取消",
+                        onClick = {
+                            creating = false
+                            draft = ""
+                            err = null
+                        },
+                    )
+                    Spacer(Modifier.width(Sp.sm))
+                    ActionPill(
+                        "创建",
+                        tone = PillTone.PRIMARY,
+                        enabled = draft.isNotBlank(),
+                        onClick = {
                             val name = draft.trim()
                             runCatching { onCreate(name) }
                                 .onSuccess {
                                     draft = ""
                                     err = null
+                                    creating = false
                                     pendingTitle = name
                                 }
                                 .onFailure { err = it.message ?: "创建失败" }
-                        }
-                        .padding(8.dp),
-                )
+                        },
+                    )
+                }
             }
+
+            Hairline(Modifier.padding(vertical = Sp.md))
+
+            // ── 2. AI（折叠）：重操作，默认收起 ──
+            AiHeader(open = aiOpen, onToggle = { aiOpen = !aiOpen })
+            if (!aiOpen) {
+                Text(
+                    "说一句想学什么，AI 从全库挑核心节点；你确认才写盘。",
+                    style = Ty.caption(),
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            } else {
+                Spacer(Modifier.height(Sp.sm))
+                ModeSwitch(
+                    maintain = aiMaintain,
+                    canMaintain = goals.isNotEmpty(),
+                    onChange = {
+                        aiMaintain = it
+                        clearAiDraft()
+                    },
+                )
+                if (aiMaintain) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = Sp.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("补进", style = Ty.caption())
+                        Spacer(Modifier.width(Sp.sm))
+                        Box {
+                            Row(
+                                Modifier
+                                    .widthIn(max = 200.dp)
+                                    .clip(Rd.pill)
+                                    .background(Surface2.inset())
+                                    .clickable { goalMenuOpen = true }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    goalName,
+                                    style = Ty.caption().copy(color = MaterialTheme.colorScheme.onSurface),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Spacer(Modifier.width(Sp.xs))
+                                Text("▾", style = Ty.caption())
+                            }
+                            DropdownMenu(
+                                expanded = goalMenuOpen,
+                                onDismissRequest = { goalMenuOpen = false },
+                            ) {
+                                goals.forEach { g ->
+                                    DropdownMenuItem(
+                                        text = { Text(g.title, style = Ty.row()) },
+                                        onClick = {
+                                            maintainGoalId = g.id
+                                            goalMenuOpen = false
+                                            clearAiDraft()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        "只看没纳入的节点，只建议新增；勾好再点加入。",
+                        style = Ty.caption(),
+                        modifier = Modifier.padding(top = Sp.xs),
+                    )
+                } else {
+                    Text(
+                        "说一句想学什么，AI 从全库挑出「不掌握就做不成」的核心节点。只出草稿，点创建才写盘。",
+                        style = Ty.caption(),
+                        modifier = Modifier.padding(top = Sp.xs),
+                    )
+                }
+
+                // 输入框和主按钮**同一行**（S86 实测修）：上下排的时候，键盘弹起来
+                // 会把抽屉底顶到输入框下沿，按钮正好落在键盘后面——打完字找不到「挑节点」。
+                Row(
+                    Modifier.fillMaxWidth().padding(top = Sp.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = ask,
+                        onValueChange = {
+                            ask = it
+                            draftErr = null
+                        },
+                        placeholder = {
+                            Text(
+                                if (aiMaintain) {
+                                    "可留空，或写想补哪方面"
+                                } else {
+                                    "比如：想搞懂 XREAL 渲染管线"
+                                },
+                                style = Ty.caption(),
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(Sp.sm))
+                    ActionPill(
+                        text = when {
+                            drafting -> "正在挑…"
+                            aiMaintain -> "找要补的"
+                            else -> "挑节点"
+                        },
+                        tone = PillTone.PRIMARY,
+                        enabled = (aiMaintain || ask.isNotBlank()) &&
+                            !drafting && !saving && !applying,
+                        onClick = { runDraft() },
+                    )
+                }
+
+                draftErr?.let {
+                    Text(
+                        it,
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = Sp.sm),
+                    )
+                }
+
+                aiDraft?.let { g ->
+                    DraftCard(
+                        title = g.title,
+                        cores = g.cores,
+                        saving = saving,
+                        onClear = { clearAiDraft() },
+                        onCreate = {
+                            val nodes = g.cores.associateWith { 3 }
+                            saving = true
+                            draftErr = null
+                            scope.launch {
+                                runCatching {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        com.qql2.condense.data.CoreOps.goalSave(
+                                            com.qql2.condense.data.KnowledgeStore.nodesDir(ctx),
+                                            g.title,
+                                            nodes,
+                                            "draft",
+                                        )
+                                    }
+                                }.onSuccess { id ->
+                                    onSwitch(id)
+                                    onReload()
+                                    hint = "已创建「${g.title}」· ${g.cores.size} 个核心节点，已切过去"
+                                    aiDraft = null
+                                    ask = ""
+                                    creating = false
+                                }.onFailure {
+                                    draftErr = "创建失败：${it.message ?: it.javaClass.simpleName}"
+                                }
+                                saving = false
+                            }
+                        },
+                    )
+                }
+
+                maintainDraft?.let { d ->
+                    AddSuggestionCard(
+                        adds = d.add,
+                        why = d.why,
+                        selected = selectedAdds,
+                        applying = applying,
+                        onToggle = { t ->
+                            selectedAdds = if (t in selectedAdds) selectedAdds - t else selectedAdds + t
+                        },
+                        onAll = { on ->
+                            selectedAdds = if (on) d.add.toSet() else emptySet()
+                        },
+                        onApply = { applyAdditions() },
+                        onClear = { clearAiDraft() },
+                    )
+                }
+            }
+
+            // 主按钮离抽屉底边要有呼吸：抽屉自己只留 8dp，够不到「按得到但不贴着边」。
+            Spacer(Modifier.height(Sp.xl))
         }
     }
 
@@ -672,7 +596,6 @@ internal fun GoalsSheet(
                     Text(
                         "只改这层学习计划的名字，节点、陈述和复习进度都不受影响。",
                         style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedTextField(
                         value = renameDraft,
@@ -683,14 +606,14 @@ internal fun GoalsSheet(
                         label = { Text("目标名字", style = MaterialTheme.typography.labelSmall) },
                         singleLine = true,
                         isError = renameErr != null,
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = Sp.sm),
                     )
                     renameErr?.let {
                         Text(
                             it,
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 4.dp),
+                            modifier = Modifier.padding(top = Sp.xs),
                         )
                     }
                 }
@@ -729,8 +652,15 @@ internal fun GoalsSheet(
 }
 
 /**
- * 一行目标。整行可点 = 选中并关掉抽屉；右侧「改名」「删」是**两个独立**点击区，
- * 都不与行点击共用——尤其删是不可撤销的动作，不能落在「点一下目标」的同一条热区里。
+ * 一行目标（S86 重排）。
+ *
+ * 改之前的病灶：右边挤着「5 个节点 · 31 条  改名  删」——三段文字同字号、不同颜色、
+ * 热区还挨着；删是不可撤销的动作，却和「点一下选中」在同一条视觉带上。
+ *
+ * 现在：
+ *  - 左侧选择点（圆环 / 实心点）表达「现在看的是它」，不靠读字；
+ *  - 规模降到第二行小灰字，右侧只留一个「⋯」；
+ *  - 改名 / 删除收进 ⋯ 菜单，误触代价从「删了」降到「点开一个菜单」。
  */
 @Composable
 private fun GoalRow(
@@ -741,61 +671,359 @@ private fun GoalRow(
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(Rd.inner)
+            .background(if (selected) Surface2.accent() else Color.Transparent)
+            .clickable { onSelect() }
+            .padding(start = Sp.md, end = Sp.xs, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
             Modifier
-                .weight(1f)
-                .clickable { onSelect() }
-                .padding(vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .size(16.dp)
+                .border(
+                    1.5.dp,
+                    if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                    CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                if (selected) "✓" else " ",
-                style = Ty.row(),
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                label,
-                style = Ty.row(),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (detail != null) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    detail,
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (selected) {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape),
                 )
             }
         }
-        if (onRename != null) {
+        Spacer(Modifier.width(Sp.md))
+        Column(Modifier.weight(1f)) {
             Text(
-                "改名",
-                style = MaterialTheme.typography.labelMedium,
+                label,
+                style = Ty.row(),
+                color = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (detail != null) {
+                Text(detail, style = Ty.caption(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (onRename != null || onDelete != null) {
+            RowOverflowMenu(
+                onRename = onRename,
+                onDelete = onDelete,
+            )
+        } else {
+            Spacer(Modifier.width(Sp.sm))
+        }
+    }
+}
+
+/** 行尾「⋯」：改名 / 删除。删除在这里是**菜单项**，不是常驻红字。 */
+@Composable
+private fun RowOverflowMenu(onRename: (() -> Unit)?, onDelete: (() -> Unit)?) {
+    var open by remember { mutableStateOf(false) }
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable { open = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "⋯",
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clickable { onRename() }
-                    .padding(horizontal = 8.dp, vertical = 11.dp),
             )
         }
-        if (onDelete != null) {
-            Text(
-                "删",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier
-                    .clickable { onDelete() }
-                    .padding(horizontal = 10.dp, vertical = 11.dp),
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (onRename != null) {
+                DropdownMenuItem(
+                    text = { Text("改名", style = Ty.row()) },
+                    onClick = {
+                        open = false
+                        onRename()
+                    },
+                )
+            }
+            if (onDelete != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text("删除", style = Ty.row(), color = MaterialTheme.colorScheme.error)
+                    },
+                    onClick = {
+                        open = false
+                        onDelete()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** 「＋ 新建目标」：一个描边按钮。点开才换成输入框，不再常驻抢位。 */
+@Composable
+private fun AddGoalButton(onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(Rd.inner)
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), Rd.inner)
+            .clickable { onClick() }
+            .padding(vertical = Sp.md),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("＋", style = Ty.row(), color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(Sp.xs))
+        Text("新建目标", style = Ty.row(), color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+/** AI 区标题行：整行可点，右侧一个箭头。 */
+@Composable
+private fun AiHeader(open: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(Rd.inner)
+            .clickable { onToggle() }
+            .padding(vertical = Sp.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("让 AI 挑节点", style = Ty.section(), modifier = Modifier.weight(1f))
+        Text(
+            if (open) "▴" else "▾",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Sp.xs),
+        )
+    }
+}
+
+/**
+ * 两模式分段控件。改之前是两枚裸文字只变颜色——**看起来像说明，不像能点的控件**。
+ * 现在有容器、有底色、等宽两格，切换关系一眼可见。
+ */
+@Composable
+private fun ModeSwitch(maintain: Boolean, canMaintain: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(Rd.pill)
+            .background(Surface2.inset())
+            .padding(3.dp),
+    ) {
+        Segment("起草新目标", selected = !maintain, Modifier.weight(1f)) { onChange(false) }
+        Segment("补齐已有目标", selected = maintain, Modifier.weight(1f), enabled = canMaintain) {
+            onChange(true)
+        }
+    }
+}
+
+@Composable
+private fun Segment(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .clip(Rd.pill)
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                selected -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** 起草结果：标题 + 核心节点预览 + 一个主操作。**降权**——它不再是首屏主角。 */
+@Composable
+private fun DraftCard(
+    title: String,
+    cores: List<String>,
+    saving: Boolean,
+    onClear: () -> Unit,
+    onCreate: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = Sp.sm)
+            .clip(Rd.card)
+            .background(Surface2.card())
+            .padding(Sp.cardPad),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = Ty.section(), fontWeight = FontWeight.Medium)
+                Text("${cores.size} 个核心节点 · 全库挑出", style = Ty.caption())
+            }
+            ClearChip(onClear)
+        }
+        Spacer(Modifier.height(Sp.sm))
+        cores.take(8).forEach { c ->
+            Row(Modifier.padding(vertical = 1.dp)) {
+                Text("·", style = Ty.caption())
+                Spacer(Modifier.width(Sp.xs))
+                Text(c, style = Ty.caption(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (cores.size > 8) {
+            Text("…还有 ${cores.size - 8} 个", style = Ty.caption())
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = Sp.sm),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            ActionPill(
+                if (saving) "创建中…" else "创建这个目标",
+                tone = PillTone.PRIMARY,
+                enabled = !saving,
+                onClick = onCreate,
             )
         }
     }
-    Spacer(Modifier.height(0.dp))
+}
+
+/**
+ * 维护结果：可勾选的增量建议。
+ *
+ * 改之前的病灶：「✓ / ＋」两个字符当勾选框、行无底色无分隔、和上面 why 的灰字连成一片，
+ * 看不出哪几行能点。现在是真的方形勾选框 + 整行可点，底部「全不选 / 全选」+ 主按钮。
+ */
+@Composable
+private fun AddSuggestionCard(
+    adds: List<String>,
+    why: String?,
+    selected: Set<String>,
+    applying: Boolean,
+    onToggle: (String) -> Unit,
+    onAll: (Boolean) -> Unit,
+    onApply: () -> Unit,
+    onClear: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = Sp.sm)
+            .clip(Rd.card)
+            .background(Surface2.card())
+            .padding(Sp.cardPad),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (adds.isEmpty()) "这次没找到该补的节点" else "AI 建议补 ${adds.size} 个节点",
+                style = Ty.section(),
+                modifier = Modifier.weight(1f),
+            )
+            ClearChip(onClear)
+        }
+        why?.let {
+            Text(
+                it,
+                style = Ty.caption(),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        if (adds.isNotEmpty()) {
+            Spacer(Modifier.height(Sp.sm))
+            adds.forEach { t ->
+                AddCheckRow(text = t, checked = t in selected) { onToggle(t) }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = Sp.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (selected.size == adds.size) "全不选" else "全选",
+                    style = Ty.caption(),
+                    modifier = Modifier
+                        .clip(Rd.pill)
+                        .clickable { onAll(selected.size != adds.size) }
+                        .padding(horizontal = Sp.sm, vertical = 6.dp),
+                )
+                Spacer(Modifier.weight(1f))
+                ActionPill(
+                    if (applying) "加入中…" else "加入 ${selected.size} 个",
+                    tone = PillTone.PRIMARY,
+                    enabled = selected.isNotEmpty() && !applying,
+                    onClick = onApply,
+                )
+            }
+        }
+    }
+}
+
+/** 卡片标题行右侧的「清掉」：丢掉这次 AI 的结果，不写盘。 */
+@Composable
+private fun ClearChip(onClick: () -> Unit) {
+    Text(
+        "清掉",
+        style = Ty.caption(),
+        modifier = Modifier
+            .clip(Rd.pill)
+            .clickable { onClick() }
+            .padding(horizontal = Sp.sm, vertical = Sp.xs),
+    )
+}
+
+/** 一条可勾选的建议。整行可点，勾选框是真的方框——不靠字符猜状态。 */
+@Composable
+private fun AddCheckRow(text: String, checked: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(Rd.inner)
+            .clickable(onClick = onToggle)
+            .padding(vertical = 7.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(18.dp)
+                .background(
+                    if (checked) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    RoundedCornerShape(5.dp),
+                )
+                .border(
+                    1.5.dp,
+                    if (checked) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                    RoundedCornerShape(5.dp),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) {
+                Text(
+                    "✓",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 11.sp),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+        }
+        Spacer(Modifier.width(Sp.sm))
+        Text(text, style = Ty.row(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
 }
