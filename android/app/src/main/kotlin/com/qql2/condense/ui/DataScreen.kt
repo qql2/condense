@@ -161,6 +161,8 @@ fun DataScreen(
     onSwitchGoal: (String?) -> Unit = {},
     /** 新建目标：传名字。调用方写完 goals.json 后 reload。 */
     onCreateGoal: (String) -> Unit = {},
+    /** 目标改名（S84）：(目标 id, 新名字)。只改名字，没有级联。 */
+    onRenameGoal: (String, String) -> Unit = { _, _ -> },
     /** 删除目标：传 id。**不可撤销**，界面先确认。 */
     onDeleteGoal: (String) -> Unit = {},
 ) {
@@ -592,6 +594,7 @@ fun DataScreen(
                     currentGoalId = currentGoalId,
                     onSwitch = onSwitchGoal,
                     onCreate = onCreateGoal,
+                    onRename = onRenameGoal,
                     onDelete = onDeleteGoal,
                     onReload = onReload,
                     onDismiss = { pickGoal = false },

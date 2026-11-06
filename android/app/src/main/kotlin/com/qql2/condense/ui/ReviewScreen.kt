@@ -128,6 +128,8 @@ fun ReviewScreen(
     onSwitchGoal: (String?) -> Unit = {},
     /** 新建目标（S66）：复习页是目标最有用地方，入口就放在胶囊行末尾。失败抛异常。 */
     onCreateGoal: (String) -> Unit = {},
+    /** 目标改名（S84）：(目标 id, 新名字)。只改名字，没有级联。 */
+    onRenameGoal: (String, String) -> Unit = { _, _ -> },
     /** 删除目标。不可撤销，只删这层计划。 */
     onDeleteGoal: (String) -> Unit = {},
     /** 重新读库（AI 起草完目标要刷新快照里的 goals） */
@@ -349,6 +351,7 @@ fun ReviewScreen(
             activeGoal = activeGoal,
             onSelectGoal = { id -> onSwitchGoal(id) },
             onCreateGoal = onCreateGoal,
+            onRenameGoal = onRenameGoal,
             onDeleteGoal = onDeleteGoal,
             onReload = onReload,
             onStart = ::start,
@@ -548,6 +551,7 @@ private fun QueuePage(
     activeGoal: Goal?,
     onSelectGoal: (String?) -> Unit,
     onCreateGoal: (String) -> Unit,
+    onRenameGoal: (String, String) -> Unit,
     onDeleteGoal: (String) -> Unit,
     onReload: () -> Unit = {},
     onStart: () -> Unit,
@@ -599,6 +603,7 @@ private fun QueuePage(
                     currentGoalId = activeGoal?.id,
                     onSwitch = onSelectGoal,
                     onCreate = onCreateGoal,
+                    onRename = onRenameGoal,
                     onDelete = onDeleteGoal,
                     onReload = onReload,
                     onDismiss = { showGoals = false },

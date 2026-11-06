@@ -560,7 +560,12 @@ object CoreOps {
     }
 
     @Serializable
-    private data class OkReply(val ok: Boolean = false, val title: String = "", val remaining: Int = 0)
+    private data class OkReply(
+        val ok: Boolean = false,
+        val title: String = "",
+        val remaining: Int = 0,
+        val old: String = "",
+    )
 
     /**
      * 新建学习目标。只建空壳（名字 + id），节点集合在节点侧加——手机上没有
@@ -579,6 +584,18 @@ object CoreOps {
         val r = decode<OkReply>(call(dir, "goal_delete", args, "删除目标"), "删除目标")
         if (!r.ok) throw IllegalStateException("删除目标失败")
         return r.remaining
+    }
+
+    /**
+     * 目标改名，返回 (旧名, 新名)。**只改名字**：`active` 按 id 引用、`items` 是节点→条目 id，
+     * 目标又不进图谱，所以没有级联。校验失败（空名 / 重名 / 没有这个目标）抛异常，
+     * 文案直接显示在改名输入框下面；改成同名是无操作，不写盘。
+     */
+    fun goalRename(dir: File, id: String, title: String): Pair<String, String> {
+        val args = "{\"id\":\"${esc(id)}\",\"title\":\"${esc(title)}\"}"
+        val r = decode<OkReply>(call(dir, "goal_rename", args, "目标改名"), "目标改名")
+        if (!r.ok) throw IllegalStateException("目标改名失败")
+        return r.old to r.title
     }
 
     @Serializable

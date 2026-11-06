@@ -521,6 +521,13 @@ private fun AppRoot(
         reload()
     }
 
+    // 改名只动 goals.json 里的 title：active 按 id 引用、本地偏好存的也是 id，
+    // 不用清、不用重选。reload 之后脑图 / 复习 / 知识库三处显示的名字一起更新。
+    val renameGoal: (String, String) -> Unit = { id, title ->
+        CoreOps.goalRename(KnowledgeStore.nodesDir(context), id, title)
+        reload()
+    }
+
     /**
      * 自动重扫：进知识库页、以及 App 回到前台时各来一次。
      *
@@ -835,6 +842,7 @@ private fun AppRoot(
                                 currentGoalId = goalId,
                                 onSwitch = switchGoal,
                                 onCreate = createGoal,
+                                onRename = renameGoal,
                                 onDelete = deleteGoal,
                                 onReload = { reload() },
                                 onDismiss = { showGoals = false },
@@ -861,6 +869,7 @@ private fun AppRoot(
                         goalId = goalId,
                         onSwitchGoal = switchGoal,
                         onCreateGoal = createGoal,
+                        onRenameGoal = renameGoal,
                         onDeleteGoal = deleteGoal,
                         onReload = ::reload,
                         // 复习时就地改目标归属（S75）：写盘但**不在这里重扫**——
@@ -917,6 +926,7 @@ private fun AppRoot(
                     currentGoalId = goalId,
                     onSwitchGoal = switchGoal,
                     onCreateGoal = createGoal,
+                    onRenameGoal = renameGoal,
                     onDeleteGoal = deleteGoal,
                     onSwitchLibrary = { dir ->
                         // 换库前把正在跑的提取停掉：那一炉读的是**旧库**的原材料，

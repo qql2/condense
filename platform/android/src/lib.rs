@@ -793,6 +793,24 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 .map_err(|e| format!("写 goals: {e}"))?;
             Ok(format!("{{\"ok\":true,\"remaining\":{}}}", gf.goals.len()))
         }
+        "goal_rename" => {
+            // 目标改名（S84）：逻辑在 core（goals::rename_goal_at），校验/查重/log/原子写
+            // 只有那一份。目标名没有引用方，这里不用碰 active / items / 任何节点文件。
+            let root = session_root(dir);
+            let id = str_arg("id")?;
+            let title = str_arg("title")?;
+            let (old, new) = condense::goals::rename_goal_at(
+                &root.join("goals.json"),
+                &id,
+                &title,
+            )?;
+            Ok(format!(
+                "{{\"ok\":true,\"id\":{},\"old\":{},\"title\":{}}}",
+                jstr(&id),
+                jstr(&old),
+                jstr(&new)
+            ))
+        }
         "proposals_list" => {
             // 质检台：读 <库根>/proposals.json（AI 比对报告）。没有文件 = 空提案，不是错误。
             let root = session_root(dir);

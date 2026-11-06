@@ -23,14 +23,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.qql2.condense.data.Goal
 
 /**
- * 学习目标管理：切换 / 新建 / 删除。**只有这一份实现**。
+ * 学习目标管理：切换 / 新建 / **改名** / 删除。**只有这一份实现**。
  *
  * 为什么单独抽出来（S66）：原来这套 UI 只写在「知识库」页里，而且整块被
  * `if (goals.isNotEmpty())` 包着——**一个目标都没有的时候，连「新建」的入口都不存在**。
@@ -46,6 +48,8 @@ import com.qql2.condense.data.Goal
  * @param currentGoalId 当前生效的 id，null = 不限目标
  * @param onSwitch 切换（null = 不限）
  * @param onCreate 新建，**失败时抛异常**（重名/空名），异常文案直接显示在输入框下面
+ * @param onRename 改名 (目标 id, 新名字)，**失败时抛异常**（重名/空名），文案显示在对话框输入框下面。
+ *                 只改 goals.json 里的 title，没有级联；调用方负责 reload。
  * @param onDelete 删除，不可撤销
  */
 @Composable
@@ -54,6 +58,7 @@ internal fun GoalsSheet(
     currentGoalId: String?,
     onSwitch: (String?) -> Unit,
     onCreate: (String) -> Unit,
+    onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     /** 起草出目标并保存后调用方的重扫（快照里的 goals 才会更新） */
     onReload: () -> Unit = {},
@@ -62,6 +67,11 @@ internal fun GoalsSheet(
     var draft by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<Goal?>(null) }
+    // 改名（S84）：TextFieldValue 而不是 String——打开时把原名**全选**，
+    // 直接打字就是替换，不用先手动删一遍。
+    var pendingRename by remember { mutableStateOf<Goal?>(null) }
+    var renameDraft by remember { mutableStateOf(TextFieldValue("")) }
+    var renameErr by remember { mutableStateOf<String?>(null) }
     // 新建成功后自动切过去：建完还要再点一下才生效，那一步纯属多余。
     // 用标题匹配（名字唯一由内核保证），reload 之后 goals 里就会多出这一条。
     var pendingTitle by remember { mutableStateOf<String?>(null) }
@@ -302,6 +312,11 @@ internal fun GoalsSheet(
                         onDismiss()
                         onSwitch(g.id)
                     },
+                    onRename = {
+                        renameDraft = TextFieldValue(g.title, TextRange(0, g.title.length))
+                        renameErr = null
+                        pendingRename = g
+                    },
                     onDelete = { pendingDelete = g },
                 )
             }
@@ -391,11 +406,77 @@ internal fun GoalsSheet(
             },
         )
     }
+
+    // 改名（S84）：短表单，预填原名并全选，直接打字就是替换。
+    // **失败不关框**——空名/重名的原因要留在输入框下面，关掉就得从头再点一次。
+    pendingRename?.let { g ->
+        AlertDialog(
+            onDismissRequest = { pendingRename = null },
+            title = { Text("改目标名字") },
+            text = {
+                Column {
+                    Text(
+                        "只改这层学习计划的名字，节点、陈述和复习进度都不受影响。",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = renameDraft,
+                        onValueChange = {
+                            renameDraft = it
+                            renameErr = null
+                        },
+                        label = { Text("目标名字", style = MaterialTheme.typography.labelSmall) },
+                        singleLine = true,
+                        isError = renameErr != null,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    )
+                    renameErr?.let {
+                        Text(
+                            it,
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Text(
+                    "保存",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable {
+                            val name = renameDraft.text.trim()
+                            if (name == g.title) {
+                                // 一个字没改：直接关框，不写盘也不弹「已改名」这种假反馈
+                                pendingRename = null
+                            } else {
+                                runCatching { onRename(g.id, name) }
+                                    .onSuccess {
+                                        // 调用方的 renameGoal 已经 reload，这里不重复重扫
+                                        pendingRename = null
+                                        renameErr = null
+                                        err = null
+                                        hint = "已改名为「$name」"
+                                    }
+                                    .onFailure { renameErr = it.message ?: "改名失败" }
+                            }
+                        }
+                        .padding(8.dp),
+                )
+            },
+            dismissButton = {
+                Text("取消", modifier = Modifier.clickable { pendingRename = null }.padding(8.dp))
+            },
+        )
+    }
 }
 
 /**
- * 一行目标。整行可点 = 选中并关掉抽屉；右侧「删」是**独立**的点击区，
- * 不与行点击共用——删是不可撤销的动作，不能落在「点一下目标」的同一条热区里。
+ * 一行目标。整行可点 = 选中并关掉抽屉；右侧「改名」「删」是**两个独立**点击区，
+ * 都不与行点击共用——尤其删是不可撤销的动作，不能落在「点一下目标」的同一条热区里。
  */
 @Composable
 private fun GoalRow(
@@ -403,6 +484,7 @@ private fun GoalRow(
     detail: String?,
     selected: Boolean,
     onSelect: () -> Unit,
+    onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -439,6 +521,16 @@ private fun GoalRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+        if (onRename != null) {
+            Text(
+                "改名",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clickable { onRename() }
+                    .padding(horizontal = 8.dp, vertical = 11.dp),
+            )
         }
         if (onDelete != null) {
             Text(
