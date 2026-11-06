@@ -10,6 +10,7 @@ import android.content.ContextWrapper
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -50,11 +51,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.size
@@ -74,10 +77,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
@@ -101,7 +111,9 @@ import com.qql2.condense.ui.HapticsLab
 import com.qql2.condense.ui.NodeSheet
 import com.qql2.condense.ui.NodeSheetActions
 import com.qql2.condense.ui.QualityScreen
+import com.qql2.condense.ui.Rd
 import com.qql2.condense.ui.ReviewScreen
+import com.qql2.condense.ui.Surface2
 import com.qql2.condense.ui.ThemeMode
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.Dispatchers
@@ -176,13 +188,13 @@ class MainActivity : ComponentActivity() {
  * 只为 5 个图标进来，还要跟着 compose 版本走；而这几笔线条加起来不到 40 行，
  * 也更贴合「脑图/复习/质检/知识库/手感」这个自定义的语义（官方图标里没有「手感」）。
  *
- * 颜色统一走 LocalContentColor：NavigationBarItem 会按选中态给我们着色。
+ * 颜色由调用方给（S74 起不再靠 `LocalContentColor`：那条线是 `NavigationBarItem`
+ * 承诺的，我们把导航栏自己接管了，颜色就得自己传，否则永远画成默认灰）。
  */
 @Composable
-private fun TabGlyph(s: Screen) {
-    val tint = androidx.compose.material3.LocalContentColor.current
+private fun TabGlyph(s: Screen, tint: Color, glyphSize: Dp = 22.dp) {
     val stroke = 1.8.dp
-    androidx.compose.foundation.Canvas(Modifier.size(22.dp)) {
+    androidx.compose.foundation.Canvas(Modifier.size(glyphSize)) {
         val w = size.width
         val h = size.height
         val sw = stroke.toPx()
@@ -243,6 +255,106 @@ private enum class Screen(val label: String) {
     QUALITY("质检"),
     DATA("知识库"),
     HAPTICS("手感"),
+}
+
+/**
+ * 底部导航栏的高度（S74）。
+ *
+ * **为什么不用 M3 的 `NavigationBar`**：它是写死的 80dp——图标容器 32 + 标签 16 + 上下留白 32。
+ * 真机（1440×3168 @640dpi）量出来正好 320px = 80dp，等于屏高的 **1/10** 常年给一排图标。
+ * 用户的原话是「占用的高度太高了，浪费了太多空间」。
+ *
+ * 52dp 的分配：图标药丸 24 + 间距 2 + 标签 13 + 上下各 6.5。
+ * 仍然高于 48dp 的最小点击目标，手指不用瞄。
+ */
+private val NAV_HEIGHT = 52.dp
+
+/**
+ * 底部导航（S74 自绘）。系统 `NavigationBar` 的 80dp 高度是它的规格，不是我们的，
+ * 而且它内部的 32dp 图标容器 + 16dp 标签行都是写死的，套 `Modifier.height()` 只会把
+ * 内容裁掉。所以这一版自己排：**一行、等分、图标在上标签在下**，高度只有我们说了算。
+ *
+ * 一条纪律：它仍然只是**导航**。键盘弹起时整条收起（S69），不收就等于把键盘顶上去一截。
+ */
+@Composable
+private fun CondenseNavBar(
+    tabs: List<Screen>,
+    current: Screen,
+    onSelect: (Screen) -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            // 背景先铺、内边距后加：手势力条那块地方也要是导航栏的底色，
+            // 否则底下漏出一条页面底色，看起来像导航栏被削掉一截
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(NAV_HEIGHT),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { tab ->
+                NavItem(
+                    tab = tab,
+                    selected = tab == current,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelect(tab) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavItem(
+    tab: Screen,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val tint by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        tween(Motion.FAST, easing = Motion.EASE),
+        label = "navTint",
+    )
+    // 选中的药丸只包图标、不包标签：整块高亮会让"当前页"和"按钮"变成同一个形状，
+    // 而这一排东西既是按钮又是状态，两个语义得分开画
+    val pill by animateColorAsState(
+        if (selected) Surface2.accent() else Color.Transparent,
+        tween(Motion.FAST, easing = Motion.EASE),
+        label = "navPill",
+    )
+    Column(
+        modifier
+            // 高度吃满整条导航栏，点击区就是整格——不留死角，也不靠"点到字上才算"
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            // 自己排的导航就没有 NavigationBarItem 给的语义了，这两条得补上：
+            // 读屏用户听到的应该是「知识库，标签页，已选中」，而不是一串无名按钮
+            .semantics {
+                role = Role.Tab
+                this.selected = selected
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            Modifier
+                .width(40.dp)
+                .height(24.dp)
+                .background(pill, Rd.pill),
+            contentAlignment = Alignment.Center,
+        ) {
+            TabGlyph(tab, tint)
+        }
+        Text(
+            tab.label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
+            color = tint,
+        )
+    }
 }
 
 /**
@@ -780,14 +892,14 @@ private fun AppRoot(
             }
         }
 
-        // 底部导航（S65）：移动端的通用约定。
+        // 底部导航（S65 / S74 自绘）。
         // 顶部那排 pill 的问题是——它挤在状态栏下面，单手拿手机时拇指根本够不着，
-        // 而切页恰恰是最高频的动作。图标用 material-icons 的基础集（不额外引 extended）。
+        // 而切页恰恰是最高频的动作。
         // 键盘弹起时收起底部导航（S69）。
         //
         // 它是**导航**，不是输入的一部分：打字时它既用不上，又会被系统顶到键盘上方
         // 变成一条空黑带（不同 ROM 表现不一致，用户在自己的机器上就看到了这条）。
-        // 收起之后输入区直接贴住键盘，屏幕也省下约 80dp 给正文。
+        // 收起之后输入区直接贴住键盘，屏幕也省下一整条给正文。
         AnimatedVisibility(
             visible = !imeVisible,
             enter = fadeIn(tween(Motion.FAST, easing = Motion.EASE)) +
@@ -795,28 +907,27 @@ private fun AppRoot(
             exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
                 slideOutVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
         ) {
-        NavigationBar {
-            visibleScreens.forEach { tab ->
-                NavigationBarItem(
-                    selected = tab == screen,
-                    onClick = {
-                        if (tab != screen) scope.launch { pager.animateScrollToPage(visibleScreens.indexOf(tab)) }
-                    },
-                    icon = { TabGlyph(tab) },
-                    label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
-                )
-            }
-        }
+            CondenseNavBar(
+                tabs = visibleScreens,
+                current = screen,
+                onSelect = { tab ->
+                    if (tab != screen) {
+                        scope.launch { pager.animateScrollToPage(visibleScreens.indexOf(tab)) }
+                    }
+                },
+            )
         }
     }
 
-    // 撤销条（S41）：比退出提示高一点，两条同时出现时不叠在一起
+    // 撤销条（S41）：比退出提示高一点，两条同时出现时不叠在一起。
+    // 偏移量跟着 [NAV_HEIGHT] 算（S74）：导航栏缩了 28dp，这里如果还写死 118，
+    // 条子就会从导航栏上方飘到半空里去
     UndoHost(
         controller = undo,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
-            .padding(bottom = 118.dp),
+            .padding(bottom = NAV_HEIGHT + 38.dp),
     )
     }
     // 退出提示条（S33）：从底部升起来的一小条，两秒后自己走。
@@ -830,9 +941,9 @@ private fun AppRoot(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
-            // 抬到 92dp：再低就会压住脑图底下那排「缩放 / 显示」控件，
-            // 而那条提示正好出现在用户刚松手的时刻，压住按钮比不提示更烦
-            .padding(bottom = 92.dp),
+            // 抬到导航栏上方 12dp（S74 起跟着 [NAV_HEIGHT] 算）。原来写死 92dp 是按
+            // 80dp 的导航栏配的，导航栏缩了之后不跟着改就会压在笔记区的字上
+            .padding(bottom = NAV_HEIGHT + 12.dp),
     ) {
         Surface(
             shape = RoundedCornerShape(999.dp),
