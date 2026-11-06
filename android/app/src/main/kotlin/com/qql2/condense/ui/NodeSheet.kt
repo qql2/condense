@@ -1257,10 +1257,10 @@ private fun StatementList(
                     // 这一句在目标里的档位（S75）：目标是条目粒度，标注入口就在每一句上。
                     // 只有「有当前目标」时才出现——没建目标的人不需要每行多一枚无关的按钮。
                     if (goalId != null) {
-                        ItemWeightChip(
+                        GoalLevelChip(
                             weight = goalItems[st.footnoteId],
                             onPick = { w ->
-                                val set = onSetItemWeight ?: return@ItemWeightChip
+                                val set = onSetItemWeight ?: return@GoalLevelChip
                                 val id = st.footnoteId
                                 scope.launch {
                                     runCatching { set(id, w) }
@@ -1600,10 +1600,10 @@ private fun EdgeList(
                             // 这条关系说明在目标里的档位（S75）。入边的说明写在对面那个节点里，
                             // 标不标它属于「那次学习」的意图，不该在这一侧凭空多一个可点控件。
                             if (goalId != null && editable && r.noteId != null) {
-                                ItemWeightChip(
+                                GoalLevelChip(
                                     weight = goalItems[r.noteId],
                                     onPick = { w ->
-                                        val set = onSetItemWeight ?: return@ItemWeightChip
+                                        val set = onSetItemWeight ?: return@GoalLevelChip
                                         val id = r.noteId
                                         scope.launch {
                                             runCatching { set(id, w) }
@@ -1993,95 +1993,16 @@ private fun AddEdgeDialog(
 @Suppress("unused")
 private fun unusedHeightsGuard(h: SheetHeights) = h.peek
 
-/**
- * 一条条目的档位 chip（S75）——目标粒度下沉后**主要的**标注入口。
- *
- * 三种状态，都很短（两字以内），因为它要挤在陈述行右端，和「展开」并排：
- * - 没标：空心圆环 + 「＋」，点了直接进「相关」（最常用的档，一步到位）
- * - 已标：档位色底 + 两字档位名（核心 / 相关 / 了解）
- * - 点已标的：弹出菜单重新选档，或「移出目标」
- *
- * 为什么不用下拉箭头：这一行已经有一个「展开」，再加一个箭头，两个箭头指向不同的
- * 东西（一个是句子内容，一个是档位），人会点错。**档位用颜色和字说自己**，不再加符号。
- */
-@Composable
-private fun ItemWeightChip(weight: Int?, onPick: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val label = when (weight) {
-        3 -> "核心"
-        2 -> "相关"
-        1 -> "了解"
-        else -> "＋"
-    }
-    val bg = when (weight) {
-        3 -> MaterialTheme.colorScheme.primaryContainer
-        2 -> Surface2.accent()
-        1 -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-        else -> Color.Transparent
-    }
-    val fg = when (weight) {
-        3 -> MaterialTheme.colorScheme.onPrimaryContainer
-        2 -> MaterialTheme.colorScheme.primary
-        1 -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-    }
-    Box {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = fg,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(bg)
-                .then(
-                    if (weight == null) {
-                        // 没标时只是个细圆环：它是「可以点」的提示，不该抢走句子的注意力
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.Transparent)
-                    } else {
-                        Modifier
-                    },
-                )
-                .clickable {
-                    // 没标 → 一步设成「相关」；已标 → 打开菜单（含移出）
-                    if (weight == null) onPick(2) else open = true
-                }
-                .padding(horizontal = 7.dp, vertical = 3.dp),
-        )
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            listOf(3 to "核心", 2 to "相关", 1 to "了解").forEach { (w, name) ->
-                DropdownMenuItem(
-                    text = { Text("$name（$w）", style = MaterialTheme.typography.bodySmall) },
-                    onClick = {
-                        open = false
-                        if (w != weight) onPick(w)
-                    },
-                )
-            }
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        "移出目标",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                },
-                onClick = {
-                    open = false
-                    onPick(0)
-                },
-            )
-        }
-    }
-}
+
 
 /**
- * 节点的目标规模摘要 chip（S75）。
+ * 节点的目标规模摘要（S75）。标题行右侧那一枚。
  *
- * 以前这里是「这个节点的档位」，能直接改。现在节点档是派生值，改不动了——
- * 这一枚改成**读数**（核心 2 · 相关 3 · 了解 1），点开给四个**批量**动作。
- * 批量动作不是字段：它一次改多条，改完每一行自己的档位就都更新了。
+ * 以前它是「这个节点的档位」，能直接改。现在节点档是**派生值**（条目里的最高档），
+ * 改不动了——这一枚改成读数（相关 1 / 核心 3 …），点开是四个**批量**动作。
+ *
+ * 批量动作不是字段：它一次改这个节点下的每一条，改完每行自己的档位都跟着变。
+ * 留着它的理由很实在——「这个概念整体先背下来」是真实需求，逐条点 15 下没有意义。
  */
 @Composable
 private fun GoalNodeChip(
@@ -2154,4 +2075,3 @@ private fun GoalNodeChip(
         }
     }
 }
-

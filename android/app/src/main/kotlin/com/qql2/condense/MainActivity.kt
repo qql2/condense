@@ -863,6 +863,17 @@ private fun AppRoot(
                         onCreateGoal = createGoal,
                         onDeleteGoal = deleteGoal,
                         onReload = ::reload,
+                        // 复习时就地改目标归属（S75）：写盘但**不在这里重扫**——
+                        // 重扫会让队列重算、手里的卡可能当场消失。复习页自己先记本地账，
+                        // 会话结束（onSessionEnd）才 reload。
+                        onSetItemWeight = { title, itemId, w ->
+                            val gid = goalId
+                            if (gid == null) "" else withContext(Dispatchers.IO) {
+                                CoreOps.goalSetItemWeight(
+                                    KnowledgeStore.nodesDir(context), gid, title, itemId, w,
+                                )
+                            }
+                        },
                     )
                 }
                 Screen.DATA -> DataScreen(
