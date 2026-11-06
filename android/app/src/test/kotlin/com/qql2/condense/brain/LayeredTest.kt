@@ -263,3 +263,82 @@ class VerticalLayoutTest {
         assertTrue("大屏的未展开数不应更多", tablet.hidden <= phone.hidden)
     }
 }
+
+/**
+ * 垂直空间分配（S93）。
+ *
+ * 三条锚点，对应"为什么以前上下有大片空白"：
+ *  - 父子两侧**同一个缝宽**（视觉密度一致，而不是各排各的）
+ *  - 空间够就把整段高度用满（不再被 gapMax 卡在 41dp 留白）
+ *  - 一侧没节点时中心**让位**，不写死在正中
+ */
+class VerticalSpaceTest {
+
+    private fun layout(
+        vh: Float,
+        parents: Int,
+        children: Int,
+        jumps: Int = 0,
+        vw: Float = 411f,
+    ): VerticalLayout {
+        val g = Graph()
+        val ring = ring(parents, children, jumps)
+        repeat(parents) { g.edge("父级$it", "祖父$it", "Child") }
+        repeat(children) { g.edge("孙$it", "子级$it", "Child") }
+        repeat(jumps) { g.edge("中心节点", "关联$it", "Use") }
+        val layered = expandLayered("中心节点", ring, g::of, depth = 2, caps = caps())
+        return layoutVertical(
+            layered = layered,
+            vw = vw, vh = vh,
+            measure = measure, measureDeep = measureDeep,
+            capN = BrainConst.capNFor(vw),
+            deepScale = 0.82f,
+            scale = 1f,
+            // 真实的「父话题」标签量级：布局按它留缝
+            labelW = 33f,
+            labelH = 21f,
+        )
+    }
+
+    @Test
+    fun `父子两侧的缝宽一致`() {
+        val l = layout(vh = 900f, parents = 2, children = 2)
+        val gapUp = (l.positions.getValue("父级0").y - l.boxes.getValue("父级0").h / 2) -
+            (l.positions.getValue("祖父0").y + l.boxes.getValue("祖父0").h / 2)
+        val gapDown = (l.positions.getValue("孙0").y - l.boxes.getValue("孙0").h / 2) -
+            (l.positions.getValue("子级0").y + l.boxes.getValue("子级0").h / 2)
+        assertTrue(
+            "父侧缝 ${gapUp}dp、子侧缝 ${gapDown}dp —— 两侧密度必须一致",
+            abs(gapUp - gapDown) < 1f,
+        )
+    }
+
+    @Test
+    fun `空间够时把整段高度用满`() {
+        val l = layout(vh = 520f, parents = 2, children = 2)
+        val top = l.positions.entries.minOf { it.value.y - l.boxes.getValue(it.key).h / 2 }
+        val bottom = l.positions.entries.maxOf { it.value.y + l.boxes.getValue(it.key).h / 2 }
+        // 默认 padTop = 16、padBottom = 92（底部那排控件）
+        assertTrue("顶部空着 $top dp，应该贴到 16dp 边距", top <= 18f)
+        assertTrue("底部空着 ${520f - bottom} dp，应该贴到 vh-92", bottom >= 520f - 92f - 2f)
+    }
+
+    @Test
+    fun `节点少时缝隙被拉开_不再卡在旧上限`() {
+        val l = layout(vh = 900f, parents = 1, children = 1)
+        val gap = (l.positions.getValue("子级0").y - l.boxes.getValue("子级0").h / 2) -
+            (l.positions.getValue("父级0").y + l.boxes.getValue("父级0").h / 2)
+        // 旧实现这里封顶在 2.4 × 最小缝（≈41dp），于是大屏上上下各留一大块空白
+        assertTrue("只有两行时缝宽才 $gap dp，富余没有用上", gap > 70f)
+    }
+
+    @Test
+    fun `一侧没节点时中心让位`() {
+        val l = layout(vh = 700f, parents = 2, children = 0)
+        val mid = 16f + (700f - 16f - 92f) / 2f
+        assertTrue(
+            "父侧两行、子侧空着，中心还钉在中点（cy=${l.cy} vs 中点=$mid）",
+            l.cy > mid + 20f,
+        )
+    }
+}

@@ -114,6 +114,14 @@ data class BrainColors(
     val nodeBg: Color,
     val dashed: Color,
     val yoursColor: Color,
+    /**
+     * 中心节点的专属描边色（S93）。
+     *
+     * 它是图上**唯一**不用关系色描边的框——因为中心不是「与谁的关系」，
+     * 它是「你正在读的那一个」。所以给它一个不属于五个关系色相的值：
+     * 浅色主题近黑、深色主题近白，靠**对比**而不是靠色相站出队列。
+     */
+    val centerRing: Color,
 
     /* ── 语义色（S48）─────────────────────────────────────────────
      * 以前「关系类型色」和「节点状态色」散在 4 个文件里各写一份 when，
@@ -122,9 +130,13 @@ data class BrainColors(
      * 不重新配色、不抄第二份色值；要换色相时只改这一处。
      *
      * 通道分工（不要在别的通道复用）：
-     *   关系类型 = 连线 / 关系标签 / 图例 / 关系行色点
-     *   节点状态 = 节点描边 / 状态圆点
+     *   关系类型 = **节点描边色** / 连线 / 关系标签 / 图例 / 关系行色点
+     *   节点状态 = **描边线型**（候选虚线 / 正式实线）+「你的」双圈 / 状态圆点
      *   目标档位 = 右上角角标点；评分 = 复习卡反馈色。
+     *
+     * S93 换过一次分工：原来颜色给了状态，于是「它和中心是什么关系」这条图上最重要
+     * 的信息只能靠线色（默认关）；现在颜色归关系、线型归状态——两者各占一个通道，
+     * 不再互相挤。抽屉 / 数据页没有「与中心的关系」这回事，那边仍用 status()。
      */
     val relChild: Color = parent,
     val relBase: Color = edgeBase,
@@ -172,6 +184,7 @@ val LightBrainColors = BrainColors(
     nodeBg = Color(0xFFF7F7FA),
     dashed = Color(0xFFC9C6D6),
     yoursColor = Color(0xFF1F7AE0),
+    centerRing = Color(0xFF14131A),
 )
 
 val DarkBrainColors = BrainColors(
@@ -188,6 +201,7 @@ val DarkBrainColors = BrainColors(
     nodeBg = Color(0xFF1F1B28),
     dashed = Color(0xFF4A4558),
     yoursColor = Color(0xFF6DB3FF),
+    centerRing = Color(0xFFF2EFFA),
 )
 
 val LocalBrainColors = staticCompositionLocalOf { LightBrainColors }

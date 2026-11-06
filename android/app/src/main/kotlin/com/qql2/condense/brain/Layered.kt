@@ -182,13 +182,12 @@ fun layoutVertical(
     capN: Float,
     deepScale: Float,
     scale: Float,
-    padTop: Float = 10f,
+    padTop: Float = 16f,
     padBottom: Float = 92f,
     /** 关系标签的实际尺寸（dp）。布局要**给标签留出空位**，不然它会因为压到节点而消失。 */
     labelW: Float = 0f,
     labelH: Float = 0f,
 ): VerticalLayout {
-    val cy = padTop + (vh - padTop - padBottom) / 2f
     val centerBox = BrainConst.fitTitle(layered.center, true, capN, measure, scale)
     // 主列可能左宽右窄（某一侧没有关联节点），中心跟着主列中线走
     var cx = vw / 2f
@@ -200,8 +199,6 @@ fun layoutVertical(
     // 横向要给标签留出整段缝：标签宽度 + 8dp，但别把关联列挤成"两字一行"。
     // 上限 30dp 是实测：再多就从关联列身上割肉，标题会碎成两个字一行。
     val sideGap = if (labelW > 0f) labelW.coerceIn(10f, 22f) + 8f else 8f
-    var sideColW = min(92f, max(64f, vw * 0.20f))
-
     // **按需占列**（S91）：只在真的有节点的那一侧留出关联列。
     // 之前不管有没有关联节点都把左右两列扣掉，主列白白少掉 200dp——
     // 三个同级父节点挤不进一行，只能竖着摞成一条"假链条"（真机上看着像三代）。
@@ -211,6 +208,13 @@ fun layoutVertical(
     for (n in sideNodes) if (n.title.hashCode() and 1 == 0) leftNodes.add(n) else rightNodes.add(n)
     while (leftNodes.size > rightNodes.size + 1) rightNodes.add(leftNodes.removeAt(leftNodes.lastIndex))
     while (rightNodes.size > leftNodes.size + 1) leftNodes.add(rightNodes.removeAt(rightNodes.lastIndex))
+
+    // 关联列宽按**实际最长标题**收缩（S93）：只有一两个短标题时不再白占 20% 屏宽，
+    // 省下来的都给主列——主列越宽，一行放得下越多，行数越少，纵向也越松。
+    val sideNeedW = sideNodes.maxOfOrNull {
+        BrainConst.fitTitle(it.title, false, 92f, measureDeep, deepScale).w
+    } ?: 92f
+    var sideColW = min(92f, max(56f, sideNeedW + 6f))
 
     val minMain = max(140f, centerBox.w + 10f)
     fun mainBounds(): Pair<Float, Float> {
@@ -224,8 +228,14 @@ fun layoutVertical(
     cx = (mainLeft + mainRight) / 2f
     val capMain = min(capN, mainW)
     // 纵向同理：标签的高度决定两代之间最小要留多宽
+    // 可用高度（扣掉上下留白与中心自身）：垂直分配的唯一预算
+    val availH = vh - padTop - padBottom - centerBox.h
     val gapMin = max(12f * scale, if (labelH > 0f) labelH + 8f else 0f)
-    val gapMax = gapMin * 2.4f
+    // 上限只是"别把两代拉成一根面条"的保险：行少时 gap 自然变大，这是**想要的**
+    // （用户原话「上下有大片空白」——把富余留在那儿不用才是问题）。
+    // 取可用高的 34%：9 个节点那种密度也能完全铺满；只有两三个节点时仍会被它截住，
+    // 那时留白是节点太少，不是布局偷懒。
+    val gapMax = max(112f, availH * 0.34f)
     val lineGap = 6f * scale
 
     fun boxOf(n: LayerNode): Box = when {
@@ -238,103 +248,123 @@ fun layoutVertical(
     val boxes = LinkedHashMap<String, Box>()
     for (n in layered.nodes) boxes[n.title] = boxOf(n)
 
-    data class Row(val side: Side, val gen: Int, val items: List<LayerNode>, val h: Float)
-    var rows = ArrayList<Row>().apply {
-        for (side in listOf(Side.UP, Side.DOWN)) {
-            val byGen = layered.nodes.filter { it.side == side }.groupBy { it.gen }
-            for (g in byGen.keys.sorted()) {
-                val items = byGen.getValue(g)
-                add(Row(side, g, items, items.maxOf { boxes.getValue(it.title).h }))
-            }
-        }
-    }
-    var clipped = 0
-
-    val availTop = (cy - centerBox.h / 2f) - padTop
-    val availDown = (vh - padBottom) - (cy + centerBox.h / 2f)
-    fun need(side: Side): Float {
-        val rs = rows.filter { it.side == side }
-        if (rs.isEmpty()) return 0f
-        return rs.sumOf { (it.h + gapMin).toDouble() }.toFloat() - gapMin
-    }
-    fun dropOutermost(side: Side) {
-        val rs = rows.filter { it.side == side }
-        val maxGen = rs.maxOfOrNull { it.gen } ?: return
-        val gone = rs.filter { it.gen == maxGen }
-        rows = ArrayList(rows.filter { !(it.side == side && it.gen == maxGen) })
-        clipped += gone.sumOf { it.items.size }
-    }
-    // 放不下就从**最外层**开始丢：保住靠近中心的语义层
-    while (need(Side.UP) > availTop && rows.any { it.side == Side.UP }) dropOutermost(Side.UP)
-    while (need(Side.DOWN) > availDown && rows.any { it.side == Side.DOWN }) dropOutermost(Side.DOWN)
-
-    val positions = LinkedHashMap<String, Pt>()
-    val depths = HashMap<String, Int>()
-    val edges = ArrayList<BrainEdge>()
-
     /** 一行放不下就拆成多行（同代第 2 行，视觉上仍相邻且同侧）。 */
     fun packLines(items: List<LayerNode>, maxW: Float): List<List<LayerNode>> {
-        val lines = ArrayList<ArrayList<LayerNode>>()
+        val out = ArrayList<ArrayList<LayerNode>>()
         var cur = ArrayList<LayerNode>()
         var w = 0f
         for (it in items) {
             val bw = boxes.getValue(it.title).w + lineGap
             if (cur.isNotEmpty() && w + bw - lineGap > maxW) {
-                lines.add(cur); cur = ArrayList(); w = 0f
+                out.add(cur); cur = ArrayList(); w = 0f
             }
             cur.add(it); w += bw
         }
-        if (cur.isNotEmpty()) lines.add(cur)
-        return lines
+        if (cur.isNotEmpty()) out.add(cur)
+        return out
     }
+
+    /**
+     * 一条**视觉行**：拆行之后的一行。
+     *
+     * 垂直预算必须按它算而不是按"代数"算：一代 6 个节点在窄屏上会折成 2 行，
+     * 按代数算会少算一半高度，最后就是把节点压到中心上。
+     */
+    data class VLine(val side: Side, val gen: Int, val items: List<LayerNode>, val h: Float)
+
+    var lines = ArrayList<VLine>().apply {
+        for (side in listOf(Side.UP, Side.DOWN)) {
+            val gens = layered.nodes.filter { it.side == side }.map { it.gen }.distinct().sorted()
+            for (g in gens) {
+                val items = layered.nodes.filter { it.side == side && it.gen == g }
+                for (line in packLines(items, mainW)) {
+                    add(VLine(side, g, line, line.maxOf { boxes.getValue(it.title).h }))
+                }
+            }
+        }
+    }
+    var clipped = 0
+
+    fun linesOf(side: Side): List<VLine> = lines.filter { it.side == side }
+
+    fun dropOutermost(side: Side) {
+        val maxGen = linesOf(side).maxOfOrNull { it.gen } ?: return
+        val gone = linesOf(side).filter { it.gen == maxGen }
+        lines = ArrayList(lines.filter { !(it.side == side && it.gen == maxGen) })
+        clipped += gone.sumOf { it.items.size }
+    }
+
+    // 这一侧用**最小可读缝**排下来要多高（含与中心之间那一缝）
+    fun minHeight(side: Side): Float {
+        val ls = linesOf(side)
+        if (ls.isEmpty()) return 0f
+        return ls.sumOf { it.h.toDouble() }.toFloat() + gapMin * ls.size
+    }
+
+    // 放不下就从**最外层**开始丢：保住靠近中心的语义层。
+    // 两侧共享同一块高度，所以先丢"更高的那侧"，丢到比对面矮再换边——
+    // 各自独立判断会导致一边堆满、一边被砍光。
+    while (minHeight(Side.UP) + minHeight(Side.DOWN) > availH) {
+        val up = minHeight(Side.UP)
+        val dn = minHeight(Side.DOWN)
+        when {
+            up <= 0f && dn <= 0f -> break
+            up >= dn && up > 0f -> dropOutermost(Side.UP)
+            dn > 0f -> dropOutermost(Side.DOWN)
+            up > 0f -> dropOutermost(Side.UP)
+            else -> break
+        }
+    }
+
+    // ── 垂直分配（S93 重写）────────────────────────────────────────────
+    // 旧版把中心钉在可用区正中，再用 gapMax = 2.4 × gapMin 封顶每个缝。
+    // 一侧行多、一侧行少时，两侧的富余全被那个 cap 吃掉 → 上下各留一大块空白。
+    // 现在反过来解：**父侧与子侧共用一个缝宽**，再解出让整段可用高度刚好填满的 gap。
+    val upLines = linesOf(Side.UP)
+    val downLines = linesOf(Side.DOWN)
+    val rowsH = lines.sumOf { it.h.toDouble() }.toFloat()
+    val nGaps = lines.size
+    val gap = if (nGaps == 0) {
+        gapMin
+    } else {
+        ((availH - rowsH) / nGaps).coerceIn(gapMin, gapMax)
+    }
+
+    val upNeed = upLines.sumOf { it.h.toDouble() }.toFloat() + gap * upLines.size
+    val downNeed = downLines.sumOf { it.h.toDouble() }.toFloat() + gap * downLines.size
+    // gap 被 gapMax 截住时还有富余 → 平分到上下两端，中心仍大致居中
+    val free = (availH - upNeed - downNeed).coerceAtLeast(0f)
+    val cy = padTop + upNeed + free / 2f + centerBox.h / 2f
+
+    val positions = LinkedHashMap<String, Pt>()
+    val depths = HashMap<String, Int>()
+    val edges = ArrayList<BrainEdge>()
 
     // 主列：从中心往上/往下铺。**父侧只往上、子侧只往下**——这是整个布局的地基。
     fun placeChain(side: Side) {
-        val rs = rows.filter { it.side == side }.sortedBy { it.gen }
-        // **有空间就摊开**（S91）：用户原话「这么多空间，你却把节点压得这么紧」。
-        // 需要的总高 = 行高和；剩下的按"每个缝"平分，上限 gapMax（再大就散架了）。
-        val avail = if (side == Side.UP) {
-            (cy - centerBox.h / 2f) - padTop
-        } else {
-            (vh - padBottom) - (cy + centerBox.h / 2f)
-        }
-        val rowsH = rs.sumOf { it.h.toDouble() }.toFloat()
-        val gap = if (rs.isEmpty()) {
-            gapMin
-        } else {
-            ((avail - rowsH) / rs.size).coerceIn(gapMin, gapMax)
-        }
+        val ls = linesOf(side).sortedBy { it.gen }
         // UP 是**往上长**：cursor 记的是"这一行的下边界"，每行往更上方退。
-        // 第一版这里统一用 `cursor + lh/2`（往下长），父侧的行直接压到中心上（单测抓到）。
-        var cursor = if (side == Side.UP) {
-            cy - centerBox.h / 2f - gap
-        } else {
-            cy + centerBox.h / 2f + gap
-        }
-        for (r in rs) {
-            val lines = packLines(r.items, mainW)
-            for ((li, line) in lines.withIndex()) {
-                val lh = line.maxOf { boxes.getValue(it.title).h }
-                val sumW = line.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat()
-                // 一行没占满就**均匀摊开**（不超过 28dp），别挤在中间一小撮
-                val spread = if (line.size > 1) {
-                    ((mainW - sumW) / line.size).coerceIn(lineGap, 28f)
-                } else {
-                    lineGap
-                }
-                val totalW = sumW + spread * (line.size - 1)
-                var x = cx - totalW / 2f
-                val rowCy = if (side == Side.UP) cursor - lh / 2f else cursor + lh / 2f
-                for (n in line) {
-                    val b = boxes.getValue(n.title)
-                    positions[n.title] = Pt(x + b.w / 2f, rowCy)
-                    depths[n.title] = n.gen
-                    edges.add(BrainEdge(n.parent, n.title, n.edgeType, n.dir))
-                    x += b.w + spread
-                }
-                val adv = lh + (if (li == lines.lastIndex) gap else lineGap)
-                cursor = if (side == Side.UP) cursor - adv else cursor + adv
+        var cursor = if (side == Side.UP) cy - centerBox.h / 2f else cy + centerBox.h / 2f
+        for (l in ls) {
+            cursor += if (side == Side.UP) -gap else gap
+            val sumW = l.items.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat()
+            // 一行没占满就**均匀摊开**（上限 46dp）：两三个节点时不再挤在中间一小撮
+            val spread = if (l.items.size > 1) {
+                ((mainW - sumW) / l.items.size).coerceIn(lineGap, 46f)
+            } else {
+                lineGap
             }
+            val totalW = sumW + spread * (l.items.size - 1)
+            var x = cx - totalW / 2f
+            val rowCy = if (side == Side.UP) cursor - l.h / 2f else cursor + l.h / 2f
+            for (n in l.items) {
+                val b = boxes.getValue(n.title)
+                positions[n.title] = Pt(x + b.w / 2f, rowCy)
+                depths[n.title] = n.gen
+                edges.add(BrainEdge(n.parent, n.title, n.edgeType, n.dir))
+                x += b.w + spread
+            }
+            cursor = if (side == Side.UP) cursor - l.h else cursor + l.h
         }
     }
     placeChain(Side.UP)

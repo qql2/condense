@@ -29,6 +29,18 @@ enum class BrainZoom(val scale: Float, val label: String) {
     /** 缩小一档（字更小、节点更多）。已经在最小档时原地不动。 */
     fun zoomOut(): BrainZoom = entries.getOrElse(ordinal + 1) { this }
 
+    /**
+     * 循环到下一档（S93）：标准 → 紧凑 → 全图 → 标准。
+     *
+     * 为什么是"循环"而不是"放大/缩小两个方向"：屏幕上只留**一个**入口之后，
+     * 一个按钮只能表达一个方向的动作。三档循环最多点两下就能到任意档，
+     * 而「两个按钮 + 一个数字」那是三个物件在讲同一件事——用户的原话是"太繁杂"。
+     */
+    fun next(): BrainZoom = entries[(ordinal + 1) % entries.size]
+
+    /** 当前档在三档里的序号（0 起），给刻度点用。 */
+    val step: Int get() = ordinal
+
     /** 百分比文案：给按钮上的数字用。 */
     val percent: String get() = "${(scale * 100).toInt()}%"
 

@@ -14,11 +14,14 @@ package com.qql2.condense.data
  * 位置：`AppPrefs`（本机偏好，不进知识库）。同一台机器上的选择不该每次重开都丢。
  */
 data class BrainLayers(
-    /** 节点状态描边：候选虚线 / 正式绿线 / 你的双圈 */
+    /**
+     * 节点状态：候选虚线 / 正式实线 /「你的」双圈（S93 起状态只占**线型**通道）。
+     * 边框颜色归「与中心的关系」，不归它管——关系是这张图的主语。
+     */
     val status: Boolean = true,
     /** 目标标记：目标外淡到 45% + 核心/相关的档位点 */
     val goal: Boolean = true,
-    /** 关系类型：五种边各一色，矛盾最粗、提及虚线 */
+    /** 连线分色：五种边各一色，矛盾最粗、提及虚线（节点边框的关系色不受这个开关影响） */
     val edgeTypes: Boolean = false,
     /** 关系标签：连线中点那枚写着「上下级 / 使用」的白药丸 */
     val edgeLabels: Boolean = false,

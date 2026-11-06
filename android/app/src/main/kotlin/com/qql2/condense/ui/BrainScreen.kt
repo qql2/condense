@@ -808,7 +808,10 @@ fun BrainScreen(
                             center = c0,
                             w = px(cb0.w) * sc0,
                             h = px(cb0.h) * sc0,
-                            status = nodes.firstOrNull { it.title == pc }?.status ?: NodeStatus.UNKNOWN,
+                            // 它在离场路上，但仍是「刚才那个中心」——沿用专属色最连贯
+                            relColor = bc.centerRing,
+                            candidate = false,
+                            yours = false,
                             alpha = fade,
                             showStatus = layers.status,
                         )
@@ -835,7 +838,10 @@ fun BrainScreen(
                             center = c,
                             w = px(b.w) * sc,
                             h = px(b.h) * sc,
-                            status = nodes.firstOrNull { it.title == t }?.status ?: NodeStatus.UNKNOWN,
+                            relColor = pl.edges.firstOrNull { it.to == t }?.type
+                                ?.let { bc.relation(it) } ?: bc.jump,
+                            candidate = nodes.firstOrNull { it.title == t }?.status == NodeStatus.CANDIDATE,
+                            yours = nodes.firstOrNull { it.title == t }?.status == NodeStatus.YOURS,
                             alpha = fade,
                             showStatus = layers.status,
                         )
@@ -927,12 +933,18 @@ fun BrainScreen(
                                 "codes=${title.map { it.code }}",
                         )
                     }
+                    val relType = l.edges.firstOrNull { it.to == title }?.type
+                    val st = node?.status ?: NodeStatus.UNKNOWN
                     drawNode(
                         bc = bc,
                         center = c,
                         w = px(b.w) * sc,
                         h = px(b.h) * sc,
-                        status = node?.status ?: NodeStatus.UNKNOWN,
+                        // 关系色取自这个节点的**入边类型**：环 1 是它与中心那条边，
+                        // 深层是它与父那条边——正是决定它位置的那个关系。
+                        relColor = bc.relation(relType),
+                        candidate = st == NodeStatus.CANDIDATE,
+                        yours = st == NodeStatus.YOURS,
                         alpha = t * dim,
                         showStatus = layers.status,
                     )
@@ -995,15 +1007,13 @@ fun BrainScreen(
                 // 你正在读它，它当然在这次目标里（S75b 连点都不画了）。
                 val cDim = 1f
                 drawRoundRect(bc.centerBg.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs))
-                // 中心的描边**也要说状态**（S23）。原来固定紫实线：候选和正式在中心看起来一样，
-                // 而中心恰恰是你正在读的那个节点——它是什么状态反而最需要一眼看出来。
-                // S48：与邻居节点、抽屉、数据页同取 BrainColors.status()，不再另写一份 when。
+                // 中心用**专属描边色**（S93）：它不是「与谁的关系」，它是「你正在读的那一个」。
+                // 五个关系色相全占满之后，唯一还能一眼认出来的做法是不玩色相、玩对比——
+                // 浅色主题近黑、深色主题近白。
+                // 状态仍由线型说：候选虚线、正式实线（和邻居同一套语法）。
                 val cStatus = nodes.firstOrNull { it.title == center }?.status ?: NodeStatus.UNKNOWN
-                val (cStroke, cDashed) = if (!layers.status) {
-                    bc.accent to false
-                } else {
-                    bc.status(cStatus) to (cStatus == NodeStatus.CANDIDATE)
-                }
+                val cStroke = bc.centerRing
+                val cDashed = layers.status && cStatus == NodeStatus.CANDIDATE
                 drawRoundRect(
                     cStroke.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs),
                     style = Stroke(
@@ -1019,7 +1029,7 @@ fun BrainScreen(
                 if (layers.status && cStatus == NodeStatus.YOURS) {
                     val inset = 3.dp.toPx()
                     drawRoundRect(
-                        bc.stYours.copy(alpha = 0.7f),
+                        cStroke.copy(alpha = 0.5f),
                         Offset(tl.x + inset, tl.y + inset),
                         Size(sz.width - inset * 2, sz.height - inset * 2),
                         CornerRadius(13.dp.toPx()),
@@ -1091,7 +1101,8 @@ fun BrainScreen(
             // 3) 开关现在有进出场（S28）：图例是从左下「长」出来的一行字，
             //    硬出现会让人以为点错了什么东西。
             AnimatedVisibility(
-                visible = layers.legend && layers.edgeTypes,
+                // S93：颜色现在也是**节点描边**的语义，所以它是常驻编码，不再跟着线色开关走
+                visible = layers.legend,
                 enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)) +
                     expandVertically(tween(Motion.BASE, easing = Motion.EASE)),
                 exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
@@ -1102,7 +1113,7 @@ fun BrainScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "线色 = 关系类型",
+                        "边框与线色 = 与中心的关系",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1147,12 +1158,11 @@ fun BrainScreen(
                 exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
             ) {
                 // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
+                // 只报数，不再带「缩小看更多」：界面里已经没有"缩小"这个按钮了（S93 并成了
+                // 密度胶囊 + 捏合），留着那三个字只会让人去找一个不存在的东西。
+                // 顺带解决了它太长、被右下角密度胶囊压住的问题。
                 Text(
-                    if (depth < maxDepth) {
-                        "还有 $hiddenAnim 个未展开 · 缩小或捏合看更多"
-                    } else {
-                        "还有 $hiddenAnim 个未展开 · 缩小看更多"
-                    },
+                    "还有 $hiddenAnim 个未展开",
                     style = Ty.caption(),
                     modifier = Modifier.padding(top = 3.dp),
                 )
@@ -1191,39 +1201,17 @@ fun BrainScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    Modifier.pillSurface(MaterialTheme.colorScheme.surfaceVariant),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ZoomStep(
-                        label = "−",
-                        enabled = zoom != BrainZoom.MAP,
-                        onClick = {
-                            Haptics.segmentTick(hapticView)
-                            onZoom(zoom.zoomOut())
-                        },
-                    )
-                    // 百分比同时是「回标准」的按钮：档位只有三档，点中间那个数字最直觉
-                    Text(
-                        zoom.percent,
-                        style = Ty.num(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clickable {
-                                Haptics.tick(hapticCtx)
-                                onZoom(BrainZoom.STANDARD)
-                            }
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                    )
-                    ZoomStep(
-                        label = "+",
-                        enabled = zoom != BrainZoom.STANDARD,
-                        onClick = {
-                            Haptics.segmentTick(hapticView)
-                            onZoom(zoom.zoomIn())
-                        },
-                    )
-                }
+                // 密度胶囊（S93）：一个控件表达「看多少」。
+                // 以前这里是「− / 100% / +」三格——其中百分比还是个第三个按钮（点了回标准）。
+                // 现在三颗刻度点就是那三档，点整枚胶囊循环。双指捏合改的是**同一个状态**，
+                // 所以手势和这里从来不是两个功能，只是一件事的两个入口。
+                DensityPill(
+                    zoom = zoom,
+                    onClick = {
+                        Haptics.segmentTick(hapticView)
+                        onZoom(zoom.next())
+                    },
+                )
                 // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
                 ActionPill(
                     text = "搜索",
@@ -1348,11 +1336,21 @@ private fun DrawScope.drawNode(
     center: Offset,
     w: Float,
     h: Float,
-    status: NodeStatus,
+    /**
+     * **与中心的关系色**（S93）。这是节点描边颜色的唯一语义。
+     *
+     * 换掉原来的状态色：位置已经在说「父上 / 子下 / 关联左右」，颜色再说一遍同一件事
+     * 是重复；而「这条边是父话题还是只是被提及」恰恰是位置说不出来的。状态让位给线型。
+     */
+    relColor: Color,
+    /** 候选 = 虚线。**状态的唯一编码是线型**，不再占颜色通道。 */
+    candidate: Boolean,
+    /** 「你的」= 双圈（形状通道，与颜色无关）。 */
+    yours: Boolean,
     alpha: Float,
     /**
-     * 图层「节点状态」关掉时传 false：不再用描边颜色/虚线/双圈讲状态。
-     * 只留一道很淡的中性细线——节点还是要有边界，但那不是「信息」。
+     * 图层「节点状态」关掉时传 false：不再用虚线/双圈讲状态。
+     * 颜色仍跟关系走——关系是这个图的主语，不该被状态开关连坐。
      */
     showStatus: Boolean = true,
 ) {
@@ -1362,13 +1360,8 @@ private fun DrawScope.drawNode(
     val size = Size(w, h)
     drawRoundRect(bc.nodeBg.copy(alpha = alpha), topLeft, size, r)
 
-    val (stroke, dashed) = if (!showStatus) {
-        bc.jump.copy(alpha = 0.35f) to false
-    } else {
-        // S48：以前这里 CANDIDATE 用灰、抽屉用紫——同一个节点在两个视图里两个颜色。
-        // 现在只认 BrainColors.status()，虚线仍由「是不是候选」决定（形状是另一个通道）。
-        bc.status(status) to (status == NodeStatus.CANDIDATE)
-    }
+    val stroke = if (showStatus) relColor else bc.jump.copy(alpha = 0.35f)
+    val dashed = showStatus && candidate
     drawRoundRect(
         color = stroke.copy(alpha = alpha),
         topLeft = topLeft,
@@ -1379,11 +1372,11 @@ private fun DrawScope.drawNode(
             pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())) else null,
         ),
     )
-    if (showStatus && status == NodeStatus.YOURS) {
-        // 「你的」= 双圈：内缩一道淡一点的线
+    if (showStatus && yours) {
+        // 「你的」= 双圈：内缩一道淡一点的线。颜色跟随关系色，否则又变成第二个色相通道
         val inset = 3.dp.toPx()
         drawRoundRect(
-            color = bc.stYours.copy(alpha = alpha * 0.7f),
+            color = relColor.copy(alpha = alpha * 0.55f),
             topLeft = Offset(topLeft.x + inset, topLeft.y + inset),
             size = Size(size.width - inset * 2, size.height - inset * 2),
             cornerRadius = r,
@@ -1584,7 +1577,7 @@ private fun LayersDialog(
                 // 这句已经写在抽屉副标题里了，正文不再重复一遍
                 LayerRow(
                     "节点状态",
-                    "候选虚线 / 正式绿线 / 你的双圈",
+                    "候选虚线 / 正式实线 / 你的双圈。颜色不归它管——边框颜色跟关系走",
                     layers.status,
                 ) { onChange(layers.copy(status = it)) }
                 // 「目标标记」这一行删掉了（S77）。
@@ -1593,8 +1586,8 @@ private fun LayersDialog(
                 // 用户得同时检查两处——而界面上没有任何提示告诉他还有第二处。
                 // 现在是：**选了目标就画，选「全部」就不画**，一个真相源。
                 LayerRow(
-                    "关系类型",
-                    "五种边各一色，矛盾最粗、提及虚线",
+                    "连线分色",
+                    "连线也按关系上色，矛盾最粗、提及虚线（节点边框始终带关系色）",
                     layers.edgeTypes,
                 ) { onChange(layers.copy(edgeTypes = it)) }
                 LayerRow(
@@ -1646,21 +1639,45 @@ private fun LayerRow(
     }
 }
 
-/** 缩放步进按钮（S21）。到顶/到底时变淡且不响应——比直接消失更容易理解「已经到头了」。 */
+/**
+ * 密度胶囊（S93）：一枚控件表达「看多少」。
+ *
+ * 三颗刻度点 = 三档（标准 / 紧凑 / 全图），当前档是一道短横。点整枚胶囊循环切换。
+ *
+ * 为什么不再有 `−` `+`：三档循环最多点两下就到任意档，而「减号 + 数字 + 加号」
+ * 是三个物件在讲同一件事——用户的原话是「两种交互逻辑，显得太繁杂」。
+ * 手势（双指捏合）改的是同一个状态，所以**一个状态、一种呈现、两种输入**。
+ */
 @Composable
-private fun ZoomStep(label: String, enabled: Boolean, onClick: () -> Unit) {
-    // 不再自带胶囊（S41）：外层那个药丸就是它和百分比按钮共同的家，
-    // 里面再套一层会让三个格子各有一条边，看着像三块拼起来的。
-    Box(
+private fun DensityPill(zoom: BrainZoom, onClick: () -> Unit) {
+    Row(
         Modifier
-            .size(34.dp)
-            .clickable(enabled = enabled) { onClick() },
-        contentAlignment = Alignment.Center,
+            .clip(Rd.pill)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            // 高度给到 40dp：它现在是一个人扛下整个缩放，热区不能再像原来那样靠两个 34dp 分着撑
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
+        BrainZoom.entries.forEach { z ->
+            val on = z == zoom
+            Box(
+                Modifier
+                    .width(if (on) 12.dp else 4.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                            .copy(alpha = if (on) 0.85f else 0.28f),
+                    ),
+            )
+        }
+        Spacer(Modifier.width(7.dp))
         Text(
-            label,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.35f),
+            zoom.label,
+            style = Ty.caption(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
