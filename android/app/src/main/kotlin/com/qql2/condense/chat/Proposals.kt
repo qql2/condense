@@ -25,6 +25,14 @@ data class WriteProposal(
     val text: String,
     /** 被这条新陈述取代的旧陈述脚注 id（空 = 纯追加） */
     val absorbs: List<String>,
+    /**
+     * 这条陈述的复习问句（S74）。
+     *
+     * 以前没有这个字段：写进正文的陈述只有一句话，复习时折叠态只能显示
+     * 「这条没有问句，展开自己核对」——等于把答案当题目。提取流程（D22）一直是
+     * 「一句话配一道题」，人工口述这条路漏了。
+     */
+    val question: String?,
 )
 
 object Proposals {
@@ -59,16 +67,19 @@ object Proposals {
     /** 单块解析。认 `add_stmt`（纯追加）与 `absorb`（覆盖 + 融合）。 */
     fun parse(raw: String): WriteProposal? = runCatching {
         val o = Json.parseToJsonElement(raw).jsonObject
-        val text = o["text"]?.jsonPrimitive?.content?.trim().orEmpty()
-        if (text.isEmpty()) return null
+        val body = o["text"]?.jsonPrimitive?.content?.trim().orEmpty()
+        if (body.isEmpty()) return null
+        // 问句缺失不算坏块：陈述本身是好的，照常给按钮，让用户在确认框里自己补。
+        val question = o["question"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
         when (o["op"]?.jsonPrimitive?.content) {
-            "add_stmt" -> WriteProposal(text, emptyList())
+            "add_stmt" -> WriteProposal(body, emptyList(), question)
             "absorb" -> WriteProposal(
-                text,
+                body,
                 o["absorbs"]?.jsonArray
                     ?.mapNotNull { runCatching { it.jsonPrimitive.content.trim() }.getOrNull() }
                     ?.filter { it.isNotEmpty() }
                     .orEmpty(),
+                question,
             )
             // 别的 op（rename / add_edge…）手机端没有对应写回，静默忽略：
             // 认了却做不了，等于给用户一个点了没反应的按钮。

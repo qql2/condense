@@ -134,9 +134,12 @@ data class NodeSheetActions(
     val onRenamed: (String) -> Unit = {},
     /** (节点, 权重)。3 核心 / 2 相关 / 1 了解 / 0 移出。返回内核给的人话。 */
     val setGoalWeight: suspend (CondenseNode, Int) -> String = { _, _ -> "" },
-    /** (节点, 这段话, 要覆盖的旧陈述 id)。absorbs 为空 = 纯追加，不动任何旧陈述。 */
-    val speak: suspend (CondenseNode, String, List<String>) -> SpeakResult =
-        { _, _, _ -> SpeakResult("noop", 0, 0) },
+    /**
+     * (节点, 这段话, 要覆盖的旧陈述 id, 复习问句)。
+     * absorbs 为空 = 纯追加，不动任何旧陈述；question 为空 = 这条陈述在复习里没有题目。
+     */
+    val speak: suspend (CondenseNode, String, List<String>, String?) -> SpeakResult =
+        { _, _, _, _ -> SpeakResult("noop", 0, 0) },
 )
 
 /** 抽屉里的三屏。标签行与标题行两处手势共用，下标上界只有一处定义。 */
@@ -1094,7 +1097,9 @@ private fun DetailBody(
                 1 -> EdgeList(node, relations, allNodes, actions, edgeState, onJumpToNode)
                 else -> ChatPane(
                     node = node,
-                    onSpeak = { text, absorbs -> actions.speak(node, text, absorbs) },
+                    onSpeak = { text, absorbs, question ->
+                        actions.speak(node, text, absorbs, question)
+                    },
                 )
             }
         }

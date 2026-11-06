@@ -772,11 +772,12 @@ private fun AppRoot(
                                         what
                                     }
                                 },
-                                speak = { node, text, absorbs ->
+                                speak = { node, text, absorbs, question ->
                                     // 口述入正文：与 Web 端 /api/speak 同一个内核实现。
-                                    // 成功与否由 ChatPane 按返回的 kind 说人话，这里只管写。
+                                    // 问句跟陈述一起落盘（S74）——复习卡折叠态读的就是脚注第一行，
+                                    // 事后再补根本补不上（那时已经写完了）。
                                     val r = withContext(Dispatchers.IO) {
-                                        CoreOps.speak(dir, node.title, text, absorbs)
+                                        CoreOps.speak(dir, node.title, text, absorbs, question)
                                     }
                                     reload()
                                     r

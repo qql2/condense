@@ -582,20 +582,25 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             let title = str_arg("title")?;
             let text = str_arg("text")?;
             let by = opt_str_arg("by").unwrap_or_else(|| "me".to_string());
+            // 复习问句（S74）：AI 把学生的话整理成陈述时必须同时给一条问句，
+            // 否则这张卡在复习里没有题目可露（折叠态显示的就是脚注第一行的 问「…」）。
+            let question = opt_str_arg("question");
             let absorbs: Vec<String> = a
                 .get("absorbs")
                 .and_then(|v| v.as_arr())
                 .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
                 .unwrap_or_default();
             if absorbs.is_empty() {
-                let o = writeback::speak(d, &title, &text, &by).map_err(|e| e.0)?;
+                let o = writeback::speak_q(d, &title, &text, question.as_deref(), &by)
+                    .map_err(|e| e.0)?;
                 Ok(format!(
                     r#"{{"ok":true,"kind":"spoken","footnoteId":{},"statements":{},"absorbed":0}}"#,
                     jstr(&o.footnote_id),
                     o.statements
                 ))
             } else {
-                match writeback::absorb(d, &title, &text, &absorbs, &by).map_err(|e| e.0)? {
+                match writeback::absorb_q(d, &title, &text, question.as_deref(), &absorbs, &by)
+                    .map_err(|e| e.0)? {
                     writeback::AbsorbOutcome::Absorbed { footnote_id, statements, absorbed } => Ok(format!(
                         r#"{{"ok":true,"kind":"absorbed","footnoteId":{},"statements":{},"absorbed":{}}}"#,
                         jstr(&footnote_id),

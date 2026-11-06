@@ -581,13 +581,23 @@ object CoreOps {
      * `absorbs` 为空 = 纯追加，不动任何旧陈述；非空 = 覆盖——旧陈述离场，
      * 它们的来历与构建历史挂到新陈述下面。
      */
-    fun speak(dir: File, title: String, text: String, absorbs: List<String> = emptyList()): SpeakResult {
+    fun speak(
+        dir: File,
+        title: String,
+        text: String,
+        absorbs: List<String> = emptyList(),
+        question: String? = null,
+    ): SpeakResult {
         val arr = if (absorbs.isEmpty()) {
             ""
         } else {
             ",\"absorbs\":[" + absorbs.joinToString(",") { "\"${esc(it)}\"" } + "]"
         }
-        val args = "{\"title\":\"${esc(title)}\",\"text\":\"${esc(text)}\"$arr}"
+        // 复习问句（S74）：跟陈述**一起**写进去，脚注第一行就是它。
+        // 事后补是不可能的——写盘那一刻没有问句，复习卡就没有题目。
+        val q = question?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { ",\"question\":\"${esc(it)}\"" } ?: ""
+        val args = "{\"title\":\"${esc(title)}\",\"text\":\"${esc(text)}\"$arr$q}"
         val r = decode<SpeakReply>(call(dir, "speak", args, "入正文"), "入正文")
         if (!r.ok) throw IllegalStateException("入正文失败（${r.kind}）")
         return SpeakResult(r.kind, r.statements, r.absorbed)

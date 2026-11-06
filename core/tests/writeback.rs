@@ -12,8 +12,8 @@ use condense::node_file::{
 use condense::writeback::{
     absorb, add_edge, approve_node, create_node, date_plus_days, delete_node, delete_stmt, edit_edge,
     move_stmt, remove_edge, rename, replace, review, review_item, schedule_srs, snooze,
-    snooze_item, split_stmt, speak, AbsorbOutcome, ApproveOutcome, EdgeOutcome, MergeRef, Rating,
-    ReplaceOutcome, ReviewItem, STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
+    snooze_item, split_stmt, speak, speak_q, AbsorbOutcome, ApproveOutcome, EdgeOutcome, MergeRef,
+    Rating, ReplaceOutcome, ReviewItem, STATUS_CANDIDATE, STATUS_FORMAL, STATUS_YOURS,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -163,6 +163,65 @@ fn 口述_追加user陈述_节点转你的() {
 
     let b = n.built.last().unwrap();
     assert_eq!((b.by.as_str(), b.via.as_str()), ("user", "speak"), "built 要记账");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 口述带问句_问句排在脚注第一行且能被读回() {
+    // S74：复习卡的折叠态只露脚注文本的**第一行**。问句排到「原话」后面
+    // 等于没有题目——这条测试就是钉死顺序。
+    let dir = make_node("问句测试");
+    let out = speak_q(
+        &dir,
+        "问句测试",
+        "编码由注意和用旧知识理解新东西两部分构成。",
+        Some("编码这一步由哪两种心理活动构成？"),
+        "qql2",
+    )
+    .unwrap();
+
+    let n = read_node(&fs::read_to_string(dir.join("问句测试.md")).unwrap()).unwrap();
+    let f = n.footnotes.iter().find(|f| f.id == out.footnote_id).unwrap();
+    assert_eq!(
+        f.text,
+        "问「编码这一步由哪两种心理活动构成？」\n原话「编码由注意和用旧知识理解新东西两部分构成。」",
+    );
+    assert_eq!(
+        f.text.lines().next(),
+        Some("问「编码这一步由哪两种心理活动构成？」"),
+        "第一行必须是问句（复习卡只读第一行）",
+    );
+    assert_eq!(
+        condense::node_file::question_of(f).as_deref(),
+        Some("编码这一步由哪两种心理活动构成？"),
+    );
+
+    // 写→读→写逐字节相等：脚注正文多了一行，roundtrip 不能被破坏
+    let again = write_node(&n).unwrap();
+    assert_eq!(again, fs::read_to_string(dir.join("问句测试.md")).unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 口述问句里的换行和右书名号要清掉() {
+    // 问句来自模型，带换行会把脚注的一行拆成两行；带「」会提前结束匹配
+    let dir = make_node("问句清洗");
+    let out = speak_q(
+        &dir,
+        "问句清洗",
+        "这是一条陈述。",
+        Some("第一行\n第二行」残留"),
+        "qql2",
+    )
+    .unwrap();
+    let n = read_node(&fs::read_to_string(dir.join("问句清洗.md")).unwrap()).unwrap();
+    let f = n.footnotes.iter().find(|f| f.id == out.footnote_id).unwrap();
+    assert_eq!(f.text.lines().count(), 2, "问句必须压成一行");
+    assert!(!f.text.lines().next().unwrap()[..].contains('\n'));
+    assert_eq!(
+        condense::node_file::question_of(f).as_deref(),
+        Some("第一行 第二行』残留"),
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

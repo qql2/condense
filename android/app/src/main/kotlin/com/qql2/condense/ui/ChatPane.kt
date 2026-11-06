@@ -82,10 +82,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun ChatPane(
     node: CondenseNode,
-    /** 口述入正文：(这段话, 要覆盖的旧陈述 id)。返回结果给界面说人话。 */
-    onSpeak: suspend (String, List<String>) -> com.qql2.condense.data.SpeakResult = { _, _ ->
-        com.qql2.condense.data.SpeakResult("noop", 0, 0)
-    },
+    /**
+     * 口述入正文：(这段话, 要覆盖的旧陈述 id, 复习问句)。
+     * 问句是**这条陈述的题目**（S74）——没有它，卡在复习里就没题可露。
+     */
+    onSpeak: suspend (String, List<String>, String?) -> com.qql2.condense.data.SpeakResult =
+        { _, _, _ -> com.qql2.condense.data.SpeakResult("noop", 0, 0) },
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -104,6 +106,9 @@ fun ChatPane(
     // 「入正文」前先让用户决定：这段话覆盖了哪些旧陈述（Web 端 v0.9.37 的去重动作）。
     // pendingText 非空时弹选择框；absorbSel 是勾中的脚注 id。
     var pendingText by remember { mutableStateOf<String?>(null) }
+    // 这条陈述的复习问句（S74）。AI 提案会自带一条；自己手打的留空，可在确认框里补。
+    // **必须和陈述同一次写盘**：写进去之后脚注第一行就是它，复习卡才有题可露。
+    var pendingQuestion by remember { mutableStateOf<String?>(null) }
     var absorbSel by remember { mutableStateOf<Set<String>>(emptySet()) }
     // tick 是「历史刚加载完」的重组触发器。`ChatStore.of()` 给的是普通 ArrayList，
     // 往里加元素**不会**让 Compose 重组——不清不楚地改了数据、界面没动，
@@ -138,18 +143,20 @@ fun ChatPane(
      * 你自己总结、自己入库。整理那一步等 organize 的提示词也下沉了再补。
      */
     /** 提交入库。`absorbs` 非空 = 覆盖（旧陈述离场，历史挂到新陈述下）。 */
-    fun commitSpeak(text: String, absorbs: List<String>) {
+    fun commitSpeak(text: String, absorbs: List<String>, question: String?) {
         if (busy) return
         busy = true
         lastError = null
         speakNote = null
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { onSpeak(text, absorbs) } }
+            runCatching { withContext(Dispatchers.IO) { onSpeak(text, absorbs, question) } }
                 .onSuccess { r ->
                     draft = ""
                     speakNote = when {
                         r.isNoop -> "这句话已经在正文里了（无操作）"
                         r.absorbed > 0 -> "已入正文：并入 ${r.absorbed} 条旧陈述"
+                        question.isNullOrBlank() ->
+                            "已入正文：第 ${r.statements} 条。没写问句 —— 复习时这条只能展开自己核对"
                         else -> "已入正文：现在第 ${r.statements} 条陈述是你的话，节点 → 你的"
                     }
                     Haptics.confirm(view)
@@ -270,6 +277,7 @@ fun ChatPane(
                                 // 引用了已经被覆盖掉的旧 id。多选框中不存在的那几条直接丢。
                                 val known = node.statements.map { it.footnoteId }.toSet()
                                 absorbSel = prop.absorbs.filter { it in known }.toSet()
+                                pendingQuestion = prop.question
                                 pendingText = prop.text
                             },
                             onCopied = {
@@ -340,6 +348,7 @@ fun ChatPane(
                     val t = draft.trim()
                     if (t.isNotEmpty()) {
                         pendingText = t
+                        pendingQuestion = null
                         absorbSel = emptySet()
                     }
                 },
@@ -362,6 +371,28 @@ fun ChatPane(
                         text,
                         style = Ty.body(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    // 复习问句（S74）：这张卡在复习里露的就是这一行。
+                    // 空的也能写进去，但那条陈述以后只能「展开自己核对」——所以放在这里
+                    // 让人看见、也让人当场补一句，而不是等到复习时才发现没题。
+                    Text(
+                        "复习问句（复习卡折叠时只露这一句）",
+                        style = Ty.caption(),
+                        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+                    )
+                    OutlinedTextField(
+                        value = pendingQuestion.orEmpty(),
+                        onValueChange = { pendingQuestion = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = {
+                            Text(
+                                "留空 = 复习时没有题目；自己写一句也行",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                        singleLine = true,
+                        maxLines = 1,
                     )
                     if (node.statements.isEmpty()) {
                         Text(
@@ -406,9 +437,11 @@ fun ChatPane(
                     modifier = Modifier
                         .clickable {
                             val t = text
+                            val q = pendingQuestion
                             pendingText = null
+                            pendingQuestion = null
                             draft = ""
-                            commitSpeak(t, absorbSel.toList())
+                            commitSpeak(t, absorbSel.toList(), q)
                         }
                         .padding(8.dp),
                     color = MaterialTheme.colorScheme.primary,

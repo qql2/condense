@@ -123,7 +123,38 @@ pub struct SpeakOutcome {
     pub statements: usize,
 }
 
+/// 脚注正文：`问「…」` 一行 + `原话「…」` 一行（S74）。
+///
+/// 问句**必须排在前面**：复习卡的折叠态取的是脚注文本的**第一行**
+/// （`ReviewScreen.ReviewItemCard` 那句 `lineSequence().firstOrNull()`），
+/// 排在后面等于没有。`node_file::question_of` 是全行扫描，但它不是唯一读者。
+///
+/// 换行与 `」` 要清掉：脚注正文是**按行**解析的自由文本，问句里夹一个换行
+/// 会把一行拆成两行，夹一个 `」` 会提前结束匹配（用户从模型那里复制来的问句里
+/// 这两种都可能出现）。
+fn footnote_text(question: Option<&str>, text: &str) -> String {
+    let q = question
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(|q| q.replace(['\n', '\r'], " ").replace('」', "』"))
+        .map(|q| q.trim().to_string());
+    match q {
+        Some(q) if !q.is_empty() => format!("问「{q}」\n原话「{text}」"),
+        _ => format!("原话「{text}」"),
+    }
+}
+
+/// 陈述原文入正文（不带问句的旧入口）。PC 端 `/api/speak` 走这条，行为逐字节不变。
+pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutcome, NodeFileError> {
+    speak_q(dir, title, text, None, by)
+}
+
 /// 口述：把用户**确认过**的话追加为一条 user 陈述，节点转「你的」（core-design §3.3）。
+///
+/// `question` 是这条陈述的复习问句（S74）——**必须和陈述一起进来**，不能事后补：
+/// 复习卡片折叠态露的就是这一句（`node_file::question_of` 读脚注里的 `问「…」` 行）。
+/// 没有它，这条陈述在复习时只能显示「这条没有问句，展开自己核对」，等于把答案
+/// 直接摊在题目上。extract 早就这么写了（D22），speak 之前一直漏。
 ///
 /// 与 approve 同两条硬约束：只走 read→改→write；动作幂等可重入。
 /// 差异在语义：approve 改状态，speak 加内容——**append 不替换**，不销毁任何
@@ -131,7 +162,13 @@ pub struct SpeakOutcome {
 /// （P1-2b），MVP 先保证「你的理解」进得了正文。
 ///
 /// text 是用户在 UI 上确认过的最终文本（organize 只产草稿，不进这里）。
-pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutcome, NodeFileError> {
+pub fn speak_q(
+    dir: &Path,
+    title: &str,
+    text: &str,
+    question: Option<&str>,
+    by: &str,
+) -> Result<SpeakOutcome, NodeFileError> {
     let _write = write_guard();
     // 一段一句：换行会把陈述行切成两半，reader 下次就把下半句当孤儿行——格式直接坏
     let text = text.trim();
@@ -207,7 +244,7 @@ pub fn speak(dir: &Path, title: &str, text: &str, by: &str) -> Result<SpeakOutco
         kind: Some(SourceKind::User),
         at: Some(at.clone()),
         by: Some(by.to_string()),
-        text: format!("原话「{text}」"),
+        text: footnote_text(question, text),
         citations: Vec::new(),
         history: Vec::new(),
     });
@@ -267,6 +304,19 @@ pub fn absorb(
     dir: &Path,
     title: &str,
     text: &str,
+    absorbs: &[String],
+    by: &str,
+) -> Result<AbsorbOutcome, NodeFileError> {
+    absorb_q(dir, title, text, None, absorbs, by)
+}
+
+/// 带复习问句的吸收（S74）。`question` 语义与 [speak_q] 完全相同——
+/// 吸收后的新陈述同样是复习里的一条，没问句就等于没题目。
+pub fn absorb_q(
+    dir: &Path,
+    title: &str,
+    text: &str,
+    question: Option<&str>,
     absorbs: &[String],
     by: &str,
 ) -> Result<AbsorbOutcome, NodeFileError> {
@@ -426,7 +476,7 @@ pub fn absorb(
         kind: Some(SourceKind::User),
         at: Some(at.clone()),
         by: Some(by.to_string()),
-        text: format!("原话「{text}」"),
+        text: footnote_text(question, text),
         citations: Vec::new(),
         history,
     });
