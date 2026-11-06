@@ -5,8 +5,11 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -284,21 +287,36 @@ class ChatApi(
             var usageOut = 0
             var frames = 0
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    if (!line.startsWith("data:")) continue
-                    val payload = line.removePrefix("data:").trim()
-                    if (payload.isEmpty()) continue
+                // S80：先看第一行再决定按哪种格式读。
+                // 有些兼容层/代理压根不认 `stream:true`，直接回一整段普通 JSON。
+                // 旧代码只找 `data:` 行，于是 frames=0、正文为空，报「流式结束了但一个字
+                // 都没收到」——明明回复就在 body 里，却被自己判成失败。
+                var line = reader.readLine()
+                while (line != null && isSseOverhead(line)) {
+                    line = reader.readLine()
+                }
+                if (line != null && !line.trimStart().removePrefix("\uFEFF").startsWith("data:")) {
+                    val text = line + "\n" + reader.readText()
+                    note(t0, attempt, phase, sent, null, code)
+                    val (tin, tout) = extractUsage(text)
+                    return ChatResult.Ok(extractContent(text), tin, tout)
+                }
+                while (line != null) {
+                    val t = line.trimStart().removePrefix("\uFEFF")
+                    val payload = if (t.startsWith("data:")) t.removePrefix("data:").trim() else ""
                     if (payload == "[DONE]") break
-                    frames++
-                    val delta = extractDelta(payload)
-                    if (delta.isNotEmpty()) {
-                        answer.append(delta)
-                        onDelta?.invoke(answer.length, delta)
+                    if (payload.isNotEmpty()) {
+                        frames++
+                        val delta = extractDelta(payload)
+                        if (delta.isNotEmpty()) {
+                            answer.append(delta)
+                            onDelta?.invoke(answer.length, delta)
+                        }
+                        val (ui, uo) = extractUsage(payload)
+                        if (ui > 0) usageIn = ui
+                        if (uo > 0) usageOut = uo
                     }
-                    val (ui, uo) = extractUsage(payload)
-                    if (ui > 0) usageIn = ui
-                    if (uo > 0) usageOut = uo
+                    line = reader.readLine()
                 }
             }
             note(t0, attempt, phase, sent, null, code, frames)
@@ -399,16 +417,16 @@ class ChatApi(
         val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
             ?: return raw.take(500)
         root["error"]?.let { return "模型报错：${it.toString().take(300)}" }
-        val msg = (root["choices"] as? kotlinx.serialization.json.JsonArray)
-            ?.firstOrNull()?.jsonObject?.get("message") as? JsonObject
-        val content = msg?.get("content")
-        val text = when (content) {
-            null, is kotlinx.serialization.json.JsonNull -> ""
-            else -> content.jsonPrimitive.content
-        }
+        val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+        val msg = choice?.get("message") as? JsonObject
+        val delta = choice?.get("delta") as? JsonObject
+        // 正文可能在 message.content（标准）、delta.content（把流式帧当整段回）、
+        // 或 choices[0].text（老 completions 形状）。三处都看一眼，成本只有几个取值。
+        val content = msg?.get("content") ?: delta?.get("content") ?: choice?.get("text")
+        val text = contentText(content)
         if (text.isNotBlank()) return text
         // 只有 reasoning、没有 content：不要静默返回空串，说清楚发生了什么
-        val reasoning = msg?.get("reasoning_content")?.toString()?.trim('"').orEmpty()
+        val reasoning = contentText(msg?.get("reasoning_content") ?: delta?.get("reasoning_content"))
         return if (reasoning.isNotBlank()) {
             "（模型只返回了思考过程，没有正式回答）\n" + reasoning.take(1500)
         } else {
@@ -417,32 +435,71 @@ class ChatApi(
     }
 
     /**
+     * 从一帧 SSE 里取增量正文：`choices[0].delta.content`。
+     *
+     * 坏帧返回空串而不是抛：网关偶尔发心跳/注释/半截 JSON，一帧坏掉不该让整篇提取失败。
+     * 有些兼容层用 `choices[0].message.content`（非流式形状）回帧，也一并认。
+     *
+     * S80：`"content": null` 是 role 首帧 / finish 帧的标准写法，
+     * 以前会被读成字面量 "null" 拼进回复。
+     */
+    internal fun extractDelta(payload: String): String = runCatching {
+        val obj = json.parseToJsonElement(payload).jsonObject
+        val choice = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return ""
+        val delta = choice["delta"] as? JsonObject
+        val fromDelta = textOf(delta?.get("content"))
+        if (fromDelta.isNotEmpty()) return fromDelta
+        textOf((choice["message"] as? JsonObject)?.get("content"))
+    }.getOrDefault("")
+
+    /**
+     * `JsonNull` 也是 `JsonPrimitive`：直接取 `.content` 会得到字面量 `"null"`。
+     * 这不是理论问题——role 首帧与 finish 帧都带 `"content": null`，
+     * 旧实现每收一帧就往答案里拼一个 null。
+     */
+    private fun textOf(el: JsonElement?): String = when (el) {
+        null, is JsonNull -> ""
+        is JsonPrimitive -> el.content
+        else -> ""
+    }
+
+    /** content 的三种真实形状：字符串 / 字符串数组 / `[{"type":"text","text":"…"}]` 分段。 */
+    private fun contentText(el: JsonElement?): String = when (el) {
+        null, is JsonNull -> ""
+        is JsonPrimitive -> el.content
+        is JsonArray -> el.joinToString("") { part ->
+            when (part) {
+                is JsonNull -> ""
+                is JsonPrimitive -> part.content
+                is JsonObject -> textOf(part["text"]).ifEmpty { textOf(part["content"]) }
+                else -> ""
+            }
+        }
+        else -> ""
+    }
+
+    /** SSE 的空行 / 注释 / event,id,retry 行都不是数据帧，也不代表「这不是 SSE」。 */
+    private fun isSseOverhead(line: String): Boolean {
+        val t = line.trimStart().removePrefix("\uFEFF")
+        return t.isBlank() || t.startsWith(":") || t.startsWith("event:") ||
+            t.startsWith("id:") || t.startsWith("retry:")
+    }
+
+    /**
      * 从响应里取 token 用量（S34）。
      *
      * 认两种写法：`usage.prompt_tokens/completion_tokens`（OpenAI 标准）
      * 和 `usage.input_tokens/output_tokens`（部分网关）。都没有就返回 (0,0)。
      */
-    /**
-     * 从一帧 SSE 里取增量正文：`choices[0].delta.content`。
-     *
-     * 坏帧返回空串而不是抛：网关偶尔发心跳/注释/半截 JSON，一帧坏掉不该让整篇提取失败。
-     * 有些兼容层用 `choices[0].message.content`（非流式形状）回帧，也一并认。
-     */
-    internal fun extractDelta(payload: String): String = runCatching {
-        val obj = json.parseToJsonElement(payload).jsonObject
-        val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return ""
-        val delta = choice["delta"]?.jsonObject
-        val fromDelta = delta?.get("content")?.jsonPrimitive?.content
-        if (!fromDelta.isNullOrEmpty()) return fromDelta
-        choice["message"]?.jsonObject?.get("content")?.jsonPrimitive?.content.orEmpty()
-    }.getOrDefault("")
-
     private fun extractUsage(raw: String): Pair<Int, Int> {
         val usage = runCatching {
             json.parseToJsonElement(raw).jsonObject["usage"]
         }.getOrNull()?.let { it as? JsonObject } ?: return 0 to 0
+        // S80：用量只是记账，形状意外（数组 / 对象 / null）不该有权力毁掉正文。
+        // 旧写法 `usage[k]?.jsonPrimitive` 遇到数组会抛，异常一路冒到 postOnce，
+        // 用户看到「请求出错」——明明回复正文已经完整收到了。
         fun num(vararg keys: String): Int = keys.firstNotNullOfOrNull { k ->
-            usage[k]?.jsonPrimitive?.content?.toIntOrNull()
+            usage[k]?.let { textOf(it) }?.toIntOrNull()
         } ?: 0
         return num("prompt_tokens", "input_tokens") to num("completion_tokens", "output_tokens")
     }
