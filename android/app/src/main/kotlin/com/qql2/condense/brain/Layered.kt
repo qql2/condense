@@ -204,13 +204,15 @@ fun layoutRadial(
     deepScale: Float,
     innerScale: Float = 1f,
     scale: Float = 1f,
+    /** 顶部净空：画布上面还有目标导轨 */
+    padTop: Float = 10f,
+    /** 底部净空：图例、子图缩略图、缩放/搜索/显示那一排都在下面，不许压上去 */
+    padBottom: Float = 92f,
 ): RadialLayout {
     val cx = vw / 2f
-    val cy = vh / 2f
+    // 中心在"可用区"里居中，而不是整块画布：否则底部那一条永远被操作件盖住
+    val cy = padTop + (vh - padTop - padBottom) / 2f
     val centerBox = BrainConst.fitTitle(layered.center, true, capN, measure, scale)
-    // 可用半宽/半高：留出 8dp 边距，并让中心胶囊本身占掉一块
-    val maxX = vw / 2f - 8f
-    val maxY = vh / 2f - 8f
     // 每层往外推的距离：横向以"中心 + 一个胶囊"为底线，纵向可以更激进
     val dx = maxOf(centerBox.w / 2f + capN / 2f + 12f, 96f) * innerScale
     val dy = maxOf(centerBox.h / 2f + 34f + 16f, 84f) * innerScale
@@ -226,8 +228,9 @@ fun layoutRadial(
         return out
     }
     fun fits(p: Pt, b: Box): Boolean {
-        if (p.x - b.w / 2 < 4f || p.x + b.w / 2 > vw - 4f) return false
-        if (p.y - b.h / 2 < 4f || p.y + b.h / 2 > vh - 4f) return false
+        // 左右留 8dp：实测 4dp 时贴边的胶囊看起来像被切掉了
+        if (p.x - b.w / 2 < 8f || p.x + b.w / 2 > vw - 8f) return false
+        if (p.y - b.h / 2 < padTop || p.y + b.h / 2 > vh - padBottom) return false
         for ((op, ob) in obstacles()) {
             val gapX = abs(p.x - op.x) - (b.w + ob.w) / 2
             val gapY = abs(p.y - op.y) - (b.h + ob.h) / 2
@@ -241,10 +244,27 @@ fun layoutRadial(
     val baseAngle = HashMap<String, Float>()
     // 同桶内的兄弟按序铺开，避免全挤在同一个角度上；桶之间按语义分居左右/上下
     layered.nodes.filter { it.depth == 1 }.groupBy { it.bucket }.forEach { (bucket, group) ->
-        val a0 = bucketAngle(bucket, group.first().title)
-        val step = if (group.size <= 1) 0f else min(24f, 96f / (group.size - 1))
-        group.forEachIndexed { i, n ->
-            baseAngle[n.title] = a0 + (i - (group.size - 1) / 2f) * step
+        if (bucket == Bucket.JUMP) {
+            // 关联节点**必须上下对半分**（S87 实测修）：原来按 group.first() 取一次基角，
+            // 于是整组都落到同一侧——实测上半屏全空、所有关联节点堆在下面。
+            val half = (group.size + 1) / 2
+            group.forEachIndexed { i, n ->
+                val down = i < half
+                val k = if (down) i else i - half
+                val cnt = if (down) half else group.size - half
+                // 屏幕坐标里 sin 为正 = 往下：90° 是下方，270° 是上方
+                val a0 = if (down) 90f else 270f
+                val step = if (cnt <= 1) 0f else min(30f, 60f / (cnt - 1))
+                baseAngle[n.title] = a0 + (k - (cnt - 1) / 2f) * step
+            }
+        } else {
+            val a0 = bucketAngle(bucket, group.first().title)
+            // 扇面放宽到 150°（S87 实测修）：只按 ±24° 摊，十来个子节点全挤在右侧，
+            // 上半屏整整空着——而手机是竖的，竖向才是空间最多的方向。
+            val step = if (group.size <= 1) 0f else min(30f, 150f / (group.size - 1))
+            group.forEachIndexed { i, n ->
+                baseAngle[n.title] = a0 + (i - (group.size - 1) / 2f) * step
+            }
         }
     }
 
@@ -258,7 +278,14 @@ fun layoutRadial(
         } else {
             BrainConst.fitTitle(n.title, false, capN, measure, scale)
         }
-        val parentAngle = baseAngle[n.parent] ?: angleOf(n.parent, layered, positions, cx, cy)
+        // 环 1 的"父"是中心，中心没有角度（也不该有）——这里必须用**这个节点自己的**
+        // 预分配角度。曾经写成 baseAngle[n.parent]，于是环 1 全部拿到兜底 90°，
+        // 整圈节点被塞到正下方，上半屏全空（实测踩到）。
+        val parentAngle = if (n.depth == 1) {
+            baseAngle[n.title] ?: 90f
+        } else {
+            baseAngle[n.parent] ?: angleOf(n.parent, layered, positions, cx, cy)
+        }
         // 候选角度：先原地，再左右各让 14°/28°/42°；最后试正上/正下（竖屏那边空间最大）
         val angles = floatArrayOf(
             0f, 14f, -14f, 28f, -28f, 42f, -42f, 70f, -70f,
@@ -308,7 +335,8 @@ fun layoutRadial(
 private fun bucketAngle(bucket: Bucket, title: String): Float = when (bucket) {
     Bucket.PARENT -> 180f
     Bucket.CHILD -> 0f
-    // 关联上下交替：靠标题哈希稳定决定，不会每次重排都换边
+    // 关联上下交替：靠标题哈希稳定决定，不会每次重排都换边。
+    // 注意屏幕坐标里 sin 为正 = **往下**，所以 90° 是下方、270° 是上方。
     Bucket.JUMP -> if (title.hashCode() and 1 == 0) 90f else 270f
 }
 
@@ -322,4 +350,19 @@ private fun angleOf(
 ): Float {
     val p = positions[parent] ?: return 90f
     return Math.toDegrees(kotlin.math.atan2((p.y - cy).toDouble(), (p.x - cx).toDouble())).toFloat()
+}
+
+/**
+ * 这块屏幕最多能展开几层（S87）。
+ *
+ * 用户的要求是「屏幕大的能看得更远」，所以上限必须**由屏幕算**，不是写死 3 层：
+ * 半径够不够再放一圈，取决于短边的一半能容下几个层间距。
+ *
+ * 手机竖屏 + 标准字号 → 2 层；切到「全图」档（0.72）→ 3 层；
+ * 平板/横屏自然多一层。上限 3 是因为再深字号就到 9sp 以下，只剩字的形状了。
+ */
+fun maxDepthFor(vw: Float, vh: Float, scale: Float): Int {
+    val radius = minOf(vw, vh) / 2f - 8f
+    val step = 84f * scale
+    return (radius / step).toInt().coerceIn(1, 3)
 }
