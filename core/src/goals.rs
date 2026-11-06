@@ -644,6 +644,179 @@ pub fn rename_goal_at(
     Ok((old, new_title.to_string()))
 }
 
+/// AI 维护**已有目标**时给模型的上下文（S85）：目标已覆盖什么、还有哪些候选没进目标。
+///
+/// 候选按「目标建立之后新增」优先、再按连接数降序——知识库随时摄入新知识，
+/// 维护时最该先看的就是这批。`limit` 是给上下文窗口留的闸门，截断会明确说出来，
+/// 不静默丢一半清单让模型以为看全了。
+pub struct MaintainDigest {
+    pub goal_title: String,
+    pub in_goal: String,
+    pub candidates: String,
+    pub candidate_total: usize,
+    pub truncated: bool,
+}
+
+/// 只认 `YYYY-MM-DD…` 形状的 ISO 时间；历史脏数据 / 测试里的短串一律不算「新增」，
+/// 免得把老节点全标成新知识，反而把真正新摄入的淹掉。
+fn is_after(node_at: &str, goal_created: &str) -> bool {
+    let a: String = node_at.chars().take(16).collect();
+    let b: String = goal_created.chars().take(16).collect();
+    let date_ok = |s: &str| {
+        let v = s.as_bytes();
+        v.len() >= 10 && v[4] == b'-' && v[7] == b'-'
+    };
+    if !date_ok(&a) || !date_ok(&b) {
+        return false;
+    }
+    a > b
+}
+
+pub fn maintain_digest_at(
+    goals_path: &std::path::Path,
+    nodes_dir: &std::path::Path,
+    goal_id: &str,
+    limit: usize,
+) -> Result<MaintainDigest, String> {
+    use crate::node_file::{is_node_path, read_node};
+    let gf = load_at(goals_path);
+    let goal = gf
+        .goals
+        .iter()
+        .find(|g| g.id == goal_id)
+        .ok_or_else(|| "没有这个目标".to_string())?;
+    let goal_title = goal.title.clone();
+    let created = goal.created.clone();
+    let in_titles: std::collections::BTreeSet<String> = goal.items.keys().cloned().collect();
+
+    // 已在目标内：AI 主要需要知道「别重复建议」，太长就截断（内核写入时本来也会幂等跳过）
+    let mut in_lines: Vec<String> = goal
+        .items
+        .iter()
+        .map(|(t, ids)| format!("{t} · {} 条", ids.len()))
+        .collect();
+    let in_total = in_lines.len();
+    if in_lines.len() > 60 {
+        in_lines.truncate(60);
+        in_lines.push(format!("…还有 {} 个节点已在目标内（未列出）", in_total - 60));
+    }
+
+    // 两遍：一遍收节点 + 出边，一遍算入度（与 node_digest_at 同款，不重复实现排序口径）
+    let mut ind: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut raw: Vec<(String, usize, bool)> = Vec::new();
+    let rd = fs::read_dir(nodes_dir).map_err(|e| format!("读 nodes 目录: {e}"))?;
+    for p in rd.filter_map(|e| e.ok().map(|e| e.path())) {
+        if !is_node_path(&p) {
+            continue;
+        }
+        let Ok(md) = fs::read_to_string(&p) else { continue };
+        let Ok(n) = read_node(&md) else { continue };
+        for e in &n.edges {
+            *ind.entry(e.to.clone()).or_insert(0) += 1;
+        }
+        let earliest = n.built.iter().map(|b| b.at.as_str()).min().unwrap_or("");
+        raw.push((n.title, n.edges.len(), is_after(earliest, &created)));
+    }
+    let mut cand: Vec<(String, usize, bool)> = raw
+        .into_iter()
+        .filter(|(t, _, _)| !in_titles.contains(t))
+        .map(|(t, out, fresh)| {
+            let deg = out + ind.get(&t).copied().unwrap_or(0);
+            (t, deg, fresh)
+        })
+        .collect();
+    // 新摄入的排前面，其次按连接数降序，最后按标题稳住顺序
+    cand.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let candidate_total = cand.len();
+    let mut lines: Vec<String> = cand
+        .iter()
+        .take(limit)
+        .map(|(t, deg, fresh)| {
+            format!(
+                "{}{} · {}",
+                if *fresh { "* " } else { "" },
+                t,
+                deg
+            )
+        })
+        .collect();
+    let truncated = candidate_total > limit;
+    if truncated {
+        lines.push(format!("…还有 {} 个节点未列出", candidate_total - limit));
+    }
+    Ok(MaintainDigest {
+        goal_title,
+        in_goal: in_lines.join("\n"),
+        candidates: lines.join("\n"),
+        candidate_total,
+        truncated,
+    })
+}
+
+/// 把 AI 建议的节点**增量**加进已有目标。只增不减：绝不碰用户已经标好的条目。
+///
+/// AI 可能编造标题、也可能建议一个已在目标里的节点；这两种都跳过并记账，
+/// 而不是整批失败。找不到可标条目的节点同样跳过。一次写盘，中途不落半成品。
+#[derive(Debug)]
+pub struct ApplyReport {
+    pub added: Vec<String>,
+    pub skipped: Vec<(String, String)>,
+    pub items_added: usize,
+}
+
+pub fn apply_additions_at(
+    goals_path: &std::path::Path,
+    nodes_dir: &std::path::Path,
+    goal_id: &str,
+    titles: &[String],
+) -> Result<ApplyReport, String> {
+    let mut gf = load_at(goals_path);
+    {
+        let goal = gf
+            .find_mut(goal_id)
+            .ok_or_else(|| "没有这个目标".to_string())?;
+        if goal.items.is_empty() && !goal.legacy_nodes.is_empty() {
+            return Err("这个目标还是旧的节点粒度，先跑一次迁移（goals_expand）".into());
+        }
+    }
+    let mut added: Vec<String> = Vec::new();
+    let mut skipped: Vec<(String, String)> = Vec::new();
+    let mut items_added = 0usize;
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in titles {
+        let t = raw.trim();
+        if t.is_empty() || !seen.insert(t.to_string()) {
+            continue;
+        }
+        if gf
+            .find_mut(goal_id)
+            .expect("上面已确认 id 存在")
+            .items
+            .contains_key(t)
+        {
+            skipped.push((t.to_string(), "已经在目标里".into()));
+            continue;
+        }
+        match item_ids_at(nodes_dir, t) {
+            Ok(ids) if !ids.is_empty() => {
+                // 复用整节点展开（新建目标走的也是它），不发明第二套写盘逻辑
+                set_node_items(&mut gf, goal_id, t, true, &ids)?;
+                items_added += ids.len();
+                added.push(t.to_string());
+            }
+            _ => skipped.push((t.to_string(), "库里没这个节点，或它没有可标条目".into())),
+        }
+    }
+    if !added.is_empty() {
+        save_at(goals_path, &gf)?;
+    }
+    Ok(ApplyReport { added, skipped, items_added })
+}
+
 pub fn stamp_log(what: &str) -> GoalLog {
     GoalLog { at: now_shanghai(), by: "你".into(), what: what.to_string() }
 }
@@ -989,5 +1162,98 @@ mod save_goal_tests {
         assert_eq!(g.log.iter().filter(|l| l.what.contains("改名")).count(), 2);
         // 中间名让出来之后可以再用（唯一性只针对现存目标）
         assert!(rename_goal_at(&p, "g1", "中间名").is_ok());
+    }
+
+    /* ────────────────── S85：已有目标的 AI 维护 ────────────────── */
+
+    fn seed_maintain(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let p = tmp(name);
+        let root = p.parent().unwrap().to_path_buf();
+        write_node(&root, "编码", &["编码是注意加上用旧知识理解新东西。"], "");
+        write_node(&root, "新概念甲", &["甲是后来摄入的知识。"], "");
+        write_node(&root, "新概念乙", &["乙也是后来摄入的知识。"], "");
+        seed_goals(&p); // g0 的 items 里已有「编码」
+        (p, root.join("nodes"))
+    }
+
+    #[test]
+    fn 维护上下文分两段_已在目标内的不进候选() {
+        let (p, nodes) = seed_maintain("maintain-digest");
+        let d = maintain_digest_at(&p, &nodes, "g0", 100).unwrap();
+        assert_eq!(d.goal_title, "本月目标");
+        assert!(d.in_goal.contains("编码"), "已覆盖的要列出来，AI 才知道别重复建议");
+        assert!(d.candidates.contains("新概念甲"));
+        assert!(d.candidates.contains("新概念乙"));
+        assert!(!d.candidates.contains("编码"), "不能把已有节点当候选");
+        assert_eq!(d.candidate_total, 2);
+        assert!(!d.truncated);
+    }
+
+    #[test]
+    fn 候选被截断时要明说_不假装看全了() {
+        let (p, nodes) = seed_maintain("maintain-trunc");
+        let d = maintain_digest_at(&p, &nodes, "g0", 1).unwrap();
+        assert!(d.truncated);
+        assert_eq!(d.candidate_total, 2);
+        assert!(d.candidates.contains("未列出"));
+    }
+
+    #[test]
+    fn 增量应用_只增不减_脏标题跳过并记账() {
+        let (p, nodes) = seed_maintain("maintain-apply");
+        let before = load_at(&p);
+        let r = apply_additions_at(
+            &p,
+            &nodes,
+            "g0",
+            &["新概念甲".into(), "编造的节点".into(), "编码".into()],
+        )
+        .unwrap();
+        assert_eq!(r.added, vec!["新概念甲"]);
+        assert!(r.items_added > 0);
+        assert!(r.skipped.iter().any(|(t, why)| t == "编造的节点" && why.contains("没这个节点")));
+        assert!(r.skipped.iter().any(|(t, why)| t == "编码" && why.contains("已经在目标里")));
+
+        let back = load_at(&p);
+        assert_eq!(back.goals[0].items["编码"], before.goals[0].items["编码"], "已有标注一条都不许动");
+        assert!(back.goals[0].items.contains_key("新概念甲"));
+        assert_eq!(back.active.as_deref(), Some("g0"));
+        assert_eq!(back.goals[0].id, "g0");
+    }
+
+    #[test]
+    fn 增量应用是幂等的_再跑一次不写盘() {
+        let (p, nodes) = seed_maintain("maintain-idem");
+        apply_additions_at(&p, &nodes, "g0", &["新概念甲".into()]).unwrap();
+        let before = fs::read(&p).unwrap();
+        let r = apply_additions_at(&p, &nodes, "g0", &["新概念甲".into()]).unwrap();
+        assert!(r.added.is_empty());
+        assert!(r.skipped.iter().any(|(_, why)| why.contains("已经在目标里")));
+        assert_eq!(fs::read(&p).unwrap(), before, "没有新增就不该重写文件");
+    }
+
+    #[test]
+    fn 空建议不写盘_旧格式目标被拒() {
+        let (p, nodes) = seed_maintain("maintain-empty");
+        let before = fs::read(&p).unwrap();
+        let r = apply_additions_at(&p, &nodes, "g0", &[]).unwrap();
+        assert!(r.added.is_empty());
+        assert_eq!(fs::read(&p).unwrap(), before);
+
+        // 手工造一个还是节点档（legacy）的目标
+        let mut gf = GoalsFile::default();
+        gf.goals.push(Goal {
+            id: "old".into(),
+            title: "旧目标".into(),
+            created: "2026-11-06T00:00".into(),
+            note: None,
+            items: BTreeMap::new(),
+            legacy_nodes: vec![("编码".into(), 2)],
+            log: Vec::new(),
+        });
+        save_at(&p, &gf).unwrap();
+        assert!(apply_additions_at(&p, &nodes, "old", &["新概念甲".into()])
+            .unwrap_err()
+            .contains("先跑一次迁移"));
     }
 }

@@ -813,6 +813,36 @@ pub fn goal_draft(api_key: &str, model: &str, node_digest: &str, description: &s
     Ok((title, cores))
 }
 
+/* ── S85 已有目标的 AI 维护：只增不减，AI 提议、学生勾选后才写盘 ── */
+
+pub const GOAL_MAINTAIN_SYSTEM_PROMPT: &str = r#"你是「凝结」的目标维护员。学生有一个**已经建好的目标**，知识库后来又陆续摄入了新知识。你的工作是从「候选节点」里挑出**应该补进这个目标**的节点，帮它跟上知识库。
+只输出 JSON，不输出任何解释：
+{"add":["节点标题","..."],"why":"一句话说清你按什么挑的"}
+规则：
+- add 里的标题必须从候选清单里**逐字**引用，不许改写、缩写、编造；「* 」只是标记，标题本身不含它
+- 只挑「不掌握就做不成这个目标」或「明显属于这个目标范围」的，宁缺毋滥，3~10 个
+- 已经在目标里的节点**绝不重复建议**；列出来只是让你知道边界
+- 拿不准就不选；确实没有该补的就输出 {"add":[],"why":"…"}
+- 你只做**新增建议**，不要建议删除或移出任何节点
+- why 写一句话，说清判断依据，不要复述清单"#;
+
+/// 维护提示词。**与新建起草分开**：那边要 AI 起名字 + 挑核心集，
+/// 这边目标已经存在，只问「还差什么」，而且必须看见「已覆盖」才不会重复建议。
+/// PC 与手机共用这一份，同一句话在两端挑出的补充集应该一致。
+pub fn goal_maintain_messages(
+    goal_title: &str,
+    in_goal: &str,
+    candidates: &str,
+    note: &str,
+) -> (String, String) {
+    (
+        GOAL_MAINTAIN_SYSTEM_PROMPT.to_string(),
+        format!(
+            "===== 目标 =====\n{goal_title}\n\n===== 已在目标内（不要重复建议） =====\n{in_goal}\n\n===== 候选：目前不在目标内的节点（* = 目标建立之后新摄入；标题 · 连接数） =====\n{candidates}\n\n===== 学生补充说明（可为空） =====\n{note}"
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -980,5 +1010,31 @@ mod parse_covers_tests {
             r#"[{"footnote_id":"n-s2","why":"a"},{"footnote_id":"n-s2","why":"b"}]"#,
         );
         assert_eq!(got.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod goal_maintain_tests {
+    use super::*;
+
+    #[test]
+    fn 维护提示词带两段清单和只增纪律() {
+        let (s, u) = goal_maintain_messages(
+            "搞懂渲染管线",
+            "编码 · 3 条",
+            "* 图像追踪 · 7\n旧概念 · 2",
+            "这次想补图像追踪",
+        );
+        assert!(s.contains("只做**新增建议**"), "只增不减是用户裁决，必须写进提示词");
+        assert!(s.contains("逐字"), "不许编造标题");
+        assert!(s.contains("绝不重复建议"));
+        assert!(u.contains("===== 目标 ====="));
+        assert!(u.contains("搞懂渲染管线"));
+        assert!(u.contains("已在目标内"));
+        assert!(u.contains("候选"));
+        assert!(u.contains("图像追踪"));
+        assert!(u.contains("这次想补图像追踪"));
+        // 与新建起草的提示词必须真的不同：那边要起名字，这边不许
+        assert!(!s.contains("给目标起的短名"));
     }
 }
