@@ -241,22 +241,156 @@ pub fn json_escape(s: &str) -> String {
 }
 
 /// Cortex 实测教训：deepseek 系 400 "does not support json_schema"——不用结构化路径，
-/// 宽松解析兜底：剥代码围栏、截最外层 JSON 对象。
+/// 宽松解析兜底。
+///
+/// ## 为什么不是「找第一个 { 、最后一个 }」
+///
+/// 那两行在五种真实输出上都会切错（S80 实测，前三种会让**整篇提取失败**）：
+/// 1. 模型把 JSON 分两段围栏写（`…{json}… 补充说明 …{另一段}`）→ 切出两段拼一起；
+/// 2. JSON 后面跟一句解释，解释里有花括号（「这里 {花括号} 只是举例」）→ 尾巴被算进 JSON；
+/// 3. 被 max_tokens 截断 → 没有收尾的 `}` → 直接报错，一句都拿不到；
+/// 4. 正文先写一句带花括号的说明 → 首个 `{` 根本不是结果对象；
+/// 5. 网关在外面包一层 `{"result": …}` → 取到外壳，解析出 0 个节点却一声不吭。
+///
+/// 现在的做法：
+/// - **括号配平扫描**（跳过字符串字面量与转义）切出每一个候选对象，而不是按首尾下标硬截；
+/// - **挑带 `nodes`/`edges` 的那个**：提取结果的形状认得出，说明里的假对象、
+///   网关多包的一层外壳都让位；
+/// - 有代码围栏时**先在第一个围栏里找**，那通常就是模型放 JSON 的地方；
+/// - 全都配不平说明被截断，退一步修补——切到最后一个字符串之外的 `}`，补齐没闭合的括号。
+///   修补能救回"前面已经写好的那些节点"，比整篇丢光好得多。
+///
+/// S80 补测又逼出两种形状，一并记在这里：正文先写一句带花括号的说明（首个 `{` 根本不是
+/// 结果对象）、以及网关把结果包在 `{"result": ...}` 里（旧代码取到外壳，解析出 0 个节点
+/// 却一声不吭）。静默拿到 0 个节点，比直接报错更难查。
 pub fn loose_object(content: &str) -> Result<String, String> {
-    let mut text = content.trim();
+    let text = content.trim();
+    // 候选区域：先只看第一个代码围栏，再整篇。围栏优先不是优化，是正确性——
+    // 围栏外那句「我按 {节点, 边} 的结构给你」不带 JSON，不该参与竞争。
+    let mut regions: Vec<&str> = Vec::new();
     if let Some(a) = text.find("```") {
         let after = &text[a + 3..];
         let after = after.trim_start_matches("json").trim_start();
-        if let Some(b) = after.rfind("```") {
-            text = after[..b].trim();
+        let end = after.find("```").unwrap_or(after.len());
+        regions.push(&after[..end]);
+    }
+    regions.push(text);
+
+    let mut fallback: Option<String> = None;
+    for region in regions {
+        let mut from = 0usize;
+        while let Some(rel) = region.get(from..).and_then(|s| s.find('{')) {
+            let start = from + rel;
+            let body = &region[start..];
+            if let Some(obj) = balanced_prefix(body) {
+                if obj.contains("\"nodes\"") || obj.contains("\"edges\"") {
+                    return Ok(obj);
+                }
+                // 认不出就先留着当兜底，继续往后找——别急着把假对象当结果交出去。
+                if fallback.is_none() {
+                    fallback = Some(obj);
+                }
+                from = start + 1;
+            } else {
+                // 配不平 = 截断。修补结果只作兜底，后面若还有完整对象仍以完整对象为准。
+                if fallback.is_none() {
+                    fallback = repair_truncated(body);
+                }
+                break;
+            }
         }
     }
-    let start = text.find('{').ok_or("响应里没有 JSON 对象")?;
-    let end = text.rfind('}').ok_or("响应里没有 JSON 对象")?;
-    if end <= start {
-        return Err("响应里没有完整 JSON 对象".into());
+    fallback.ok_or_else(|| "响应里没有完整 JSON 对象".into())
+}
+
+/// 从 `{` 起做括号配平，配平到 0 就切出这个对象。字符串里的括号与转义引号都不算结构。
+fn balanced_prefix(body: &str) -> Option<String> {
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    for (i, c) in body.char_indices() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(body[..i + c.len_utf8()].to_string());
+                }
+            }
+            _ => {}
+        }
     }
-    Ok(text[start..=end].to_string())
+    None
+}
+
+/// 截断修补：切到最后一个「字符串之外」的 `}`，再把没闭合的括号补齐。
+/// 半截的那条陈述丢掉，前面写完整的那些保住。
+fn repair_truncated(body: &str) -> Option<String> {
+    let mut in_str = false;
+    let mut esc = false;
+    let mut last_close: Option<usize> = None;
+    for (i, c) in body.char_indices() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '}' => last_close = Some(i),
+            _ => {}
+        }
+    }
+    let cut = last_close?;
+    let mut prefix = body[..=cut].trim_end_matches([' ', '\n', '\r', '\t', ',']).to_string();
+    // 补上 prefix 里没闭合的括号（栈顶先补）
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_str = false;
+    let mut esc = false;
+    for c in prefix.chars() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' | ']' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    while let Some(closer) = stack.pop() {
+        prefix.push(closer);
+    }
+    if prefix.is_empty() {
+        return None;
+    }
+    Some(prefix)
 }
 
 pub struct RawStatement {
@@ -305,10 +439,15 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
             if let Some(ss) = n.get("statements").and_then(|v| v.as_arr()) {
                 for (j, s) in ss.iter().enumerate() {
                     let sctx = format!("{ctx} statements[{j}]");
+                    // S80：kind 是**出处标记**，不是内容。模型漏这个字段是常态
+                    // （schema 里 required 归 required，token 紧张时先丢的就是它），
+                    // 以前缺 kind 就整条 `continue` —— 用户看到的后果是「提取少了句子」，
+                    // 而少的那句往往正是他要背的。缺/认不出 → 按 ai_written 收下：
+                    // 模型写下来的句子，就是它写的，这是最保守的推断。
                     let kind = match s.get("kind").and_then(|x| x.as_str()) {
                         Some("ai_written") => SourceKind::AiWritten,
                         Some("ai_inferred") => SourceKind::AiInferred,
-                        other => { skip(format!("{sctx} 非法/缺 kind: {:?}", other)); continue; }
+                        _ => SourceKind::AiWritten,
                     };
                     let Some(content) = s.get("content").and_then(|x| x.as_str()) else {
                         skip(format!("{sctx} 缺 content，跳过")); continue;
@@ -342,6 +481,13 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
                         citations,
                     });
                 }
+            }
+            // S80：只给了标题、一条陈述都没有的节点**不收**。
+            // 以前会落库成一个空壳：脑图上有个节点、点开一句话没有，复习队列里它永远不出现，
+            // 用户完全不知道它是来路不明还是自己弄坏了。空壳没有任何信息可学。
+            if statements.is_empty() {
+                skip(format!("{ctx} 没有有效陈述，整节点跳过（否则库里多一个空壳）"));
+                continue;
             }
             nodes.push(RawNode { title, statements });
         }
