@@ -105,11 +105,24 @@ fun placeEdgeLabels(
         val pt = positions[title] ?: continue
         val (w, h) = sizeOf(title)
         if (w <= 0f || h <= 0f) continue
-        val spot = findSpot(cx, cy, pt, w, h, taken) ?: continue
+        val nb = boxes[title]
+        val spot = findSpot(
+            cx, cy, pt, w, h,
+            centerBox.w / 2f, centerBox.h / 2f,
+            nb?.w ?: 0f, nb?.h ?: 0f,
+            taken,
+        ) ?: continue
         taken += Taken(spot.x0, spot.y0, spot.x1, spot.y1)
         out[title] = spot
     }
     return out
+}
+
+/** 射线从框内穿出的参数 t（框半宽 hw、半高 hh，方向 dx,dy）。 */
+private fun exitT(cx: Float, cy: Float, hw: Float, hh: Float, dx: Float, dy: Float): Float {
+    val tx = if (kotlin.math.abs(dx) > 0.001f) hw / kotlin.math.abs(dx) else Float.MAX_VALUE
+    val ty = if (kotlin.math.abs(dy) > 0.001f) hh / kotlin.math.abs(dy) else Float.MAX_VALUE
+    return kotlin.math.min(tx, ty)
 }
 
 private fun findSpot(
@@ -118,6 +131,10 @@ private fun findSpot(
     pt: Pt,
     w: Float,
     h: Float,
+    cw: Float,
+    ch: Float,
+    w0: Float,
+    h0: Float,
     taken: List<Taken>,
 ): LabelSpot? {
     val dx = pt.x - cx
@@ -136,6 +153,25 @@ private fun findSpot(
     for (t in T_STOPS) {
         tryAt(cx + dx * t, cy + dy * t - h / 2f - 1f)?.let { return it }
     }
+    // ①.5 固定停靠点**全都压到框上**时，改试"两框之间那段空白的中点"（S91）。
+    //    放在这里而不是最前面：长边的既有手感（贴 58%）一点不改，只有短边才走到这条路上。
+    //
+    // 原来只在固定的 t 停靠点上试（0.58/0.63/0.53…），而竖向树里两代之间的
+    // 空白可能只有 40dp，标签半宽 16dp：t=0.58 差 2dp 压到中心胶囊、t=0.63 差 2dp
+    // 压到邻居，中间真正空着的那一格反而一个候选都没有 → 标签静默消失。
+    // 直接按几何算出"从中心框出去到邻居框进来"这段区间，取中点，才是该在的地方。
+    if (len > 0.01f) {
+        val t0 = exitT(cx, cy, cw, ch, dx, dy)
+        val t1 = 1f - exitT(0f, 0f, w0 / 2f, h0 / 2f, -dx, -dy)
+        if (t1 > t0) {
+            val span = t1 - t0
+            for (k in floatArrayOf(0.5f, 0.38f, 0.62f, 0.28f, 0.72f)) {
+                val t = t0 + span * k
+                tryAt(cx + dx * t, cy + dy * t - h / 2f - 1f)?.let { return it }
+            }
+        }
+    }
+
     // ② 线外：垂直方向推开。短边的唯一出路——线上被两个框夹死了
     if (len > 0.01f) {
         val nx = -uy

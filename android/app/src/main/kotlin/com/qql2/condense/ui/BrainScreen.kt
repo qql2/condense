@@ -430,10 +430,21 @@ fun BrainScreen(
         )
     }
 
-    val layout = remember(neighbors, size, center, scale, depth, layered) {
+    val layout = remember(neighbors, size, center, scale, depth, layered, layers.edgeLabels) {
         if (size.width == 0 || size.height == 0) {
             null
         } else {
+            // 关系标签要占多大地方？布局按这个尺寸留缝——
+            // 不留的话标签必然压到节点，然后被判"放不下"而静默消失（用户报的"只有颜色没有文字"）。
+            val lbl = if (layers.edgeLabels) {
+                val tl = measurer.measure(
+                    AnnotatedString("父话题"),
+                    style = TextStyle(fontSize = 9.sp, color = bc.text),
+                )
+                (tl.size.width / density + 6f) to (tl.size.height / density + 4f)
+            } else {
+                0f to 0f
+            }
             val r = layoutVertical(
                 layered = layered,
                 vw = size.width / density,
@@ -443,6 +454,8 @@ fun BrainScreen(
                 capN = BrainConst.capNFor(size.width / density) * scale,
                 deepScale = deepScale,
                 scale = scale,
+                labelW = lbl.first,
+                labelH = lbl.second,
             )
             BrainLayout(
                 positions = r.positions,

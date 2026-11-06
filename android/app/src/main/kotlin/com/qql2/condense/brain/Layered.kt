@@ -184,20 +184,48 @@ fun layoutVertical(
     scale: Float,
     padTop: Float = 10f,
     padBottom: Float = 92f,
+    /** 关系标签的实际尺寸（dp）。布局要**给标签留出空位**，不然它会因为压到节点而消失。 */
+    labelW: Float = 0f,
+    labelH: Float = 0f,
 ): VerticalLayout {
-    val cx = vw / 2f
     val cy = padTop + (vh - padTop - padBottom) / 2f
     val centerBox = BrainConst.fitTitle(layered.center, true, capN, measure, scale)
+    // 主列可能左宽右窄（某一侧没有关联节点），中心跟着主列中线走
+    var cx = vw / 2f
 
     // 三列的宽度预算：关联列**贴着屏幕边距**，主列吃掉剩下的。
     // 第一版把关联列放在"主列外沿再往外"，结果右侧那列只离屏幕边 2dp，
     // 看起来像被切掉（真机截图确认过）。现在改成从边距往里算。
     val margin = 10f
-    val sideGap = 8f
-    val sideColW = min(92f, max(72f, vw * 0.20f))
-    val mainW = max(120f, vw - 2f * margin - 2f * (sideColW + sideGap))
+    // 横向要给标签留出整段缝：标签宽度 + 8dp，但别把关联列挤成"两字一行"。
+    // 上限 30dp 是实测：再多就从关联列身上割肉，标题会碎成两个字一行。
+    val sideGap = if (labelW > 0f) labelW.coerceIn(10f, 22f) + 8f else 8f
+    var sideColW = min(92f, max(64f, vw * 0.20f))
+
+    // **按需占列**（S91）：只在真的有节点的那一侧留出关联列。
+    // 之前不管有没有关联节点都把左右两列扣掉，主列白白少掉 200dp——
+    // 三个同级父节点挤不进一行，只能竖着摞成一条"假链条"（真机上看着像三代）。
+    val sideNodes = layered.nodes.filter { it.side == Side.SIDE }
+    val leftNodes = ArrayList<LayerNode>()
+    val rightNodes = ArrayList<LayerNode>()
+    for (n in sideNodes) if (n.title.hashCode() and 1 == 0) leftNodes.add(n) else rightNodes.add(n)
+    while (leftNodes.size > rightNodes.size + 1) rightNodes.add(leftNodes.removeAt(leftNodes.lastIndex))
+    while (rightNodes.size > leftNodes.size + 1) leftNodes.add(rightNodes.removeAt(rightNodes.lastIndex))
+
+    val minMain = max(140f, centerBox.w + 10f)
+    fun mainBounds(): Pair<Float, Float> {
+        val l = margin + if (leftNodes.isNotEmpty()) sideColW + sideGap else 0f
+        val r = vw - margin - if (rightNodes.isNotEmpty()) sideColW + sideGap else 0f
+        return l to r
+    }
+    while ((mainBounds().second - mainBounds().first) < minMain && sideColW > 48f) sideColW -= 2f
+    val (mainLeft, mainRight) = mainBounds()
+    val mainW = max(120f, mainRight - mainLeft)
+    cx = (mainLeft + mainRight) / 2f
     val capMain = min(capN, mainW)
-    val rowGap = 18f * scale
+    // 纵向同理：标签的高度决定两代之间最小要留多宽
+    val gapMin = max(12f * scale, if (labelH > 0f) labelH + 8f else 0f)
+    val gapMax = gapMin * 2.4f
     val lineGap = 6f * scale
 
     fun boxOf(n: LayerNode): Box = when {
@@ -227,7 +255,7 @@ fun layoutVertical(
     fun need(side: Side): Float {
         val rs = rows.filter { it.side == side }
         if (rs.isEmpty()) return 0f
-        return rs.sumOf { (it.h + rowGap).toDouble() }.toFloat() - rowGap
+        return rs.sumOf { (it.h + gapMin).toDouble() }.toFloat() - gapMin
     }
     fun dropOutermost(side: Side) {
         val rs = rows.filter { it.side == side }
@@ -263,19 +291,38 @@ fun layoutVertical(
     // 主列：从中心往上/往下铺。**父侧只往上、子侧只往下**——这是整个布局的地基。
     fun placeChain(side: Side) {
         val rs = rows.filter { it.side == side }.sortedBy { it.gen }
+        // **有空间就摊开**（S91）：用户原话「这么多空间，你却把节点压得这么紧」。
+        // 需要的总高 = 行高和；剩下的按"每个缝"平分，上限 gapMax（再大就散架了）。
+        val avail = if (side == Side.UP) {
+            (cy - centerBox.h / 2f) - padTop
+        } else {
+            (vh - padBottom) - (cy + centerBox.h / 2f)
+        }
+        val rowsH = rs.sumOf { it.h.toDouble() }.toFloat()
+        val gap = if (rs.isEmpty()) {
+            gapMin
+        } else {
+            ((avail - rowsH) / rs.size).coerceIn(gapMin, gapMax)
+        }
         // UP 是**往上长**：cursor 记的是"这一行的下边界"，每行往更上方退。
         // 第一版这里统一用 `cursor + lh/2`（往下长），父侧的行直接压到中心上（单测抓到）。
         var cursor = if (side == Side.UP) {
-            cy - centerBox.h / 2f - rowGap
+            cy - centerBox.h / 2f - gap
         } else {
-            cy + centerBox.h / 2f + rowGap
+            cy + centerBox.h / 2f + gap
         }
         for (r in rs) {
             val lines = packLines(r.items, mainW)
             for ((li, line) in lines.withIndex()) {
                 val lh = line.maxOf { boxes.getValue(it.title).h }
-                val totalW = line.sumOf { (boxes.getValue(it.title).w + lineGap).toDouble() }
-                    .toFloat() - lineGap
+                val sumW = line.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat()
+                // 一行没占满就**均匀摊开**（不超过 28dp），别挤在中间一小撮
+                val spread = if (line.size > 1) {
+                    ((mainW - sumW) / line.size).coerceIn(lineGap, 28f)
+                } else {
+                    lineGap
+                }
+                val totalW = sumW + spread * (line.size - 1)
                 var x = cx - totalW / 2f
                 val rowCy = if (side == Side.UP) cursor - lh / 2f else cursor + lh / 2f
                 for (n in line) {
@@ -283,9 +330,9 @@ fun layoutVertical(
                     positions[n.title] = Pt(x + b.w / 2f, rowCy)
                     depths[n.title] = n.gen
                     edges.add(BrainEdge(n.parent, n.title, n.edgeType, n.dir))
-                    x += b.w + lineGap
+                    x += b.w + spread
                 }
-                val adv = lh + (if (li == lines.lastIndex) rowGap else lineGap)
+                val adv = lh + (if (li == lines.lastIndex) gap else lineGap)
                 cursor = if (side == Side.UP) cursor - adv else cursor + adv
             }
         }
@@ -294,14 +341,7 @@ fun layoutVertical(
     placeChain(Side.DOWN)
 
     // 关联：左右两列，纵向锚定在它所连的那个节点那一行
-    val sideNodes = layered.nodes.filter { it.side == Side.SIDE }
     if (sideNodes.isNotEmpty()) {
-        val left = ArrayList<LayerNode>()
-        val right = ArrayList<LayerNode>()
-        for (n in sideNodes) if (n.title.hashCode() and 1 == 0) left.add(n) else right.add(n)
-        while (left.size > right.size + 1) right.add(left.removeAt(left.lastIndex))
-        while (right.size > left.size + 1) left.add(right.removeAt(right.lastIndex))
-
         fun place(list: List<LayerNode>, x: Float) {
             var cursor = padTop
             for (n in list.sortedBy { positions[it.parent]?.y ?: cy }) {
@@ -314,8 +354,8 @@ fun layoutVertical(
                 cursor = y + b.h + lineGap
             }
         }
-        place(left, margin + sideColW / 2f)
-        place(right, vw - margin - sideColW / 2f)
+        if (leftNodes.isNotEmpty()) place(leftNodes, margin + sideColW / 2f)
+        if (rightNodes.isNotEmpty()) place(rightNodes, vw - margin - sideColW / 2f)
     }
 
     // 越界的如实裁掉（宁裁不压）
@@ -336,6 +376,10 @@ fun layoutVertical(
         depths = depths.filterKeys { it in inside },
     )
 }
+
+/** 主列可用宽度 = 视口宽 - 两侧边距 - 两条关联列（含它们与主列之间的缝）。 */
+private fun mainW0(vw: Float, margin: Float, col: Float, gap: Float): Float =
+    vw - 2f * margin - 2f * (col + gap)
 
 /**
  * 这块屏幕最多能展开几代（S89）。
