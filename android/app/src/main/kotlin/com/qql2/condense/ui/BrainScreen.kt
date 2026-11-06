@@ -85,6 +85,11 @@ import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.TextWidth
 import com.qql2.condense.brain.buildNeighbors
 import com.qql2.condense.brain.connectedParts
+import com.qql2.condense.brain.expandLayered
+import com.qql2.condense.brain.LayerCaps
+import com.qql2.condense.brain.Link
+import com.qql2.condense.brain.layoutRadial
+import com.qql2.condense.brain.maxDepthFor
 import com.qql2.condense.brain.edgeLabel
 import com.qql2.condense.brain.placeEdgeLabels
 import com.qql2.condense.brain.edgeTypeName
@@ -245,6 +250,11 @@ fun BrainScreen(
     // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
     var pendingOpen by remember { mutableStateOf<String?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
+    // 展开层数（S87）：1 = 原来的一圈；≥2 换极坐标布局。上限由屏幕算，不是写死。
+    var depth by remember { mutableStateOf(1) }
+    // 首屏给一次「双指可以展开」的提示：没有提示的话这个手势永远不存在。
+    // 只在真的能展开时才提（小屏/窄屏 maxDepth 可能就是 1）。
+    var depthHintSeen by remember { mutableStateOf(false) }
     // 「图上显示什么」面板（S20）
     var showLayers by remember { mutableStateOf(false) }
     // 手指正压在哪个节点上（S28）。按下就亮一圈，抬手/滑走熄掉——
@@ -371,10 +381,51 @@ fun BrainScreen(
         }
     }
 
-    val layout = remember(neighbors, size, center, scale) {
-        if (size.width == 0 || size.height == 0) {
+    // 这块屏幕最多能展开几层（S87）：短边的一半能容下几个层间距，就几层。
+    val maxDepth = remember(size, scale) {
+        if (size.width == 0) 1
+        else maxDepthFor(size.width / density, size.height / density, scale)
+    }
+    // 换缩放档后上限可能变小（字大了层距也大了）：把当前层数收进新上限
+    LaunchedEffect(maxDepth) { if (depth > maxDepth) depth = maxDepth }
+
+    // 深层的字号再小一档（用户裁决：逐层缩小标签，而不是少放几个）
+    val deepScale = scale * 0.82f
+    val deepCache = remember(scale) { HashMap<String, Float>() }
+    val measureDeep = remember(measurer, scale) {
+        TextWidth { text, _ ->
+            deepCache.getOrPut(text) {
+                measurer.measure(
+                    AnnotatedString(text),
+                    style = TextStyle(fontSize = (13f * scale * 0.82f).sp, color = bc.text),
+                ).size.width.toFloat() / density
+            }
+        }
+    }
+
+    // 多层展开（S87）：depth=1 不做任何额外工作，走原来的带式布局
+    val layered = remember(center, neighbors, depth) {
+        if (depth <= 1) {
             null
         } else {
+            expandLayered(
+                center = center,
+                ring1 = neighbors,
+                linksOf = { t -> adjacency[t].orEmpty().map { Link(it.first, it.second) } },
+                depth = depth,
+                caps = listOf(
+                    LayerCaps(perParent = 24, perLayer = 24),
+                    LayerCaps(perParent = 4, perLayer = 10),
+                    LayerCaps(perParent = 3, perLayer = 8),
+                ),
+            )
+        }
+    }
+
+    val layout = remember(neighbors, size, center, scale, depth, layered) {
+        if (size.width == 0 || size.height == 0) {
+            null
+        } else if (depth <= 1 || layered == null) {
             layoutBrain(
                 center = center,
                 neighbors = neighbors,
@@ -386,6 +437,27 @@ fun BrainScreen(
                 // 让面积决定能放几个——否则配额先卡死在 24 个，缩放等于白缩
                 maxPerBucket = zoom == BrainZoom.STANDARD,
                 scale = scale,
+            )
+        } else {
+            val r = layoutRadial(
+                layered = layered,
+                vw = size.width / density,
+                vh = size.height / density,
+                measure = measure,
+                measureDeep = measureDeep,
+                capN = BrainConst.capNFor(size.width / density) * scale,
+                deepScale = deepScale,
+                scale = scale,
+            )
+            BrainLayout(
+                positions = r.positions,
+                boxes = r.boxes,
+                centerBox = r.centerBox,
+                cx = r.cx,
+                cy = r.cy,
+                hidden = r.hidden,
+                edges = r.edges,
+                depths = r.depths,
             )
         }
     }
@@ -554,7 +626,7 @@ fun BrainScreen(
                         transformOrigin = TransformOrigin(0.5f, 0f)
                         alpha = (1f - 0.12f * pushBack) * (0.68f + 0.32f * zoomFocus.value)
                     }
-                    .pointerInput(entries, center, nodes) {
+                    .pointerInput(entries, center, nodes, maxDepth) {
                         // **不用 `detectTapGestures`**：它在「没有任何组件消费这次拖动」时
                         // 不会取消，抬手就照发一次点击。脑图是整块 Canvas，手指滑过去没有任何
                         // 东西消费，于是「随便滑一下、抬手正好压在某个节点上」= 跳过去了。
@@ -582,10 +654,55 @@ fun BrainScreen(
                             pressTitle = hitAt(down.position)
                             var last = down
                             var moved = false
+                            // 双指捏合（S87）：捏合 = 展开一层，外搓 = 收起一层。
+                            //
+                            // 为什么放在这个循环里而不是再挂一个 detectTransformGestures：
+                            // 两个 pointerInput 会抢同一次触摸（先挂的拿到、后挂的收不到），
+                            // 而这里已经有一套"点/长按"的判据，合在一起才能保证
+                            // **一次手势只触发一件事**：一旦出现第二根手指，这次就不算点击。
+                            var span0 = -1f
+                            var pinchFired = false
+                            var pinching = false
                             while (true) {
                                 val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (change.isConsumed) break // 被别的组件（如外层横滑）接管
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                val pressedNow = event.changes.filter { it.pressed }
+                                if (pressedNow.size >= 2) {
+                                    pinching = true
+                                    pressTitle = null
+                                    val s0 = pressedNow[0].position
+                                    val s1 = pressedNow[1].position
+                                    val span = (s0 - s1).getDistance()
+                                    if (span0 < 0f) {
+                                        span0 = span
+                                    } else if (!pinchFired && span0 > 1f) {
+                                        val ratio = span / span0
+                                        val step = when {
+                                            ratio <= 0.78f -> 1
+                                            ratio >= 1.28f -> -1
+                                            else -> 0
+                                        }
+                                        if (step != 0) {
+                                            pinchFired = true
+                                            val target = (depth + step).coerceIn(1, maxDepth)
+                                            if (target != depth) {
+                                                Haptics.segmentTick(view)
+                                                depth = target
+                                                depthHintSeen = true
+                                            } else if (step > 0) {
+                                                // 已经到这块屏幕的极限：用一声轻响说明"到头了"，
+                                                // 而不是让手势静默失败
+                                                Haptics.tick(hapticCtx)
+                                            }
+                                        }
+                                    }
+                                    // 抢过来：不抢的话外层分页会跟着横滑，一次捏合变成"翻页+展开"
+                                    event.changes.forEach { it.consume() }
+                                    last = change ?: last
+                                    continue
+                                }
+                                if (change == null) break
+                                if (change.isConsumed && !pinching) break // 被别的组件接管
                                 if ((change.position - down.position).getDistance() > slop) {
                                     moved = true
                                     pressTitle = null // 变成滑动了：这一下不再是「按某个节点」
@@ -594,6 +711,7 @@ fun BrainScreen(
                                 if (!change.pressed) break
                             }
                             pressTitle = null
+                            if (pinching) return@awaitEachGesture
                             if (moved || last.pressed || last.isConsumed) return@awaitEachGesture
                             val title = hitAt(last.position) ?: return@awaitEachGesture
                             // 长按 = 直接看这个节点的详情，**不用先飞过去再点中心**。
@@ -713,23 +831,30 @@ fun BrainScreen(
 
                 // 1) 连线：**按边类型着色**（S11）。以前只按「三桶」（父/子/跳）上色，
                 //    Base/Use/Mention 全被压成同一种灰——强类型系统在界面上等于不存在。
-                for (n in neighbors) {
-                    if (!l.positions.containsKey(n.title)) continue
+                // 边的两端由布局给出（S87）：depth=1 时全是「中心 → 邻居」，与旧行为一致；
+                // 多层时是树形（子接父），所以这里不能再写死从 centerPt 起。
+                for (e in l.edges) {
+                    if (!l.positions.containsKey(e.to)) continue
+                    val startPt = if (e.from == center) centerPt else l.positions[e.from]?.let { at(e.from) }
+                        ?: centerPt
+                    // 深层的线细一点：它们不是"你现在读的这一圈"，视觉后退一格
+                    val deepLine = (l.depths[e.to] ?: 1) >= 2
                     // 图层「关系类型」关掉时：五色、粗细、虚线全部收成一条统一的淡灰线。
                     // 只关颜色不关粗细的话，矛盾仍是 2.4dp —— 图上还在用另一种语言说同一件事。
                     drawLine(
-                        color = (if (layers.edgeTypes) bc.relation(n.edgeType) else bc.jump)
-                            .copy(alpha = lineAlpha * if (layers.edgeTypes) 1f else 0.55f),
-                        start = centerPt,
-                        end = at(n.title),
+                        color = (if (layers.edgeTypes) bc.relation(e.type) else bc.jump)
+                            .copy(alpha = lineAlpha * if (layers.edgeTypes) 1f else 0.55f)
+                            .let { if (deepLine) it.copy(alpha = it.alpha * 0.7f) else it },
+                        start = startPt,
+                        end = at(e.to),
                         strokeWidth = (when {
                             !layers.edgeTypes -> 1.5f
                             // 矛盾最粗（要看得出冲突），Mention 最细且虚线（它是弱关系）
-                            n.edgeType == "Contradicts" -> 2.4f
-                            n.edgeType == "Mention" -> 1.2f
+                            e.type == "Contradicts" -> 2.4f
+                            e.type == "Mention" -> 1.2f
                             else -> 1.8f
-                        }).dp.toPx(),
-                        pathEffect = if (layers.edgeTypes && n.edgeType == "Mention") {
+                        }).let { if (deepLine) it * 0.8f else it }.dp.toPx(),
+                        pathEffect = if (layers.edgeTypes && e.type == "Mention") {
                             PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
                         } else {
                             null
@@ -761,12 +886,12 @@ fun BrainScreen(
                 }
 
                 // 3) 邻居节点（新冒出来的放大淡入，不是「啪」地出现）
-                for (n in neighbors) {
-                    if (!l.positions.containsKey(n.title)) continue
-                    val c = at(n.title)
-                    val b = l.boxes.getValue(n.title)
-                    val node = nodes.firstOrNull { it.title == n.title }
-                    val known = pl?.positions?.containsKey(n.title) == true
+                // 多层（S87）：遍历布局里的全部节点，不再只看 neighbors（那只有环 1）
+                for (title in l.positions.keys) {
+                    val c = at(title)
+                    val b = l.boxes.getValue(title)
+                    val node = nodes.firstOrNull { it.title == title }
+                    val known = pl?.positions?.containsKey(title) == true
                     // 新邻居晚 15% 出场：先让老邻居开始动，视线才跟得上落点
                     val t = if (known) 1f else (((p - 0.15f) / 0.85f).coerceIn(0f, 1f))
                     val sc = 0.90f + 0.10f * t
@@ -775,12 +900,12 @@ fun BrainScreen(
                     // 目标模式只剩「淡出」这一种表达（S75b）：节点右上角不再画点。
                     // 二分之后一个点只能表示「这个节点里有句子在目标里」——那件事
                     // 标题下的「N 条」说得更清楚，而满图的点只会让人以为还有轻重之分。
-                    val dim = if (goalActive && !goalWeights.containsKey(n.title)) 0.45f else 1f
+                    val dim = if (goalActive && !goalWeights.containsKey(title)) 0.45f else 1f
                     // 诊断（S47）：空框/极窄框必须留痕，否则只能靠眼睛猜是哪个节点
                     if (b.lines.isEmpty() || b.lines.all { it.isBlank() } || b.w < 30f) {
                         com.qql2.condense.data.Diagnostics.append(
-                            "脑图可疑空框 title=[${n.title}] w=${b.w} lines=${b.lines.size} " +
-                                "codes=${n.title.map { it.code }}",
+                            "脑图可疑空框 title=[$title] w=${b.w} lines=${b.lines.size} " +
+                                "codes=${title.map { it.code }}",
                         )
                     }
                     drawNode(
@@ -793,7 +918,7 @@ fun BrainScreen(
                         showStatus = layers.status,
                     )
                     drawLines(
-                        lineLayouts[n.title].orEmpty(),
+                        lineLayouts[title].orEmpty(),
                         c,
                         px(b.lineHeight) * sc,
                         bc.text.copy(alpha = t * dim),
@@ -816,7 +941,10 @@ fun BrainScreen(
                         drawText(
                             textLayoutResult = tl,
                             topLeft = Offset(c.x - tl.size.width / 2f, c.y - tl.size.height / 2f),
-                            color = bc.relation(neighbors.firstOrNull { it.title == title }?.edgeType),
+                            color = bc.relation(
+                                l.edges.firstOrNull { it.to == title }?.type
+                                    ?: neighbors.firstOrNull { it.title == title }?.edgeType,
+                            ),
                         )
                     }
                 }
@@ -1007,7 +1135,29 @@ fun BrainScreen(
             ) {
                 // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
                 Text(
-                    "还有 $hiddenAnim 个未展开 · 缩小看更多",
+                    if (depth < maxDepth) {
+                        "还有 $hiddenAnim 个未展开 · 缩小或捏合看更多"
+                    } else {
+                        "还有 $hiddenAnim 个未展开 · 缩小看更多"
+                    },
+                    style = Ty.caption(),
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+
+            // 层数状态（S87）。不做按钮，只做「说清现在几层 + 怎么回去」：
+            // 手势进得去出不来的话，用户会把这张图拉黑，而不是去猜外搓。
+            if (depth > 1) {
+                Text(
+                    "第 $depth 层 · 双指外搓收起",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            } else if (maxDepth > 1 && !depthHintSeen) {
+                // 只在能展开时才提。提示只活到第一次触发，之后就是噪音。
+                Text(
+                    "双指捏合 · 展开第 2 层",
                     style = Ty.caption(),
                     modifier = Modifier.padding(top = 3.dp),
                 )
