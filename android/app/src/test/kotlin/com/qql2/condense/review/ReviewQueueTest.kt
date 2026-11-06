@@ -130,7 +130,7 @@ class ReviewQueueTest {
     }
 
     /** 造一个目标（S75：权重住在条目上） */
-    private fun goal(items: Map<String, Map<String, Int>>): com.qql2.condense.data.Goal =
+    private fun goal(items: Map<String, List<String>>): com.qql2.condense.data.Goal =
         com.qql2.condense.data.Goal(
             id = "g1", title = "测试目标", created = "", note = null,
             items = items, legacyNodes = emptyMap(), logCount = 0,
@@ -149,19 +149,18 @@ class ReviewQueueTest {
     }
 
     @Test
-    fun `只看目标时按条目档位准入_核心相关进_了解不进`() {
+    fun `只看目标时按条目准入_没标的节点整节点不进队`() {
         val nodes = listOf(
             node("了解项", statements = listOf("s1" to "s1")),
             node("核心项", statements = listOf("s1" to "s1")),
             node("相关项", statements = listOf("s1" to "s1")),
             node("目标外", statements = listOf("s1" to "s1")),
         )
+        // S75b：二分之后「标了就是进」，没有档位可言；没标的节点整节点不进队
         val g = goal(
             mapOf(
-                "核心项" to mapOf("s1" to 3),
-                "相关项" to mapOf("s1" to 2),
-                // 整节点只有「了解」：这一轮不进队（S75 的准入变化）
-                "了解项" to mapOf("s1" to 1),
+                "核心项" to listOf("s1"),
+                "相关项" to listOf("s1"),
             ),
         )
         val q = buildQueue(nodes, today, now, g)
@@ -173,7 +172,7 @@ class ReviewQueueTest {
         val nodes = listOf(
             node("编码", statements = listOf("s1" to "s1", "s2" to "s2", "s3" to "s3")),
         )
-        val g = goal(mapOf("编码" to mapOf("s1" to 3, "s2" to 1, "s3" to 2)))
+        val g = goal(mapOf("编码" to listOf("s1", "s3")))
         val e = buildQueue(nodes, today, now, g).single()
         assertEquals(setOf("s1", "s3"), e.allowed)
         // 会话里只过白名单内的条目——「了解」的 s2 不该出现在这张卡上
@@ -186,7 +185,7 @@ class ReviewQueueTest {
             node("目标内但是候选", NodeStatus.CANDIDATE, statements = listOf("s1" to "s1")),
             node("目标外", statements = listOf("s1" to "s1")),
         )
-        val q = buildQueue(nodes, today, now, goal(mapOf("目标内但是候选" to mapOf("s1" to 3))))
+        val q = buildQueue(nodes, today, now, goal(mapOf("目标内但是候选" to listOf("s1"))))
         assertTrue(q.isEmpty())
     }
 
@@ -199,7 +198,7 @@ class ReviewQueueTest {
                 srsStmt = mapOf("s1" to Srs(due = "2026-10-01"), "s2" to Srs(due = "2026-10-01")),
             ),
         )
-        val g = goal(mapOf("编码" to mapOf("s1" to 3)))
+        val g = goal(mapOf("编码" to listOf("s1")))
         val e = buildQueue(nodes, today, now, g).single()
         assertEquals(listOf("s1"), pendingItems(e.node, today, now, e.allowed).map { it.id })
     }

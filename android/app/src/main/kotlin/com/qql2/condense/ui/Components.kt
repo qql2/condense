@@ -285,89 +285,48 @@ fun Hairline(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorSc
 fun topSafeInset(): Dp = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
 
 /**
- * 条目的目标档位（S75）。**全系统唯一一枚**——抽屉的陈述行、关系行、复习卡都用它。
+ * 「这条在不在这次目标里」（S75b）。**全系统唯一一枚**——抽屉的陈述行、关系行、
+ * 复习卡都用它。
  *
- * ## 为什么做成这样
+ * ## 为什么只剩两个状态
  *
- * 第一版是行尾一枚「＋」灰字：太小、太淡，我自己在真机上点两次都没点中，
- * 而它是「目标粒度下沉」之后**最常用**的控件。四个决断：
+ * 原来是三档（核心/相关/了解）。粒度降到句子之后，三档的理由塌了：
+ * 「了解」和「没标」在行为上完全一样（都不进复习队列），只差一枚灰色胶囊；
+ * 而核心与相关都进队列，只差排序先后。**三个选项，两个真实效果。**
+ * qql2 的库里 6 个月 289 条标注，「了解」一次没用过——那就是答案。
  *
- * 1. **26dp 高、字 11sp**：一行里其它东西（序号、依据、展开）都是这个小尺寸，
- *    它不能比它们更抢眼；但 26dp 的实心块足够点得中（命中区 26×44dp）。
- * 2. **四态靠底色区分，不靠文字**：核心实心主色、相关淡主色、了解中性灰、未标是**描边空心**。
- *    空心 = 还没填，这件事不用读字就知道。
- * 3. **点未标的直接设「相关」**（最常用的档，一步到位）；点已标的才弹菜单（含移出）。
- *    手机上每多一步就多一次放弃的机会。
- * 4. **和「展开」之间留 6dp**：两个都是行尾的小动作，挨太近会点错
- *    （点错「展开」只是多一段文字，点错档位会改掉学习计划——代价不对称，所以要隔开）。
+ * ## 为什么长这样
  *
- * @param weight 当前档位（3/2/1），null = 这条不在目标里
- * @param onPick 3/2/1 设档，0 = 移出
+ * 1. **在 = 实心淡底 + ✓，不在 = 描边空心的 ＋**。两态只靠"有没有填色"就能分开，
+ *    不用读字；也正好对上手上的动作：空的就是待填。
+ * 2. **一个动作，不分两处**：点一下切换。二元选择再套一层菜单，等于让人为一个「是/否」
+ *    点两次。
+ * 3. **与「展开」隔 6dp**：点错「展开」只是多段文字，点错归属会改学习计划，
+ *    代价不对称，所以要隔开。
+ *
+ * @param inGoal 这条现在在不在目标里
+ * @param onToggle 点一下切换（写盘交给调用方，成功后再改 UI）
  */
 @Composable
-fun GoalLevelChip(
-    weight: Int?,
-    onPick: (Int) -> Unit,
+fun GoalInGoalChip(
+    inGoal: Boolean,
+    onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var open by remember { mutableStateOf(false) }
-    val label = when (weight) {
-        3 -> "核心"
-        2 -> "相关"
-        1 -> "了解"
-        else -> "＋"
-    }
-    // 底色 / 字色 / 边：四态三通道一起说，弱视和强光下也分得开
-    val bg = when (weight) {
-        3 -> MaterialTheme.colorScheme.primaryContainer
-        2 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        1 -> MaterialTheme.colorScheme.surfaceVariant
-        else -> Color.Transparent
-    }
-    val fg = when (weight) {
-        3 -> MaterialTheme.colorScheme.onPrimaryContainer
-        2 -> MaterialTheme.colorScheme.primary
-        1 -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-    }
-    val stroke = MaterialTheme.colorScheme.outline.copy(alpha = if (weight == null) 0.7f else 0f)
-    Box {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-            color = fg,
-            modifier = modifier
-                .clip(Rd.pill)
-                .background(bg)
-                .border(1.dp, stroke, Rd.pill)
-                .clickable {
-                    if (weight == null) onPick(2) else open = true
-                }
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-        )
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            listOf(3 to "核心", 2 to "相关", 1 to "了解").forEach { (w, name) ->
-                DropdownMenuItem(
-                    text = { Text("$name（$w）", style = MaterialTheme.typography.bodySmall) },
-                    onClick = {
-                        open = false
-                        if (w != weight) onPick(w)
-                    },
-                )
-            }
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        "不计入这次目标",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                },
-                onClick = {
-                    open = false
-                    onPick(0)
-                },
-            )
-        }
-    }
+    val bg = if (inGoal) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent
+    val fg = if (inGoal) MaterialTheme.colorScheme.primary
+    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+    val stroke =
+        if (inGoal) Color.Transparent else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+    Text(
+        if (inGoal) "✓" else "＋",
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
+        color = fg,
+        modifier = modifier
+            .clip(Rd.pill)
+            .background(bg)
+            .border(1.dp, stroke, Rd.pill)
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+    )
 }

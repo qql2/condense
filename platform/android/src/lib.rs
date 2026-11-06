@@ -653,18 +653,23 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             let goal_id = str_arg("goalId")?;
             let node_title = str_arg("title")?;
             let item_id = str_arg("itemId")?;
-            let weight = a.get("weight").and_then(|v| v.as_i64()).unwrap_or(0);
+            // `in` 是二分之后的写法（true = 进这次目标）。老调用方还在传 weight，
+            // 兼容翻译：>=2 算在。两个字段都没有 → 按「不在」处理，不猜。
+            let in_goal = match a.get("in").and_then(|v| v.as_bool()) {
+                Some(b) => b,
+                None => a.get("weight").and_then(|v| v.as_i64()).unwrap_or(0) >= 2,
+            };
             let p = root.join("goals.json");
             let mut gf = std::fs::read_to_string(&p)
                 .ok()
                 .and_then(|s| condense::goals::GoalsFile::parse(&s).ok())
                 .unwrap_or_default();
-            let what = condense::goals::set_item_weight(
+            let what = condense::goals::set_item(
                 &mut gf,
                 &goal_id,
                 &node_title,
                 &item_id,
-                weight,
+                in_goal,
             )?;
             let content = gf.to_json();
             condense::json_mini::parse_json(&content)

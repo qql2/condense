@@ -90,13 +90,12 @@ private val TITLE_ORDER = java.text.Collator.getInstance(java.util.Locale.CHINES
  *
  * `goal == null` → 不限目标：每个节点的**全部**待复习条目都排（白名单为 null）。
  *
- * `goal != null` → 目标模式，两把尺子：
- *  1. **准入**按条目：只有被标成 核心(3) / 相关(2) 的条目才进队列；
- *     「了解(1)」不进——那是「知道有这么回事」，不是这一轮要背的。
- *  2. **排序**按节点的派生档位（条目里的最高档）降序：3 → 2。
+ * `goal != null` → 目标模式：**只有被标进目标的条目才进队列**，
+ * 节点里其它句子这一轮不过。（S75b 之前还有三档，核心/相关进、了解不进；
+ * 现在只有「在/不在」，准入不变，排序不再分级。）
  *
- * 这条改动之前，一个节点只要在目标里（哪怕标的是「了解」）就会整节点进队列，
- * 而且节点里没标过的句子也跟着背——目标和调度器口径不一致，目标等于白设。
+ * 这条改动之前，一个节点只要在目标里就会整节点进队列，节点里没标过的句子也跟着背
+ * ——目标和调度器口径不一致，目标等于白设。
  *
  * 其余排序不变：新卡（有未排期条目）最前 → 最早到期升序（逾期自然排最前）→ 标题拼音。
  */
@@ -112,19 +111,18 @@ fun buildQueue(
                 it.status == com.qql2.condense.data.NodeStatus.YOURS
         }
         .mapNotNull { n ->
-            // 白名单：目标里这个节点被标成 3/2 的条目。没有目标 = null（不限）
-            val allowed: Set<String>? = goal?.items?.get(n.title)?.let { m ->
-                m.filterValues { it >= 2 }.keys
-            }
-            // 目标里有这个节点、但一条 3/2 都没有（全是「了解」）→ 这次不进队
+            // 白名单：目标里这个节点被标进来的条目（S75b 二分，不再看档位）。
+            // 没有目标 = null（不限，整节点全过）
+            val allowed: Set<String>? = goal?.items?.get(n.title)?.toSet()
             if (goal != null && allowed.isNullOrEmpty()) return@mapNotNull null
             if (pendingItems(n, today, now, allowed).isEmpty()) return@mapNotNull null
             QueueEntry(n, allowed) to earliestDue(n)
         }
-        // 排序键先算一次：权重（仅目标模式）/ newest / 最早到期（null 排最前）/ title（拼音序）
+        // 排序键：newest / 最早到期（null 排最前）/ title（拼音序）。
+        // **没有权重键了**（S75b）：二分之后节点之间没有轻重之分，硬留一个恒为 2 的键
+        // 只会让人以为还能调优先级。
         .sortedWith(
             compareBy(
-                { (e, _) -> -(goal?.nodes?.get(e.node.title) ?: 0) },
                 { (_, k) -> !k.first }, // 新卡（isNew=true）排前面
                 { (_, k) -> k.second ?: "" }, // 最早到期升序；null（新卡）按空串排最前
                 { (e, _) -> TITLE_ORDER.getCollationKey(e.node.title) },

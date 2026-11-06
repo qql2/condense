@@ -26,61 +26,43 @@ data class Goal(
     val title: String,
     val created: String,
     val note: String?,
-    /** 节点标题 → (条目 id → 3/2/1)。S75 起唯一可编辑的权重 */
-    val items: Map<String, Map<String, Int>>,
+    /** 节点标题 → **在目标里的条目 id**（S75b：二分，不再有档位） */
+    val items: Map<String, List<String>>,
     /** 旧文件的节点档（还没迁移时非空）。只在 `nodes` 的兜底里用得上 */
     val legacyNodes: Map<String, Int>,
     val logCount: Int,
 ) {
     /**
-     * 节点档 = 派生值（该节点条目里的最高档）。
+     * 节点级视图：这个节点在不在目标里。
      *
-     * 界面里「这个节点在目标里算第几档」的地方（脑图角标、列表排序）仍然问它——
-     * 值跟以前一样，只是不能再手改。
+     * 三档降成二分之后这里只剩「在/不在」，但保留成 Map 是为了让脑图那边
+     * （按标题查一次就知道要不要淡出）的代码不用改形状。
      */
     val nodes: Map<String, Int> =
-        if (items.isNotEmpty()) {
-            items.mapValues { (_, m) -> m.values.max() }
-        } else {
-            legacyNodes
-        }
+        // 没迁移的旧目标还要靠节点档显示（否则设置页会显示「0 个节点」）
+        if (items.isNotEmpty()) items.filterValues { it.isNotEmpty() }.mapValues { 2 }
+        else legacyNodes
 
     /** 还没迁移的旧目标：编辑条目之前必须先跑一次 goals_expand */
     val isLegacy: Boolean get() = items.isEmpty() && legacyNodes.isNotEmpty()
 
-    /** 核心节点（节点档 = 3）：复习时最先该过的那批 */
-    val core: List<String> get() = nodes.filterValues { it >= 3 }.keys.toList()
+    fun inGoal(node: String): Boolean = items[node]?.isNotEmpty() == true
 
-    fun itemWeight(node: String, item: String): Int? = items[node]?.get(item)
+    fun hasItem(node: String, item: String): Boolean = items[node]?.contains(item) == true
 
-    /** 某节点下三档各几条：(核心, 相关, 了解) */
-    fun counts(node: String): Triple<Int, Int, Int> {
-        val m = items[node] ?: return Triple(0, 0, 0)
-        return Triple(
-            m.values.count { it >= 3 },
-            m.values.count { it == 2 },
-            m.values.count { it == 1 },
-        )
-    }
+    fun itemCount(node: String): Int = items[node]?.size ?: 0
 
     /** 标了多少条（目标规模的真实口径） */
     val itemTotal: Int get() = items.values.sumOf { it.size }
 }
 
+/** 目标集合 + 当前激活的 id（`active` 可以指向一个不存在的目标，解析时按「没有」处理） */
 data class GoalsFile(val goals: List<Goal>, val active: String?) {
     val activeGoal: Goal? get() = active?.let { id -> goals.firstOrNull { it.id == id } }
 
     companion object {
         val EMPTY = GoalsFile(emptyList(), null)
     }
-}
-
-/** 权重 → 人能读的档位。与 Web `LEVEL_LABEL = {3:'核心',2:'相关',1:'了解'}` 同值。 */
-fun levelLabel(weight: Int): String = when {
-    weight >= 3 -> "核心"
-    weight == 2 -> "相关"
-    weight == 1 -> "了解"
-    else -> ""
 }
 
 /**
@@ -96,24 +78,30 @@ fun parseGoals(json: String): GoalsFile {
         val o = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
         val id = o.strOrNull("id") ?: return@mapNotNull null
         val title = o.strOrNull("title") ?: return@mapNotNull null
-        // 条目档（S75）：`items:{节点:{条目id:3}}`
+        // 条目集合（S75b 二分）。两种写法都认：
+        //   新：`"items":{"编码":["编码-s1","编码-s3"]}`
+        //   S75 中途版：`"items":{"编码":{"编码-s1":3}}`（>=2 算在，1 算不在）
         val items = runCatching {
             o["items"]?.jsonObject?.mapNotNull { (node, v) ->
-                val m = runCatching {
-                    v.jsonObject.mapNotNull { (item, w) ->
-                        val weight = runCatching { w.jsonPrimitive.content.toInt() }.getOrNull()
-                        // 只认 1/2/3，别的值直接丢——与内核同一条纪律
-                        if (weight != null && weight in 1..3) item to weight else null
-                    }.toMap()
-                }.getOrNull() ?: return@mapNotNull null
-                if (m.isEmpty()) null else node to m
+                val ids: List<String> = when {
+                    v is kotlinx.serialization.json.JsonArray ->
+                        v.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                            .filter { it.isNotEmpty() }
+                    v is JsonObject ->
+                        v.mapNotNull { (item, w) ->
+                            val n = runCatching { w.jsonPrimitive.content.toInt() }.getOrNull()
+                            if (n != null && n >= 2) item else null
+                        }
+                    else -> emptyList()
+                }
+                if (ids.isEmpty()) null else node to ids.distinct()
             }?.toMap() ?: emptyMap()
         }.getOrDefault(emptyMap())
         // 旧节点档：只在没迁移时有用。两个来源同时存在时以条目为准（与内核一致）
         val legacy = runCatching {
             o["nodes"]?.jsonObject?.mapNotNull { (k, v) ->
-                val w = runCatching { v.jsonPrimitive.content.toInt() }.getOrNull() ?: return@mapNotNull null
-                k to w
+                val w = runCatching { v.jsonPrimitive.content.toInt() }.getOrNull()
+                if (w != null) k to w else null
             }?.toMap() ?: emptyMap()
         }.getOrDefault(emptyMap())
         Goal(

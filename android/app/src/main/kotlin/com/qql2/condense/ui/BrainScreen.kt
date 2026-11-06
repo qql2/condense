@@ -732,8 +732,10 @@ fun BrainScreen(
                 val sc = 0.90f + 0.10f * t
                 // 目标模式（D27）：目标内的照常，目标外淡到 45%——**不是删掉**。
                 // 删掉会让人误判「这个节点是孤立的」；淡掉是「它在，但这次不背」。
-                val gw = if (goalActive) goalWeights[n.title] else null
-                val dim = if (goalActive && gw == null) 0.45f else 1f
+                // 目标模式只剩「淡出」这一种表达（S75b）：节点右上角不再画点。
+                // 二分之后一个点只能表示「这个节点里有句子在目标里」——那件事
+                // 标题下的「N 条」说得更清楚，而满图的点只会让人以为还有轻重之分。
+                val dim = if (goalActive && !goalWeights.containsKey(n.title)) 0.45f else 1f
                 // 诊断（S47）：空框/极窄框必须留痕，否则只能靠眼睛猜是哪个节点
                 if (b.lines.isEmpty() || b.lines.all { it.isBlank() } || b.w < 30f) {
                     com.qql2.condense.data.Diagnostics.append(
@@ -748,7 +750,6 @@ fun BrainScreen(
                     h = px(b.h) * sc,
                     status = node?.status ?: NodeStatus.UNKNOWN,
                     alpha = t * dim,
-                    goalWeight = gw,
                     showStatus = layers.status,
                 )
                 drawLines(
@@ -802,16 +803,14 @@ fun BrainScreen(
             val ch = px(cb.h) * cs
             val tl = Offset(centerPt.x - cw / 2, centerPt.y - ch / 2)
             val sz = Size(cw, ch)
-            val cGw = if (goalActive) goalWeights[center] else null
             // 中心**不淡化**：它是你正在读的那个节点，压暗到 45% 就直接看不清了
-            // （第一版这么干过，中心标题变成一团暗紫）。目标外这件事由「没有档位点」表达，
-            // 不需要再赔上可读性。
+            // （第一版这么干过，中心标题变成一团暗紫）。目标外这件事在中心上不表达——
+            // 你正在读它，它当然在这次目标里（S75b 连点都不画了）。
             val cDim = 1f
             drawRoundRect(bc.centerBg.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs))
             // 中心的描边**也要说状态**（S23）。原来固定紫实线：候选和正式在中心看起来一样，
             // 而中心恰恰是你正在读的那个节点——它是什么状态反而最需要一眼看出来。
             // S48：与邻居节点、抽屉、数据页同取 BrainColors.status()，不再另写一份 when。
-            // 图层关掉时退回中性紫（那不是状态色，是「不显示状态」）。
             val cStatus = nodes.firstOrNull { it.title == center }?.status ?: NodeStatus.UNKNOWN
             val (cStroke, cDashed) = if (!layers.status) {
                 bc.accent to false
@@ -841,13 +840,6 @@ fun BrainScreen(
                 )
             }
             drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.textStrong.copy(alpha = cDim))
-            // 中心的目标档位点：你在读的这个节点，是不是这次要背的核心
-            if (cGw != null && cGw >= 2) {
-                val dotR = 4f.dp.toPx()
-                val dot = Offset(tl.x + sz.width - dotR - 3.dp.toPx(), tl.y + dotR + 3.dp.toPx())
-                drawCircle(if (cGw >= 3) bc.accent else bc.child, dotR, dot)
-                drawCircle(bc.centerBg, dotR, dot, style = Stroke(1.4f.dp.toPx()))
-            }
 
             // 5) 按压光晕（S28）：最后画 = 压在最上层，连中心也压得过。
             //    用户按的可能是任何一个节点，这一圈必须出现在**他按下的那一个**上。
@@ -938,37 +930,15 @@ fun BrainScreen(
             }
         }
 
-        // 目标模式图例（D27）：光靠颜色说不清「紫点/绿点/淡色」各是什么意思。
-        // 只在真的有当前目标时出现——没有目标却给一行「核心/相关」是噪音。
+        // 目标模式图例（D27 / S75b）：二分之后只有一条编码——「淡色 = 不在这次目标里」。
+        // 点早就不画了，图例也就不该再提颜色。
         if (layers.legend && goalId != null && goalWeights.isNotEmpty()) {
-            Row(
-                Modifier.padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "点 = 目标档位",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Box(Modifier.size(6.dp).background(bc.accent, CircleShape))
-                Text(
-                    "核心",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Box(Modifier.size(6.dp).background(bc.child, CircleShape))
-                Text(
-                    "相关",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "· 淡色 = 本次不背",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                "淡色的节点 = 不在这次目标里",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
 
         val hidden = layout?.hidden ?: 0
@@ -1103,7 +1073,7 @@ fun BrainScreen(
                     visible = sheetVisible,
                     goalId = goalId,
                     goalTitle = goalTitle,
-                    goalItems = activeGoal?.items?.get(sn.title).orEmpty(),
+                    goalItemIds = activeGoal?.items?.get(sn.title)?.toSet().orEmpty(),
                     actions = actions.copy(
                         // 改名后中心切到新名字、抽屉跟过去：旧 title 已经不存在了
                         onRenamed = { newTitle ->
@@ -1152,11 +1122,6 @@ private fun DrawScope.drawNode(
     status: NodeStatus,
     alpha: Float,
     /**
-     * 目标档位（D27 目标模式）：3 核心 / 2 相关 / 1 了解 / null 不在目标里。
-     * 只有 ≥2 才在右上角画点——「了解」那档满屏都是点，反而看不出重点。
-     */
-    goalWeight: Int? = null,
-    /**
      * 图层「节点状态」关掉时传 false：不再用描边颜色/虚线/双圈讲状态。
      * 只留一道很淡的中性细线——节点还是要有边界，但那不是「信息」。
      */
@@ -1195,20 +1160,6 @@ private fun DrawScope.drawNode(
             cornerRadius = r,
             style = Stroke(width = 1.dp.toPx()),
         )
-    }
-    // 目标档位点（D27）：核心在右上角点一颗紫、相关点一颗绿。
-    //
-    // 与 Web 端同一套视觉，也同一个理由：目标模式下光靠「谁灰了」只说得清「不在范围」，
-    // 说不清「在范围里的哪一档」。3 和 2 的区别恰恰是「要不要先背它」。
-    // 「了解」（1）不画——那个档位满屏都是点，反而看不出重点。
-    if (goalWeight != null && goalWeight >= 2) {
-        val dotR = 3.2f.dp.toPx()
-        val dot = Offset(
-            center.x + w / 2 - dotR - 2.5f.dp.toPx(),
-            center.y - h / 2 + dotR + 2.5f.dp.toPx(),
-        )
-        drawCircle(color = if (goalWeight >= 3) bc.accent else bc.child, radius = dotR, center = dot)
-        drawCircle(color = bc.nodeBg, radius = dotR, center = dot, style = Stroke(1.2f.dp.toPx()))
     }
 }
 

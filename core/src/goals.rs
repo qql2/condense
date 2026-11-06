@@ -50,11 +50,23 @@ pub struct Goal {
     pub title: String,
     pub created: String,
     pub note: Option<String>,
-    /// 节点标题 → (条目 id → 档位 1/2/3)。**S75 起这是唯一的权重来源**
+    /// 节点标题 → **进这次目标的条目 id 集合**（陈述脚注 id / 边 note id）
     ///
-    /// 用 BTreeMap 而不是 Vec：写出来的 JSON 键序稳定（diff 才看得懂），
-    /// 而且「按条目 id 查档位」是界面每一帧都在做的事，不该线性扫。
-    pub items: BTreeMap<String, BTreeMap<String, i64>>,
+    /// ## S75b：从「三档」降成「二分」
+    ///
+    /// S75 把粒度下沉到条目时还带着三档（核心/相关/了解），那是节点级 D27 的遗留：
+    /// 3 档是在**500 个概念里挑十几个**时做粗分的工具。粒度到了句子，用户已经逐句
+    /// 决定「这句要不要」，再让他回答「多重要」是在一个已经筛过的小集合里做二次排序。
+    ///
+    /// 更硬的事实：三档只有**两种行为**——进队列 / 不进队列（`了解` 和「没标」
+    /// 行为完全一样，只差一枚灰色胶囊）。而核心与相关都进队列，只差排序先后。
+    /// 实际数据也印证了：qql2 的库 6 个月 289 条标注里，「了解」一次都没用过。
+    ///
+    /// 所以这里就是「在 / 不在」。排序回到最朴素的口径：新卡 → 最早到期。
+    ///
+    /// 用 BTreeMap 而不是 Vec：写出来的 JSON 键序稳定（diff 才看得懂）。
+    /// 值用 Vec<String> 而不是 Set：保持文件里的顺序，界面上「第几条」才对得上正文。
+    pub items: BTreeMap<String, Vec<String>>,
     /// 旧文件里的节点档（`nodes` 字段）。**只读、只在迁移时用，写侧不再产出**
     ///
     /// 解析时如果 `items` 非空，这里会被清空——两个来源同时存在的话，
@@ -64,46 +76,37 @@ pub struct Goal {
 }
 
 impl Goal {
-    /// 节点档 = **派生值**（该节点条目里的最高档）。没有条目 = 不在目标里。
-    pub fn node_weight(&self, node: &str) -> Option<i64> {
-        self.items.get(node).and_then(|m| m.values().max().copied())
+    /// 这个节点有句子在目标里吗（界面：标题 chip、脑图淡出都问它）
+    pub fn in_goal(&self, node: &str) -> bool {
+        self.items.get(node).is_some_and(|v| !v.is_empty())
     }
 
-    pub fn item_weight(&self, node: &str, item: &str) -> Option<i64> {
-        self.items.get(node).and_then(|m| m.get(item)).copied()
+    /// 这一条在不在目标里
+    pub fn has_item(&self, node: &str, item: &str) -> bool {
+        self.items.get(node).is_some_and(|v| v.iter().any(|x| x == item))
     }
 
-    /// 某节点下三档各几条：(核心, 相关, 了解)。界面拿它说「这个节点里 3 条要背」。
-    pub fn counts(&self, node: &str) -> (usize, usize, usize) {
-        let mut c = (0, 0, 0);
-        if let Some(m) = self.items.get(node) {
-            for w in m.values() {
-                match w {
-                    3 => c.0 += 1,
-                    2 => c.1 += 1,
-                    1 => c.2 += 1,
-                    _ => {}
-                }
-            }
-        }
-        c
+    /// 某节点下有几条在目标里
+    pub fn item_count(&self, node: &str) -> usize {
+        self.items.get(node).map(|v| v.len()).unwrap_or(0)
     }
 
-    /// 目标里的节点标题，按「最高档降序 → 标题升序」。
-    /// 排序规则与旧版 `nodes` 一致：这是给人看的清单，换个顺序就像「我加的东西跑位了」。
+    /// 目标里的节点标题，按「条数降序 → 标题升序」。
+    /// 条数最多的那个通常就是这次的主战场；同数按标题排，保证顺序稳定
+    /// （清单顺序会变的话，人会觉得「我加的东西跑位了」）。
     pub fn node_titles(&self) -> Vec<&str> {
         let mut v: Vec<&str> = self.items.keys().map(String::as_str).collect();
         v.sort_by(|a, b| {
-            let wa = self.node_weight(a).unwrap_or(0);
-            let wb = self.node_weight(b).unwrap_or(0);
-            wb.cmp(&wa).then_with(|| a.cmp(b))
+            self.item_count(b)
+                .cmp(&self.item_count(a))
+                .then_with(|| a.cmp(b))
         });
         v
     }
 
     /// 这个目标一共标了多少条（界面显示规模用）
     pub fn item_total(&self) -> usize {
-        self.items.values().map(|m| m.len()).sum()
+        self.items.values().map(|v| v.len()).sum()
     }
 }
 
@@ -177,17 +180,33 @@ impl GoalsFile {
                 if id.is_empty() {
                     continue;
                 }
-                // 条目级权重（S75）
-                let mut items: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+                // 条目集合（S75b 二分）。**两种写法都认**：
+                //   新：`"items":{"编码":["编码-s1","编码-s3"]}`
+                //   S75 中途版：`"items":{"编码":{"编码-s1":3,"编码-s2":2}}`
+                // 数字版里 >=2（核心/相关）算「在」，1（了解）算「不在」——
+                // 它本来就不进队列，二分之后「不在」才是不骗人的说法。
+                let mut items: BTreeMap<String, Vec<String>> = BTreeMap::new();
                 if let Some(JsonValue::Obj(nodes)) = g.get("items") {
                     for (node, m) in nodes {
-                        let JsonValue::Obj(map) = m else { continue };
-                        let mut one = BTreeMap::new();
-                        for (item, w) in map {
-                            // 只收 1/2/3：别的值直接丢，不猜（与 save 的纪律同一条）
-                            if let Some(w) = w.as_i64().filter(|w| (1..=3).contains(w)) {
-                                one.insert(item.clone(), w);
+                        let mut one: Vec<String> = Vec::new();
+                        match m {
+                            JsonValue::Arr(ids) => {
+                                for v in ids {
+                                    if let Some(id) = v.as_str().filter(|s| !s.is_empty()) {
+                                        if !one.iter().any(|x| x == id) {
+                                            one.push(id.to_string());
+                                        }
+                                    }
+                                }
                             }
+                            JsonValue::Obj(map) => {
+                                for (item, w) in map {
+                                    if w.as_i64().is_some_and(|w| w >= 2) && !one.iter().any(|x| x == item) {
+                                        one.push(item.clone());
+                                    }
+                                }
+                            }
+                            _ => continue,
                         }
                         if !one.is_empty() {
                             items.insert(node.clone(), one);
@@ -254,15 +273,16 @@ impl GoalsFile {
                         .collect();
                     format!(r#""nodes":{{{}}}"#, nodes.join(","))
                 } else {
+                    // 条目写成**数组**：`"编码":["编码-s1","编码-s3"]`。
+                    // 比 `{"id":3}` 少一层嵌套，也让「在/不在」一眼看得出
+                    // ——文件是给人看的（会进 git、会被手改）。
                     let nodes: Vec<String> = g
                         .items
                         .iter()
-                        .map(|(node, m)| {
-                            let one: Vec<String> = m
-                                .iter()
-                                .map(|(item, w)| format!(r#""{}":{}"#, json_escape(item), w))
-                                .collect();
-                            format!(r#""{}":{{{}}}"#, json_escape(node), one.join(","))
+                        .map(|(node, ids)| {
+                            let one: Vec<String> =
+                                ids.iter().map(|i| format!(r#""{}""#, json_escape(i))).collect();
+                            format!(r#""{}":[{}]"#, json_escape(node), one.join(","))
                         })
                         .collect();
                     format!(r#""items":{{{}}}"#, nodes.join(","))
@@ -303,27 +323,17 @@ impl GoalsFile {
 }
 
 /// 目标事件留痕一行（统一格式，前端直接显示）
-/// 档位 → 人能读的标签（与 Web `LEVEL_LABEL`、Kotlin `levelLabel` 同值）
-fn level_label(w: i64) -> &'static str {
-    match w {
-        3 => "核心",
-        2 => "相关",
-        _ => "了解",
-    }
-}
-
-/// 调整**单个条目**在目标里的档位：1/2/3 = 设档，**0 = 移出**（S75）。
+/// 把**一条**加入 / 移出这次目标（S75b：二分，没有档位）。
 ///
 /// 纯内存操作（读-改-写由调用方负责），返回给用户看的一句话，调用方拿它写 log。
-///
-/// 节点的条目表被清空时顺手把节点也删掉——留着一个「里面一条也没有」的节点，
-/// 界面上会出现一行点不开的空节点，而且它的档位（派生值）本来就是空的。
-pub fn set_item_weight(
+/// 节点的条目清空时顺手把节点也删掉——留着一个「里面一条也没有」的节点，
+/// 界面上会出现一行点不开的空节点。
+pub fn set_item(
     gf: &mut GoalsFile,
     goal_id: &str,
     node_title: &str,
     item_id: &str,
-    weight: i64,
+    in_goal: bool,
 ) -> Result<String, String> {
     if item_id.trim().is_empty() {
         return Err("条目 id 不能为空".into());
@@ -332,121 +342,95 @@ pub fn set_item_weight(
         .find_mut(goal_id)
         .ok_or_else(|| format!("目标 {goal_id} 不存在"))?;
     // 还没迁移的旧目标不能直接写条目：那样会凭空多出一个 items，
-    // 而 nodes 里那条更大的档位还在（两个真相）。先迁移（expand），再写。
+    // 而 nodes 里那条还在（两个真相）。先迁移（expand），再写。
     if goal.items.is_empty() && !goal.legacy_nodes.is_empty() {
         return Err("这个目标还是旧的节点粒度，先跑一次迁移（goals_expand）".into());
     }
-    let what = match weight {
-        0 => {
-            if let Some(m) = goal.items.get_mut(node_title) {
-                m.remove(item_id);
-                if m.is_empty() {
-                    goal.items.remove(node_title);
-                }
+    let what = if in_goal {
+        let v = goal.items.entry(node_title.to_string()).or_default();
+        if !v.iter().any(|x| x == item_id) {
+            v.push(item_id.to_string());
+        }
+        format!("「{node_title}」加了一条进目标（共 {} 条）", v.len())
+    } else {
+        if let Some(v) = goal.items.get_mut(node_title) {
+            v.retain(|x| x != item_id);
+            if v.is_empty() {
+                goal.items.remove(node_title);
             }
-            format!("「{node_title}」的 {item_id} 移出目标")
         }
-        w if (1..=3).contains(&w) => {
-            goal.items
-                .entry(node_title.to_string())
-                .or_default()
-                .insert(item_id.to_string(), w);
-            format!("「{node_title}」的 {item_id} 设为{}", level_label(w))
-        }
-        _ => return Err("weight 只能是 0/1/2/3".into()),
+        format!("「{node_title}」移出一条")
     };
     goal.log.push(stamp_log(&what));
     Ok(what)
 }
 
-/// 把**整个节点**设成同一档：该节点下这些条目（`item_ids`）全部写同一个权重，
-/// 0 = 整个节点移出。
+/// 把**整个节点**加进 / 移出这次目标（整节点批量动作）。
 ///
-/// 存在的理由有两个，都不是过渡包袱：
-///  1. AI 起草 / 手动新建目标时只知道「哪些节点重要」，模型的输入还没有细到条目
-///     （S75 的决定 4 会把这条也下沉，但在那之前这是唯一的写法）；
-///  2. 用户想「这个节点先整体背下来」时，逐条点 15 下没有意义。
-///
-/// 已有条目会被**覆盖**：这是「整节点同档」的语义，不是合并。
-pub fn set_node_weight(
+/// 存在的理由：AI 起草和手动新建目标只知道「哪些概念重要」，其条目还没细到句子
+/// （模型的输入仍是「标题 · 连接数」）；用户想「这个概念整体先过一遍」时，
+/// 逐条点 15 下也没有意义。
+pub fn set_node_items(
     gf: &mut GoalsFile,
     goal_id: &str,
     node_title: &str,
-    weight: i64,
+    in_goal: bool,
     item_ids: &[String],
 ) -> Result<String, String> {
     let goal = gf
         .find_mut(goal_id)
         .ok_or_else(|| format!("目标 {goal_id} 不存在"))?;
-    let what = match weight {
-        0 => {
-            goal.items.remove(node_title);
-            goal.legacy_nodes.retain(|(t, _)| t != node_title);
-            format!("移出「{node_title}」")
+    let what = if in_goal {
+        if item_ids.is_empty() {
+            return Err(format!("「{node_title}」里一条可标的条目都没有"));
         }
-        w if (1..=3).contains(&w) => {
-            if item_ids.is_empty() {
-                return Err(format!("「{node_title}」里一条可标的条目都没有"));
-            }
-            let m = goal.items.entry(node_title.to_string()).or_default();
-            m.clear();
-            for id in item_ids {
-                m.insert(id.clone(), w);
-            }
-            format!("「{node_title}」的 {} 条设为{}", item_ids.len(), level_label(w))
-        }
-        _ => return Err("weight 只能是 0/1/2/3".into()),
+        goal.items.insert(node_title.to_string(), item_ids.to_vec());
+        format!("「{node_title}」整个加进目标（{} 条）", item_ids.len())
+    } else {
+        goal.items.remove(node_title);
+        goal.legacy_nodes.retain(|(t, _)| t != node_title);
+        format!("「{node_title}」移出目标")
     };
     goal.log.push(stamp_log(&what));
     Ok(what)
 }
 
-/// 旧入口（PC `/api/goal/adjust`、手机端节点侧 chip）——**节点级**设档。
+/// 旧入口（PC `/api/goal/adjust`、Web 的 GoalChip）——带数字的档位。
 ///
-/// 目标已经是条目粒度时，「节点级设档」= 把它现有的每一条改到同一档
-/// （不新增条目：凭空补条目等于替用户决定他哪些句子要背）。
-/// 还是旧文件时就写 legacy_nodes，等迁移去展开。
+/// 二分之后没有档位了，但外部调用还在传 0/1/2/3。翻译规则：
+/// - **0 或 1 → 移出**（`1` 旧义是「了解」，它本来就不进队列，二分后就是「不在」）
+/// - **2 或 3 → 加入**（原先的 核心/相关 都属于「这次要背」）
+///
+/// 这条映射是单向的：写回去不会再有档位，只会变成「在」。老客户端继续能用，
+/// 但它表达的精度会降到二分——这是这次简化接受的代价。
 pub fn set_weight(
     gf: &mut GoalsFile,
     goal_id: &str,
     node_title: &str,
     weight: i64,
 ) -> Result<String, String> {
-    let has_items = gf
+    let in_goal = weight >= 2;
+    // 已有的条目就按「整节点」处理（不新增条目：凭空补条目等于替用户决定他哪些句子要背）
+    let existing: Vec<String> = gf
         .find_mut(goal_id)
         .ok_or_else(|| format!("目标 {goal_id} 不存在"))?
         .items
         .get(node_title)
-        .is_some_and(|m| !m.is_empty());
-    if has_items {
-        let ids: Vec<String> = gf
+        .cloned()
+        .unwrap_or_default();
+    if existing.is_empty() && in_goal {
+        // 目标里还没有这个节点、调用方也只给了节点级信息 → 记成 legacy，
+        // 由迁移（expand_legacy_at）在能读到 nodes/ 时展开成条目
+        let goal = gf
             .find_mut(goal_id)
-            .and_then(|g| g.items.get(node_title))
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        return set_node_weight(gf, goal_id, node_title, weight, &ids);
+            .ok_or_else(|| format!("目标 {goal_id} 不存在"))?;
+        goal.legacy_nodes.retain(|(t, _)| t != node_title);
+        goal.legacy_nodes.push((node_title.to_string(), 2));
+        let what = format!("「{node_title}」加进目标（待展开成条目）");
+        goal.log.push(stamp_log(&what));
+        return Ok(what);
     }
-    let goal = gf
-        .find_mut(goal_id)
-        .ok_or_else(|| format!("目标 {goal_id} 不存在"))?;
-    let what = match weight {
-        0 => {
-            goal.legacy_nodes.retain(|(t, _)| t != node_title);
-            format!("移出「{node_title}」")
-        }
-        w if (1..=3).contains(&w) => {
-            match goal.legacy_nodes.iter_mut().find(|(t, _)| t == node_title) {
-                Some(entry) => entry.1 = w,
-                None => goal.legacy_nodes.push((node_title.to_string(), w)),
-            }
-            goal.legacy_nodes
-                .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            format!("「{node_title}」设为{}", level_label(w))
-        }
-        _ => return Err("weight 只能是 0/1/2/3".into()),
-    };
-    goal.log.push(stamp_log(&what));
-    Ok(what)
+    set_node_items(gf, goal_id, node_title, in_goal, &existing)
 }
 
 /// 一个节点里所有可标条目的 id：陈述的脚注 id + 边的 note id（S75）。
@@ -495,14 +479,16 @@ pub fn expand_legacy_at(
         let legacy = std::mem::take(&mut g.legacy_nodes);
         let mut any = false;
         for (title, w) in legacy {
+            // 二分之后：旧档位 >=2（核心/相关）→ 「在」，1（了解）→ 「不在」。
+            // 不了解也是一种答案：它本来就不进队列，不该在迁移里被偷偷升级成「要背」。
+            if w < 2 {
+                continue;
+            }
             match item_ids_at(nodes_dir, &title) {
                 Ok(ids) if !ids.is_empty() => {
                     nodes_hit += 1;
                     items_hit += ids.len();
-                    let m = g.items.entry(title).or_default();
-                    for id in ids {
-                        m.insert(id, w);
-                    }
+                    g.items.insert(title, ids);
                     any = true;
                 }
                 // 节点没了 / 一条条目都没有 → 跳过，记名字
@@ -579,16 +565,18 @@ pub fn save_goal_at(
     // 而解析时 items 会覆盖 nodes，没展开的那几个节点就静默消失了。
     // goals.json 与 nodes/ 同级，所以这里能自己找到节点目录。
     let nodes_dir = goals_path.parent().map(|p| p.join("nodes"));
-    let mut items: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+    let mut items: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut all_ok = nodes_dir.is_some();
     if let Some(dir) = nodes_dir.as_ref() {
         for (t, w) in &nodes {
+            // 二分（S75b）：旧档位 >=2 才进；1（了解）不进。调用方还在传数字，
+            // 这里做最后一次翻译，写出去的只有「在」。
+            if *w < 2 {
+                continue;
+            }
             match item_ids_at(dir, t) {
                 Ok(ids) if !ids.is_empty() => {
-                    let m = items.entry(t.clone()).or_default();
-                    for id in ids {
-                        m.insert(id, *w);
-                    }
+                    items.insert(t.clone(), ids);
                 }
                 _ => {
                     all_ok = false;
@@ -597,9 +585,7 @@ pub fn save_goal_at(
             }
         }
     }
-    if all_ok {
-        items.retain(|_, m| !m.is_empty());
-    } else {
+    if !all_ok {
         items.clear();
     }
 
@@ -758,7 +744,7 @@ mod save_goal_tests {
     /* ────────────────── S75：条目粒度 ────────────────── */
 
     #[test]
-    fn 条目权重_读写往返与派生节点档() {
+    fn 条目二分_读写往返() {
         let p = tmp("items-roundtrip");
         let mut gf = GoalsFile::default();
         gf.goals.push(Goal {
@@ -770,23 +756,26 @@ mod save_goal_tests {
             legacy_nodes: Vec::new(),
             log: Vec::new(),
         });
-        // 手写几条：核心 1、相关 1、了解 1，外加一条要移出的
-        set_item_weight(&mut gf, "g1", "编码", "编码-s1", 3).unwrap();
-        set_item_weight(&mut gf, "g1", "编码", "编码-s2", 2).unwrap();
-        set_item_weight(&mut gf, "g1", "编码", "编码-s3", 1).unwrap();
-        set_item_weight(&mut gf, "g1", "编码", "编码-s4", 2).unwrap();
-        set_item_weight(&mut gf, "g1", "编码", "编码-s4", 0).unwrap();
+        set_item(&mut gf, "g1", "编码", "编码-s1", true).unwrap();
+        set_item(&mut gf, "g1", "编码", "编码-s2", true).unwrap();
+        set_item(&mut gf, "g1", "编码", "编码-s3", true).unwrap();
+        // 重复加不该出现两条
+        set_item(&mut gf, "g1", "编码", "编码-s1", true).unwrap();
+        set_item(&mut gf, "g1", "编码", "编码-s3", false).unwrap();
         save_at(&p, &gf).unwrap();
 
         let back = load_at(&p);
         let g = &back.goals[0];
-        assert_eq!(g.items["编码"].len(), 3, "s4 被移出，剩 3 条");
-        assert_eq!(g.item_weight("编码", "编码-s2"), Some(2));
-        assert_eq!(g.item_weight("编码", "编码-s4"), None);
-        assert_eq!(g.node_weight("编码"), Some(3), "节点档 = 条目里的最高档");
-        assert_eq!(g.counts("编码"), (1, 1, 1));
-        assert_eq!(g.item_total(), 3);
+        assert_eq!(g.items["编码"], vec!["编码-s1", "编码-s2"], "s3 移出、s1 不重复");
+        assert!(g.has_item("编码", "编码-s2"));
+        assert!(!g.has_item("编码", "编码-s3"));
+        assert_eq!(g.item_count("编码"), 2);
+        assert_eq!(g.item_total(), 2);
+        assert!(g.in_goal("编码"));
         assert!(g.legacy_nodes.is_empty(), "写条目之后不该再有节点档");
+        // 落盘是一个数组，不是数字表
+        let raw = fs::read_to_string(&p).unwrap();
+        assert!(raw.contains(r#""items":{"编码":["编码-s1","编码-s2"]}"#), "实际：{raw}");
     }
 
     #[test]
@@ -797,11 +786,25 @@ mod save_goal_tests {
             id: "g1".into(), title: "t".into(), created: "".into(), note: None,
             items: BTreeMap::new(), legacy_nodes: Vec::new(), log: Vec::new(),
         });
-        set_item_weight(&mut gf, "g1", "编码", "编码-s1", 3).unwrap();
-        assert_eq!(gf.goals[0].node_weight("编码"), Some(3));
-        set_item_weight(&mut gf, "g1", "编码", "编码-s1", 0).unwrap();
+        set_item(&mut gf, "g1", "编码", "编码-s1", true).unwrap();
+        assert!(gf.goals[0].in_goal("编码"));
+        set_item(&mut gf, "g1", "编码", "编码-s1", false).unwrap();
         assert!(gf.goals[0].items.is_empty(), "最后一条移出后节点不该留空壳");
+        assert!(!gf.goals[0].in_goal("编码"));
         let _ = p;
+    }
+
+    #[test]
+    fn 旧的数字档位文件也能读_了解不算在() {
+        // S75 中途版：items 里是 {"id":3} 这种数字表。>=2 算在，1 算不在。
+        let p = tmp("numpad");
+        fs::write(
+            &p,
+            r#"{"goals":[{"id":"g1","title":"旧","created":"","note":null,"items":{"编码":{"编码-s1":3,"编码-s2":2,"编码-s3":1}},"log":[]}],"active":null}"#,
+        )
+        .unwrap();
+        let g = load_at(&p).goals.remove(0);
+        assert_eq!(g.items["编码"], vec!["编码-s1", "编码-s2"], "了解(1)不进二分");
     }
 
     #[test]
@@ -828,8 +831,8 @@ mod save_goal_tests {
         assert!(g.legacy_nodes.is_empty(), "迁移后不再有节点档");
         // 2 条陈述 + 1 条边说明，全部继承节点档 2 → 与迁移前「整节点相关」逐条等价
         assert_eq!(g.items["编码"].len(), 3);
-        assert!(g.items["编码"].values().all(|w| *w == 2));
-        assert_eq!(g.node_weight("编码"), Some(2));
+        assert_eq!(g.items["编码"].len(), 3, "0 条陈述 + 关系说明全部进来了");
+        assert!(g.in_goal("编码"));
         // 落盘的是 items，不是 nodes
         let raw = fs::read_to_string(&dir).unwrap();
         assert!(raw.contains(r#""items""#) && !raw.contains(r#""nodes""#));
@@ -863,7 +866,7 @@ mod save_goal_tests {
         let gf = save_goal_at(&p, "新目标", vec![("编码".into(), 3)], "manual", None).unwrap();
         let g = &gf.goals[0];
         assert!(g.legacy_nodes.is_empty(), "有节点目录就该直接写条目");
-        assert_eq!(g.node_weight("编码"), Some(3));
+        assert!(g.in_goal("编码"));
         assert_eq!(g.items["编码"].len(), 1);
     }
 }

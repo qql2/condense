@@ -135,11 +135,11 @@ data class NodeSheetActions(
     /** 整节点的**批量**动作：(节点, 权重)。3/2/1 把每条都设成这一档，0 整个移出。 */
     val setGoalWeight: suspend (CondenseNode, Int) -> String = { _, _ -> "" },
     /**
-     * 单条目的档位（S75）：(节点, 条目 id, 权重)。3 核心 / 2 相关 / 1 了解 / 0 移出。
+     * 单条目的目标归属（S75b）：(节点, 条目 id, 是否进这次目标)。
      *
      * 条目 id = 陈述的 footnoteId 或边的 noteId。这是目标粒度下沉后**主要的**标注入口。
      */
-    val setGoalItemWeight: suspend (CondenseNode, String, Int) -> String = { _, _, _ -> "" },
+    val setGoalItem: suspend (CondenseNode, String, Boolean) -> String = { _, _, _ -> "" },
     /**
      * (节点, 这段话, 要覆盖的旧陈述 id, 复习问句)。
      * absorbs 为空 = 纯追加，不动任何旧陈述；question 为空 = 这条陈述在复习里没有题目。
@@ -208,13 +208,10 @@ fun NodeSheet(
     /** 当前目标的名字，chip 上显示用。 */
     goalTitle: String? = null,
     /**
-     * 这个节点的**条目档位表**（条目 id → 3/2/1），来自当前目标（S75）。
-     * 空表 = 这个节点在目标里一条都没标（或者压根没选目标）。
-     *
-     * 以前这里只有一个 `goalWeight: Int?`——那是节点档。现在节点档是派生值，
-     * 界面上要逐条标注，就必须拿到整张表。
+     * 这个节点里**在目标中的条目 id**（S75b 二分）。
+     * 空集合 = 这个节点一条都没进目标（或者压根没选目标）。
      */
-    goalItems: Map<String, Int> = emptyMap(),
+    goalItemIds: Set<String> = emptySet(),
     /** 关系列表里「跳到那个节点」：脑图中心切过去，抽屉收起让出画面。 */
     onJumpToNode: (String) -> Unit = {},
     /**
@@ -582,24 +579,19 @@ fun NodeSheet(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                // 目标档位（S75 改）：**不再是一个节点档位开关**，而是这个节点在目标里的
-                // 规模摘要（核心 2 · 相关 3 · 了解 1），点开是四个**批量**动作
-                // （整节点设成某一档 / 移出）。
+                // 目标规模（S75b）：这枚是**读数 + 批量动作**，不是档位。
+                // 显示「3 / 12 条在目标里」，点开只两件事：整个加进来 / 整个移出去。
                 //
-                // 为什么还留着它：整节点同档是真实需求（「这个概念整体先背下来」），
-                // 逐条点 15 下没有意义。但它不再叫「这个节点的档位」——节点档现在是
-                // 派生值，能改的只有条目。批量动作和字段是两件事，混在一起才叫两个真相。
+                // 留着它的理由很实在：「这个概念整体先过一遍」是真实需求，
+                // 12 句逐条点 12 下没有意义。批量动作和字段是两件事——
+                // 它不存任何状态，只是替用户连点 N 次。
                 if (goalId != null) {
                     GoalNodeChip(
-                        counts = Triple(
-                            goalItems.values.count { it >= 3 },
-                            goalItems.values.count { it == 2 },
-                            goalItems.values.count { it == 1 },
-                        ),
+                        marked = goalItemIds.size,
                         total = node.statements.size + node.edges.size,
-                        onPick = { w ->
+                        onPick = { inGoal ->
                             scope.launch {
-                                runCatching { actions.setGoalWeight(node, w) }
+                                runCatching { actions.setGoalWeight(node, if (inGoal) 2 else 0) }
                                     .onFailure { }
                             }
                         },
@@ -670,8 +662,8 @@ fun NodeSheet(
                     onShortPage = { if (headerCollapse > 0f) headerCollapse = 0f },
                     // 目标粒度（S75）：逐条标注的入口在陈述页和关系页的行上
                     goalId = goalId,
-                    goalItems = goalItems,
-                    onSetItemWeight = { itemId, w -> actions.setGoalItemWeight(node, itemId, w) },
+                    goalItemIds = goalItemIds,
+                    onToggleItem = { itemId, next -> actions.setGoalItem(node, itemId, next) },
                 )
             }
         }
@@ -1082,10 +1074,10 @@ private fun DetailBody(
      */
     onShortPage: () -> Unit = {},
     onJumpToNode: (String) -> Unit = {},
-    /** 当前目标 id / 条目档位表 / 改档位（S75）。目标为空时三屏都不显示档位控件 */
+    /** 当前目标 id / 在目标里的条目 / 切换归属（S75b）。目标为空时三屏都不显示 chip */
     goalId: String? = null,
-    goalItems: Map<String, Int> = emptyMap(),
-    onSetItemWeight: (suspend (String, Int) -> String)? = null,
+    goalItemIds: Set<String> = emptySet(),
+    onToggleItem: (suspend (String, Boolean) -> String)? = null,
 ) {
     // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
@@ -1124,11 +1116,11 @@ private fun DetailBody(
             when (p) {
                 0 -> StatementList(
                     node, actions.replace, stmtState,
-                    goalId = goalId, goalItems = goalItems, onSetItemWeight = onSetItemWeight,
+                    goalId = goalId, goalItemIds = goalItemIds, onToggleItem = onToggleItem,
                 )
                 1 -> EdgeList(
                     node, relations, allNodes, actions, edgeState, onJumpToNode,
-                    goalId = goalId, goalItems = goalItems, onSetItemWeight = onSetItemWeight,
+                    goalId = goalId, goalItemIds = goalItemIds, onToggleItem = onToggleItem,
                 )
                 else -> ChatPane(
                     node = node,
@@ -1150,10 +1142,10 @@ private fun StatementList(
     onJumpToNode: (String) -> Unit = {},
     /** 当前目标 id（null = 没选目标，逐条档位 chip 不出现） */
     goalId: String? = null,
-    /** 这个节点的条目档位表（条目 id → 3/2/1） */
-    goalItems: Map<String, Int> = emptyMap(),
-    /** (条目 id, 档位) → 内核给的人话。0 = 移出 */
-    onSetItemWeight: (suspend (String, Int) -> String)? = null,
+    /** 这个节点里在目标中的条目 id */
+    goalItemIds: Set<String> = emptySet(),
+    /** (条目 id, 是否进目标) → 内核给的人话 */
+    onToggleItem: (suspend (String, Boolean) -> String)? = null,
 ) {
     val fn = node.statementFootnotes
     val view = LocalView.current
@@ -1254,18 +1246,21 @@ private fun StatementList(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    // 这一句在目标里的档位（S75）：目标是条目粒度，标注入口就在每一句上。
-                    // 只有「有当前目标」时才出现——没建目标的人不需要每行多一枚无关的按钮。
+                    // 这一句在不在这次目标里（S75b）：目标已经是条目粒度，
+                    // 标注入口就在每一句上。没建目标的人不需要每行多一枚无关的按钮。
                     if (goalId != null) {
-                        GoalLevelChip(
-                            weight = goalItems[st.footnoteId],
-                            onPick = { w ->
-                                val set = onSetItemWeight ?: return@GoalLevelChip
-                                val id = st.footnoteId
-                                scope.launch {
-                                    runCatching { set(id, w) }
-                                        .onSuccess { msg = it; isError = false }
-                                        .onFailure { msg = "改档位失败：${it.message}"; isError = true }
+                        val inGoal = st.footnoteId in goalItemIds
+                        GoalInGoalChip(
+                            inGoal = inGoal,
+                            onToggle = {
+                                val set = onToggleItem
+                                if (set != null) {
+                                    val id = st.footnoteId
+                                    scope.launch {
+                                        runCatching { set(id, !inGoal) }
+                                            .onSuccess { msg = it; isError = false }
+                                            .onFailure { msg = "改目标归属失败：${it.message}"; isError = true }
+                                    }
                                 }
                             },
                         )
@@ -1466,8 +1461,8 @@ private fun EdgeList(
     /** 展开区「跳到那个节点」：脑图中心切过去，不是本页自己改数据。 */
     onJumpToNode: (String) -> Unit = {},
     goalId: String? = null,
-    goalItems: Map<String, Int> = emptyMap(),
-    onSetItemWeight: (suspend (String, Int) -> String)? = null,
+    goalItemIds: Set<String> = emptySet(),
+    onToggleItem: (suspend (String, Boolean) -> String)? = null,
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -1600,15 +1595,18 @@ private fun EdgeList(
                             // 这条关系说明在目标里的档位（S75）。入边的说明写在对面那个节点里，
                             // 标不标它属于「那次学习」的意图，不该在这一侧凭空多一个可点控件。
                             if (goalId != null && editable && r.noteId != null) {
-                                GoalLevelChip(
-                                    weight = goalItems[r.noteId],
-                                    onPick = { w ->
-                                        val set = onSetItemWeight ?: return@GoalLevelChip
-                                        val id = r.noteId
-                                        scope.launch {
-                                            runCatching { set(id, w) }
-                                                .onSuccess { msg = it; isError = false }
-                                                .onFailure { msg = "改档位失败：${it.message}"; isError = true }
+                                val inGoal = r.noteId in goalItemIds
+                                GoalInGoalChip(
+                                    inGoal = inGoal,
+                                    onToggle = {
+                                        val set = onToggleItem
+                                        if (set != null) {
+                                            val id = r.noteId
+                                            scope.launch {
+                                                runCatching { set(id, !inGoal) }
+                                                    .onSuccess { msg = it; isError = false }
+                                                    .onFailure { msg = "改目标归属失败：${it.message}"; isError = true }
+                                            }
                                         }
                                     },
                                 )
@@ -2006,19 +2004,12 @@ private fun unusedHeightsGuard(h: SheetHeights) = h.peek
  */
 @Composable
 private fun GoalNodeChip(
-    counts: Triple<Int, Int, Int>,
+    marked: Int,
     total: Int,
-    onPick: (Int) -> Unit,
+    onPick: (Boolean) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    val (core, rel, aware) = counts
-    val marked = core + rel + aware
-    val label = when {
-        marked == 0 -> "＋目标"
-        core > 0 -> "核心 $core"
-        rel > 0 -> "相关 $rel"
-        else -> "了解 $aware"
-    }
+    val label = if (marked == 0) "＋目标" else "$marked / $total 条"
     Box {
         Text(
             label,
@@ -2031,7 +2022,7 @@ private fun GoalNodeChip(
                     if (marked == 0) MaterialTheme.colorScheme.surfaceVariant
                     else MaterialTheme.colorScheme.primaryContainer,
                 )
-                .clickable { if (marked == 0) onPick(2) else open = true }
+                .clickable { if (marked == 0) onPick(true) else open = true }
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -2042,7 +2033,7 @@ private fun GoalNodeChip(
                         if (marked == 0) {
                             "这个节点还没有条目进目标（共 $total 条）"
                         } else {
-                            "已标 $marked / $total 条：核心 $core、相关 $rel、了解 $aware"
+                            "已进目标 $marked / $total 条（逐条改请点每行右侧的小方块）"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2050,15 +2041,13 @@ private fun GoalNodeChip(
                 },
                 onClick = {},
             )
-            listOf(3 to "核心", 2 to "相关", 1 to "了解").forEach { (w, name) ->
-                DropdownMenuItem(
-                    text = { Text("整节点设为$name（$w）", style = MaterialTheme.typography.bodySmall) },
-                    onClick = {
-                        open = false
-                        onPick(w)
-                    },
-                )
-            }
+            DropdownMenuItem(
+                text = { Text("整个节点加进来（$total 条）", style = MaterialTheme.typography.bodySmall) },
+                onClick = {
+                    open = false
+                    onPick(true)
+                },
+            )
             DropdownMenuItem(
                 text = {
                     Text(
@@ -2069,7 +2058,7 @@ private fun GoalNodeChip(
                 },
                 onClick = {
                     open = false
-                    onPick(0)
+                    onPick(false)
                 },
             )
         }

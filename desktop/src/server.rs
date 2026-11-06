@@ -884,7 +884,7 @@ fn agent_exec<'a>(
                 .goals
                 .iter()
                 .find(|g| g.id == *active)
-                .and_then(|g| g.node_weight(&title));
+                .and_then(|g| if g.in_goal(&title) { Some(2) } else { None });
             lock_recover(&prop_store).push(GoalProp {
                 op: "add",
                 title: title.clone(),
@@ -910,7 +910,7 @@ fn agent_exec<'a>(
                 .goals
                 .iter()
                 .find(|g| g.id == *active)
-                .map(|g| g.node_weight(&title).is_some())
+                .map(|g| g.in_goal(&title))
                 .unwrap_or(false);
             if !in_goal {
                 return Ok(format!("「{title}」本来就不在当前目标里，不用移"));
@@ -1284,25 +1284,20 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                 let gf = goals::load(&cfg.repos.current()).unwrap_or_default();
                 match gf.active.as_deref().and_then(|id| gf.goals.iter().find(|g| g.id == id)) {
                     Some(g) => {
-                        let mut core = Vec::new();
-                        let mut rel = Vec::new();
-                        let mut know = Vec::new();
-                        // S75 起权重住在条目上，这里给的是**派生节点档**（最高档）——
-                        // 教练提案仍按节点说话，粒度下沉不影响这段上下文的口径
-                        for t in g.node_titles() {
-                            match g.node_weight(t).unwrap_or(0) {
-                                3 => core.push(t.to_string()),
-                                2 => rel.push(t.to_string()),
-                                _ => know.push(t.to_string()),
-                            }
-                        }
+                        // S75b：二分之后没有「核心/相关/了解」了。教练上下文里
+                        // 只说「这次目标里有哪些节点、各几条」——它提案时只需要这个粒度
+                        // （提案仍然按节点说话：模型的输入是「标题 · 连接数」）。
+                        // 硬凑三档只会让模型以为还能分级，去输出执行不了的档位。
+                        let list: Vec<String> = g
+                            .node_titles()
+                            .into_iter()
+                            .map(|t| format!("{}（{} 条）", t, g.item_count(t)))
+                            .collect();
                         format!(
-                            "\n\n===== 学生当前激活的学习目标：{}（{}） =====\n核心：{}\n相关：{}\n了解：{}\n（学生让你调整目标时，先看现状再动手）",
+                            "\n\n===== 学生当前激活的学习目标：{}（{}） =====\n目标内的节点：{}\n（学生让你调整目标时，先看现状再动手）",
                             g.title,
                             g.id,
-                            if core.is_empty() { "无".into() } else { core.join("、") },
-                            if rel.is_empty() { "无".into() } else { rel.join("、") },
-                            if know.is_empty() { "无".into() } else { know.join("、") },
+                            if list.is_empty() { "无".into() } else { list.join("、") },
                         )
                     }
                     None => "\n\n===== 学生当前激活的学习目标 =====\n（无——学生让你调整目标时，提醒他先去「数据」页建一个）".to_string(),

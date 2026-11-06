@@ -1,6 +1,7 @@
 package com.qql2.condense.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,26 +29,31 @@ class GoalsTest {
         assertEquals(3, goal.nodes["Unity 的 AR Foundation"])
         assertEquals(2, goal.nodes["XREAL SDK 3.0.0 的 26 关节手部追踪"])
         assertEquals(1, goal.logCount)
-        // 核心 = 权重 3 的那两个
-        assertEquals(2, goal.core.size)
     }
 
     @Test
-    fun `条目粒度_节点档由条目派生`() {
-        // S75：权重住在条目上，节点档 = 该节点条目里的最高档
+    fun `条目二分_两种写法都认`() {
+        // S75b：items 是「在目标里的条目 id」数组。旧的数字表也认（>=2 算在，1 算不在）
         val json = """
             {"goals":[{"id":"g1","title":"搞懂编码","created":"2026-11-06T13:00","note":null,
-            "items":{"编码":{"编码-s1":3,"编码-s2":1},"感觉登记":{"感觉登记-s1":2}},
-            "log":[]}],"active":"g1"}
+            "items":{"编码":["编码-s1","编码-s3"]},"log":[]}],"active":"g1"}
         """.trimIndent()
         val g = parseGoals(json).activeGoal!!
-        assertEquals("节点档取条目最高档", 3, g.nodes["编码"])
-        assertEquals(2, g.nodes["感觉登记"])
-        assertEquals(3, g.itemTotal)
-        assertEquals(3, g.itemWeight("编码", "编码-s1"))
-        assertNull(g.itemWeight("编码", "编码-s9"))
-        assertEquals(Triple(1, 0, 1), g.counts("编码"))
-        assertEquals(false, g.isLegacy)
+        assertEquals(2, g.itemCount("编码"))
+        assertEquals(2, g.itemTotal)
+        assertTrue(g.hasItem("编码", "编码-s1"))
+        assertFalse(g.hasItem("编码", "编码-s2"))
+        assertTrue(g.inGoal("编码"))
+        assertEquals("节点级视图只表达「在」", 2, g.nodes["编码"])
+        assertFalse(g.isLegacy)
+
+        // 中途版的数字表：3/2 算在，1 不算
+        val numpad = """
+            {"goals":[{"id":"g1","title":"旧","created":"","note":null,
+            "items":{"编码":{"编码-s1":3,"编码-s2":2,"编码-s3":1}},"log":[]}],"active":"g1"}
+        """.trimIndent()
+        val b = parseGoals(numpad).activeGoal!!
+        assertEquals(listOf("编码-s1", "编码-s2"), b.items["编码"])
     }
 
     @Test
@@ -94,13 +100,6 @@ class GoalsTest {
         assertEquals(setOf("X", "Z"), goal.nodes.keys)
     }
 
-    @Test
-    fun `档位标签与 Web 同值`() {
-        assertEquals("核心", levelLabel(3))
-        assertEquals("相关", levelLabel(2))
-        assertEquals("了解", levelLabel(1))
-        assertEquals("", levelLabel(0))
-    }
 
     @Test
     fun `没有 goals 字段返回空`() {

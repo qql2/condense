@@ -791,16 +791,16 @@ private fun AppRoot(
                                         what
                                     }
                                 },
-                                setGoalItemWeight = { node, itemId, weight ->
-                                    // 单条目的档位（S75）。这是目标粒度下沉后主要的写入路径：
-                                    // 抽屉里每一句/每条关系说明后面那枚小 chip 都走它。
-                                    // 写完 reload——chip 的颜色、脑图角标、复习队列都跟快照走。
+                                setGoalItem = { node, itemId, inGoal ->
+                                    // 单条目的目标归属（S75b）。这是粒度下沉后主要的写入路径：
+                                    // 抽屉里每一句 / 每条关系说明后面那枚 chip 都走它。
+                                    // 写完 reload——chip、脑图淡出、复习队列都跟快照走。
                                     val gid = goalId
                                     if (gid == null) {
                                         ""
                                     } else {
                                         val what = withContext(Dispatchers.IO) {
-                                            CoreOps.goalSetItemWeight(dir, gid, node.title, itemId, weight)
+                                            CoreOps.goalSetItemIn(dir, gid, node.title, itemId, inGoal)
                                         }
                                         reload()
                                         what
@@ -866,11 +866,11 @@ private fun AppRoot(
                         // 复习时就地改目标归属（S75）：写盘但**不在这里重扫**——
                         // 重扫会让队列重算、手里的卡可能当场消失。复习页自己先记本地账，
                         // 会话结束（onSessionEnd）才 reload。
-                        onSetItemWeight = { title, itemId, w ->
+                        onSetItemInGoal = { title, itemId, inGoal ->
                             val gid = goalId
                             if (gid == null) "" else withContext(Dispatchers.IO) {
-                                CoreOps.goalSetItemWeight(
-                                    KnowledgeStore.nodesDir(context), gid, title, itemId, w,
+                                CoreOps.goalSetItemIn(
+                                    KnowledgeStore.nodesDir(context), gid, title, itemId, inGoal,
                                 )
                             }
                         },

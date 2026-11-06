@@ -64,7 +64,6 @@ import com.qql2.condense.data.GoalsFile
 import com.qql2.condense.data.Rating
 import com.qql2.condense.data.ReviewItem
 import com.qql2.condense.data.Srs
-import com.qql2.condense.data.levelLabel
 import com.qql2.condense.data.todayShanghai
 import com.qql2.condense.haptic.Haptics
 import com.qql2.condense.review.PendingItem
@@ -137,7 +136,7 @@ fun ReviewScreen(
      * 复习时就地改某条的目标归属（S75）：(节点标题, 条目 id, 档位)，0 = 移出。
      * 返回内核给的人话。
      */
-    onSetItemWeight: suspend (String, String, Int) -> String = { _, _, _ -> "" },
+    onSetItemInGoal: suspend (String, String, Boolean) -> String = { _, _, _ -> "" },
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -179,18 +178,18 @@ fun ReviewScreen(
     //
     // **不重扫快照**：重扫会让 dueQueue 重算，用户手里的卡可能当场消失——
     // 那是「我还在背这张卡，它自己跑了」。所以本地先记账，下一轮队列再说。
-    var goalEdits by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var goalEdits by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
 
-    fun weightOf(title: String, itemId: String): Int? {
+    fun inGoalOf(title: String, itemId: String): Boolean {
         val k = "$title\u0000$itemId"
-        if (goalEdits.containsKey(k)) return goalEdits[k]?.takeIf { it > 0 }
-        return activeGoal?.items?.get(title)?.get(itemId)
+        goalEdits[k]?.let { return it }
+        return activeGoal?.items?.get(title)?.contains(itemId) == true
     }
 
-    fun pickGoal(title: String, itemId: String, w: Int) {
+    fun toggleGoal(title: String, itemId: String, next: Boolean) {
         scope.launch {
-            runCatching { onSetItemWeight(title, itemId, w) }
-                .onSuccess { goalEdits = goalEdits + ("$title\u0000$itemId" to w) }
+            runCatching { onSetItemInGoal(title, itemId, next) }
+                .onSuccess { goalEdits = goalEdits + ("$title\u0000$itemId" to next) }
                 .onFailure { err = "改目标归属失败：${it.message ?: it.javaClass.simpleName}" }
         }
     }
@@ -438,11 +437,9 @@ fun ReviewScreen(
                         onSkip = ::skip,
                         allDone = handled.containsAll(cardTodo.map { it.id }) && cardTodo.isNotEmpty(),
                         onNext = ::nextCard,
-                        // 目标归属（S75）：只有选了目标时才给（没目标时这一行不该出现）
-                        weightOf = { id -> if (activeGoal == null) null else weightOf(n.title, id) },
-                        onPickGoal = { id, w ->
-                            n.title.let { t -> pickGoal(t, id, w) }
-                        },
+                        // 目标归属（S75b）：只有选了目标时才给（没目标时这一行不该出现）
+                        inGoalOf = { id -> inGoalOf(n.title, id) },
+                        onToggleGoal = { id, next -> n.title.let { t -> toggleGoal(t, id, next) } },
                         showGoal = activeGoal != null,
                         quizSlot = {
                             QuizPanel(
@@ -611,10 +608,9 @@ private fun QueuePage(
             activeGoal?.let { g ->
                 Spacer(Modifier.height(6.dp))
                 Text(
+                    // S75b：不再报「核心/相关」，只报规模与前三个节点
                     "${g.title} · ${g.nodes.size} 个节点 / ${g.itemTotal} 条 · " +
-                        g.nodes.entries.sortedByDescending { it.value }
-                            .take(3)
-                            .joinToString("、") { "${it.key}(${levelLabel(it.value)})" },
+                        g.nodes.keys.take(3).joinToString("、"),
                     style = Ty.caption(),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -727,9 +723,9 @@ private fun CardPage(
     onNext: () -> Unit,
     /** 考试面板（S19/D18）：由 ReviewScreen 提供，状态也留在那边，这里只给位置 */
     quizSlot: @Composable () -> Unit = {},
-    /** 条目 → 目标档位（S75）。没有目标时外面会给 null，这一行就不出现 */
-    weightOf: (String) -> Int? = { null },
-    onPickGoal: (String, Int) -> Unit = { _, _ -> },
+    /** 条目 → 在不在目标里（S75b）。没有目标时 showGoal=false，这一行不出现 */
+    inGoalOf: (String) -> Boolean = { false },
+    onToggleGoal: (String, Boolean) -> Unit = { _, _ -> },
     showGoal: Boolean = false,
 ) {
     // 进场窗口（S29）：一张卡有二十几条，绝大多数是划进来的。
@@ -770,8 +766,8 @@ private fun CardPage(
                     onToggle = { onToggle(item.id) },
                     onRate = { onRate(item, it) },
                     onSkip = { onSkip(item) },
-                    goalWeight = if (showGoal) weightOf(item.id) else null,
-                    onPickGoal = if (showGoal) ({ w: Int -> onPickGoal(item.id, w) }) else null,
+                    inGoal = showGoal && inGoalOf(item.id),
+                    onToggleGoal = if (showGoal) ({ next: Boolean -> onToggleGoal(item.id, next) }) else null,
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
@@ -971,10 +967,10 @@ private fun ReviewItemCard(
     onToggle: () -> Unit,
     onRate: (Rating) -> Unit,
     onSkip: () -> Unit,
-    /** 这条在目标里的档位（null = 没选目标或不在目标里） */
-    goalWeight: Int? = null,
-    /** 非 null = 显示「这次目标里」那一行；3/2/1 设档，0 = 移出 */
-    onPickGoal: ((Int) -> Unit)? = null,
+    /** 这条在不在这次目标里 */
+    inGoal: Boolean = false,
+    /** 非 null = 显示「这次目标里」那一行（true = 加进来） */
+    onToggleGoal: ((Boolean) -> Unit)? = null,
 ) {
     // 折叠态只露「考什么」，**不露答案**。
     //
@@ -1134,12 +1130,12 @@ private fun ReviewItemCard(
             // 折叠态要保持「题目 → 核对」这条直线：复习时的主任务是回忆与自评，
             // 常驻一枚「相关」会在每次看题时把注意力分走一半。展开之后你已经「处理」
             // 这一条了，此刻改归属最自然——「这条其实不用背」通常就发生在看到答案的瞬间。
-            if (onPickGoal != null) {
+            if (onToggleGoal != null) {
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("这次目标里", style = Ty.caption())
                     Spacer(Modifier.width(8.dp))
-                    GoalLevelChip(weight = goalWeight, onPick = onPickGoal)
+                    GoalInGoalChip(inGoal = inGoal, onToggle = { onToggleGoal(!inGoal) })
                 }
             }
             Spacer(Modifier.height(10.dp))

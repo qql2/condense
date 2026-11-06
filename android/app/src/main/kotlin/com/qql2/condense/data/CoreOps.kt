@@ -508,23 +508,24 @@ object CoreOps {
     private data class GoalWeightReply(val ok: Boolean = false, val what: String = "")
 
     /**
-     * 调整**单个条目**在目标里的权重（S75）：3 核心 / 2 相关 / 1 了解，**0 = 移出**。
+     * 把**一条**条目放进 / 移出这次目标（S75b 二分）。
      * 返回内核给的人话，界面直接显示。
      *
      * 条目 id = 陈述的 footnoteId 或边说明的 noteId（节点文件里那两处 id）。
-     * 实现在 core（`goals::set_item_weight`），与 PC 端同一份。
+     * 实现在 core（`goals::set_item`）。op 名保留 `goal_set_item_weight`
+     * 是为了不改内核里的路由表——参数已经换成语义化的 `in`。
      */
-    fun goalSetItemWeight(
+    fun goalSetItemIn(
         dir: File,
         goalId: String,
         title: String,
         itemId: String,
-        weight: Int,
+        inGoal: Boolean,
     ): String {
         val args = "{\"goalId\":\"${esc(goalId)}\",\"title\":\"${esc(title)}\"," +
-            "\"itemId\":\"${esc(itemId)}\",\"weight\":$weight}"
-        val raw = call(dir, "goal_set_item_weight", args, "调条目档位")
-        return decode<GoalWeightReply>(raw, "调条目档位").what
+            "\"itemId\":\"${esc(itemId)}\",\"in\":$inGoal}"
+        val raw = call(dir, "goal_set_item_weight", args, "改目标归属")
+        return decode<GoalWeightReply>(raw, "改目标归属").what
     }
 
     /**
