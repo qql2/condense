@@ -163,14 +163,18 @@ fun ReviewScreen(
     // 选择记在本机（不改 goals.json，那是 PC 端质检台的文件，手机端只读）；
     // **状态由 MainActivity 持有**——数据页也能切，两处必须是同一个值。
     val activeGoal = remember(goalId, goals) { goals.goals.firstOrNull { it.id == goalId } }
+    // S75：目标模式下队列按**条目**准入（核心+相关），每个节点带一张白名单
     val dueQueue = remember(nodes, today, goalId, goals) {
-        buildQueue(nodes, today, now, activeGoal?.nodes)
+        buildQueue(nodes, today, now, activeGoal)
     }
+    // 白名单按标题索引：会话用的是 title 列表（换卡只动下标），查白名单别再扫 dueQueue
+    val allowedOf = remember(dueQueue) { dueQueue.associate { it.node.title to it.allowed } }
 
     fun loadCard() {
         val title = queue.getOrNull(idx) ?: return
         val n = nodes.firstOrNull { it.title == title } ?: return
-        cardTodo = pendingItems(n, today, now)
+        // 目标模式下这张卡只过白名单里的条目——「了解」的不进这一轮
+        cardTodo = pendingItems(n, today, now, allowedOf[title])
         handled = emptySet()
         expanded = emptySet()
         results = emptyMap()
@@ -182,7 +186,7 @@ fun ReviewScreen(
 
     fun start() {
         if (dueQueue.isEmpty()) return
-        queue = dueQueue.map { it.title }
+        queue = dueQueue.map { it.node.title }
         idx = 0
         ratedCount = 0
         skippedCount = 0
@@ -510,7 +514,7 @@ private fun GoalChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun QueuePage(
-    queue: List<CondenseNode>,
+    queue: List<com.qql2.condense.review.QueueEntry>,
     today: String,
     goals: List<Goal>,
     activeGoal: Goal?,
@@ -576,7 +580,7 @@ private fun QueuePage(
             activeGoal?.let { g ->
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "${g.title} · ${g.nodes.size} 个节点 · " +
+                    "${g.title} · ${g.nodes.size} 个节点 / ${g.itemTotal} 条 · " +
                         g.nodes.entries.sortedByDescending { it.value }
                             .take(3)
                             .joinToString("、") { "${it.key}(${levelLabel(it.value)})" },
@@ -588,7 +592,8 @@ private fun QueuePage(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            if (queue.isEmpty()) "队列是空的" else "本轮 ${queue.size} 张 · ${queue.sumOf { com.qql2.condense.review.pendingItems(it, today, LocalDateTime.now()).size }} 条要过",
+            if (queue.isEmpty()) "队列是空的" else "本轮 ${queue.size} 张 · " +
+                "${queue.sumOf { com.qql2.condense.review.pendingItems(it.node, today, LocalDateTime.now(), it.allowed).size }} 条要过",
             style = Ty.row(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -597,8 +602,9 @@ private fun QueuePage(
             Text(
                 if (activeGoal != null) {
                     "这个目标里没有要复习的内容。\n\n" +
-                        "目标只包含 goals.json 里显式列出的节点，而且它们还得是「正式/你的」" +
-                        "并且有到期的条目。切回「全部」看整个库。"
+                        "目标模式只排被标成「核心 / 相关」的**条目**（句子、关系说明），" +
+                        "而且它们所在的节点还得是「正式/你的」、且今天到期。" +
+                        "想让某几句进队列，去节点抽屉里给它们点上档位；想看整个库就切回「全部」。"
                 } else {
                     "还没有要复习的内容。\n\n" +
                         "复习队列只排「正式」和「你的」节点——候选还没过你的眼，不算数。" +
@@ -630,7 +636,8 @@ private fun QueuePage(
             )
             Spacer(Modifier.height(8.dp))
             LazyColumn {
-                itemsIndexed(queue) { i, n ->
+                itemsIndexed(queue) { i, e ->
+                    val n = e.node
                     // 队列条目也做交错进场：一屏 10 来条同时出现会糊成一片。
                     // **只在进场窗口内**（S29）：窗口过了再划进来的直接出现，
                     // 否则滑快一点就是半屏空白（用户报的就是这个）。
@@ -660,7 +667,7 @@ private fun QueuePage(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            "${com.qql2.condense.review.pendingItems(n, today, LocalDateTime.now()).size} 条",
+                            "${com.qql2.condense.review.pendingItems(n, today, LocalDateTime.now(), e.allowed).size} 条",
                             style = Ty.num(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

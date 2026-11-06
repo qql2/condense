@@ -126,10 +126,9 @@ fun BrainScreen(
     focus: String? = null,
     onFocusConsumed: () -> Unit = {},
     actions: NodeSheetActions = NodeSheetActions(),
-    /** 当前目标 id / 名字 / 节点权重表。三者一起给抽屉里的「目标档位 chip」用。 */
+    /** 当前目标 id（null = 看全库）。目标对象自己从下面那份 [goals] 里查——
+     *  同一个事实只传一次，免得「id 变了名字没变」这种对不上的状态出现。 */
     goalId: String? = null,
-    goalTitle: String? = null,
-    goalWeights: Map<String, Int> = emptyMap(),
     /**
      * 全部目标（S77）：左上角那枚胶囊要就地列出来。**不再是"到别的 tab 才能切"**——
      * 目标模式改的就是这张图的画法，切换它的入口必须在图上。
@@ -156,6 +155,11 @@ fun BrainScreen(
     zoom: BrainZoom = BrainZoom.DEFAULT,
     onZoom: (BrainZoom) -> Unit = {},
 ) {
+    // 当前目标对象与**派生节点档**（S75：节点档 = 该节点条目里的最高档）。
+    // 以前这两个是外部传进来的参数，现在从 goals + goalId 自己算：少一个可能对不上的来源。
+    val activeGoal = remember(goals, goalId) { goals.firstOrNull { it.id == goalId } }
+    val goalTitle = activeGoal?.title
+    val goalWeights = activeGoal?.nodes ?: emptyMap()
     // 主题调色板：脑图的颜色是「关系的语义」，深浅两套都要能分清（见 Theme.kt）
     val bc = LocalBrainColors.current
     // 标签药丸的底色：必须在组合期取，DrawScope 里不能读 MaterialTheme
@@ -1099,7 +1103,7 @@ fun BrainScreen(
                     visible = sheetVisible,
                     goalId = goalId,
                     goalTitle = goalTitle,
-                    goalWeight = goalWeights[sn.title],
+                    goalItems = activeGoal?.items?.get(sn.title).orEmpty(),
                     actions = actions.copy(
                         // 改名后中心切到新名字、抽屉跟过去：旧 title 已经不存在了
                         onRenamed = { newTitle ->

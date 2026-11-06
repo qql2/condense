@@ -33,6 +33,31 @@ class GoalsTest {
     }
 
     @Test
+    fun `条目粒度_节点档由条目派生`() {
+        // S75：权重住在条目上，节点档 = 该节点条目里的最高档
+        val json = """
+            {"goals":[{"id":"g1","title":"搞懂编码","created":"2026-11-06T13:00","note":null,
+            "items":{"编码":{"编码-s1":3,"编码-s2":1},"感觉登记":{"感觉登记-s1":2}},
+            "log":[]}],"active":"g1"}
+        """.trimIndent()
+        val g = parseGoals(json).activeGoal!!
+        assertEquals("节点档取条目最高档", 3, g.nodes["编码"])
+        assertEquals(2, g.nodes["感觉登记"])
+        assertEquals(3, g.itemTotal)
+        assertEquals(3, g.itemWeight("编码", "编码-s1"))
+        assertNull(g.itemWeight("编码", "编码-s9"))
+        assertEquals(Triple(1, 0, 1), g.counts("编码"))
+        assertEquals(false, g.isLegacy)
+    }
+
+    @Test
+    fun `旧文件仍然可用_并标记为待迁移`() {
+        val g = parseGoals(real).activeGoal!!
+        assertEquals(3, g.nodes.size)
+        assertEquals("没迁移时 items 是空的，itemTotal 应为 0", 0, g.itemTotal)
+    }
+
+    @Test
     fun `active 指向不存在的目标时按没有目标处理`() {
         // 不崩、不猜：宁可「没有激活目标」
         val g = parseGoals(real.replace("\"active\":\"g1a1696feb03\"", "\"active\":\"g-gone\""))

@@ -643,6 +643,46 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 .map_err(|e| format!("写 goals: {e}"))?;
             Ok(format!("{{\"ok\":true,\"what\":{}}}", jstr(&what)))
         }
+        "goal_set_item_weight" => {
+            // 条目侧权重（S75）：把**一条陈述/一条边说明**放进目标并设档，
+            // 0 = 这条移出。逻辑在 core（goals::set_item_weight），与 PC 共用同一份。
+            //
+            // 与 goal_set_weight 的分工：那个是「整个节点一个档」（新建目标/AI 起草还在用），
+            // 这个是抽屉里逐条标注用的——目标粒度下沉后，主要入口是它。
+            let root = session_root(dir);
+            let goal_id = str_arg("goalId")?;
+            let node_title = str_arg("title")?;
+            let item_id = str_arg("itemId")?;
+            let weight = a.get("weight").and_then(|v| v.as_i64()).unwrap_or(0);
+            let p = root.join("goals.json");
+            let mut gf = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| condense::goals::GoalsFile::parse(&s).ok())
+                .unwrap_or_default();
+            let what = condense::goals::set_item_weight(
+                &mut gf,
+                &goal_id,
+                &node_title,
+                &item_id,
+                weight,
+            )?;
+            let content = gf.to_json();
+            condense::json_mini::parse_json(&content)
+                .map_err(|e| format!("goals 序列化非法，拒绝写盘: {e}"))?;
+            condense::fsutil::atomic_write(&p, content.as_bytes())
+                .map_err(|e| format!("写 goals: {e}"))?;
+            Ok(format!("{{\"ok\":true,\"what\":{}}}", jstr(&what)))
+        }
+        "goal_expand_legacy" => {
+            // 旧目标（节点档）展开成条目档（S75）。启动时跑一次，幂等。
+            // 返回 `changed=false` 表示没做事（本来就没有旧目标）——界面别弹提示。
+            let root = session_root(dir);
+            let msg = condense::goals::expand_legacy_at(&root.join("goals.json"), &root.join("nodes"))?;
+            Ok(match msg {
+                Some(m) => format!("{{\"ok\":true,\"changed\":true,\"msg\":{}}}", jstr(&m)),
+                None => r#"{"ok":true,"changed":false,"msg":""}"#.to_string(),
+            })
+        }
         "goal_draft_prompt" => {
             // AI 起草目标：手机端自己发请求，内核只负责**说什么**。
             // 与 extract_prompt 同一个分法（手机已有可用的网络栈，内核不养第二套 HTTP）。

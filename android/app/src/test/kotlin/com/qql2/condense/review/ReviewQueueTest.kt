@@ -93,7 +93,7 @@ class ReviewQueueTest {
             node("正式有到期", NodeStatus.FORMAL, statements = listOf("s1" to "s1")),
         )
         val q = buildQueue(nodes, today, now)
-        assertEquals(listOf("正式有到期"), q.map { it.title })
+        assertEquals(listOf("正式有到期"), q.map { it.node.title })
     }
 
     @Test
@@ -105,7 +105,7 @@ class ReviewQueueTest {
         )
         val q = buildQueue(nodes, today, now)
         // 新卡（有未排期条目）最前；逾期 < 过期几天
-        assertEquals(listOf("新卡", "逾期", "全排期"), q.map { it.title })
+        assertEquals(listOf("新卡", "逾期", "全排期"), q.map { it.node.title })
     }
 
     @Test
@@ -116,7 +116,7 @@ class ReviewQueueTest {
             node("今天的", statements = listOf("s1" to "s1")),
         )
         val q = buildQueue(nodes, today, now)
-        assertEquals(listOf("今天的"), q.map { it.title })
+        assertEquals(listOf("今天的"), q.map { it.node.title })
     }
 
     @Test
@@ -126,10 +126,17 @@ class ReviewQueueTest {
             node("甲", statements = listOf("s1" to "s1")),
         )
         val q = buildQueue(nodes, today, now)
-        assertEquals(listOf("甲", "乙"), q.map { it.title })
+        assertEquals(listOf("甲", "乙"), q.map { it.node.title })
     }
 
-    /* ── D27 目标模式：只在显式开启时收敛 ── */
+    /** 造一个目标（S75：权重住在条目上） */
+    private fun goal(items: Map<String, Map<String, Int>>): com.qql2.condense.data.Goal =
+        com.qql2.condense.data.Goal(
+            id = "g1", title = "测试目标", created = "", note = null,
+            items = items, legacyNodes = emptyMap(), logCount = 0,
+        )
+
+    /* ── D27 / S75 目标模式：只在显式开启时收敛 ── */
 
     @Test
     fun `不传目标权重时全部入队_默认行为不变`() {
@@ -142,17 +149,35 @@ class ReviewQueueTest {
     }
 
     @Test
-    fun `只看目标时只排目标内_并按权重降序`() {
+    fun `只看目标时按条目档位准入_核心相关进_了解不进`() {
         val nodes = listOf(
             node("了解项", statements = listOf("s1" to "s1")),
             node("核心项", statements = listOf("s1" to "s1")),
             node("相关项", statements = listOf("s1" to "s1")),
             node("目标外", statements = listOf("s1" to "s1")),
         )
-        val weights = mapOf("核心项" to 3, "相关项" to 2, "了解项" to 1)
-        val q = buildQueue(nodes, today, now, weights)
-        // 权重降序在前：核心 → 相关 → 了解；目标外整个不出现
-        assertEquals(listOf("核心项", "相关项", "了解项"), q.map { it.title })
+        val g = goal(
+            mapOf(
+                "核心项" to mapOf("s1" to 3),
+                "相关项" to mapOf("s1" to 2),
+                // 整节点只有「了解」：这一轮不进队（S75 的准入变化）
+                "了解项" to mapOf("s1" to 1),
+            ),
+        )
+        val q = buildQueue(nodes, today, now, g)
+        assertEquals(listOf("核心项", "相关项"), q.map { it.node.title })
+    }
+
+    @Test
+    fun `同一个节点里只排标了核心相关的条目`() {
+        val nodes = listOf(
+            node("编码", statements = listOf("s1" to "s1", "s2" to "s2", "s3" to "s3")),
+        )
+        val g = goal(mapOf("编码" to mapOf("s1" to 3, "s2" to 1, "s3" to 2)))
+        val e = buildQueue(nodes, today, now, g).single()
+        assertEquals(setOf("s1", "s3"), e.allowed)
+        // 会话里只过白名单内的条目——「了解」的 s2 不该出现在这张卡上
+        assertEquals(listOf("s1", "s3"), pendingItems(e.node, today, now, e.allowed).map { it.id })
     }
 
     @Test
@@ -161,7 +186,21 @@ class ReviewQueueTest {
             node("目标内但是候选", NodeStatus.CANDIDATE, statements = listOf("s1" to "s1")),
             node("目标外", statements = listOf("s1" to "s1")),
         )
-        val q = buildQueue(nodes, today, now, mapOf("目标内但是候选" to 3))
+        val q = buildQueue(nodes, today, now, goal(mapOf("目标内但是候选" to mapOf("s1" to 3))))
         assertTrue(q.isEmpty())
+    }
+
+    @Test
+    fun `白名单外的条目到期也不进队列`() {
+        val nodes = listOf(
+            node(
+                "编码",
+                statements = listOf("s1" to "s1", "s2" to "s2"),
+                srsStmt = mapOf("s1" to Srs(due = "2026-10-01"), "s2" to Srs(due = "2026-10-01")),
+            ),
+        )
+        val g = goal(mapOf("编码" to mapOf("s1" to 3)))
+        val e = buildQueue(nodes, today, now, g).single()
+        assertEquals(listOf("s1"), pendingItems(e.node, today, now, e.allowed).map { it.id })
     }
 }

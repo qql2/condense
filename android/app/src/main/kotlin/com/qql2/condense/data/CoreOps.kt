@@ -508,6 +508,46 @@ object CoreOps {
     private data class GoalWeightReply(val ok: Boolean = false, val what: String = "")
 
     /**
+     * 调整**单个条目**在目标里的权重（S75）：3 核心 / 2 相关 / 1 了解，**0 = 移出**。
+     * 返回内核给的人话，界面直接显示。
+     *
+     * 条目 id = 陈述的 footnoteId 或边说明的 noteId（节点文件里那两处 id）。
+     * 实现在 core（`goals::set_item_weight`），与 PC 端同一份。
+     */
+    fun goalSetItemWeight(
+        dir: File,
+        goalId: String,
+        title: String,
+        itemId: String,
+        weight: Int,
+    ): String {
+        val args = "{\"goalId\":\"${esc(goalId)}\",\"title\":\"${esc(title)}\"," +
+            "\"itemId\":\"${esc(itemId)}\",\"weight\":$weight}"
+        val raw = call(dir, "goal_set_item_weight", args, "调条目档位")
+        return decode<GoalWeightReply>(raw, "调条目档位").what
+    }
+
+    /**
+     * 旧目标（节点档）→ 条目档（S75）。幂等；没做事返回 null。
+     *
+     * 幂等意味着它可以挂在每次启动上：第一次把 N 个节点展开成 M 条，之后每次都是空转。
+     * **必须真的跑一次**，否则条目级界面看到一个空目标（items 为空），
+     * 而复习队列还是老口径——两边对不上。
+     */
+    fun goalExpandLegacy(dir: File): String? {
+        val raw = call(dir, "goal_expand_legacy", "{}", "迁移目标粒度")
+        val r = decode<GoalExpandReply>(raw, "迁移目标粒度")
+        return if (r.changed && r.msg.isNotEmpty()) r.msg else null
+    }
+
+    @Serializable
+    private data class GoalExpandReply(
+        val ok: Boolean = false,
+        val changed: Boolean = false,
+        val msg: String = "",
+    )
+
+    /**
      * 忽略一条提案：从 proposals.json 删掉它，返回剩余条数。
      *
      * 实现在 core（`compare::dismiss`），Web 端 `/api/proposals/dismiss` 用的是同一份。

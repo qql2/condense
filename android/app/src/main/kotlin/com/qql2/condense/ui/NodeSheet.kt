@@ -132,8 +132,14 @@ data class NodeSheetActions(
         { _, _ -> RenameOutcome(0, emptyList()) },
     /** 改名之后视图要跟着走：旧 title 已经不存在了，还留在旧名字上会看到空图。 */
     val onRenamed: (String) -> Unit = {},
-    /** (节点, 权重)。3 核心 / 2 相关 / 1 了解 / 0 移出。返回内核给的人话。 */
+    /** 整节点的**批量**动作：(节点, 权重)。3/2/1 把每条都设成这一档，0 整个移出。 */
     val setGoalWeight: suspend (CondenseNode, Int) -> String = { _, _ -> "" },
+    /**
+     * 单条目的档位（S75）：(节点, 条目 id, 权重)。3 核心 / 2 相关 / 1 了解 / 0 移出。
+     *
+     * 条目 id = 陈述的 footnoteId 或边的 noteId。这是目标粒度下沉后**主要的**标注入口。
+     */
+    val setGoalItemWeight: suspend (CondenseNode, String, Int) -> String = { _, _, _ -> "" },
     /**
      * (节点, 这段话, 要覆盖的旧陈述 id, 复习问句)。
      * absorbs 为空 = 纯追加，不动任何旧陈述；question 为空 = 这条陈述在复习里没有题目。
@@ -197,12 +203,18 @@ fun NodeSheet(
     actions: NodeSheetActions = NodeSheetActions(),
     /** 全库节点：只给「加一条关系」的目标选择器用（要能搜到任何节点）。 */
     allNodes: List<CondenseNode> = emptyList(),
-    /** 当前目标 id（null = 不限目标）。为空时抽屉里不显示权重 chip。 */
+    /** 当前目标 id（null = 不限目标）。为空时抽屉里不显示档位 chip。 */
     goalId: String? = null,
     /** 当前目标的名字，chip 上显示用。 */
     goalTitle: String? = null,
-    /** 这个节点在当前目标里的权重（null = 不在目标里）。 */
-    goalWeight: Int? = null,
+    /**
+     * 这个节点的**条目档位表**（条目 id → 3/2/1），来自当前目标（S75）。
+     * 空表 = 这个节点在目标里一条都没标（或者压根没选目标）。
+     *
+     * 以前这里只有一个 `goalWeight: Int?`——那是节点档。现在节点档是派生值，
+     * 界面上要逐条标注，就必须拿到整张表。
+     */
+    goalItems: Map<String, Int> = emptyMap(),
     /** 关系列表里「跳到那个节点」：脑图中心切过去，抽屉收起让出画面。 */
     onJumpToNode: (String) -> Unit = {},
     /**
@@ -570,12 +582,21 @@ fun NodeSheet(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                // 目标权重 chip：只有「有当前目标」时才出现。
-                // Web 端这枚 chip 在节点页头部（GoalChip），手机端放这里——同一个位置语义：
-                // 「这个节点在我的学习计划里是什么档位」。
+                // 目标档位（S75 改）：**不再是一个节点档位开关**，而是这个节点在目标里的
+                // 规模摘要（核心 2 · 相关 3 · 了解 1），点开是四个**批量**动作
+                // （整节点设成某一档 / 移出）。
+                //
+                // 为什么还留着它：整节点同档是真实需求（「这个概念整体先背下来」），
+                // 逐条点 15 下没有意义。但它不再叫「这个节点的档位」——节点档现在是
+                // 派生值，能改的只有条目。批量动作和字段是两件事，混在一起才叫两个真相。
                 if (goalId != null) {
-                    GoalWeightChip(
-                        weight = goalWeight,
+                    GoalNodeChip(
+                        counts = Triple(
+                            goalItems.values.count { it >= 3 },
+                            goalItems.values.count { it == 2 },
+                            goalItems.values.count { it == 1 },
+                        ),
+                        total = node.statements.size + node.edges.size,
                         onPick = { w ->
                             scope.launch {
                                 runCatching { actions.setGoalWeight(node, w) }
@@ -647,6 +668,10 @@ fun NodeSheet(
                     tabState = tab,
                     onJumpToNode = onJumpToNode,
                     onShortPage = { if (headerCollapse > 0f) headerCollapse = 0f },
+                    // 目标粒度（S75）：逐条标注的入口在陈述页和关系页的行上
+                    goalId = goalId,
+                    goalItems = goalItems,
+                    onSetItemWeight = { itemId, w -> actions.setGoalItemWeight(node, itemId, w) },
                 )
             }
         }
@@ -1057,6 +1082,10 @@ private fun DetailBody(
      */
     onShortPage: () -> Unit = {},
     onJumpToNode: (String) -> Unit = {},
+    /** 当前目标 id / 条目档位表 / 改档位（S75）。目标为空时三屏都不显示档位控件 */
+    goalId: String? = null,
+    goalItems: Map<String, Int> = emptyMap(),
+    onSetItemWeight: (suspend (String, Int) -> String)? = null,
 ) {
     // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
@@ -1093,8 +1122,14 @@ private fun DetailBody(
         // 两栏在同一个可裁剪的容器里才好算「隐藏了百分之多少」。
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { p ->
             when (p) {
-                0 -> StatementList(node, actions.replace, stmtState)
-                1 -> EdgeList(node, relations, allNodes, actions, edgeState, onJumpToNode)
+                0 -> StatementList(
+                    node, actions.replace, stmtState,
+                    goalId = goalId, goalItems = goalItems, onSetItemWeight = onSetItemWeight,
+                )
+                1 -> EdgeList(
+                    node, relations, allNodes, actions, edgeState, onJumpToNode,
+                    goalId = goalId, goalItems = goalItems, onSetItemWeight = onSetItemWeight,
+                )
                 else -> ChatPane(
                     node = node,
                     onSpeak = { text, absorbs, question ->
@@ -1113,6 +1148,12 @@ private fun StatementList(
     /** 外部传入：上层要靠它判断这一页能不能滚（见 onShortPage） */
     listState: androidx.compose.foundation.lazy.LazyListState,
     onJumpToNode: (String) -> Unit = {},
+    /** 当前目标 id（null = 没选目标，逐条档位 chip 不出现） */
+    goalId: String? = null,
+    /** 这个节点的条目档位表（条目 id → 3/2/1） */
+    goalItems: Map<String, Int> = emptyMap(),
+    /** (条目 id, 档位) → 内核给的人话。0 = 移出 */
+    onSetItemWeight: (suspend (String, Int) -> String)? = null,
 ) {
     val fn = node.statementFootnotes
     val view = LocalView.current
@@ -1213,6 +1254,23 @@ private fun StatementList(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    // 这一句在目标里的档位（S75）：目标是条目粒度，标注入口就在每一句上。
+                    // 只有「有当前目标」时才出现——没建目标的人不需要每行多一枚无关的按钮。
+                    if (goalId != null) {
+                        ItemWeightChip(
+                            weight = goalItems[st.footnoteId],
+                            onPick = { w ->
+                                val set = onSetItemWeight ?: return@ItemWeightChip
+                                val id = st.footnoteId
+                                scope.launch {
+                                    runCatching { set(id, w) }
+                                        .onSuccess { msg = it; isError = false }
+                                        .onFailure { msg = "改档位失败：${it.message}"; isError = true }
+                                }
+                            },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(
                         if (open) "收起" else "展开",
                         style = Ty.caption(),
@@ -1407,6 +1465,9 @@ private fun EdgeList(
     listState: androidx.compose.foundation.lazy.LazyListState,
     /** 展开区「跳到那个节点」：脑图中心切过去，不是本页自己改数据。 */
     onJumpToNode: (String) -> Unit = {},
+    goalId: String? = null,
+    goalItems: Map<String, Int> = emptyMap(),
+    onSetItemWeight: (suspend (String, Int) -> String)? = null,
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -1535,6 +1596,23 @@ private fun EdgeList(
                                 // 理由：每条入边都挂一句同样的话，一屏里全是这行灰字，
                                 // 把真正有用的「关系是什么」淹掉了；而「←」已经说明了方向，
                                 // 想过去改点开这颗关系就有「跳到「X」」——该说的话在那一步说。
+                            }
+                            // 这条关系说明在目标里的档位（S75）。入边的说明写在对面那个节点里，
+                            // 标不标它属于「那次学习」的意图，不该在这一侧凭空多一个可点控件。
+                            if (goalId != null && editable && r.noteId != null) {
+                                ItemWeightChip(
+                                    weight = goalItems[r.noteId],
+                                    onPick = { w ->
+                                        val set = onSetItemWeight ?: return@ItemWeightChip
+                                        val id = r.noteId
+                                        scope.launch {
+                                            runCatching { set(id, w) }
+                                                .onSuccess { msg = it; isError = false }
+                                                .onFailure { msg = "改档位失败：${it.message}"; isError = true }
+                                        }
+                                    },
+                                )
+                                Spacer(Modifier.width(6.dp))
                             }
                             Text(
                                 r.status,
@@ -1916,41 +1994,60 @@ private fun AddEdgeDialog(
 private fun unusedHeightsGuard(h: SheetHeights) = h.peek
 
 /**
- * 节点在当前目标里的档位 chip：核心 / 相关 / 了解 / 未加入。
+ * 一条条目的档位 chip（S75）——目标粒度下沉后**主要的**标注入口。
  *
- * 点开是四个选项（含「移出」）。与 Web 端 GoalChip 同一套语义：
- * - 不在目标里 → 点一下「加入」（默认「相关」，这是最常用的档）
- * - 已在 → 点开选档，或选「移出」
+ * 三种状态，都很短（两字以内），因为它要挤在陈述行右端，和「展开」并排：
+ * - 没标：空心圆环 + 「＋」，点了直接进「相关」（最常用的档，一步到位）
+ * - 已标：档位色底 + 两字档位名（核心 / 相关 / 了解）
+ * - 点已标的：弹出菜单重新选档，或「移出目标」
  *
- * 权重含义（与 core 的 goals::set_weight 一致）：3 核心 / 2 相关 / 1 了解 / 0 移出。
+ * 为什么不用下拉箭头：这一行已经有一个「展开」，再加一个箭头，两个箭头指向不同的
+ * 东西（一个是句子内容，一个是档位），人会点错。**档位用颜色和字说自己**，不再加符号。
  */
 @Composable
-private fun GoalWeightChip(weight: Int?, onPick: (Int) -> Unit) {
+private fun ItemWeightChip(weight: Int?, onPick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val label = when (weight) {
         3 -> "核心"
         2 -> "相关"
         1 -> "了解"
-        else -> "＋目标"
+        else -> "＋"
+    }
+    val bg = when (weight) {
+        3 -> MaterialTheme.colorScheme.primaryContainer
+        2 -> Surface2.accent()
+        1 -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+        else -> Color.Transparent
+    }
+    val fg = when (weight) {
+        3 -> MaterialTheme.colorScheme.onPrimaryContainer
+        2 -> MaterialTheme.colorScheme.primary
+        1 -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
     }
     Box {
         Text(
             label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (weight == null) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onPrimaryContainer,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .background(
-                    if (weight == null) MaterialTheme.colorScheme.surfaceVariant
-                    else MaterialTheme.colorScheme.primaryContainer,
+                .background(bg)
+                .then(
+                    if (weight == null) {
+                        // 没标时只是个细圆环：它是「可以点」的提示，不该抢走句子的注意力
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Transparent)
+                    } else {
+                        Modifier
+                    },
                 )
                 .clickable {
-                    // 不在目标里：一次点击就加入（默认「相关」），不弹菜单——
-                    // 手机上多一步就多一次放弃的机会
+                    // 没标 → 一步设成「相关」；已标 → 打开菜单（含移出）
                     if (weight == null) onPick(2) else open = true
                 }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 7.dp, vertical = 3.dp),
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             listOf(3 to "核心", 2 to "相关", 1 to "了解").forEach { (w, name) ->
@@ -1964,8 +2061,11 @@ private fun GoalWeightChip(weight: Int?, onPick: (Int) -> Unit) {
             }
             DropdownMenuItem(
                 text = {
-                    Text("移出目标", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
+                    Text(
+                        "移出目标",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 },
                 onClick = {
                     open = false
@@ -1975,3 +2075,83 @@ private fun GoalWeightChip(weight: Int?, onPick: (Int) -> Unit) {
         }
     }
 }
+
+/**
+ * 节点的目标规模摘要 chip（S75）。
+ *
+ * 以前这里是「这个节点的档位」，能直接改。现在节点档是派生值，改不动了——
+ * 这一枚改成**读数**（核心 2 · 相关 3 · 了解 1），点开给四个**批量**动作。
+ * 批量动作不是字段：它一次改多条，改完每一行自己的档位就都更新了。
+ */
+@Composable
+private fun GoalNodeChip(
+    counts: Triple<Int, Int, Int>,
+    total: Int,
+    onPick: (Int) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val (core, rel, aware) = counts
+    val marked = core + rel + aware
+    val label = when {
+        marked == 0 -> "＋目标"
+        core > 0 -> "核心 $core"
+        rel > 0 -> "相关 $rel"
+        else -> "了解 $aware"
+    }
+    Box {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (marked == 0) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(
+                    if (marked == 0) MaterialTheme.colorScheme.surfaceVariant
+                    else MaterialTheme.colorScheme.primaryContainer,
+                )
+                .clickable { if (marked == 0) onPick(2) else open = true }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                enabled = false,
+                text = {
+                    Text(
+                        if (marked == 0) {
+                            "这个节点还没有条目进目标（共 $total 条）"
+                        } else {
+                            "已标 $marked / $total 条：核心 $core、相关 $rel、了解 $aware"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                onClick = {},
+            )
+            listOf(3 to "核心", 2 to "相关", 1 to "了解").forEach { (w, name) ->
+                DropdownMenuItem(
+                    text = { Text("整节点设为$name（$w）", style = MaterialTheme.typography.bodySmall) },
+                    onClick = {
+                        open = false
+                        onPick(w)
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        "整个节点移出目标",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                },
+                onClick = {
+                    open = false
+                    onPick(0)
+                },
+            )
+        }
+    }
+}
+

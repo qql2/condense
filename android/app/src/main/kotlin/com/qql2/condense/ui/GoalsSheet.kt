@@ -294,7 +294,9 @@ internal fun GoalsSheet(
             goals.forEach { g ->
                 GoalRow(
                     label = g.title,
-                    detail = "${g.nodes.size} 个节点",
+                    // S75：规模的真实口径是**条目**（句子/关系说明），不是节点。
+                    // 一个节点的 12 句里可能只有 3 句要背，光说「1 个节点」看不出这件事。
+                    detail = "${g.nodes.size} 个节点 · ${g.itemTotal} 条",
                     selected = currentGoalId == g.id,
                     onSelect = {
                         onDismiss()

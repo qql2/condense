@@ -605,8 +605,24 @@ private fun AppRoot(
         }
     }
 
+    /**
+     * 目标粒度迁移（S75）：旧目标（节点档）→ 条目档。
+     *
+     * **放在搬目录之后**：迁移要读 nodes/ 来知道每个节点有哪些条目，
+     * 目录还没定下来就迁，读的是旧位置的文件。
+     *
+     * 幂等，所以挂在每次启动上（内核那边没东西可迁就直接返回 null，零提示）。
+     */
+    suspend fun migrateGoalsIfNeeded() {
+        val msg = withContext(Dispatchers.IO) {
+            runCatching { CoreOps.goalExpandLegacy(KnowledgeStore.nodesDir(context)) }.getOrNull()
+        } ?: return
+        migrateMsg = listOfNotNull(migrateMsg, msg).joinToString("\n")
+    }
+
     LaunchedEffect(Unit) {
         migrateIfNeeded()
+        migrateGoalsIfNeeded()
         reload()
     }
 
@@ -688,11 +704,6 @@ private fun AppRoot(
                             // 上次看到的那个节点：关掉再打开应该回到同一张图。
                             // 只在进入时喂一次初值，之后由 BrainScreen 自己维护。
                             goalId = goalId,
-                            // 目标列表来自快照（goals.json），goalId 是本机偏好——
-                            // 两者可能对不上（比如目标在电脑上被删了），查不到就当没有
-                            goalTitle = snapshot?.goals?.goals?.firstOrNull { it.id == goalId }?.title,
-                            goalWeights = snapshot?.goals?.goals?.firstOrNull { it.id == goalId }?.nodes
-                                ?: emptyMap(),
                             // 脑图上的目标切换入口（S77）：目标模式改的是这张图的画法，
                             // 入口就得在图上。切换逻辑与复习页/知识库页共用 switchGoal 这一份。
                             goals = snapshot?.goals?.goals.orEmpty(),
@@ -775,6 +786,21 @@ private fun AppRoot(
                                     } else {
                                         val what = withContext(Dispatchers.IO) {
                                             CoreOps.goalSetWeight(dir, gid, node.title, weight)
+                                        }
+                                        reload()
+                                        what
+                                    }
+                                },
+                                setGoalItemWeight = { node, itemId, weight ->
+                                    // 单条目的档位（S75）。这是目标粒度下沉后主要的写入路径：
+                                    // 抽屉里每一句/每条关系说明后面那枚小 chip 都走它。
+                                    // 写完 reload——chip 的颜色、脑图角标、复习队列都跟快照走。
+                                    val gid = goalId
+                                    if (gid == null) {
+                                        ""
+                                    } else {
+                                        val what = withContext(Dispatchers.IO) {
+                                            CoreOps.goalSetItemWeight(dir, gid, node.title, itemId, weight)
                                         }
                                         reload()
                                         what
