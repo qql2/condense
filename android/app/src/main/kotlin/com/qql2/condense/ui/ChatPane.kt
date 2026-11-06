@@ -54,6 +54,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.chat.AiJobs
 import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatConfig
 import com.qql2.condense.chat.ChatMsg
@@ -148,7 +149,8 @@ fun ChatPane(
         busy = true
         lastError = null
         speakNote = null
-        scope.launch {
+        AiJobs.scope.launch {
+            try {
             runCatching { withContext(Dispatchers.IO) { onSpeak(text, absorbs, question) } }
                 .onSuccess { r ->
                     draft = ""
@@ -162,7 +164,9 @@ fun ChatPane(
                     Haptics.confirm(view)
                 }
                 .onFailure { lastError = "入正文失败：${it.message ?: it.javaClass.simpleName}" }
-            busy = false
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -183,7 +187,14 @@ fun ChatPane(
         msgs.add(ChatMsg("user", text))
         busy = true
         Haptics.tick(ctx)
-        scope.launch {
+        // **先把"我问了"落盘**（S92）：原来只在整个往返结束后才 save，
+        // 切后台被杀 / 切页取消时，这句问话连存档都没有，回来像没问过。
+        AiJobs.scope.launch {
+            withContext(Dispatchers.IO) { ChatStore.save(KnowledgeStore.nodesDir(ctx), node.title) }
+        }
+        // 挂进程级作用域（S92）：切到别的标签页会把 ChatPane 整个 dispose，
+        // 用 rememberCoroutineScope 时请求会被连带取消——用户等到一半回来什么都没有。
+        AiJobs.scope.launch {
             val history = msgs.dropLast(1).takeLast(10)
             val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
             val system = Coach.SYSTEM_PROMPT + "\n\n===== 上下文 =====\n" + Coach.buildContext(node)
@@ -226,7 +237,10 @@ fun ChatPane(
                     }
                 }
             }
-            busy = false
+        }.also { job ->
+            // busy 必须在 finally 里复位（S92）：异常/取消时也要回到可用状态，
+            // 否则整个对话面板永久卡在"正在回…"
+            job.invokeOnCompletion { busy = false }
         }
     }
 

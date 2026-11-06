@@ -81,17 +81,55 @@ class ChatApiTest {
     }
 
     @Test
-    fun `content 为空但只有思考过程时要说清楚`() {
+    fun `只有思考没有正文_必须是失败而不是伪成功`() {
         val url = startServer(
             200,
             """{"choices":[{"message":{"role":"assistant","content":null,"reasoning_content":"我先想了想"}}]}""",
         )
         val r = ChatApi(url, "k", "m").chat("s", emptyList(), "q")
+        // S92：旧实现把「（模型只返回了思考过程…）」这句**系统提示**当成正文返回，
+        // 命名流程就把它存成了文件名。现在必须是 Fail，而且原因要能直接给用户看。
+        assertTrue("只有思考必须判失败，不能是 Ok：$r", r is ChatResult.Fail)
+        val why = (r as ChatResult.Fail).reason
+        assertTrue("原因要说清是只有思考：$why", why.contains("思考"))
+        assertTrue("不该把思考内容塞进正文：$why", !why.contains("我先想了想"))
+    }
+
+    @Test
+    fun `思考吃光配额时_失败原因要指向 max_tokens`() {
+        val url = startServer(
+            200,
+            """{"choices":[{"message":{"role":"assistant","content":null,"reasoning_content":"想了很久"},"finish_reason":"length"}]}""",
+        )
+        val r = ChatApi(url, "k", "m").chat("s", emptyList(), "q")
+        assertTrue(r is ChatResult.Fail)
+        val why = (r as ChatResult.Fail).reason
+        assertTrue("要指向 max_tokens 太小：$why", why.contains("max_tokens"))
+    }
+
+    @Test
+    fun `finish_reason 为 length 时标出截断`() {
+        val url = startServer(
+            200,
+            """{"choices":[{"message":{"role":"assistant","content":"写了一半"},"finish_reason":"length"}]}""",
+        )
+        val r = ChatApi(url, "k", "m").chat("s", emptyList(), "q")
         assertTrue(r is ChatResult.Ok)
-        val t = (r as ChatResult.Ok).reply
-        // 静默返回空串最糟：用户会以为模型不想回答
-        assertTrue("应提示只有思考过程：$t", t.contains("只返回了思考过程"))
-        assertTrue("应带上思考内容：$t", t.contains("我先想了想"))
+        val ok = r as ChatResult.Ok
+        assertEquals("写了一半", ok.reply)
+        assertTrue("必须能看出被截断", ok.truncated)
+        assertEquals("length", ok.finishReason)
+    }
+
+    @Test
+    fun `正常结束时没有截断标记`() {
+        val url = startServer(
+            200,
+            """{"choices":[{"message":{"role":"assistant","content":"完整回答"},"finish_reason":"stop"}]}""",
+        )
+        val ok = ChatApi(url, "k", "m").chat("s", emptyList(), "q") as ChatResult.Ok
+        assertTrue(!ok.truncated)
+        assertEquals("stop", ok.finishReason)
     }
 
     @Test
@@ -211,5 +249,24 @@ class ChatApiTest {
             "文案要说清是被取消的：${(result.get() as ChatResult.Fail).reason}",
             (result.get() as ChatResult.Fail).reason.contains("取消"),
         )
+    }
+
+    @Test
+    fun `起名请求要显式关掉思考`() {
+        val url = startServer(200, okBody("手部追踪原理"))
+        val api = ChatApi(url, "k", "m")
+        api.complete(Naming.SYSTEM, Naming.user("x".repeat(200)), Naming.MAX_TOKENS, Naming.TIMEOUT_MS, thinking = false)
+        val body = lastBody.get()
+        // S92：不靠"不传 = 默认开"这种隐含约定。命名只要一行标题，
+        // 思考会把 max_tokens 吃光、正文为空 —— 这正是用户踩到的那个事故。
+        assertTrue("请求体必须显式禁用思考：$body", body.contains("\"thinking\":{\"type\":\"disabled\"}"))
+        assertTrue("起名的 token 预算不能还是 32：$body", body.contains("\"max_tokens\":320"))
+    }
+
+    @Test
+    fun `不指定 thinking 时不发这个字段`() {
+        val url = startServer(200, okBody("ok"))
+        ChatApi(url, "k", "m").complete("s", "u")
+        assertTrue("没要求就别擅自表态：${lastBody.get()}", !lastBody.get().contains("thinking"))
     }
 }

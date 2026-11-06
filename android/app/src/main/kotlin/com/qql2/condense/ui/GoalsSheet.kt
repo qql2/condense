@@ -170,7 +170,9 @@ internal fun GoalsSheet(
         }
         drafting = true
         clearAiDraft()
-        scope.launch {
+        // 进程级作用域（S92）：关掉抽屉 / 切 Tab 时抽屉会被 dispose，
+        // 挂在 rememberCoroutineScope 上的请求会被连带取消——钱花了、结果没了。
+        com.qql2.condense.chat.AiJobs.scope.launch {
             runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val dir = com.qql2.condense.data.KnowledgeStore.nodesDir(ctx)
@@ -189,7 +191,11 @@ internal fun GoalsSheet(
                         if (aiMaintain) {
                             val d = com.qql2.condense.chat.GoalMaintain.parse(r.reply)
                             if (d == null) {
-                                draftErr = "AI 这次没给出能用的结果（可能被截断）。再试一次。"
+                                draftErr = if (r.truncated) {
+                                    "回复被 max_tokens 掐断了（思考也会占额度）。再试一次，或先调大设置里的上限。"
+                                } else {
+                                    "AI 这次没给出能用的结果。再试一次。"
+                                }
                             } else {
                                 maintainDraft = d
                                 // 默认全选，但仍要学生点「加入」才写盘
@@ -198,7 +204,11 @@ internal fun GoalsSheet(
                         } else {
                             val g = com.qql2.condense.chat.GoalDraft.parse(r.reply)
                             if (g == null) {
-                                draftErr = "AI 这次没给出能用的结果（可能被截断）。再试一次，或手动新建。"
+                                draftErr = if (r.truncated) {
+                                    "回复被 max_tokens 掐断了（思考也会占额度）。再试一次，或手动新建。"
+                                } else {
+                                    "AI 这次没给出能用的结果。再试一次，或手动新建。"
+                                }
                             } else {
                                 aiDraft = g
                             }
@@ -211,7 +221,7 @@ internal fun GoalsSheet(
             // 两层拼起来会把真正的原因挤到后面。
             }.onFailure { draftErr = it.message ?: it.javaClass.simpleName }
             drafting = false
-        }
+        }.also { job -> job.invokeOnCompletion { drafting = false } }
     }
 
     /** 学生勾选之后才写盘。只增不减；跳过项的原因要说出来，不静默吞掉。 */
@@ -221,7 +231,7 @@ internal fun GoalsSheet(
         if (picks.isEmpty() || applying) return
         applying = true
         draftErr = null
-        scope.launch {
+        com.qql2.condense.chat.AiJobs.scope.launch {
             runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     com.qql2.condense.data.CoreOps.goalApplyAdditions(
@@ -242,7 +252,7 @@ internal fun GoalsSheet(
                 ask = ""
             }.onFailure { draftErr = "加入失败：${it.message ?: it.javaClass.simpleName}" }
             applying = false
-        }
+        }.also { job -> job.invokeOnCompletion { applying = false } }
     }
 
     LaunchedEffect(goals.size, pendingTitle) {

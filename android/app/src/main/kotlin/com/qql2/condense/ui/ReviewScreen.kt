@@ -279,7 +279,9 @@ fun ReviewScreen(
         quizBusy = true
         quizErr = null
         quiz = QuizUi.Asking
-        scope.launch {
+        // 进程级作用域（S92）：切 Tab 会 dispose 这页，rememberCoroutineScope 会连带取消；
+        // 而内核那条 ureq 调用是阻塞 JNI，取消打不断它——请求照跑、结果全丢，白付一次钱。
+        com.qql2.condense.chat.AiJobs.scope.launch {
             try {
                 val dir = KnowledgeStore.nodesDir(context)
                 val q = withContext(Dispatchers.IO) {
@@ -310,7 +312,7 @@ fun ReviewScreen(
         val title = queue.getOrNull(idx) ?: return
         quizBusy = true
         quizErr = null
-        scope.launch {
+        com.qql2.condense.chat.AiJobs.scope.launch {
             try {
                 val dir = KnowledgeStore.nodesDir(context)
                 val v = withContext(Dispatchers.IO) {

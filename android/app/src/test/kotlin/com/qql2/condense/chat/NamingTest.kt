@@ -113,4 +113,21 @@ class NamingTest {
         assertEquals("手部追踪原理.md", MaterialName.fromFirstLine("〔图：架构图〕\n手部追踪原理", stamp))
         assertEquals("手部追踪原理.md", MaterialName.fromFirstLine("![](a.png)\n手部追踪原理", stamp))
     }
+
+    @Test
+    fun `系统提示语不许当文件名`() {
+        // S92 真机事故：命名只给 32 token，思考把配额吃光，ChatApi 把这句话当正文返回，
+        // 于是材料被存成 `模型只返回了思考过程，没有正式回答.md`。
+        assertNull(Naming.parse("（模型只返回了思考过程，没有正式回答）\n我先想了想", stamp))
+        assertNull(Naming.parse("（模型返回了空回复）", stamp))
+        assertNull(Naming.parse("模型报错：{...}", stamp))
+        assertNull(Naming.parse("模型返回了空回复", stamp))
+    }
+
+    @Test
+    fun `正常的短标题仍然通过`() {
+        assertEquals("手部追踪原理.md", Naming.parse("手部追踪原理", stamp))
+        assertEquals("手部追踪原理.md", Naming.parse("「手部追踪原理」", stamp))
+        assertEquals("手部追踪原理.md", Naming.parse("文件名：手部追踪原理。", stamp))
+    }
 }

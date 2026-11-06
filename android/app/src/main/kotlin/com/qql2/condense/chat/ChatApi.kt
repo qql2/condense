@@ -23,7 +23,20 @@ sealed interface ChatResult {
      * 有些兼容层不回 usage，那就都是 0——**不知道就说不知道**，
      * 不要按字数估一个看起来很像的数字，那个数字会被拿去算钱。
      */
-    data class Ok(val reply: String, val inTokens: Int = 0, val outTokens: Int = 0) : ChatResult
+    data class Ok(
+        val reply: String,
+        val inTokens: Int = 0,
+        val outTokens: Int = 0,
+        /**
+         * 回复被 `max_tokens` 掐断了（S92）。`finish_reason == "length"`。
+         *
+         * 为什么要露出来：命名只给 32 token 时，思考过程把预算吃光、正文为空，
+         * 而旧代码把"只有思考"包装成 Ok 并把哨兵串塞进 reply ——
+         * 调用方拿到的是一句"（模型只返回了思考过程…）"，然后把它当文件名存了。
+         */
+        val truncated: Boolean = false,
+        val finishReason: String? = null,
+    ) : ChatResult
 
     /**
      * [retryable] 由 [ChatApi] 内部判断：**网络层断了**才算可重试，请求本身有问题（4xx）不算，
@@ -101,6 +114,14 @@ class ChatApi(
         stream: Boolean = false,
         /** 流式回调：已收到的总字数 + 这一段新增的原文。UI 拿它显示「正在回…」。 */
         onDelta: ((totalChars: Int, chunk: String) -> Unit)? = null,
+        /**
+         * 是否允许模型输出思考过程（S92）。`false` 时显式发 `"thinking":{"type":"disabled"}`。
+         *
+         * 命名这种"只要一行标题"的活儿，思考纯属浪费预算：实测 32 token 全被推理吃掉、
+         * 正文为空。**不靠"不传=默认开"这种隐含约定**——内核 dialogue.rs 早就这么干了。
+         * 传 null = 不表态，交给网关默认。
+         */
+        thinking: Boolean? = null,
     ): ChatResult {
         if (apiKey.isBlank()) return ChatResult.Fail("还没有填 API Key")
         if (endpoint.isBlank()) return ChatResult.Fail("还没有填接口地址")
@@ -111,6 +132,10 @@ class ChatApi(
             append(",{\"role\":\"user\",\"content\":").append(quote(user)).append('}')
             append("],\"temperature\":0.2,\"max_tokens\":").append(maxTokens)
             if (stream) append(",\"stream\":true")
+            if (thinking != null) {
+                append(",\"thinking\":{\"type\":\"").append(if (thinking) "enabled" else "disabled")
+                    .append("\"}")
+            }
             append('}')
         }
         return post(body, timeoutMs, stream, onDelta)
@@ -278,7 +303,13 @@ class ChatApi(
                 val text = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 note(t0, attempt, phase, sent, null, code)
                 val (tin, tout) = extractUsage(text)
-                return ChatResult.Ok(extractContent(text), tin, tout)
+                return when (val p = parsePayload(text)) {
+                    is Parsed.Text -> ChatResult.Ok(
+                        p.text, tin, tout,
+                        truncated = p.finish == "length", finishReason = p.finish,
+                    )
+                    is Parsed.NoText -> ChatResult.Fail(p.reason)
+                }
             }
             // 流式：逐帧读 SSE（`data: {...}` / `data: [DONE]`）。
             // 每帧都是外部输入，坏帧跳过而不是整体失败——网关偶尔塞一行心跳注释很正常。
@@ -286,6 +317,7 @@ class ChatApi(
             var usageIn = 0
             var usageOut = 0
             var frames = 0
+            var finish: String? = null
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 // S80：先看第一行再决定按哪种格式读。
                 // 有些兼容层/代理压根不认 `stream:true`，直接回一整段普通 JSON。
@@ -299,7 +331,13 @@ class ChatApi(
                     val text = line + "\n" + reader.readText()
                     note(t0, attempt, phase, sent, null, code)
                     val (tin, tout) = extractUsage(text)
-                    return ChatResult.Ok(extractContent(text), tin, tout)
+                    return when (val p = parsePayload(text)) {
+                        is Parsed.Text -> ChatResult.Ok(
+                            p.text, tin, tout,
+                            truncated = p.finish == "length", finishReason = p.finish,
+                        )
+                        is Parsed.NoText -> ChatResult.Fail(p.reason)
+                    }
                 }
                 while (line != null) {
                     val t = line.trimStart().removePrefix("\uFEFF")
@@ -315,6 +353,7 @@ class ChatApi(
                         val (ui, uo) = extractUsage(payload)
                         if (ui > 0) usageIn = ui
                         if (uo > 0) usageOut = uo
+                        extractFinish(payload)?.let { finish = it }
                     }
                     line = reader.readLine()
                 }
@@ -327,7 +366,10 @@ class ChatApi(
                     retryable = false,
                 )
             }
-            return ChatResult.Ok(answer.toString(), usageIn, usageOut)
+            return ChatResult.Ok(
+                answer.toString(), usageIn, usageOut,
+                truncated = finish == "length", finishReason = finish,
+            )
         } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
             // 真机实测踩到：某些网络下网关出示的证书 SAN 只有 IP，域名对不上。
             // 原文「Hostname www.packyapi.ai not verified」对用户毫无意义，说清是什么事。
@@ -407,31 +449,54 @@ class ChatApi(
         )
     }
 
+    /** 响应解析结果：要么有正文（附带 finish_reason），要么是一句**能直接给用户看**的失败原因。 */
+    private sealed interface Parsed {
+        data class Text(val text: String, val finish: String?) : Parsed
+        data class NoText(val reason: String) : Parsed
+    }
+
     /**
-     * 从响应里取正文。
+     * 从响应里取正文（S92 重写）。
      *
      * 三种形状都要认：正常 `choices[0].message.content`、
      * 内容是数组的分段格式（部分兼容层会这么回）、以及空正文（模型只给了 reasoning）。
+     *
+     * **旧版最大的错**：正文为空时，把「（模型只返回了思考过程…）」这句**系统提示**
+     * 塞进 reply 里当成功返回。于是调用方（命名）把它当成模型答案，存成了文件名
+     * ——用户看到的 `模型只返回了思考过程，没有正式回答.md` 就是这么来的。
+     * 现在：没有正文就是失败，reason 说清是"思考吃掉了配额"还是"空回复"。
      */
-    private fun extractContent(raw: String): String {
+    private fun parsePayload(raw: String): Parsed {
         val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-            ?: return raw.take(500)
-        root["error"]?.let { return "模型报错：${it.toString().take(300)}" }
+            ?: return Parsed.Text(raw.take(500), null)
+        root["error"]?.let { return Parsed.NoText("模型报错：${it.toString().take(200)}") }
         val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+        val finish = choice?.get("finish_reason")
+            ?.takeIf { it !is JsonNull }?.toString()?.trim('"')
         val msg = choice?.get("message") as? JsonObject
         val delta = choice?.get("delta") as? JsonObject
         // 正文可能在 message.content（标准）、delta.content（把流式帧当整段回）、
         // 或 choices[0].text（老 completions 形状）。三处都看一眼，成本只有几个取值。
         val content = msg?.get("content") ?: delta?.get("content") ?: choice?.get("text")
         val text = contentText(content)
-        if (text.isNotBlank()) return text
-        // 只有 reasoning、没有 content：不要静默返回空串，说清楚发生了什么
+        if (text.isNotBlank()) return Parsed.Text(text, finish)
         val reasoning = contentText(msg?.get("reasoning_content") ?: delta?.get("reasoning_content"))
-        return if (reasoning.isNotBlank()) {
-            "（模型只返回了思考过程，没有正式回答）\n" + reasoning.take(1500)
-        } else {
-            "（模型返回了空回复）"
+        val why = when {
+            reasoning.isNotBlank() && finish == "length" ->
+                "模型把 token 配额全用在思考上了，正文一个字都没留下（max_tokens 太小）"
+            reasoning.isNotBlank() ->
+                "模型只输出了思考过程，没有正式回答"
+            finish == "length" -> "回复被 max_tokens 截断，正文为空"
+            else -> "模型返回了空回复"
         }
+        return Parsed.NoText(why)
+    }
+
+    /** 从一帧里取 `finish_reason`（流式收尾那一帧才有）。 */
+    private fun extractFinish(frame: String): String? {
+        val root = runCatching { json.parseToJsonElement(frame).jsonObject }.getOrNull() ?: return null
+        val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
+        return choice["finish_reason"]?.takeIf { it !is JsonNull }?.toString()?.trim('"')
     }
 
     /**

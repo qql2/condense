@@ -185,9 +185,11 @@ class AiRobustnessTest {
             body = """{"choices":[{"message":{"content":null,"reasoning_content":"想了一下"}}]}""",
         )
         val r = ChatApi(url, "k", "m").complete(system = "s", user = "u")
-        assertTrue("$r", r is ChatResult.Ok)
-        val reply = (r as ChatResult.Ok).reply
-        assertTrue("不该出现字面量 null：$reply", !reply.contains("null"))
-        assertTrue("该退到 reasoning 说明：$reply", reply.contains("想了一下"))
+        // S92 改判：正文为 null 是**失败**，不是"退到 reasoning 说一句然后把那句话当答案"。
+        // 后者害过用户一次——命名把它当文件名存了。
+        assertTrue("content 为 null 不能算成功：$r", r is ChatResult.Fail)
+        val why = (r as ChatResult.Fail).reason
+        assertTrue("不该出现字面量 null：$why", !why.contains("null"))
+        assertTrue("原因要能看懂：$why", why.contains("思考"))
     }
 }

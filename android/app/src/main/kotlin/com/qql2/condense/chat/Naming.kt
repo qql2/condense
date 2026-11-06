@@ -33,8 +33,15 @@ object Naming {
     /** 喂给模型的开头有多长。起名只看开头，没必要把整篇文章发过去。 */
     const val HEAD_CHARS = 1200
 
-    /** 起名要的 token 极少，超时也该短——它挡在「收进材料」前面，不能让用户干等。 */
-    const val MAX_TOKENS = 32
+    /**
+     * 起名要的 token 极少，超时也该短——它挡在「收进材料」前面，不能让用户干等。
+     *
+     * **但 32 是个坑（S92 修）**：推理档模型会把思考也计进同一个 max_tokens，
+     * 32 个字全烧在"嗯让我看看这段讲什么"上，正文一个字都没剩。
+     * 现在给 320：正常起名只花十几个 token，多出来的余量专门留给思考。
+     * 同时调用方显式发 `thinking=disabled`——能从源头省掉这笔浪费，就不靠余量兜。
+     */
+    const val MAX_TOKENS = 320
     const val TIMEOUT_MS = 25_000
 
     const val SYSTEM: String = """你在给一个人的资料库归档。他会给你一段材料的开头，你要给它起一个文件名。
@@ -59,6 +66,13 @@ object Naming {
      * 三种都在这里削掉——**不指望提示词能 100% 约束住它**，提示词是说明、这里才是闸门。
      */
     fun parse(reply: String, stamp: String): String? {
+        // 闸门第一道（S92）：这几句是**我们自己**或网关生成的提示语，不是模型答案。
+        // 之前 ChatApi 把「（模型只返回了思考过程…）」塞进正文，这里把它当文件名存了，
+        // 于是用户看到 `模型只返回了思考过程，没有正式回答.md`。宁可判失败退回首行名。
+        val head = reply.trimStart()
+        if (head.startsWith("（模型") || head.startsWith("模型报错") || head.startsWith("模型返回")) {
+            return null
+        }
         val line = reply.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.isNotBlank() }

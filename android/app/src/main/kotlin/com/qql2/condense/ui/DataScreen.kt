@@ -2046,7 +2046,13 @@ private fun PasteMaterialDialog(
     suspend fun aiName(body: String): String? = withContext(Dispatchers.IO) {
         runCatching {
             val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
-            val r = api.complete(Naming.SYSTEM, Naming.user(body), Naming.MAX_TOKENS, Naming.TIMEOUT_MS)
+            // thinking=false（S92）：起名只要一行标题，思考只会把 token 烧光。
+            // 之前 32 token 全被推理吃掉、正文为空，旧 ChatApi 还把"只有思考"当成功，
+            // 于是文件名变成了「模型只返回了思考过程，没有正式回答」。
+            val r = api.complete(
+                Naming.SYSTEM, Naming.user(body), Naming.MAX_TOKENS, Naming.TIMEOUT_MS,
+                thinking = false,
+            )
             // 记账（S34）：失败也记——失败的请求在网关那侧通常也计费了
             UsageLog.append(
                 ctx,
@@ -2060,8 +2066,16 @@ private fun PasteMaterialDialog(
                 ),
             )
             when (r) {
-                is ChatResult.Ok -> Naming.parse(r.reply, stamp)
-                is ChatResult.Fail -> null
+                is ChatResult.Ok -> Naming.parse(r.reply, stamp).also {
+                    if (it == null) {
+                        com.qql2.condense.data.Diagnostics.append(
+                            "起名解析不出名字 guess=[${r.reply.take(60)}] truncated=${r.truncated}",
+                        )
+                    }
+                }
+                is ChatResult.Fail -> null.also {
+                    com.qql2.condense.data.Diagnostics.append("起名失败：${r.reason}")
+                }
             }
         }.getOrNull()
     }
@@ -2123,7 +2137,9 @@ private fun PasteMaterialDialog(
         val fallback = if (typed.isEmpty()) MaterialName.fromFirstLine(body, stamp) else MaterialName.finish(typed, stamp)
         busy = true
         err = null
-        scope.launch {
+        // 进程级作用域（S92）：粘贴面板关掉、切 Tab、切后台都会让这个子树离开组合，
+        // 挂在 rememberCoroutineScope 上的请求随之取消 —— 用户的材料就停在"正在起名…"。
+        com.qql2.condense.chat.AiJobs.scope.launch {
             var n = fallback
             // 「用户没起名」的唯一判据：他没动过那个输入框。动过就是他要的名字，
             // 不管 AI 觉得多不合适——名字是他的东西，不是我们的。
@@ -2147,6 +2163,13 @@ private fun PasteMaterialDialog(
             busy = false
             phase = null
             if (e == null) onImported(n) else err = e
+        }.also { job ->
+            // 任何一条路径（含异常/取消）都要把面板从"正在收…"放回来，
+            // 否则抽屉会永久卡住、连关都关不掉（S92）
+            job.invokeOnCompletion {
+                busy = false
+                if (phase == "naming" || phase == "saving") phase = null
+            }
         }
     }
 
