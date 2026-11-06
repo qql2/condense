@@ -105,34 +105,38 @@ class PartsTest {
     }
 
     @Test
-    fun `槽位_团少时全画`() {
-        val parts = (0 until 3).map { Part(listOf("n$it"), "n$it") }
-        val slots = minimapSlots(parts, 1)
+    fun `四角_团少时一团一角按大小排`() {
+        val parts = (0 until 3).map { Part(List(it + 1) { i -> "n$i" }, "n0") }
+        val slots = cornerSlots(parts, 1)
         assertEquals(3, slots.size)
+        assertEquals(
+            listOf(Corner.TOP_START, Corner.TOP_END, Corner.BOTTOM_START),
+            slots.map { it.corner },
+        )
         assertTrue(slots.none { it.rest })
-        assertEquals(listOf(0, 1, 2), slots.map { it.partIndex })
     }
 
     @Test
-    fun `槽位_团多时前五加剩余`() {
+    fun `四角_团多时当前团固定在左上`() {
         val parts = (0 until 30).map { Part(List(it + 1) { i -> "n$i" }, "n0") }
-        val slots = minimapSlots(parts, 0)
-        assertEquals(6, slots.size)
-        assertEquals(5, slots.count { !it.rest })
-        assertTrue(slots.last().rest)
-        // 剩余格装的是第 6..30 团（大小 6..30）的合计 = 450
-        assertEquals((6..30).sum(), slots.last().count)
+        val slots = cornerSlots(parts, 12)
+        assertEquals(4, slots.size)
+        assertEquals("当前团必须落在左上角，位置固定才记得住", Corner.TOP_START, slots[0].corner)
+        assertEquals(12, slots[0].partIndex)
+        assertTrue("第 4 个角是剩余合计", slots[3].rest)
     }
 
     @Test
-    fun `槽位_当前团必须到场`() {
-        val parts = (0 until 30).map { Part(List(it + 1) { i -> "n$i" }, "n0") }
-        val slots = minimapSlots(parts, 20)
-        assertTrue("当前团被并进剩余就找不到『我在哪』了", slots.any { it.partIndex == 20 })
+    fun `四角_剩余角装的是没上角那些团的合计`() {
+        val parts = (0 until 10).map { Part(List(it + 1) { i -> "n$i" }, "n0") }
+        val slots = cornerSlots(parts, 0)
+        val chosen = slots.filter { !it.rest }.map { it.partIndex }.toSet()
+        val expect = parts.indices.filter { it !in chosen }.sumOf { parts[it].size }
+        assertEquals(expect, slots.last().count)
     }
 
     @Test
-    fun `槽位_空输入返回空`() {
-        assertTrue(minimapSlots(emptyList(), -1).isEmpty())
+    fun `四角_空输入返回空`() {
+        assertTrue(cornerSlots(emptyList(), -1).isEmpty())
     }
 }

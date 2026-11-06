@@ -1037,6 +1037,25 @@ fun BrainScreen(
                 }
             }
 
+            // 未连通子图的四角云团（S90）：一团一角，当前团固定左上。
+            // 必须是画布的兄弟节点——塞进左下那个 Column 里就只能贴一个角。
+            if (parts.size > 1) {
+                CornerClouds(
+                    parts = parts,
+                    currentIndex = currentPart,
+                    onPick = { p ->
+                        // 落点用团里的枢纽：它是这一团里最像"中心"的那个，
+                        // 一进去就能看见这团的大部分结构，而不是掉在一个只有一条边的末端。
+                        if (p.hub != center) {
+                            Haptics.segmentTick(hapticView)
+                            from = center
+                            prevCenter = center
+                            center = p.hub
+                        }
+                    },
+                )
+            }
+
             // 目标模式（S77）的入口在**画布外面**（见上面 Column 的 GoalRail）。
             // 第一版是浮在左上角的一枚胶囊：那里是脑图布局里"最空的一块"——这个假设只在
             // 邻居少的时候成立。邻居一多，换行带从画布顶端铺下来，左上角立刻被填满，
@@ -1051,31 +1070,6 @@ fun BrainScreen(
                     .navigationBarsPadding()
                     .padding(start = 12.dp, bottom = 10.dp),
             ) {
-            // 不连通时才出现（S87）：连通图里它没有任何信息，出现就是噪音。
-            // 放在图例上方——左下角是脑图布局里唯一"永远空着"的角落（EDGE_B 就是为它留的）。
-            androidx.compose.animation.AnimatedVisibility(
-                visible = parts.size > 1,
-                enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
-                exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
-            ) {
-                Box(Modifier.padding(bottom = 6.dp)) {
-                    BrainMinimap(
-                        parts = parts,
-                        currentIndex = currentPart,
-                        onPick = { p ->
-                            // 落点用团里的枢纽：它是这一团里最像"中心"的那个，
-                            // 一进去就能看见这团的大部分结构，而不是掉在一个只有一条边的末端。
-                            if (p.hub != center) {
-                                Haptics.segmentTick(hapticView)
-                                from = center
-                                prevCenter = center
-                                center = p.hub
-                            }
-                        },
-                    )
-                }
-            }
-
             // 图例（S11/S21）：
             // 1) 整块由 `layers.legend` 控制，**默认关**——用户原话「下面这个图例太多了，
             //    而且显得莫名其妙」。图例是第一次见到这套编码时的辅助，熟了就是噪音。

@@ -87,29 +87,54 @@ private fun hubOf(
 /** 某个节点落在哪一团；不在任何一团里返回 null。 */
 fun partOf(parts: List<Part>, title: String): Part? = parts.firstOrNull { title in it.titles }
 
-/** 缩略图上的一个显示槽：多少节点 + 代表哪个团。`rest` = 剩余小团的合计。 */
-data class MiniSlot(val count: Int, val partIndex: Int, val rest: Boolean)
+/** 屏幕四角之一（S90）：云团不再是"一块缩略图"，而是四个角各一团。 */
+enum class Corner { TOP_START, TOP_END, BOTTOM_START, BOTTOM_END }
+
+/** 一个角上的云团：代表哪一团、多少节点、是不是"剩余合计"。 */
+data class CornerSlot(
+    val corner: Corner,
+    val count: Int,
+    val partIndex: Int,
+    val rest: Boolean,
+)
 
 /**
- * 挑哪些团上缩略图（S87）。
+ * 挑哪四团上角（S90）。
  *
- * 实测这个库有 30+ 个连通分量，绝大多数是孤立节点。全画出来是一片碎石子，
- * 看不出结构还显得脏。所以：前 `max-1` 团各占一格，其余合进一格「剩余」。
+ * 用户原话：「未联通子图云团，不用全聚在左下角。屏幕四个角，四个角各放一个云团。」
  *
- * **当前团必须在场**：它在剩余里时，用它顶掉最后一格——否则用户在那块缩略图里
- * 找不到"我在哪"，这个控件就失去了一半意义。
- *
- * 「剩余」格点了也要有落点：指向剩下那些团里最大的那个（`parts` 已按大小降序）。
+ * 规则：
+ * - ≤4 团：一团一角，按大小降序；
+ * - >4 团：**当前团固定在左上角**（位置固定才记得住），再补最大的两团，
+ *   剩下的合成第 4 个角的「剩余」团——点了去剩下那些里最大的那个；
+ * - 当前团永远在场：它要是小而挤不进前 3，就顶掉第 3 个。
  */
-fun minimapSlots(parts: List<Part>, currentIndex: Int, max: Int = 6): List<MiniSlot> {
+fun cornerSlots(parts: List<Part>, currentIndex: Int): List<CornerSlot> {
     if (parts.isEmpty()) return emptyList()
-    if (parts.size <= max) return parts.indices.map { MiniSlot(parts[it].size, it, false) }
-    val keep = (0 until max - 1).toMutableList()
-    if (currentIndex >= 0 && currentIndex !in keep) {
-        keep[keep.lastIndex] = currentIndex
+    val corners = Corner.entries
+    // 当前团永远排第一 → 永远落在左上角。团少的时候也要这样：
+    // 位置会随团大小变的话，用户每次都得重新找"我在哪"。
+    val ordered = ArrayList<Int>(parts.size)
+    if (currentIndex in parts.indices) ordered.add(currentIndex)
+    parts.indices.forEach { if (it !in ordered) ordered.add(it) }
+
+    if (parts.size <= corners.size) {
+        return ordered.mapIndexed { k, idx -> CornerSlot(corners[k], parts[idx].size, idx, false) }
     }
-    val out = keep.map { MiniSlot(parts[it].size, it, false) }.toMutableList()
-    val rest = parts.indices.filter { it !in keep }
-    out.add(MiniSlot(rest.sumOf { parts[it].size }, rest.first(), rest = true))
+    val chosen = ordered.take(corners.size - 1).toMutableList()
+    val out = chosen.mapIndexed { k, idx -> CornerSlot(corners[k], parts[idx].size, idx, false) }
+        .toMutableList()
+    // 第 4 个角：其余所有团的合计
+    val rest = parts.indices.filter { it !in chosen }
+    if (rest.isNotEmpty()) {
+        out.add(
+            CornerSlot(
+                corners[out.size.coerceAtMost(corners.lastIndex)],
+                rest.sumOf { parts[it].size },
+                rest.first(),
+                rest = true,
+            ),
+        )
+    }
     return out
 }
