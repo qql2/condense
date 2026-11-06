@@ -84,6 +84,7 @@ import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.TextWidth
 import com.qql2.condense.brain.buildNeighbors
 import com.qql2.condense.brain.edgeLabel
+import com.qql2.condense.brain.placeEdgeLabels
 import com.qql2.condense.brain.edgeTypeName
 import com.qql2.condense.brain.relationsOf
 import com.qql2.condense.brain.layoutBrain
@@ -429,47 +430,39 @@ fun BrainScreen(
     //  1. 位置要在 dp 空间避让（绘制层只有像素，碰撞判断会跟着屏幕密度飘）；
     //  2. 文字宽度要真的量一次（「父话题」3 字和「被提及」3 字宽度不同，估常数必然压字）；
     //  3. 放不下就不放——宁可没有标签，也不能压在节点文字上。
+    //
+    // 第 3 条曾经被实现成"只朝中心退"（S79 修）：那条路径撞的恰恰是中心胶囊本身，
+    // 于是短边上标签会**静默消失**（用户报的「提取与迁移 → 巩固 这条线没有字」）。
+    // 现在搜索是双向的、并且会退到线外，算法本体在 brain/EdgeLabels.kt（纯函数、有单测）。
     val labelStyle = remember { TextStyle(fontSize = 9.sp, color = bc.text) }
     val labelLayouts = remember(layout, neighbors, bc, layers.edgeLabels) {
         // 关掉时不测量也不放置：这一步是布局期最贵的（每条边都要试位置避让）
         if (!layers.edgeLabels) return@remember LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>()
         val l = layout ?: return@remember LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>()
-        data class Rect(val x0: Float, val y0: Float, val x1: Float, val y1: Float) {
-            fun hits(o: Rect) = !(x1 < o.x0 || x0 > o.x1 || y1 < o.y0 || y0 > o.y1)
-        }
-        val taken = mutableListOf<Rect>()
-        l.positions.forEach { (title, pt) ->
-            val b = l.boxes[title] ?: return@forEach
-            taken += Rect(pt.x - b.w / 2, pt.y - b.h / 2, pt.x + b.w / 2, pt.y + b.h / 2)
-        }
-        taken += Rect(
-            l.cx - l.centerBox.w / 2, l.cy - l.centerBox.h / 2,
-            l.cx + l.centerBox.w / 2, l.cy + l.centerBox.h / 2,
+        // 一条边一个排版结果：宽高要真量（「父话题」3 字和「被提及」3 字宽度不同）
+        val laid = neighbors.mapNotNull { n ->
+            val tl = measurer.measure(AnnotatedString(edgeLabel(n.edgeType, n.dir)), style = labelStyle)
+            n.title to (tl to (tl.size.width / density + 6f))
+        }.toMap()
+        // 位置算法在 brain/EdgeLabels.kt（纯函数、有单测）。这里只喂尺寸、收落点。
+        val spots = placeEdgeLabels(
+            cx = l.cx,
+            cy = l.cy,
+            centerBox = l.centerBox,
+            positions = l.positions,
+            boxes = l.boxes,
+            order = neighbors.map { it.title },
+            sizeOf = { t ->
+                val (tl, w) = laid[t] ?: (null to 0f)
+                w to (tl?.size?.height?.div(density)?.plus(4f) ?: 0f)
+            },
         )
-        val out = LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>()
-        for (n in neighbors) {
-            val pt = l.positions[n.title] ?: continue
-            val text = edgeLabel(n.edgeType, n.dir)
-            val tl = measurer.measure(AnnotatedString(text), style = labelStyle)
-            val w = tl.size.width / density + 6f
-            val h = tl.size.height / density + 4f
-            // 从 58% 往中心退，直到不撞；退到 18% 还撞就不放（Web 同款策略）
-            var t = 0.58f
-            var placed: Pt? = null
-            while (t >= 0.18f) {
-                val lx = l.cx + (pt.x - l.cx) * t
-                val ly = l.cy + (pt.y - l.cy) * t - 9f
-                val r = Rect(lx - w / 2, ly - h / 2, lx + w / 2, ly + h / 2)
-                if (taken.none { it.hits(r) }) {
-                    taken += r
-                    placed = Pt(lx, ly)
-                    break
-                }
-                t -= 0.05f
+        LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>().apply {
+            for ((title, s) in spots) {
+                val (tl, w) = laid[title] ?: continue
+                put(title, Triple(Pt(s.x, s.y), tl, w))
             }
-            if (placed != null) out[n.title] = Triple(placed, tl, w)
         }
-        out
     }
 
     // 离场节点要用**旧布局**的文字排版（它们已经不在新布局里了）
