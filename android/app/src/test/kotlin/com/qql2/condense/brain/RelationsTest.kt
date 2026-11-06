@@ -1,6 +1,7 @@
 package com.qql2.condense.brain
 
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.EDGE_TYPES
 import com.qql2.condense.data.Edge
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.data.Srs
@@ -85,5 +86,49 @@ class RelationsTest {
         assertEquals(2, r.size)
         assertEquals("被用到", r[0].label) // 出边：B 被我用到
         assertEquals("用到", r[1].label)   // 入边：B 用到了我
+    }
+
+    @Test
+    fun `Base 出边写下层_入边写上层`() {
+        // A -Base-> B = A 建立在 B 之上：A 在上、B 在下。
+        // 旧词「基座 / 基于」里「基于」省略主语，最易读成「中心基于对面」→ 上下正好说反。
+        val a = n("上层概念", listOf(Edge("Base", "下层基础", "正式", "e-1", "")))
+        val b = n("下层基础")
+        val all = listOf(a, b)
+
+        val fromA = relationsOf(a, all)
+        assertEquals("out", fromA[0].dir)
+        assertEquals("下层", fromA[0].label)
+        assertEquals("下层基础", fromA[0].target)
+
+        val fromB = relationsOf(b, all)
+        assertEquals("in", fromB[0].dir)
+        assertEquals("上层", fromB[0].label)
+        assertEquals("上层概念", fromB[0].target)
+    }
+
+    @Test
+    fun `脑图连线标签与类型名分工_类型名不带方向`() {
+        assertEquals("下层", edgeLabel("Base", "out"))
+        assertEquals("上层", edgeLabel("Base", "in"))
+        // 「基础」这层语义由中性类型名补回，不塞进方向标签
+        assertEquals("基础依赖", edgeTypeName("Base"))
+        assertTrue("方向标签里不该混进类型名", edgeLabel("Base", "out") != edgeTypeName("Base"))
+        assertTrue("类型名不该带方向", !edgeTypeName("Base").contains("下层"))
+    }
+
+    @Test
+    fun `方向标签都不超过三个字`() {
+        // S79：短边上的标签按真实像素找位置，4 字会把相邻标签挤掉。
+        // 这条护栏防止以后又有人写「它的下层基础」这种读得通但放不下的词。
+        EDGE_TYPES.forEach { t ->
+            listOf("out", "in").forEach { dir ->
+                val label = edgeLabel(t, dir)
+                assertTrue(
+                    "$t/$dir 的标签「$label」超过 3 字，短边上会挤掉相邻标签",
+                    label.length <= 3,
+                )
+            }
+        }
     }
 }

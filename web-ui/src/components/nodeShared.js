@@ -24,16 +24,31 @@ export const shortFid = (id) => '[' + String(id || '').split('-').pop() + ']'
 // 同样是展示用——完整 id 留在 md 里，溯源不靠肉眼。
 export const shortSrc = (src) => (src || '').replace(/\[\^[^\]]*-(s\d+)\]/g, '[^$1]')
 
+// 边的读法 / 类型标签：`源 —label→ 目标` 要能读成一句人话（A —基于→ B）。
+// 类型下拉、ChatPanel 的「加一条关系」也用这张表。
+// **不要**拿它当脑图的入边线标签：线标签说的是「对面那个节点是什么」，不是这条边叫什么。
 export const EDGE_LABEL = {
   Base: '基于', Child: '子话题', Use: '用到', Mention: '提及', Contradicts: '矛盾',
 }
-// 目标视角读法（qql2 2026-10-24：反向关系要自动反向叫）。EDGE_LABEL 是「源的身份」
-// （A -Child-> B：A 是 B 的子话题；浮层 源—label→目标 本就正确）。脑图线标签与桶位置
-// 同视角——描述「对面节点」相对中心的身份：中心是源（dir=out，对面=目标）用反向词
-// （对面是父话题/基座）；中心是目标（dir=in，对面=源）用原词（对面是子话题/基于）。
+// 脑图**出边**线标签（S81）：描述「对面节点」相对中心的身份，两个方向必须是同构词对。
+// Base 语义是「A 建立在 B 之上」：中心是源（dir=out，对面=目标 B）→ B 是下层基础。
+// 旧的「基座 / 基于」一个名词一个动词，且「基于」没有主语，最易读成「中心基于对面」
+// ——上下正好说反。现在与 Android 的 Relations.edgeLabel 用同一对词。
 // 2026-10-24 自查更正：初版把 dir 条件写反了，导致左区叫子话题、右区叫父话题。
 export const EDGE_LABEL_REV = {
-  Base: '基座', Child: '父话题', Use: '被用到', Mention: '被提及', Contradicts: '矛盾',
+  Base: '下层', Child: '父话题', Use: '被用到', Mention: '被提及', Contradicts: '矛盾',
+}
+// 脑图**入边**线标签：中心是目标（dir=in，对面=源 A）→ A 是上层构建者。
+// 单独一张表，不与 EDGE_LABEL 合并——合并了浮层就会变成「A —上层→ B」，读不通。
+export const EDGE_LABEL_IN = {
+  ...EDGE_LABEL,
+  Base: '上层',
+}
+// 中性类型名（与 Android 的 Relations.edgeTypeName 逐项对齐，S81）：只说「这是哪一类关系」，
+// 不带方向。类型下拉 / 图例 / 只读类型徽章用这张；浮层读法和 AI 动作描述仍用 EDGE_LABEL。
+// 方向标签改成「下层 / 上层」之后，「基础」这层语义由这里的「基础依赖」补回。
+export const EDGE_TYPE_NAME = {
+  Base: '基础依赖', Child: '层级', Use: '使用', Mention: '提及', Contradicts: '矛盾',
 }
 // P1-5 结构编辑：边类型下拉（与后端 writeback::EDGE_TYPES 对齐）
 export const EDGE_TYPES = ['Base', 'Child', 'Use', 'Mention', 'Contradicts']

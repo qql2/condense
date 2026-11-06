@@ -5,7 +5,7 @@ import { NextPendingBtn } from '../components/NextPendingBtn.jsx'
 import { StmtList } from '../components/StmtList.jsx'
 import { EdgeList } from '../components/EdgeList.jsx'
 import { ChatPanel } from '../components/ChatPanel.jsx'
-import { EDGE_LABEL_REV } from '../components/nodeShared.js'
+import { EDGE_LABEL, EDGE_LABEL_REV, EDGE_LABEL_IN } from '../components/nodeShared.js'
 import { sheetHeights, dragHeight, resolveDrag, resolveTab, tabTranslate, pushSample, velocityOf, TABS } from '../lib/sheet.js'
 
 /* The Brain 式层级视图（D25）：中心一个节点，邻居按语义分三区环绕——
@@ -19,7 +19,7 @@ import { sheetHeights, dragHeight, resolveDrag, resolveTab, tabTranslate, pushSa
  * 边语义映射（与 NodeDetail 的 EDGE_LABEL 对齐；方向语义按 edge_types.rs 词表实证）:
  *   Child 按词表「A 是 B 的子项」→ 数据方向 A(子)→B(父)。以我为中心:
  *     我→Y (Child) = 我是 Y 的子项 → Y 在父区(left)；X→我 (Child) = X 是我的子项 → X 在子区(right)
- *   Base（基于）：我→Y = 我建立在 Y 上 → Y 是基座 → 父区(left)；X→我 = X 建立在我上 → 子区(right)
+ *   Base：我→Y = 我建立在 Y 上 → Y 是下层基础 → 父区(left)；X→我 = X 建立在我上 → 上层 → 子区(right)
  *   Use / Mention → jump；Contradicts → jump 但警示红
  */
 
@@ -35,7 +35,8 @@ const FLIP_TRANS = `transform ${FLIP_MS}ms cubic-bezier(.22,.9,.34,1)`
 // 线实际可见约 2.7s；长条因为要读一整句标题，给到 5.2s 再收成小圆。
 const TRAIL_MS = 3600
 const BACK_FOLD_MS = 5200
-const EDGE_LABEL = { Base: '基于', Child: '子话题', Use: '用到', Mention: '提及', Contradicts: '矛盾' }
+// 词表统一从 nodeShared 引入（S81）：线标签说「对面那个节点是谁」，浮层说「这条边怎么读」，
+// 两件事不能共用一张表。EDGE_LABEL 留给浮层，线标签用 REV / IN 两张方向表。
 // 陈述来源徽章（与 NodeDetail 对齐）
 const KIND_META = {
   ai_written: { label: 'AI 新加', cls: 'k-written' },
@@ -49,8 +50,9 @@ function classify(type, dir) {
   // 我→Y = 我是 Y 的子项，Y 是父 → parent；X→我 = X 是我的子项 → child。
   // （D25b 修过 Base，Child 当时漏修——本行即修复，勿再倒回）
   if (type === 'Child') return dir === 'out' ? 'parent' : 'child'
-  // Base（基于）：from 基于 to —— to 是基座（左），from 是其上的构建者（右）。
+  // Base：from 建立在 to 之上 —— to 是下层基础（左），from 是上层构建者（右）。
   // 「3.1.0 基于 3.0.0 迭代」：以 3.0.0 为中心时 3.1.0 是子级，不是父级。
+  // 线标签写「下层 / 上层」（S81），旧词「基座 / 基于」会把上下说反。
   if (type === 'Base') return dir === 'out' ? 'parent' : 'child'
   return 'jump'
 }
@@ -1061,10 +1063,11 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
               textAnchor="middle"
               dominantBaseline="central"
             >
-              {/* 线标签与桶位置同视角：描述「对面节点」的身份（左父区→父话题，右子区→子话题）。
-                  dir=out 中心是源（对面=目标：Child 目标是父）→ 反向词；dir=in 中心是目标
-                  （对面=源：源是子）→ 原词。2026-10-24 自查更正：初版 dir 条件写反了。 */}
-              {n.dir === 'out' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL[n.edgeType] || n.edgeType)}
+              {/* 线标签与桶位置同视角：描述「对面节点」的身份。
+                  dir=out 中心是源（对面=目标）→ EDGE_LABEL_REV；dir=in 中心是目标（对面=源）→ EDGE_LABEL_IN。
+                  Base 出边「下层」、入边「上层」（S81）：A 建立在 B 之上，A 上 B 下。
+                  2026-10-24 自查更正：初版 dir 条件写反了，导致左区叫子话题、右区叫父话题。 */}
+              {n.dir === 'out' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL_IN[n.edgeType] || n.edgeType)}
             </text>
           )
         })}
@@ -1251,7 +1254,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
                         <span className="brain-more-off">不在目标里</span>
                       )}
                       <span className="brain-more-kind">
-                        {n.dir === 'out' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL[n.edgeType] || n.edgeType)}
+                        {n.dir === 'out' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL_IN[n.edgeType] || n.edgeType)}
                       </span>
                     </button>
                   ))}

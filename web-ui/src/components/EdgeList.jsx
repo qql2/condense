@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { goto } from '../App.jsx'
-import { EDGE_LABEL, EDGE_TYPES, VIA_LABEL, fmtTime } from './nodeShared.js'
+import { EDGE_TYPE_NAME, EDGE_TYPES, VIA_LABEL, fmtTime } from './nodeShared.js'
 
 /* 关系列表卡：出边（可改/删/加，带 datalist 补全）+ 入边（只读，去源头节点改）。
  * D26 从 NodeDetail 原样抽出（JSX 逐行保留），详情页与脑图抽屉共用。 */
@@ -72,7 +72,7 @@ export function EdgeList({ node, graph, onEdge }) {
               >
                 {EDGE_TYPES.map((t) => (
                   <option key={t} value={t}>
-                    {EDGE_LABEL[t] || t}
+                    {EDGE_TYPE_NAME[t] || t}
                   </option>
                 ))}
               </select>
@@ -156,7 +156,7 @@ export function EdgeList({ node, graph, onEdge }) {
               >
                 {EDGE_TYPES.map((t) => (
                   <option key={t} value={t}>
-                    {EDGE_LABEL[t] || t}
+                    {EDGE_TYPE_NAME[t] || t}
                   </option>
                 ))}
               </select>
@@ -193,7 +193,7 @@ export function EdgeList({ node, graph, onEdge }) {
           )
           return (
             <div key={i} className={`edge-item edge-in${isCand ? ' edge-cand' : ''}`}>
-              <span className="edge-sel edge-type-ro">{EDGE_LABEL[e.type] || e.type}</span>
+              <span className="edge-sel edge-type-ro">{EDGE_TYPE_NAME[e.type] || e.type}</span>
               <span className="edge-to" onClick={() => goto('node', e.from)} title="点开看那个节点（关系在它那边编辑）">
                 ← {e.from}
               </span>

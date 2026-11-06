@@ -290,7 +290,8 @@ fun buildNeighbors(
 /** Child / Base 的方向语义（D25b 修过 Base，Child 漏改过一次——这里照抄现行规则）。 */
 fun classify(type: String, dir: String): Bucket = when (type) {
     // Child：我→Y 表示我是 Y 的子项，Y 是父
-    // Base（基于）：from 基于 to，to 是基座 —— 以基座为中心时构建者才是子级
+    // Base：from 建立在 to 之上，to 是下层基础、from 是上层构建者
+    // —— 以基础为中心时，建立在其上的那个才是子级（S81 起线标签写「下层 / 上层」）
     "Child", "Base" -> if (dir == "out") Bucket.PARENT else Bucket.CHILD
     else -> Bucket.JUMP
 }

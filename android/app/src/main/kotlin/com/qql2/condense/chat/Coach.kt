@@ -134,5 +134,6 @@ object Coach {
         return if (t.length <= max) t else t.take(max) + "…"
     }
 
-    /* 方向词统一走 brain/Relations.edgeLabel(type, "out")（S48），这里原样复刻了一遍。 */
+    /* 方向词统一走 brain/Relations.edgeLabel(type, "out")（S48），不在这里另抄一份。
+       Base 现在写「下层」：上下文里那行是「对面是下层基础」，不是「我基于它」。 */
 }
