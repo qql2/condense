@@ -884,8 +884,7 @@ fn agent_exec<'a>(
                 .goals
                 .iter()
                 .find(|g| g.id == *active)
-                .and_then(|g| g.nodes.iter().find(|(t, _)| t == &title))
-                .map(|(_, w)| *w);
+                .and_then(|g| g.node_weight(&title));
             lock_recover(&prop_store).push(GoalProp {
                 op: "add",
                 title: title.clone(),
@@ -911,7 +910,7 @@ fn agent_exec<'a>(
                 .goals
                 .iter()
                 .find(|g| g.id == *active)
-                .map(|g| g.nodes.iter().any(|(t, _)| t == &title))
+                .map(|g| g.node_weight(&title).is_some())
                 .unwrap_or(false);
             if !in_goal {
                 return Ok(format!("「{title}」本来就不在当前目标里，不用移"));
@@ -1288,11 +1287,13 @@ fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
                         let mut core = Vec::new();
                         let mut rel = Vec::new();
                         let mut know = Vec::new();
-                        for (t, w) in &g.nodes {
-                            match w {
-                                3 => core.push(t.clone()),
-                                2 => rel.push(t.clone()),
-                                _ => know.push(t.clone()),
+                        // S75 起权重住在条目上，这里给的是**派生节点档**（最高档）——
+                        // 教练提案仍按节点说话，粒度下沉不影响这段上下文的口径
+                        for t in g.node_titles() {
+                            match g.node_weight(t).unwrap_or(0) {
+                                3 => core.push(t.to_string()),
+                                2 => rel.push(t.to_string()),
+                                _ => know.push(t.to_string()),
                             }
                         }
                         format!(

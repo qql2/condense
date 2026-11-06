@@ -713,7 +713,8 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 title: title.clone(),
                 created: condense::extract::now_shanghai(),
                 note: None,
-                nodes: Vec::new(),
+                items: std::collections::BTreeMap::new(),
+                legacy_nodes: Vec::new(),
                 log: vec![condense::goals::stamp_log("手机端新建")],
             });
             let content = gf.to_json();
