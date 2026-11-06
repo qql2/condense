@@ -31,22 +31,23 @@ export const EDGE_LABEL = {
   Base: '基于', Child: '子话题', Use: '用到', Mention: '提及', Contradicts: '矛盾',
 }
 // 脑图**出边**线标签（S81）：描述「对面节点」相对中心的身份，两个方向必须是同构词对。
-// Base 语义是「A 建立在 B 之上」：中心是源（dir=out，对面=目标 B）→ B 是下层基础。
+// Base 语义是「A 建立在 B 之上」：中心是源（dir=out，对面=目标 B）→ B 是底层基础。
 // 旧的「基座 / 基于」一个名词一个动词，且「基于」没有主语，最易读成「中心基于对面」
 // ——上下正好说反。现在与 Android 的 Relations.edgeLabel 用同一对词。
 // 2026-10-24 自查更正：初版把 dir 条件写反了，导致左区叫子话题、右区叫父话题。
 export const EDGE_LABEL_REV = {
-  Base: '下层', Child: '父话题', Use: '被用到', Mention: '被提及', Contradicts: '矛盾',
+  Base: '底层', Child: '父话题', Use: '被用到', Mention: '被提及', Contradicts: '矛盾',
 }
-// 脑图**入边**线标签：中心是目标（dir=in，对面=源 A）→ A 是上层构建者。
-// 单独一张表，不与 EDGE_LABEL 合并——合并了浮层就会变成「A —上层→ B」，读不通。
+// 脑图**入边**线标签：中心是目标（dir=in，对面=源 A）→ A 是顶层构建者。
+// 单独一张表，不与 EDGE_LABEL 合并——合并了浮层就会变成「A —顶层→ B」，读不通。
 export const EDGE_LABEL_IN = {
   ...EDGE_LABEL,
-  Base: '上层',
+  Base: '顶层',
 }
 // 中性类型名（与 Android 的 Relations.edgeTypeName 逐项对齐，S81）：只说「这是哪一类关系」，
 // 不带方向。类型下拉 / 图例 / 只读类型徽章用这张；浮层读法和 AI 动作描述仍用 EDGE_LABEL。
-// 方向标签改成「下层 / 上层」之后，「基础」这层语义由这里的「基础依赖」补回。
+// S83 起方向标签定稿「底层 / 顶层」（绝对端点，不再用「上下层」这种相对位置词）；
+// 「基础」这层语义仍由这里的「基础依赖」补回，中性名没动。
 export const EDGE_TYPE_NAME = {
   Base: '基础依赖', Child: '层级', Use: '使用', Mention: '提及', Contradicts: '矛盾',
 }

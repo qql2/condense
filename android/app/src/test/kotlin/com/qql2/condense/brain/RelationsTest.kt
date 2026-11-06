@@ -89,38 +89,40 @@ class RelationsTest {
     }
 
     @Test
-    fun `Base 出边写下层_入边写上层`() {
-        // A -Base-> B = A 建立在 B 之上：A 在上、B 在下。
+    fun `Base 出边写底层_入边写顶层`() {
+        // S83：从「下层 / 上层」改判为「底层 / 顶层」——上下是相对位置，
+        // 顶底是绝对端点，不会被读成「相邻的两层」。方向映射本身没变。
+        // A -Base-> B = A 建立在 B 之上：A 在顶、B 在底。
         // 旧词「基座 / 基于」里「基于」省略主语，最易读成「中心基于对面」→ 上下正好说反。
-        val a = n("上层概念", listOf(Edge("Base", "下层基础", "正式", "e-1", "")))
-        val b = n("下层基础")
+        val a = n("顶层概念", listOf(Edge("Base", "底层基础", "正式", "e-1", "")))
+        val b = n("底层基础")
         val all = listOf(a, b)
 
         val fromA = relationsOf(a, all)
         assertEquals("out", fromA[0].dir)
-        assertEquals("下层", fromA[0].label)
-        assertEquals("下层基础", fromA[0].target)
+        assertEquals("底层", fromA[0].label)
+        assertEquals("底层基础", fromA[0].target)
 
         val fromB = relationsOf(b, all)
         assertEquals("in", fromB[0].dir)
-        assertEquals("上层", fromB[0].label)
-        assertEquals("上层概念", fromB[0].target)
+        assertEquals("顶层", fromB[0].label)
+        assertEquals("顶层概念", fromB[0].target)
     }
 
     @Test
     fun `脑图连线标签与类型名分工_类型名不带方向`() {
-        assertEquals("下层", edgeLabel("Base", "out"))
-        assertEquals("上层", edgeLabel("Base", "in"))
+        assertEquals("底层", edgeLabel("Base", "out"))
+        assertEquals("顶层", edgeLabel("Base", "in"))
         // 「基础」这层语义由中性类型名补回，不塞进方向标签
         assertEquals("基础依赖", edgeTypeName("Base"))
         assertTrue("方向标签里不该混进类型名", edgeLabel("Base", "out") != edgeTypeName("Base"))
-        assertTrue("类型名不该带方向", !edgeTypeName("Base").contains("下层"))
+        assertTrue("类型名不该带方向", !edgeTypeName("Base").contains("底层"))
     }
 
     @Test
     fun `方向标签都不超过三个字`() {
         // S79：短边上的标签按真实像素找位置，4 字会把相邻标签挤掉。
-        // 这条护栏防止以后又有人写「它的下层基础」这种读得通但放不下的词。
+        // 这条护栏防止以后又有人写「它的底层基础」这种读得通但放不下的词。
         EDGE_TYPES.forEach { t ->
             listOf("out", "in").forEach { dir ->
                 val label = edgeLabel(t, dir)

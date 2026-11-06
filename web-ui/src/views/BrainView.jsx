@@ -19,7 +19,7 @@ import { sheetHeights, dragHeight, resolveDrag, resolveTab, tabTranslate, pushSa
  * 边语义映射（与 NodeDetail 的 EDGE_LABEL 对齐；方向语义按 edge_types.rs 词表实证）:
  *   Child 按词表「A 是 B 的子项」→ 数据方向 A(子)→B(父)。以我为中心:
  *     我→Y (Child) = 我是 Y 的子项 → Y 在父区(left)；X→我 (Child) = X 是我的子项 → X 在子区(right)
- *   Base：我→Y = 我建立在 Y 上 → Y 是下层基础 → 父区(left)；X→我 = X 建立在我上 → 上层 → 子区(right)
+ *   Base：我→Y = 我建立在 Y 上 → Y 是底层基础 → 父区(left)；X→我 = X 建立在我上 → 顶层 → 子区(right)
  *   Use / Mention → jump；Contradicts → jump 但警示红
  */
 
@@ -50,9 +50,10 @@ function classify(type, dir) {
   // 我→Y = 我是 Y 的子项，Y 是父 → parent；X→我 = X 是我的子项 → child。
   // （D25b 修过 Base，Child 当时漏修——本行即修复，勿再倒回）
   if (type === 'Child') return dir === 'out' ? 'parent' : 'child'
-  // Base：from 建立在 to 之上 —— to 是下层基础（左），from 是上层构建者（右）。
+  // Base：from 建立在 to 之上 —— to 是底层基础（左），from 是顶层构建者（右）。
   // 「3.1.0 基于 3.0.0 迭代」：以 3.0.0 为中心时 3.1.0 是子级，不是父级。
-  // 线标签写「下层 / 上层」（S81），旧词「基座 / 基于」会把上下说反。
+  // 线标签写「底层 / 顶层」（S83 定稿；S81 曾用「下层 / 上层」这种相对位置词，
+  // 更早的「基座 / 基于」会把上下说反）。
   if (type === 'Base') return dir === 'out' ? 'parent' : 'child'
   return 'jump'
 }
@@ -1065,7 +1066,7 @@ export default function BrainView({ graph, centerInit, onApprove, onSpeak, onRep
             >
               {/* 线标签与桶位置同视角：描述「对面节点」的身份。
                   dir=out 中心是源（对面=目标）→ EDGE_LABEL_REV；dir=in 中心是目标（对面=源）→ EDGE_LABEL_IN。
-                  Base 出边「下层」、入边「上层」（S81）：A 建立在 B 之上，A 上 B 下。
+                  Base 出边「底层」、入边「顶层」（S83）：A 建立在 B 之上，A 在顶、B 在底。
                   2026-10-24 自查更正：初版 dir 条件写反了，导致左区叫子话题、右区叫父话题。 */}
               {n.dir === 'out' ? (EDGE_LABEL_REV[n.edgeType] || n.edgeType) : (EDGE_LABEL_IN[n.edgeType] || n.edgeType)}
             </text>
