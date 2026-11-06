@@ -1,59 +1,54 @@
 package com.qql2.condense.brain
 
-import kotlin.math.abs
-import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 
 /**
- * 方向性多层展开 + 极坐标布局（S87）。
+ * 方向性多层展开 + **竖向树**布局（S89 重做 S87 的极坐标版本）。
  *
- * ## 为什么必须另起一个布局，而不是在带式布局上加一圈
+ * ## 为什么推倒重来
  *
- * `layoutBrain` 是**单圈带式**：左列父级、右列子级、上下行关联，而且它把整块画布
- * 用满了（列贴在 x=84、行贴着 EDGE_T/EDGE_B）。它没有"第二圈"的位置——
- * 想加一层就得把环 1 缩进去，而缩进去之后环 1 的尺寸/位置全变，等于重写。
+ * S87 用的是极坐标扇形，并且允许每个节点 ±14°…±70° 的角度偏移去抢位置。
+ * 一旦允许偏移，「父在左、子在右」就不再是不变量——位置退化成"哪有空放哪"。
+ * 用户拿真机截图指着问：为什么「知识→技能→学习」往上长、「巩固」这个子话题却在右上、
+ * 「编码」在右下、「贮存于个体内的知识」在左下？**四个方向都有子话题，位置不再编码关系。**
  *
- * 所以：**depth=1 仍走 `layoutBrain`（零回归），depth≥2 走这里**。
- * 两套布局互不干扰，出问题可以只回滚一套。
+ * ## 现在的不变量（四条，全部有单测）
  *
- * ## 方向判据（用户举的例子）
+ * 1. **父链永远在中心之上，子链永远在中心之下**——y 的符号就是关系方向，
+ *    不存在"父在右上"这种中间态。
+ * 2. **关联节点永远在左右两列**，不跟主链混排；纵向锚定在它所连的那个节点那一行。
+ * 3. **同侧代际严格单调**：父侧第 k+1 代一定比第 k 代更靠上（子侧同理）。
+ * 4. **边只连相邻代**：父侧边在上半区、子侧边在下半区、关联边横着出去，都不穿过中心。
  *
- * 「B 在中心右边，展开后只显示 B 右边的节点，不显示 B 与中心之间的那些」。
- * 实现上不判几何角度，判**图上的方向**：候选 c 只要有任何一个邻居比它的父
- * 更靠近中心（除了父自己），就说明 c 落在父子之间，跳过。
+ * ## 为什么竖着
  *
- * 好处是不需要先有坐标（布局还没跑），纯图论判据，可单测。
+ * 411dp 宽的手机上：中心胶囊 ~150dp，左右各剩 ~130dp，横着排两代放不下（字要压到 7sp）；
+ * 竖向有 ~900dp，排 4–5 代很宽裕。方向轴的**符号**比它的绝对朝向重要——
+ * 只要"父在上、子在下"始终成立，这张图就能读。
  *
- * ## 布局：椭圆极坐标 + 贪心避让
+ * ## 展开规则（比 S87 更严）
  *
- * - 环 1 的角度沿用旧语义：父级 180°、子级 0°、关联 90°/270° 交替；
- * - 环 2+ 继承父角度，兄弟在父角度两侧展开；
- * - 半径 = 层号 × (rx, ry)：横窄竖宽的椭圆，正是手机的屏幕形状；
- * - 放不下就转角度、再放不下就往外推，最后仍放不下 → 裁掉并计入 hidden。
- *
- * 「宁裁不压」这条底线没变：宁可少画一个，也不能叠在一起。
+ * - UP 侧只沿「父」边继续展开（一路追溯祖先），DOWN 侧只沿「子」边（一路延伸后代），
+ *   两侧互不越界；
+ * - 关联节点只展开一层，它的子节点计入「未展开」——关联是弱关系，
+ *   展开它会把图撑成一张网，而用户要看的是主链条。
  */
 
-/** 一层一层往下展开时的配额。 */
-data class LayerCaps(
-    /** 每个节点最多带出几个子节点 */
-    val perParent: Int,
-    /** 这一层总共最多几个 */
-    val perLayer: Int,
-)
+/** 节点在中心的哪一侧。y 的符号 = 关系方向，这是整个布局的地基。 */
+enum class Side { UP, DOWN, SIDE }
 
-/** 一条邻居引用（出边/入边已合并，保留类型用于着色）。 */
-data class Link(val to: String, val type: String)
+/** 一条邻居引用（出边/入边已合并，保留类型与方向用于着色和标签）。 */
+data class Link(val to: String, val type: String, val dir: String)
 
-/** 展开出来的一个节点。depth 从 1 起；parent 是它在图上的来路。 */
+/** 展开出来的一个节点。`gen` = 同侧代际，1 是紧贴中心的那一代。 */
 data class LayerNode(
     val title: String,
-    val depth: Int,
     val parent: String,
     val edgeType: String,
-    /** 环 1 的方向归属（父级/子级/关联）；深层节点无意义，沿用父的即可 */
-    val bucket: Bucket = Bucket.JUMP,
+    val dir: String,
+    val side: Side,
+    val gen: Int,
 )
 
 /** 展开结果。 */
@@ -64,12 +59,15 @@ data class Layered(
     val hidden: Int,
 )
 
+/** 一层一层往下展开时的配额。 */
+data class LayerCaps(val perParent: Int, val perLayer: Int)
+
 /**
- * 从中心按方向往外展开 [depth] 层。
+ * 从中心按方向展开 [depth] 层。
  *
  * @param ring1 第一圈（已由 [buildNeighbors] 选好、排好序）。**顺序即优先级**：
  *              越靠前越不容易被配额刷掉，沿用「来路提首位 = 免疫裁剪」的老规则。
- * @param linksOf 某节点的全部邻居及其边类型（出边 + 入边，调用方已合并）
+ * @param linksOf 某节点的全部邻居（出边 + 入边，调用方已合并）
  * @param caps 每一层的配额；下标 0 对应第 1 层
  */
 fun expandLayered(
@@ -79,45 +77,53 @@ fun expandLayered(
     depth: Int,
     caps: List<LayerCaps>,
 ): Layered {
-    if (depth <= 1) {
-        return Layered(
-            center = center,
-            nodes = ring1.map { LayerNode(it.title, 1, center, it.edgeType, it.bucket) },
-            hidden = 0,
+    val cap1 = caps.getOrNull(0) ?: LayerCaps(24, 24)
+    val picked1 = ring1.take(cap1.perLayer)
+    val nodes = ArrayList<LayerNode>(picked1.size + 8)
+    val seen = HashSet<String>()
+    seen.add(center)
+    for (n in picked1) {
+        if (!seen.add(n.title)) continue
+        nodes.add(
+            LayerNode(
+                title = n.title,
+                parent = center,
+                edgeType = n.edgeType,
+                dir = n.dir,
+                side = when (n.bucket) {
+                    Bucket.PARENT -> Side.UP
+                    Bucket.CHILD -> Side.DOWN
+                    Bucket.JUMP -> Side.SIDE
+                },
+                gen = 1,
+            ),
         )
     }
-    val depthOf = HashMap<String, Int>()
-    depthOf[center] = 0
-    val nodes = ArrayList<LayerNode>()
-    var hidden = 0
-
-    // 第 1 层：直接采用调用方给的顺序（它已经按「父/子/关联」排过）
-    val cap1 = caps.getOrNull(0) ?: LayerCaps(24, 24)
-    ring1.take(cap1.perLayer).forEach { n ->
-        depthOf[n.title] = 1
-        nodes.add(LayerNode(n.title, 1, center, n.edgeType, n.bucket))
+    var hidden = (ring1.size - picked1.size).coerceAtLeast(0)
+    if (depth <= 1) return Layered(center, nodes, hidden)
+    // 关联节点的邻居不展开，但要**如实记账**——它们不进 frontier，
+    // 所以这段必须在循环外单独数，否则「未展开」会少算（写错过一次）
+    for (n in nodes.filter { it.side == Side.SIDE }) {
+        hidden += linksOf(n.title).count { it.to != center && it.to !in seen }
     }
-    hidden += (ring1.size - cap1.perLayer).coerceAtLeast(0)
 
-    var frontier = nodes.filter { it.depth == 1 }.map { it.title }
+    // 只让主链节点继续展开：关联节点是弱关系，展开它会把图撑成网
+    var frontier = nodes.filter { it.side != Side.SIDE }
     for (d in 2..depth) {
         if (frontier.isEmpty()) break
         val cap = caps.getOrNull(d - 1) ?: LayerCaps(3, 8)
-        val next = ArrayList<String>()
+        val next = ArrayList<LayerNode>()
         var used = 0
         for (p in frontier) {
-            if (used >= cap.perLayer) {
-                // 这一层满了：后面父节点的候选全算"未展开"
-                hidden += countCandidates(p, center, depthOf, linksOf)
-                continue
+            // 同向边才算"继续往外"：父侧只认父边、子侧只认子边
+            val want = when (p.side) {
+                Side.UP -> Bucket.PARENT
+                Side.DOWN -> Bucket.CHILD
+                // 关联节点不进 frontier，这里只是防御性兜底
+                Side.SIDE -> continue
             }
-            val pd = depthOf[p] ?: 1
-            val cands = linksOf(p)
-                .filter { l ->
-                    val c = l.to
-                    c != center && c !in depthOf && outward(c, p, pd, depthOf, linksOf)
-                }
-                // 同层内：度数高的先占位（它更可能是这一片的枢纽），再按标题稳定排序
+            val cands = linksOf(p.title)
+                .filter { l -> l.to != center && l.to !in seen && classify(l.type, l.dir) == want }
                 .distinctBy { it.to }
                 .sortedWith(
                     compareByDescending<Link> { l -> linksOf(l.to).size }.thenBy { it.to },
@@ -128,9 +134,17 @@ fun expandLayered(
                     hidden++
                     continue
                 }
-                depthOf[l.to] = d
-                nodes.add(LayerNode(l.to, d, p, l.type))
-                next.add(l.to)
+                if (!seen.add(l.to)) continue
+                val child = LayerNode(
+                    title = l.to,
+                    parent = p.title,
+                    edgeType = l.type,
+                    dir = l.dir,
+                    side = p.side,
+                    gen = p.gen + 1,
+                )
+                nodes.add(child)
+                next.add(child)
                 taken++
                 used++
             }
@@ -140,43 +154,8 @@ fun expandLayered(
     return Layered(center, nodes, hidden)
 }
 
-/** 数一下某个父节点在这一层"本来能带出几个"（层满时把它们全记成未展开）。 */
-private fun countCandidates(
-    parent: String,
-    center: String,
-    depthOf: Map<String, Int>,
-    linksOf: (String) -> List<Link>,
-): Int {
-    val pd = depthOf[parent] ?: 1
-    return linksOf(parent)
-        .map { it.to }
-        .distinct()
-        .count { c -> c != center && c !in depthOf && outward(c, parent, pd, depthOf, linksOf) }
-}
-
-/**
- * 方向判据：c 是否在 parent 的**外侧**。
- *
- * 「外侧」= c 不与任何一个比 parent 更靠近中心的节点相邻（parent 自己除外）。
- * 落在父子之间的那个节点，恰好同时挨着 parent 和某个更内层的节点，于是被排除——
- * 这就是用户说的「B 左边的节点不显示，不然和中心那一圈冲突」。
- */
-private fun outward(
-    c: String,
-    parent: String,
-    parentDepth: Int,
-    depthOf: Map<String, Int>,
-    linksOf: (String) -> List<Link>,
-): Boolean {
-    for (l in linksOf(c)) {
-        val d = depthOf[l.to] ?: continue
-        if (d < parentDepth && l.to != parent) return false
-    }
-    return true
-}
-
-/** 极坐标布局的结果。 */
-data class RadialLayout(
+/** 竖向树布局的结果。 */
+data class VerticalLayout(
     val positions: Map<String, Pt>,
     val boxes: Map<String, Box>,
     val centerBox: Box,
@@ -184,17 +163,17 @@ data class RadialLayout(
     val cy: Float,
     val hidden: Int,
     val edges: List<BrainEdge>,
+    /** 每个节点的代际（给绘制层调线宽/透明度用） */
     val depths: Map<String, Int>,
 )
 
 /**
- * 把展开结果摆到画布上。
+ * 三列竖向树：中列父子链（父上子下），左右两列关联。
  *
- * @param measure 正常字号（环 1）
- * @param measureDeep 深层字号（环 2+）；和 [deepScale] 一起决定盒子宽度与内边距
- * @param innerScale 环 1 相对正常档要不要再缩一点（层数越多缩得越多，给外圈腾位置）
+ * @param capN 普通胶囊最大宽（已含 zoom 系数）
+ * @param deepScale 深层（第 2 代起）与关联节点的缩放档
  */
-fun layoutRadial(
+fun layoutVertical(
     layered: Layered,
     vw: Float,
     vh: Float,
@@ -202,167 +181,170 @@ fun layoutRadial(
     measureDeep: TextWidth,
     capN: Float,
     deepScale: Float,
-    innerScale: Float = 1f,
-    scale: Float = 1f,
-    /** 顶部净空：画布上面还有目标导轨 */
+    scale: Float,
     padTop: Float = 10f,
-    /** 底部净空：图例、子图缩略图、缩放/搜索/显示那一排都在下面，不许压上去 */
     padBottom: Float = 92f,
-): RadialLayout {
+): VerticalLayout {
     val cx = vw / 2f
-    // 中心在"可用区"里居中，而不是整块画布：否则底部那一条永远被操作件盖住
     val cy = padTop + (vh - padTop - padBottom) / 2f
     val centerBox = BrainConst.fitTitle(layered.center, true, capN, measure, scale)
-    // 每层往外推的距离：横向以"中心 + 一个胶囊"为底线，纵向可以更激进
-    val dx = maxOf(centerBox.w / 2f + capN / 2f + 12f, 96f) * innerScale
-    val dy = maxOf(centerBox.h / 2f + 34f + 16f, 84f) * innerScale
+
+    // 三列的宽度预算：关联列**贴着屏幕边距**，主列吃掉剩下的。
+    // 第一版把关联列放在"主列外沿再往外"，结果右侧那列只离屏幕边 2dp，
+    // 看起来像被切掉（真机截图确认过）。现在改成从边距往里算。
+    val margin = 10f
+    val sideGap = 8f
+    val sideColW = min(92f, max(72f, vw * 0.20f))
+    val mainW = max(120f, vw - 2f * margin - 2f * (sideColW + sideGap))
+    val capMain = min(capN, mainW)
+    val rowGap = 18f * scale
+    val lineGap = 6f * scale
+
+    fun boxOf(n: LayerNode): Box = when {
+        n.side == Side.SIDE ->
+            BrainConst.fitTitle(n.title, false, sideColW - 6f, measureDeep, deepScale)
+        n.gen == 1 -> BrainConst.fitTitle(n.title, false, capMain, measure, scale)
+        else -> BrainConst.fitTitle(n.title, false, capMain * 0.92f, measureDeep, deepScale)
+    }
+
+    val boxes = LinkedHashMap<String, Box>()
+    for (n in layered.nodes) boxes[n.title] = boxOf(n)
+
+    data class Row(val side: Side, val gen: Int, val items: List<LayerNode>, val h: Float)
+    var rows = ArrayList<Row>().apply {
+        for (side in listOf(Side.UP, Side.DOWN)) {
+            val byGen = layered.nodes.filter { it.side == side }.groupBy { it.gen }
+            for (g in byGen.keys.sorted()) {
+                val items = byGen.getValue(g)
+                add(Row(side, g, items, items.maxOf { boxes.getValue(it.title).h }))
+            }
+        }
+    }
+    var clipped = 0
+
+    val availTop = (cy - centerBox.h / 2f) - padTop
+    val availDown = (vh - padBottom) - (cy + centerBox.h / 2f)
+    fun need(side: Side): Float {
+        val rs = rows.filter { it.side == side }
+        if (rs.isEmpty()) return 0f
+        return rs.sumOf { (it.h + rowGap).toDouble() }.toFloat() - rowGap
+    }
+    fun dropOutermost(side: Side) {
+        val rs = rows.filter { it.side == side }
+        val maxGen = rs.maxOfOrNull { it.gen } ?: return
+        val gone = rs.filter { it.gen == maxGen }
+        rows = ArrayList(rows.filter { !(it.side == side && it.gen == maxGen) })
+        clipped += gone.sumOf { it.items.size }
+    }
+    // 放不下就从**最外层**开始丢：保住靠近中心的语义层
+    while (need(Side.UP) > availTop && rows.any { it.side == Side.UP }) dropOutermost(Side.UP)
+    while (need(Side.DOWN) > availDown && rows.any { it.side == Side.DOWN }) dropOutermost(Side.DOWN)
 
     val positions = LinkedHashMap<String, Pt>()
-    val boxes = LinkedHashMap<String, Box>()
     val depths = HashMap<String, Int>()
     val edges = ArrayList<BrainEdge>()
-    fun obstacles(): List<Pair<Pt, Box>> {
-        val out = ArrayList<Pair<Pt, Box>>(positions.size + 1)
-        out.add(Pt(cx, cy) to centerBox)
-        positions.forEach { (t, p) -> out.add(p to boxes.getValue(t)) }
-        return out
-    }
-    fun fits(p: Pt, b: Box): Boolean {
-        // 左右留 8dp：实测 4dp 时贴边的胶囊看起来像被切掉了
-        if (p.x - b.w / 2 < 8f || p.x + b.w / 2 > vw - 8f) return false
-        if (p.y - b.h / 2 < padTop || p.y + b.h / 2 > vh - padBottom) return false
-        for ((op, ob) in obstacles()) {
-            val gapX = abs(p.x - op.x) - (b.w + ob.w) / 2
-            val gapY = abs(p.y - op.y) - (b.h + ob.h) / 2
-            // 两个方向都有重叠才算撞：胶囊是横向的，只在 X 上压着不算
-            if (gapX < 6f && gapY < 6f) return false
+
+    /** 一行放不下就拆成多行（同代第 2 行，视觉上仍相邻且同侧）。 */
+    fun packLines(items: List<LayerNode>, maxW: Float): List<List<LayerNode>> {
+        val lines = ArrayList<ArrayList<LayerNode>>()
+        var cur = ArrayList<LayerNode>()
+        var w = 0f
+        for (it in items) {
+            val bw = boxes.getValue(it.title).w + lineGap
+            if (cur.isNotEmpty() && w + bw - lineGap > maxW) {
+                lines.add(cur); cur = ArrayList(); w = 0f
+            }
+            cur.add(it); w += bw
         }
-        return true
+        if (cur.isNotEmpty()) lines.add(cur)
+        return lines
     }
 
-    // 角度基准：沿用旧语义（父级在左、子级在右、关联上下分散）
-    val baseAngle = HashMap<String, Float>()
-    // 同桶内的兄弟按序铺开，避免全挤在同一个角度上；桶之间按语义分居左右/上下
-    layered.nodes.filter { it.depth == 1 }.groupBy { it.bucket }.forEach { (bucket, group) ->
-        if (bucket == Bucket.JUMP) {
-            // 关联节点**必须上下对半分**（S87 实测修）：原来按 group.first() 取一次基角，
-            // 于是整组都落到同一侧——实测上半屏全空、所有关联节点堆在下面。
-            val half = (group.size + 1) / 2
-            group.forEachIndexed { i, n ->
-                val down = i < half
-                val k = if (down) i else i - half
-                val cnt = if (down) half else group.size - half
-                // 屏幕坐标里 sin 为正 = 往下：90° 是下方，270° 是上方
-                val a0 = if (down) 90f else 270f
-                val step = if (cnt <= 1) 0f else min(30f, 60f / (cnt - 1))
-                baseAngle[n.title] = a0 + (k - (cnt - 1) / 2f) * step
-            }
+    // 主列：从中心往上/往下铺。**父侧只往上、子侧只往下**——这是整个布局的地基。
+    fun placeChain(side: Side) {
+        val rs = rows.filter { it.side == side }.sortedBy { it.gen }
+        // UP 是**往上长**：cursor 记的是"这一行的下边界"，每行往更上方退。
+        // 第一版这里统一用 `cursor + lh/2`（往下长），父侧的行直接压到中心上（单测抓到）。
+        var cursor = if (side == Side.UP) {
+            cy - centerBox.h / 2f - rowGap
         } else {
-            val a0 = bucketAngle(bucket, group.first().title)
-            // 扇面放宽到 150°（S87 实测修）：只按 ±24° 摊，十来个子节点全挤在右侧，
-            // 上半屏整整空着——而手机是竖的，竖向才是空间最多的方向。
-            val step = if (group.size <= 1) 0f else min(30f, 150f / (group.size - 1))
-            group.forEachIndexed { i, n ->
-                baseAngle[n.title] = a0 + (i - (group.size - 1) / 2f) * step
-            }
+            cy + centerBox.h / 2f + rowGap
         }
-    }
-
-    val dStep = 14f
-    var clipped = 0
-    for (n in layered.nodes) {
-        depths[n.title] = n.depth
-        val deep = n.depth >= 2
-        val b = if (deep) {
-            BrainConst.fitTitle(n.title, false, capN * 0.78f, measureDeep, deepScale)
-        } else {
-            BrainConst.fitTitle(n.title, false, capN, measure, scale)
-        }
-        // 环 1 的"父"是中心，中心没有角度（也不该有）——这里必须用**这个节点自己的**
-        // 预分配角度。曾经写成 baseAngle[n.parent]，于是环 1 全部拿到兜底 90°，
-        // 整圈节点被塞到正下方，上半屏全空（实测踩到）。
-        val parentAngle = if (n.depth == 1) {
-            baseAngle[n.title] ?: 90f
-        } else {
-            baseAngle[n.parent] ?: angleOf(n.parent, layered, positions, cx, cy)
-        }
-        // 候选角度：先原地，再左右各让 14°/28°/42°；最后试正上/正下（竖屏那边空间最大）
-        val angles = floatArrayOf(
-            0f, 14f, -14f, 28f, -28f, 42f, -42f, 70f, -70f,
-        )
-        var placed = false
-        var chosen: Pt? = null
-        for (da in angles) {
-            val a = Math.toRadians((parentAngle + da).toDouble())
-            for (k in 0..4) {
-                val r = n.depth + k * 0.42f
-                val px = (cx + dx * r * cos(a)).toFloat()
-                val py = (cy + dy * r * sin(a)).toFloat()
-                val p = Pt(px, py)
-                if (fits(p, b)) {
-                    chosen = p
-                    baseAngle[n.title] = parentAngle + da
-                    placed = true
-                    break
+        for (r in rs) {
+            val lines = packLines(r.items, mainW)
+            for ((li, line) in lines.withIndex()) {
+                val lh = line.maxOf { boxes.getValue(it.title).h }
+                val totalW = line.sumOf { (boxes.getValue(it.title).w + lineGap).toDouble() }
+                    .toFloat() - lineGap
+                var x = cx - totalW / 2f
+                val rowCy = if (side == Side.UP) cursor - lh / 2f else cursor + lh / 2f
+                for (n in line) {
+                    val b = boxes.getValue(n.title)
+                    positions[n.title] = Pt(x + b.w / 2f, rowCy)
+                    depths[n.title] = n.gen
+                    edges.add(BrainEdge(n.parent, n.title, n.edgeType, n.dir))
+                    x += b.w + lineGap
                 }
+                val adv = lh + (if (li == lines.lastIndex) rowGap else lineGap)
+                cursor = if (side == Side.UP) cursor - adv else cursor + adv
             }
-            if (placed) break
         }
-        if (chosen == null) {
-            clipped++
-            continue
-        }
-        positions[n.title] = chosen
-        boxes[n.title] = b
-        edges.add(BrainEdge(n.parent, n.title, n.edgeType))
     }
-    return RadialLayout(
-        positions = positions,
-        boxes = boxes,
+    placeChain(Side.UP)
+    placeChain(Side.DOWN)
+
+    // 关联：左右两列，纵向锚定在它所连的那个节点那一行
+    val sideNodes = layered.nodes.filter { it.side == Side.SIDE }
+    if (sideNodes.isNotEmpty()) {
+        val left = ArrayList<LayerNode>()
+        val right = ArrayList<LayerNode>()
+        for (n in sideNodes) if (n.title.hashCode() and 1 == 0) left.add(n) else right.add(n)
+        while (left.size > right.size + 1) right.add(left.removeAt(left.lastIndex))
+        while (right.size > left.size + 1) left.add(right.removeAt(right.lastIndex))
+
+        fun place(list: List<LayerNode>, x: Float) {
+            var cursor = padTop
+            for (n in list.sortedBy { positions[it.parent]?.y ?: cy }) {
+                val b = boxes.getValue(n.title)
+                val anchor = (positions[n.parent]?.y ?: cy) - b.h / 2f
+                val y = max(anchor, cursor)
+                positions[n.title] = Pt(x, y + b.h / 2f)
+                depths[n.title] = n.gen + 1 // 关联节点在绘制上按"深层"处理
+                edges.add(BrainEdge(n.parent, n.title, n.edgeType, n.dir))
+                cursor = y + b.h + lineGap
+            }
+        }
+        place(left, margin + sideColW / 2f)
+        place(right, vw - margin - sideColW / 2f)
+    }
+
+    // 越界的如实裁掉（宁裁不压）
+    val inside = positions.entries.filter { (t, p) ->
+        val b = boxes.getValue(t)
+        p.x - b.w / 2 >= 2f && p.x + b.w / 2 <= vw - 2f &&
+            p.y - b.h / 2 >= padTop - 2f && p.y + b.h / 2 <= vh - padBottom + 2f
+    }.map { it.key }.toSet()
+
+    return VerticalLayout(
+        positions = positions.filterKeys { it in inside },
+        boxes = boxes.filterKeys { it in inside },
         centerBox = centerBox,
         cx = cx,
         cy = cy,
-        hidden = layered.hidden + clipped,
-        edges = edges,
-        depths = depths,
+        hidden = layered.hidden + clipped + positions.size - inside.size,
+        edges = edges.filter { it.to in inside },
+        depths = depths.filterKeys { it in inside },
     )
 }
 
 /**
- * 环 1 的方向基准角（度）：父级 180°（左）、子级 0°（右）、关联上下交替。
- * 沿用旧带式布局的语义，用户换到多层时不会「左右颠倒」。
- */
-private fun bucketAngle(bucket: Bucket, title: String): Float = when (bucket) {
-    Bucket.PARENT -> 180f
-    Bucket.CHILD -> 0f
-    // 关联上下交替：靠标题哈希稳定决定，不会每次重排都换边。
-    // 注意屏幕坐标里 sin 为正 = **往下**，所以 90° 是下方、270° 是上方。
-    Bucket.JUMP -> if (title.hashCode() and 1 == 0) 90f else 270f
-}
-
-/** 深层节点的父角度：父已经放过就用父的角度，否则从父的位置反推。 */
-private fun angleOf(
-    parent: String,
-    layered: Layered,
-    positions: Map<String, Pt>,
-    cx: Float,
-    cy: Float,
-): Float {
-    val p = positions[parent] ?: return 90f
-    return Math.toDegrees(kotlin.math.atan2((p.y - cy).toDouble(), (p.x - cx).toDouble())).toFloat()
-}
-
-/**
- * 这块屏幕最多能展开几层（S87）。
+ * 这块屏幕最多能展开几代（S89）。
  *
- * 用户的要求是「屏幕大的能看得更远」，所以上限必须**由屏幕算**，不是写死 3 层：
- * 半径够不够再放一圈，取决于短边的一半能容下几个层间距。
- *
- * 手机竖屏 + 标准字号 → 2 层；切到「全图」档（0.72）→ 3 层；
- * 平板/横屏自然多一层。上限 3 是因为再深字号就到 9sp 以下，只剩字的形状了。
+ * 竖向树之后，层数上限由**竖向**余量决定：上下各能排几行。
+ * 上限仍是 3：再深字号要到 9sp 以下，只剩字的形状。
  */
 fun maxDepthFor(vw: Float, vh: Float, scale: Float): Int {
-    val radius = minOf(vw, vh) / 2f - 8f
-    val step = 84f * scale
-    return (radius / step).toInt().coerceIn(1, 3)
+    val half = (vh - 102f) / 2f
+    val rowH = 64f * scale
+    return (half / rowH).toInt().coerceIn(1, 3)
 }

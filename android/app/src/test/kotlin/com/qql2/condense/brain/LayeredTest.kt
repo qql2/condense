@@ -7,148 +7,124 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 方向性多层展开的断言。
+ * 多层展开 + 竖向树的断言。
  *
- * 这里最要紧的一条是用户明确说出的规则：**展开 B 时不显示 B 与中心之间的节点**。
- * 写成可测的形式就是「候选只要还挨着任何一个更内层的节点（父除外），就不许进来」。
- * 这条判据错了不会崩，只会让图越展越乱——所以必须锁死。
+ * 这里的每一条都对应「图看起来乱」的一个具体成因，不是泛泛的正确性：
+ *  - 父链往上、子链往下 —— 位置必须编码关系方向（S89 的核心）
+ *  - 关联只在左右两列 —— 不许跟主链混排
+ *  - 同侧代际单调 —— 第 2 代不能跑到第 1 代内侧
+ *  - 越界记账 —— 宁裁不压
  */
+
+private fun isCjk(c: Char): Boolean =
+    c in '\u4e00'..'\u9fff' || c in '\u3000'..'\u303f' || c in '\uff00'..'\uffef'
+
+private val measure = TextWidth { text, center ->
+    val size = if (center) 15f else 13f
+    text.sumOf { c -> if (isCjk(c)) 1.0 else 0.55 }.toFloat() * size
+}
+private val measureDeep = TextWidth { text, center ->
+    val size = (if (center) 15f else 13f) * 0.82f
+    text.sumOf { c -> if (isCjk(c)) 1.0 else 0.55 }.toFloat() * size
+}
+
+/** 造图：中心 A；P* 是父（Child 出边）、C* 是子（Child 入边）、J* 是关联（Use）。 */
+private class Graph {
+    val links = HashMap<String, MutableList<Link>>()
+    fun edge(a: String, b: String, type: String) {
+        // a 是 from、b 是 to；对 b 来说这是 in，对 a 来说这是 out
+        links.getOrPut(a) { mutableListOf() }.add(Link(b, type, "out"))
+        links.getOrPut(b) { mutableListOf() }.add(Link(a, type, "in"))
+    }
+
+    fun of(t: String): List<Link> = links[t].orEmpty()
+}
+
+private fun ring(parents: Int, children: Int, jumps: Int): List<Neighbor> {
+    val out = ArrayList<Neighbor>()
+    repeat(parents) { out.add(Neighbor("父级$it", Bucket.PARENT, "parent", "out", "Child")) }
+    repeat(children) { out.add(Neighbor("子级$it", Bucket.CHILD, "child", "in", "Child")) }
+    repeat(jumps) { out.add(Neighbor("关联$it", Bucket.JUMP, "jump", "out", "Use")) }
+    return out
+}
+
+private fun caps() = listOf(
+    LayerCaps(24, 24),
+    LayerCaps(4, 10),
+    LayerCaps(3, 8),
+)
+
 class LayeredTest {
 
-    private fun links(vararg e: Triple<String, String, String>): (String) -> List<Link> {
-        val m = HashMap<String, MutableList<Link>>()
-        for ((a, b, t) in e) {
-            m.getOrPut(a) { mutableListOf() }.add(Link(b, t))
-            m.getOrPut(b) { mutableListOf() }.add(Link(a, t))
-        }
-        return { t -> m[t].orEmpty() }
-    }
-
-    private fun ring1(vararg titles: String): List<Neighbor> =
-        titles.map { Neighbor(it, Bucket.CHILD, "child", "in", "Child") }
-
     @Test
-    fun `一层时不展开`() {
-        val f = links(Triple("A", "B", "Child"))
-        val out = expandLayered("A", ring1("B"), f, depth = 1, caps = listOf(LayerCaps(4, 8)))
-        assertEquals(1, out.nodes.size)
-        assertEquals("A", out.nodes[0].parent)
-        assertEquals(0, out.hidden)
+    fun `一层时按桶分到上_下_关联`() {
+        val g = Graph()
+        g.edge("A", "父1", "Child") // A → 父1：A 是子，父1 是父
+        g.edge("A", "子1", "Child") // 反过来的方向在 ring 里体现
+        val out = expandLayered("A", ring(1, 1, 1), g::of, depth = 1, caps = caps())
+        assertEquals(3, out.nodes.size)
+        assertEquals(Side.UP, out.nodes.first { it.title == "父级0" }.side)
+        assertEquals(Side.DOWN, out.nodes.first { it.title == "子级0" }.side)
+        assertEquals(Side.SIDE, out.nodes.first { it.title == "关联0" }.side)
+        assertTrue("一层全是第 1 代", out.nodes.all { it.gen == 1 })
     }
 
     @Test
-    fun `两层时展开子节点的外侧邻居`() {
-        // A-B 是环 1；B-D 是 B 的外侧（D 只挨着 B）
-        val f = links(Triple("A", "B", "Child"), Triple("B", "D", "Child"))
-        val out = expandLayered(
-            "A", ring1("B"), f, depth = 2,
-            caps = listOf(LayerCaps(8, 8), LayerCaps(4, 8)),
-        )
-        val d = out.nodes.firstOrNull { it.title == "D" }
-        assertTrue("外侧节点必须被展开", d != null)
-        assertEquals(2, d!!.depth)
-        assertEquals("B", d.parent)
+    fun `父侧只沿父边继续展开`() {
+        val g = Graph()
+        // 父级0 → 祖父（Child）= 我把祖父当父项 → 祖父是父侧第二代
+        g.edge("父级0", "祖父", "Child")
+        // 反过来：别人→父级0，说明那是父级0 的子，不许被拉到父侧去
+        g.edge("侄", "父级0", "Child")
+        val out = expandLayered("A", ring(1, 0, 0), g::of, depth = 2, caps = caps())
+        val zu = out.nodes.firstOrNull { it.title == "祖父" }
+        assertTrue("祖父应该被展开到父侧第二代", zu != null && zu.gen == 2 && zu.side == Side.UP)
+        assertFalse("子边不该出现在父侧", out.nodes.any { it.title == "侄" })
     }
 
     @Test
-    fun `两层时不展开父子之间的节点`() {
-        // C 同时挨着 A（中心）和 B —— 它落在 B 与中心之间，正是用户说的「会冲突」
-        val f = links(
-            Triple("A", "B", "Child"),
-            Triple("B", "C", "Child"),
-            Triple("A", "C", "Child"),
-        )
-        val out = expandLayered(
-            "A", ring1("B"), f, depth = 2,
-            caps = listOf(LayerCaps(8, 8), LayerCaps(4, 8)),
-        )
-        assertFalse(
-            "落在父子之间的节点不该出现在第二层",
-            out.nodes.any { it.title == "C" },
-        )
+    fun `子侧只沿子边继续展开`() {
+        val g = Graph()
+        g.edge("孙", "子级0", "Child")
+        g.edge("子级0", "祖父2", "Child")
+        val out = expandLayered("A", ring(0, 1, 0), g::of, depth = 2, caps = caps())
+        val sun = out.nodes.firstOrNull { it.title == "孙" }
+        assertTrue("孙应该在子侧第二代", sun != null && sun.gen == 2 && sun.side == Side.DOWN)
+        assertFalse("父边不该出现在子侧", out.nodes.any { it.title == "祖父2" })
+    }
+
+    @Test
+    fun `关联节点不再往下长_但计入未展开`() {
+        val g = Graph()
+        g.edge("关联0", "更远的东西", "Use")
+        val out = expandLayered("A", ring(0, 0, 1), g::of, depth = 3, caps = caps())
+        assertFalse(out.nodes.any { it.title == "更远的东西" })
+        assertTrue("关联节点的邻居要如实记进未展开", out.hidden >= 1)
     }
 
     @Test
     fun `不会重复展开同一个节点`() {
-        val f = links(
-            Triple("A", "B", "Child"),
-            Triple("A", "E", "Child"),
-            Triple("B", "D", "Child"),
-            Triple("E", "D", "Child"),
-        )
-        val out = expandLayered(
-            "A", ring1("B", "E"), f, depth = 3,
-            caps = listOf(LayerCaps(8, 8), LayerCaps(4, 8), LayerCaps(3, 8)),
-        )
+        val g = Graph()
+        g.edge("父级0", "共享", "Child")
+        g.edge("父级1", "共享", "Child")
+        val out = expandLayered("A", ring(2, 0, 0), g::of, depth = 3, caps = caps())
         assertEquals(out.nodes.size, out.nodes.map { it.title }.distinct().size)
     }
 
     @Test
-    fun `每父节点配额生效且记账`() {
-        val f = links(
-            Triple("A", "B", "Child"),
-            Triple("B", "D1", "Child"),
-            Triple("B", "D2", "Child"),
-            Triple("B", "D3", "Child"),
-        )
+    fun `配额生效且记账`() {
+        val g = Graph()
+        repeat(5) { i -> g.edge("父级0", "祖$i", "Child") }
         val out = expandLayered(
-            "A", ring1("B"), f, depth = 2,
-            caps = listOf(LayerCaps(8, 8), LayerCaps(1, 8)),
+            "A", ring(1, 0, 0), g::of, depth = 2,
+            caps = listOf(LayerCaps(24, 24), LayerCaps(2, 99)),
         )
-        assertEquals(1, out.nodes.count { it.depth == 2 })
-        assertEquals("被配额挡掉的要记进未展开", 2, out.hidden)
-    }
-
-    @Test
-    fun `每层配额生效`() {
-        val f = links(
-            Triple("A", "B", "Child"), Triple("A", "E", "Child"),
-            Triple("B", "D1", "Child"), Triple("B", "D2", "Child"),
-            Triple("E", "D3", "Child"), Triple("E", "D4", "Child"),
-        )
-        val out = expandLayered(
-            "A", ring1("B", "E"), f, depth = 2,
-            caps = listOf(LayerCaps(8, 8), LayerCaps(4, 2)),
-        )
-        assertEquals(2, out.nodes.count { it.depth == 2 })
-        assertTrue(out.hidden >= 1)
-    }
-
-    @Test
-    fun `三层能继续往外长`() {
-        val f = links(
-            Triple("A", "B", "Child"),
-            Triple("B", "C", "Child"),
-            Triple("C", "D", "Child"),
-        )
-        val out = expandLayered(
-            "A", ring1("B"), f, depth = 3,
-            caps = listOf(LayerCaps(8, 8), LayerCaps(4, 8), LayerCaps(3, 8)),
-        )
-        assertEquals(3, out.nodes.size)
-        assertEquals(3, out.nodes.first { it.title == "D" }.depth)
+        assertEquals(2, out.nodes.count { it.gen == 2 })
+        assertEquals(3, out.hidden)
     }
 }
 
-/**
- * 极坐标布局的不变量。
- *
- * 和带式布局同一套底线：不重叠、不出画布、裁掉的要记账。
- * 多层之后这三种错都更容易出现（半径更小、盒子更小、角度更密），所以断言不放松。
- */
-class RadialLayoutTest {
-
-    private val measure = TextWidth { text, center ->
-        val size = if (center) 15f else 13f
-        text.sumOf { c -> if (isCjk(c)) 1.0 else 0.55 }.toFloat() * size
-    }
-    private val measureDeep = TextWidth { text, center ->
-        val size = (if (center) 15f else 13f) * 0.8f
-        text.sumOf { c -> if (isCjk(c)) 1.0 else 0.55 }.toFloat() * size
-    }
-
-    private fun isCjk(c: Char): Boolean =
-        c in '\u4e00'..'\u9fff' || c in '\u3000'..'\u303f' || c in '\uff00'..'\uffef'
+class VerticalLayoutTest {
 
     private fun rect(p: Pt, b: Box) =
         floatArrayOf(p.x - b.w / 2, p.y - b.h / 2, p.x + b.w / 2, p.y + b.h / 2)
@@ -156,33 +132,85 @@ class RadialLayoutTest {
     private fun overlap(a: FloatArray, b: FloatArray): Boolean =
         a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 
-    private fun build(n1: Int, n2: Int, vw: Float, vh: Float): RadialLayout {
-        // 造一张星形 + 一跳的图：中心 A，环 1 是 B0..Bn1，每个 B 往外挂 n2 个
-        val ring = (0 until n1).map { "子级节点$it" }
-        val links = HashMap<String, MutableList<Link>>()
-        fun add(a: String, b: String) {
-            links.getOrPut(a) { mutableListOf() }.add(Link(b, "Child"))
-            links.getOrPut(b) { mutableListOf() }.add(Link(a, "Child"))
+    /** 造一张「2 个父、3 个子、2 个关联，各自再带 1 代」的图。 */
+    private fun build(vw: Float = 411f, vh: Float = 900f): VerticalLayout {
+        val g = Graph()
+        val ring = ArrayList<Neighbor>()
+        repeat(2) { i ->
+            ring.add(Neighbor("父级$i", Bucket.PARENT, "parent", "out", "Child"))
+            g.edge("父级$i", "祖父$i", "Child")
         }
-        ring.forEach { add("中心节点", it) }
-        ring.forEach { b -> repeat(n2) { i -> add(b, "$b-外$i") } }
-        val layered = expandLayered(
-            "中心节点", ring.map { Neighbor(it, Bucket.CHILD, "child", "in", "Child") },
-            { t -> links[t].orEmpty() }, depth = 2,
-            caps = listOf(LayerCaps(8, 8), LayerCaps(4, 12)),
-        )
-        return layoutRadial(
+        repeat(3) { i ->
+            ring.add(Neighbor("子级$i", Bucket.CHILD, "child", "in", "Child"))
+            g.edge("孙$i", "子级$i", "Child")
+        }
+        repeat(2) { i ->
+            ring.add(Neighbor("关联$i", Bucket.JUMP, "jump", "out", "Use"))
+            g.edge("中心节点", "关联$i", "Use")
+        }
+        val layered = expandLayered("中心节点", ring, g::of, depth = 2, caps = caps())
+        return layoutVertical(
             layered = layered,
             vw = vw, vh = vh,
             measure = measure, measureDeep = measureDeep,
             capN = BrainConst.capNFor(vw),
-            deepScale = 0.8f,
+            deepScale = 0.82f,
+            scale = 1f,
         )
     }
 
     @Test
-    fun `两层布局不重叠`() {
-        val l = build(4, 2, 390f, 700f)
+    fun `父在上_子在下的绝对分野`() {
+        val l = build()
+        val up = l.positions.filterKeys { it.startsWith("父级") || it.startsWith("祖父") }
+        val down = l.positions.filterKeys { it.startsWith("子级") || it.startsWith("孙") }
+        assertTrue("父链没画出来", up.isNotEmpty())
+        assertTrue("子链没画出来", down.isNotEmpty())
+        up.forEach { (t, p) ->
+            assertTrue(
+                "父侧节点「$t」跑到中心下面去了（y=${p.y} vs cy=${l.cy}）",
+                p.y < l.cy,
+            )
+        }
+        down.forEach { (t, p) ->
+            assertTrue(
+                "子侧节点「$t」跑到中心上面去了（y=${p.y} vs cy=${l.cy}）",
+                p.y > l.cy,
+            )
+        }
+    }
+
+    @Test
+    fun `同侧代际严格单调`() {
+        val l = build()
+        val up1 = l.positions["父级0"]
+        val up2 = l.positions["祖父0"]
+        assertTrue("父侧第 1 代没画出来", up1 != null)
+        assertTrue("父侧第 2 代没画出来（展开逻辑或测试图写错了）", up2 != null)
+        assertTrue("父侧第 2 代必须在第 1 代更上方", up2!!.y < up1!!.y)
+        val dn1 = l.positions["子级0"]
+        val dn2 = l.positions["孙0"]
+        assertTrue("子侧第 1 代没画出来", dn1 != null)
+        assertTrue("子侧第 2 代没画出来", dn2 != null)
+        assertTrue("子侧第 2 代必须在第 1 代更下方", dn2!!.y > dn1!!.y)
+    }
+
+    @Test
+    fun `关联节点在左右两列_不占中列`() {
+        val l = build()
+        val jumps = l.positions.filterKeys { it.startsWith("关联") }
+        assertTrue("关联节点没画出来", jumps.isNotEmpty())
+        jumps.forEach { (t, p) ->
+            assertTrue(
+                "关联节点「$t」挤到主列里了（x=${p.x}, cx=${l.cx}）",
+                abs(p.x - l.cx) > 60f,
+            )
+        }
+    }
+
+    @Test
+    fun `互不重叠`() {
+        val l = build()
         val all = l.positions.mapValues { (t, p) -> rect(p, l.boxes.getValue(t)) }.toMutableMap()
         all["（中心）"] = rect(Pt(l.cx, l.cy), l.centerBox)
         val e = all.entries.toList()
@@ -195,51 +223,41 @@ class RadialLayoutTest {
     }
 
     @Test
-    fun `都在画布里`() {
-        val l = build(6, 3, 390f, 700f)
+    fun `全在画布里`() {
+        val l = build()
         for ((t, p) in l.positions) {
             val b = l.boxes.getValue(t)
-            assertTrue("$t 越界 x", p.x - b.w / 2 >= -0.5f && p.x + b.w / 2 <= 390.5f)
-            assertTrue("$t 越界 y", p.y - b.h / 2 >= -0.5f && p.y + b.h / 2 <= 700.5f)
+            assertTrue("$t 越界 x", p.x - b.w / 2 >= -0.5f && p.x + b.w / 2 <= 411.5f)
+            assertTrue("$t 越界 y", p.y - b.h / 2 >= -0.5f && p.y + b.h / 2 <= 900.5f)
         }
     }
 
     @Test
-    fun `边都指向画出来的节点`() {
-        val l = build(4, 2, 390f, 700f)
-        for (e in l.edges) {
-            assertTrue("边的两端都得在图里：$e", l.positions.containsKey(e.to))
-        }
-    }
-
-    @Test
-    fun `层号记录正确`() {
-        val l = build(3, 2, 390f, 700f)
-        assertTrue(l.depths.values.contains(1))
-        assertTrue(l.depths.values.contains(2))
-        assertFalse(l.depths.values.contains(3))
-    }
-
-    @Test
-    fun `放不下的会被记账`() {
-        // 极小画布：几乎什么都放不下，hidden 必须大于 0，而不是悄悄消失
-        val l = build(8, 3, 200f, 240f)
+    fun `放不下就记账_不静默消失`() {
+        // 竖着只给 240dp：两代放不下，必须裁掉并记账
+        val l = build(vh = 240f)
         assertTrue("小画布上必须诚实记账", l.hidden > 0)
     }
 
     @Test
+    fun `边都指向画出来的节点`() {
+        val l = build()
+        l.edges.forEach { e ->
+            assertTrue("边的终点必须在图里：$e", l.positions.containsKey(e.to))
+        }
+    }
+
+    @Test
     fun `同输入同输出`() {
-        val a = build(4, 2, 390f, 700f)
-        val b = build(4, 2, 390f, 700f)
-        assertEquals(a.positions, b.positions)
+        assertEquals(build().positions, build().positions)
     }
 
     @Test
     fun `大屏放得下更多`() {
-        val phone = build(6, 3, 390f, 700f)
-        val tablet = build(6, 3, 800f, 1200f)
+        val phone = build(vw = 411f, vh = 700f)
+        val tablet = build(vw = 900f, vh = 1200f)
         assertTrue(
-            "大屏能看得更远：平板上的节点数不该少于手机（${phone.positions.size} vs ${tablet.positions.size}）",
+            "大屏不该看得更少（${phone.positions.size} vs ${tablet.positions.size}）",
             tablet.positions.size >= phone.positions.size,
         )
         assertTrue("大屏的未展开数不应更多", tablet.hidden <= phone.hidden)

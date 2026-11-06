@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qql2.condense.brain.BrainConst
+import com.qql2.condense.brain.BrainEdge
 import com.qql2.condense.brain.BrainLayout
 import com.qql2.condense.brain.Bucket
 import com.qql2.condense.brain.Pt
@@ -88,7 +89,7 @@ import com.qql2.condense.brain.connectedParts
 import com.qql2.condense.brain.expandLayered
 import com.qql2.condense.brain.LayerCaps
 import com.qql2.condense.brain.Link
-import com.qql2.condense.brain.layoutRadial
+import com.qql2.condense.brain.layoutVertical
 import com.qql2.condense.brain.maxDepthFor
 import com.qql2.condense.brain.edgeLabel
 import com.qql2.condense.brain.placeEdgeLabels
@@ -195,6 +196,12 @@ fun BrainScreen(
             fontWeight = FontWeight.SemiBold,
             color = bc.textStrong,
         )
+    }
+    // 深层/关联节点的字号（S89）。绘制时必须和布局用同一个档位——
+    // 之前布局按 0.82 缩了盒子，绘制却还按全号字量，文字比框宽 20%，
+    // 于是深层节点的字直接捅出胶囊、跑到屏幕外（真机截图看到的就是这个）。
+    val deepStyle = remember(bc, scale) {
+        TextStyle(fontSize = (13f * scale * 0.82f).sp, color = bc.text)
     }
 
     // 文字宽度缓存：一次布局要量几百次（逐 token 试折行），而标题在同一个中心下不变。
@@ -403,43 +410,31 @@ fun BrainScreen(
         }
     }
 
-    // 多层展开（S87）：depth=1 不做任何额外工作，走原来的带式布局
-    val layered = remember(center, neighbors, depth) {
-        if (depth <= 1) {
-            null
-        } else {
-            expandLayered(
-                center = center,
-                ring1 = neighbors,
-                linksOf = { t -> adjacency[t].orEmpty().map { Link(it.first, it.second) } },
-                depth = depth,
-                caps = listOf(
-                    LayerCaps(perParent = 24, perLayer = 24),
-                    LayerCaps(perParent = 4, perLayer = 10),
-                    LayerCaps(perParent = 3, perLayer = 8),
-                ),
-            )
-        }
+    // 展开（S89）：**一层也走这套**。
+    //
+    // S87 曾让 depth=1 走旧的带式布局（父在左）、depth≥2 走极坐标——结果是
+    // 捏一下就换了一套坐标系，父从"左"跳到"上"。那本身就是"乱"的一部分。
+    // 现在所有层统一：父永远在上、子永远在下、关联永远在左右两列。
+    val layered = remember(center, neighbors, depth, zoom) {
+        expandLayered(
+            center = center,
+            ring1 = neighbors,
+            linksOf = { t -> adjacency[t].orEmpty().map { Link(it.first, it.second, it.third) } },
+            depth = depth,
+            caps = listOf(
+                // 第一圈的配额：标准档沿用"宁裁不压"的 24；缩小档放开，让面积说话
+                LayerCaps(perParent = 40, perLayer = if (zoom == BrainZoom.STANDARD) 24 else 40),
+                LayerCaps(perParent = 4, perLayer = 10),
+                LayerCaps(perParent = 3, perLayer = 8),
+            ),
+        )
     }
 
     val layout = remember(neighbors, size, center, scale, depth, layered) {
         if (size.width == 0 || size.height == 0) {
             null
-        } else if (depth <= 1 || layered == null) {
-            layoutBrain(
-                center = center,
-                neighbors = neighbors,
-                vw = size.width / density,
-                vh = size.height / density,
-                measure = measure,
-                from = from,
-                // 标准档保留每桶配额（「宁裁不压」的原始设计）；缩小档放开配额，
-                // 让面积决定能放几个——否则配额先卡死在 24 个，缩放等于白缩
-                maxPerBucket = zoom == BrainZoom.STANDARD,
-                scale = scale,
-            )
         } else {
-            val r = layoutRadial(
+            val r = layoutVertical(
                 layered = layered,
                 vw = size.width / density,
                 vh = size.height / density,
@@ -514,10 +509,11 @@ fun BrainScreen(
         trailAlpha.animateTo(0f, tween(900, easing = FastOutSlowInEasing))
     }
 
-    val lineLayouts = remember(layout) {
+    val lineLayouts = remember(layout, deepStyle, nodeStyle) {
         val out = HashMap<String, List<TextLayoutResult>>()
         layout?.boxes?.forEach { (t, b) ->
-            out[t] = b.lines.map { measurer.measure(AnnotatedString(it), style = nodeStyle) }
+            val st = if ((layout.depths[t] ?: 1) >= 2) deepStyle else nodeStyle
+            out[t] = b.lines.map { measurer.measure(AnnotatedString(it), style = st) }
         }
         out
     }
@@ -536,11 +532,19 @@ fun BrainScreen(
         // 关掉时不测量也不放置：这一步是布局期最贵的（每条边都要试位置避让）
         if (!layers.edgeLabels) return@remember LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>()
         val l = layout ?: return@remember LinkedHashMap<String, Triple<Pt, TextLayoutResult, Float>>()
-        // 一条边一个排版结果：宽高要真量（「父话题」3 字和「被提及」3 字宽度不同）
-        val laid = neighbors.mapNotNull { n ->
-            val tl = measurer.measure(AnnotatedString(edgeLabel(n.edgeType, n.dir)), style = labelStyle)
-            n.title to (tl to (tl.size.width / density + 6f))
-        }.toMap()
+        // 一条边一个排版结果：宽高要真量（「父话题」3 字和「被提及」3 字宽度不同）。
+        //
+        // S89：从「只标第一圈」改成**每条可见边都标**。原来多层之后第二代的线一根字都没有，
+        // 用户根本看不出那是"子话题"还是"提及"——关系类型读不出来，这张图就只剩颜色噪音。
+        val edgeList = l.edges.ifEmpty {
+            neighbors.map { BrainEdge(center, it.title, it.edgeType, it.dir) }
+        }
+        val laid = edgeList
+            .filter { l.positions.containsKey(it.to) }
+            .mapNotNull { e ->
+                val tl = measurer.measure(AnnotatedString(edgeLabel(e.type, e.dir)), style = labelStyle)
+                e.to to (tl to (tl.size.width / density + 6f))
+            }.toMap()
         // 位置算法在 brain/EdgeLabels.kt（纯函数、有单测）。这里只喂尺寸、收落点。
         val spots = placeEdgeLabels(
             cx = l.cx,
@@ -548,7 +552,7 @@ fun BrainScreen(
             centerBox = l.centerBox,
             positions = l.positions,
             boxes = l.boxes,
-            order = neighbors.map { it.title },
+            order = laid.keys.toList(),
             sizeOf = { t ->
                 val (tl, w) = laid[t] ?: (null to 0f)
                 w to (tl?.size?.height?.div(density)?.plus(4f) ?: 0f)
@@ -563,10 +567,12 @@ fun BrainScreen(
     }
 
     // 离场节点要用**旧布局**的文字排版（它们已经不在新布局里了）
-    val prevLineLayouts = remember(prevLayout) {
+    val prevLineLayouts = remember(prevLayout, deepStyle, nodeStyle) {
+        val pl = prevLayout
         val out = HashMap<String, List<TextLayoutResult>>()
-        prevLayout?.boxes?.forEach { (t, b) ->
-            out[t] = b.lines.map { measurer.measure(AnnotatedString(it), style = nodeStyle) }
+        pl?.boxes?.forEach { (t, b) ->
+            val st = if ((pl.depths[t] ?: 1) >= 2) deepStyle else nodeStyle
+            out[t] = b.lines.map { measurer.measure(AnnotatedString(it), style = st) }
         }
         out
     }

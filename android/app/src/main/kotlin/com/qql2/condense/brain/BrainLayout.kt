@@ -58,8 +58,11 @@ fun interface TextWidth {
     fun width(text: String, center: Boolean): Float
 }
 
-/** 一条要画的边。depth=1 时全部从中心辐射；多层时 from 是各自的父节点。 */
-data class BrainEdge(val from: String, val to: String, val type: String)
+/**
+ * 一条要画的边。depth=1 时全部从中心辐射；多层时 from 是各自的父节点。
+ * `dir` 是这条边相对 to 的方向（出/入），关系标签要按它选词（父话题/子话题 vs 顶层/底层）。
+ */
+data class BrainEdge(val from: String, val to: String, val type: String, val dir: String = "out")
 
 data class BrainLayout(
     val positions: Map<String, Pt>,
@@ -185,7 +188,31 @@ object BrainConst {
         }
         val lines = mutableListOf<String>()
         var cur = ""
-        val toks = tokenize(title)
+        // 单个 token 比可用宽度还宽时必须**硬拆**（S89）。
+        //
+        // tokenize 把连续的西文当成一个 token（不拆单词），所以
+        // "Unity XR Interaction Toolkit（XRI）" 是**一个** 150dp 的 token。
+        // 折行循环只在 `cur` 非空时才判断超宽，于是这一整条被塞进一行，
+        // 横着捅出胶囊、跑到屏幕外——环 1 的框原来 ≥118dp，从来没触发过这个分支。
+        val limitW = maxW - padX
+        val toks = tokenize(title).flatMap { t ->
+            if (measure.width(t, center) <= limitW) {
+                listOf(t)
+            } else {
+                val pieces = mutableListOf<String>()
+                var acc = ""
+                for (ch in t) {
+                    if (acc.isNotEmpty() && measure.width(acc + ch, center) > limitW) {
+                        pieces.add(acc)
+                        acc = ch.toString()
+                    } else {
+                        acc += ch
+                    }
+                }
+                if (acc.isNotEmpty()) pieces.add(acc)
+                pieces
+            }
+        }
         var i = 0
         while (i < toks.size) {
             val test = cur + toks[i]
@@ -319,6 +346,10 @@ private fun bucketName(b: Bucket): String = when (b) {
  * @param neighbors 已合并好的全部邻居（顺序即优先级，前面的更不容易被裁）
  * @param from 来路节点标题；会被提到所在桶第一位并**不参与目标淡化**（本轮还没目标模式）
  */
+@Deprecated(
+    "S89 起脑图统一走 layoutVertical（父上/子下/关联左右）。这个带式布局留着只为对照与" +
+        "回退，UI 已不再调用；下一轮清理时连同 BrainLayoutTest 一起删。",
+)
 fun layoutBrain(
     center: String,
     neighbors: List<Neighbor>,
@@ -517,7 +548,7 @@ fun layoutBrain(
         cy = cy,
         hidden = neighbors.size - pos.size,
         edges = neighbors.filter { pos.containsKey(it.title) }.map {
-            BrainEdge(center, it.title, it.edgeType)
+            BrainEdge(center, it.title, it.edgeType, it.dir)
         },
         depths = pos.keys.associateWith { 1 },
     )
