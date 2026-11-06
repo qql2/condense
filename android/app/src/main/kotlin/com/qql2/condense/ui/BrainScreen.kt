@@ -64,6 +64,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.clip
+import com.qql2.condense.data.Goal
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,6 +130,15 @@ fun BrainScreen(
     goalId: String? = null,
     goalTitle: String? = null,
     goalWeights: Map<String, Int> = emptyMap(),
+    /**
+     * 全部目标（S77）：左上角那枚胶囊要就地列出来。**不再是"到别的 tab 才能切"**——
+     * 目标模式改的就是这张图的画法，切换它的入口必须在图上。
+     */
+    goals: List<Goal> = emptyList(),
+    /** 切换目标；null = 不限目标（退回到看全库） */
+    onSelectGoal: (String?) -> Unit = {},
+    /** 新建 / 删除 / AI 起草：复用知识库页与复习页同一份 GoalsSheet，不重写第二套 */
+    onManageGoals: () -> Unit = {},
     /**
      * 抽屉开/合的对外通知。给顶部分页用：抽屉开着的时候横向滑动应该只属于抽屉自己
      * （切它内部的三屏），不能连带把整个页面横着翻走。
@@ -574,8 +592,13 @@ fun BrainScreen(
                 return Offset(px(f.x + (to.x - f.x) * p), px(f.y + (to.y - f.y) * p))
             }
 
-            // 目标模式：有当前目标且它真的有节点时才生效（空目标不该把整张图变灰）
-            val goalActive = layers.goal && goalId != null && goalWeights.isNotEmpty()
+            // 目标模式（S77 起**只看有没有选目标**）：
+            //
+            // 以前还要同时满足 `layers.goal`——于是「角标点为什么不出现」有两个可能的原因，
+            // 界面上没有任何地方能把它们区分开（用户只会觉得"坏了"）。现在选目标就是开，
+            // 选「不看目标」就是关，一个真相源。
+            // 空目标仍然不生效：它不该把整张图变灰（新库常见）。
+            val goalActive = goalId != null && goalWeights.isNotEmpty()
             val lineAlpha = if (prog.isRunning) 0.12f else 1f
             // 新中心从**它原来的屏幕位置**飞进来：你点的那个节点从手指按住的地方滑到正中。
             // 这是「从哪来」的另一半。之前中心是直接画在 (cx, cy) 的，所以点下去像换了一张图。
@@ -844,6 +867,25 @@ fun BrainScreen(
             }
         }
 
+        // 目标模式（S77）：入口就长在图上，左上角一枚胶囊。
+        //
+        // 为什么是「胶囊 + 就地展开」而不是又一个抽屉：
+        //  - 目标模式改的是**这张图的画法**（谁淡出、谁打点），切换它的动作发生在图上，
+        //    切完要立刻看见图变了。弹一个盖住半张图的抽屉，等于「先蒙住眼睛再改」；
+        //  - 它属于「当前视图是什么」这类状态，和右下角那组（缩放/搜索/显示）同性质，
+        //    所以不做成大按钮，只在角落占一行字；
+        //  - 选中时胶囊自己变色 + 左边一颗档位色点：**开没开一眼看得出**，不用点开确认。
+        GoalModeChip(
+            goals = goals,
+            goalId = goalId,
+            onSelect = onSelectGoal,
+            onManage = onManageGoals,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                // 顶部安全区（状态栏 ∪ 挖孔）。脑图是整块画布，自己不避让就顶到摄像头里
+                .padding(start = 12.dp, top = topSafeInset() + 8.dp),
+        )
+
         // 底部信息区：图例 + 「还有 N 个未展开」，**竖着排**。
         // 第一版图例在 BottomStart、未展开文字在 BottomCenter，两者在同一行上撞成一团。
         Column(
@@ -894,7 +936,7 @@ fun BrainScreen(
 
         // 目标模式图例（D27）：光靠颜色说不清「紫点/绿点/淡色」各是什么意思。
         // 只在真的有当前目标时出现——没有目标却给一行「核心/相关」是噪音。
-        if (layers.legend && layers.goal && goalId != null && goalWeights.isNotEmpty()) {
+        if (layers.legend && goalId != null && goalWeights.isNotEmpty()) {
             Row(
                 Modifier.padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1186,6 +1228,175 @@ private fun DrawScope.drawLines(
 }
 
 /**
+ * 脑图上的目标模式入口（S77）。
+ *
+ * ## 为什么这个入口长这样
+ *
+ * **1. 它必须在图上。** 目标模式改的是这张图的画法——目标外的节点淡下去、核心/相关打点。
+ * 以前切换只能去「复习」或「知识库」tab，等于「改完这个视图，再走回来看看变成什么样」。
+ * 视图的状态只有一个家：这个视图自己。
+ *
+ * **2. 一行字，不是一颗按钮。** 它表达的是「我现在在看什么」，属于状态，
+ * 和右下角那组操作件（缩放 / 搜索 / 显示）不一样——那些是「要做一件事」。
+ * 所以只占左上角一枚小胶囊：约 90dp 宽、28dp 高，图上永远能看见，也不挡节点
+ * （左上角是脑图布局里最空的一块：中心在屏幕正中，邻居按极角分布，正上方最少）。
+ *
+ * **3. 开了要看得出来。** 选中目标时胶囊整体换成主色淡底、字也变主色，
+ * 左边那颗点跟图上「核心」角标同色。**不点开就能确认"我现在在目标模式里"**——
+ * 这正是以前最缺的一条：角标点不出现时，没人说得清是"没选目标"还是"图层被关了"。
+ *
+ * **4. 就地展开，不弹抽屉。** 点开是往下长出一条横向胶囊行（全部 / 各目标 / 管理…），
+ * 选完自动收起。抽屉会盖住半张图——「先蒙住眼睛再改配色」。
+ */
+@Composable
+private fun GoalModeChip(
+    goals: List<Goal>,
+    goalId: String?,
+    onSelect: (String?) -> Unit,
+    onManage: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var open by remember { mutableStateOf(false) }
+    val current = goals.firstOrNull { it.id == goalId }
+    val on = current != null
+    val accent = MaterialTheme.colorScheme.primary
+    val rest = MaterialTheme.colorScheme.onSurfaceVariant
+    // 展开时是浮在图上的面板，得够实才读得清（底下是线和节点）
+    val panelBg = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f)
+    val bg = when {
+        open -> panelBg
+        on -> accent.copy(alpha = 0.16f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+    }
+
+    Column(
+        modifier
+            .clip(if (open) Rd.card else Rd.pill)
+            .background(bg),
+    ) {
+        Row(
+            Modifier
+                .clickable { open = !open }
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(6.dp).background(if (on) accent else rest.copy(alpha = 0.45f), CircleShape))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                // 8 个字：再长就得挤到中心节点上去。完整标题在展开行里
+                current?.title?.let { if (it.length > 8) it.take(8) + "…" else it } ?: "目标",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (on) accent else rest,
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(if (open) "▴" else "▾", style = MaterialTheme.typography.labelSmall, color = if (on) accent else rest)
+        }
+        AnimatedVisibility(
+            visible = open,
+            enter = fadeIn(tween(Motion.FAST, easing = Motion.EASE)) +
+                expandVertically(tween(Motion.BASE, easing = Motion.EASE)),
+            exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
+                shrinkVertically(tween(Motion.BASE, easing = Motion.EASE)),
+        ) {
+            Column(Modifier.widthIn(max = 300.dp)) {
+                Hairline(Modifier.padding(horizontal = 10.dp))
+                // 「管理…」**固定在最右**，不跟目标一起横向滚。
+                // 它不是一个目标，是一件动作；滚出去之后用户就得先滑一下才能找到新建入口。
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val scroll = rememberScrollState()
+                    // 右端渐隐：目标名比这一行宽是常态（标题动辄十几个字），
+                    // 直接裁会在半个汉字上断开，看着像界面坏了。渐隐同时告诉人「右边还有」。
+                    val more = remember { derivedStateOf { scroll.value < scroll.maxValue } }
+                    Box(Modifier.weight(1f)) {
+                        Row(
+                            Modifier.horizontalScroll(scroll),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GoalPickChip("全部", selected = goalId == null) {
+                                open = false
+                                onSelect(null)
+                            }
+                            goals.forEach { g ->
+                                GoalPickChip(
+                                    g.title.let { if (it.length > 12) it.take(12) + "…" else it },
+                                    selected = g.id == goalId,
+                                ) {
+                                    open = false
+                                    onSelect(g.id)
+                                }
+                            }
+                        }
+                        if (more.value) {
+                            // 外层 matchParentSize：**不参与父盒子的测量**。
+                            // 直接给渐变块写 fillMaxHeight 会被当成"无限高"，
+                            // 把整块面板撑成一屏（真踩到）。
+                            Box(Modifier.matchParentSize()) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(20.dp)
+                                        .fillMaxHeight()
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(Color.Transparent, panelBg.copy(alpha = 0.99f)),
+                                            ),
+                                        ),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    // 文案固定写「管理…」：新建/删除/AI 起草都在那儿，
+                    // 只写「＋」的话用户得先猜它是新建还是更多
+                    GoalPickChip("管理…", selected = false, tone = accent) {
+                        open = false
+                        onManage()
+                    }
+                }
+                Text(
+                    "目标外淡出 · 核心/相关打点",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = rest,
+                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoalPickChip(
+    label: String,
+    selected: Boolean,
+    tone: Color? = null,
+    onClick: () -> Unit,
+) {
+    val fg = when {
+        tone != null -> tone
+        selected -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val chipBg = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        color = fg,
+        modifier = Modifier
+            .clip(Rd.pill)
+            .background(chipBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    )
+}
+
+/**
  * 「图上显示什么」（S20）。
  *
  * 五个开关对应图上五个编码通道。**不是开关一堆装饰**：每一条都对应一类信息，
@@ -1214,11 +1425,11 @@ private fun LayersDialog(
                     "候选虚线 / 正式绿线 / 你的双圈",
                     layers.status,
                 ) { onChange(layers.copy(status = it)) }
-                LayerRow(
-                    "目标标记",
-                    "目标外淡到 45%，核心/相关打个点",
-                    layers.goal,
-                ) { onChange(layers.copy(goal = it)) }
+                // 「目标标记」这一行删掉了（S77）。
+                // 它和左上角那枚目标胶囊是同一个东西的两个开关：胶囊负责"看哪个目标"，
+                // 这里负责"要不要画目标信息"。结果就是角标点不见了的时候，
+                // 用户得同时检查两处——而界面上没有任何提示告诉他还有第二处。
+                // 现在是：**选了目标就画，选「全部」就不画**，一个真相源。
                 LayerRow(
                     "关系类型",
                     "五种边各一色，矛盾最粗、提及虚线",

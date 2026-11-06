@@ -107,6 +107,7 @@ import com.qql2.condense.ui.CondenseTheme
 import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.ExtractRunner
+import com.qql2.condense.ui.GoalsSheet
 import com.qql2.condense.ui.HapticsLab
 import com.qql2.condense.ui.NodeSheet
 import com.qql2.condense.ui.NodeSheetActions
@@ -540,6 +541,8 @@ private fun AppRoot(
 
     var migrateMsg by remember { mutableStateOf<String?>(null) }
     var showConflicts by remember { mutableStateOf(false) }
+    // 目标管理抽屉（S77）：脑图左上角目标胶囊 → 「管理…」
+    var showGoals by remember { mutableStateOf(false) }
 
     /* ── 退出前确认（S33） ── */
     //
@@ -690,6 +693,11 @@ private fun AppRoot(
                             goalTitle = snapshot?.goals?.goals?.firstOrNull { it.id == goalId }?.title,
                             goalWeights = snapshot?.goals?.goals?.firstOrNull { it.id == goalId }?.nodes
                                 ?: emptyMap(),
+                            // 脑图上的目标切换入口（S77）：目标模式改的是这张图的画法，
+                            // 入口就得在图上。切换逻辑与复习页/知识库页共用 switchGoal 这一份。
+                            goals = snapshot?.goals?.goals.orEmpty(),
+                            onSelectGoal = switchGoal,
+                            onManageGoals = { showGoals = true },
                             startCenter = AppPrefs.lastCenter(context),
                             onCenterChange = { title -> AppPrefs.setLastCenter(context, title) },
                             focus = brainFocus,
@@ -792,6 +800,20 @@ private fun AppRoot(
                                 },
                             ),
                         )
+                        // 目标管理（S77）：脑图胶囊里「管理…」指向这里。
+                        // 与复习页、知识库页弹的是同一份 GoalsSheet——新建/删除/AI 起草
+                        // 只有一处实现，第三个入口不该长出第二套。
+                        if (showGoals) {
+                            GoalsSheet(
+                                goals = s.goals.goals,
+                                currentGoalId = goalId,
+                                onSwitch = switchGoal,
+                                onCreate = createGoal,
+                                onDelete = deleteGoal,
+                                onReload = { reload() },
+                                onDismiss = { showGoals = false },
+                            )
+                        }
                     }
                 }
                 Screen.REVIEW -> {
