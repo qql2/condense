@@ -140,13 +140,20 @@ fun ActionPill(
     tone: PillTone = PillTone.NORMAL,
     enabled: Boolean = true,
 ) {
-    val bg = when (tone) {
-        PillTone.NORMAL -> MaterialTheme.colorScheme.surfaceVariant
-        PillTone.PRIMARY -> MaterialTheme.colorScheme.primary
-        PillTone.DANGER -> MaterialTheme.colorScheme.errorContainer
+    // 禁用态必须**连底色一起退**（S86）。改之前只把文字降到 50%，
+    // 主色底仍是满饱和——看着就是一个能点的主按钮，点了没反应。
+    val bg = when {
+        !enabled -> when (tone) {
+            PillTone.PRIMARY -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            PillTone.DANGER -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+            PillTone.NORMAL -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        }
+        tone == PillTone.NORMAL -> MaterialTheme.colorScheme.surfaceVariant
+        tone == PillTone.PRIMARY -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.errorContainer
     }
     val fg = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
         tone == PillTone.PRIMARY -> MaterialTheme.colorScheme.onPrimary
         tone == PillTone.DANGER -> MaterialTheme.colorScheme.onErrorContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
