@@ -86,3 +86,30 @@ private fun hubOf(
 
 /** 某个节点落在哪一团；不在任何一团里返回 null。 */
 fun partOf(parts: List<Part>, title: String): Part? = parts.firstOrNull { title in it.titles }
+
+/** 缩略图上的一个显示槽：多少节点 + 代表哪个团。`rest` = 剩余小团的合计。 */
+data class MiniSlot(val count: Int, val partIndex: Int, val rest: Boolean)
+
+/**
+ * 挑哪些团上缩略图（S87）。
+ *
+ * 实测这个库有 30+ 个连通分量，绝大多数是孤立节点。全画出来是一片碎石子，
+ * 看不出结构还显得脏。所以：前 `max-1` 团各占一格，其余合进一格「剩余」。
+ *
+ * **当前团必须在场**：它在剩余里时，用它顶掉最后一格——否则用户在那块缩略图里
+ * 找不到"我在哪"，这个控件就失去了一半意义。
+ *
+ * 「剩余」格点了也要有落点：指向剩下那些团里最大的那个（`parts` 已按大小降序）。
+ */
+fun minimapSlots(parts: List<Part>, currentIndex: Int, max: Int = 6): List<MiniSlot> {
+    if (parts.isEmpty()) return emptyList()
+    if (parts.size <= max) return parts.indices.map { MiniSlot(parts[it].size, it, false) }
+    val keep = (0 until max - 1).toMutableList()
+    if (currentIndex >= 0 && currentIndex !in keep) {
+        keep[keep.lastIndex] = currentIndex
+    }
+    val out = keep.map { MiniSlot(parts[it].size, it, false) }.toMutableList()
+    val rest = parts.indices.filter { it !in keep }
+    out.add(MiniSlot(rest.sumOf { parts[it].size }, rest.first(), rest = true))
+    return out
+}

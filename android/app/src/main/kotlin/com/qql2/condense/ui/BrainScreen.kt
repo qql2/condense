@@ -84,6 +84,7 @@ import com.qql2.condense.brain.Bucket
 import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.TextWidth
 import com.qql2.condense.brain.buildNeighbors
+import com.qql2.condense.brain.connectedParts
 import com.qql2.condense.brain.edgeLabel
 import com.qql2.condense.brain.placeEdgeLabels
 import com.qql2.condense.brain.edgeTypeName
@@ -329,6 +330,29 @@ fun BrainScreen(
         out
     }
     val known = remember(nodes) { nodes.mapTo(HashSet()) { it.title } }
+
+    /**
+     * 连通分量（S87）：左下角那块缩略图的数据源。
+     *
+     * **口径**：有目标就只在目标节点里切，没有目标就用全库。用户要的就是
+     * 「按现在的目标过滤一遍，看剩下的是不是一张连通图」——所以过滤发生在切之前，
+     * 不是在图上淡掉。空目标不生效（新库常见），退化成全库。
+     *
+     * `remember` 的键带上 goalId：换目标必须重切，否则缩略图还画着上一个目标的团。
+     */
+    val scope = remember(nodes, goalId, goalWeights) {
+        if (goalId != null && goalWeights.isNotEmpty()) {
+            goalWeights.keys.filter { it in known }
+        } else {
+            known.toList()
+        }
+    }
+    val parts = remember(nodes, scope) {
+        val inside = scope.toHashSet()
+        connectedParts(scope) { t -> adjacency[t].orEmpty().map { it.first }.filter { it in inside } }
+    }
+    // 中心落在哪一团（换目标后可能落空 → -1，此时缩略图不标"你在这")
+    val currentPart = remember(parts, center) { parts.indexOfFirst { center in it.titles } }
 
     val neighbors = remember(center, adjacency, from) {
         val raw = buildNeighbors(center, adjacency[center].orEmpty(), known)
@@ -893,6 +917,31 @@ fun BrainScreen(
                     .navigationBarsPadding()
                     .padding(start = 12.dp, bottom = 10.dp),
             ) {
+            // 不连通时才出现（S87）：连通图里它没有任何信息，出现就是噪音。
+            // 放在图例上方——左下角是脑图布局里唯一"永远空着"的角落（EDGE_B 就是为它留的）。
+            androidx.compose.animation.AnimatedVisibility(
+                visible = parts.size > 1,
+                enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
+                exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
+            ) {
+                Box(Modifier.padding(bottom = 6.dp)) {
+                    BrainMinimap(
+                        parts = parts,
+                        currentIndex = currentPart,
+                        onPick = { p ->
+                            // 落点用团里的枢纽：它是这一团里最像"中心"的那个，
+                            // 一进去就能看见这团的大部分结构，而不是掉在一个只有一条边的末端。
+                            if (p.hub != center) {
+                                Haptics.segmentTick(hapticView)
+                                from = center
+                                prevCenter = center
+                                center = p.hub
+                            }
+                        },
+                    )
+                }
+            }
+
             // 图例（S11/S21）：
             // 1) 整块由 `layers.legend` 控制，**默认关**——用户原话「下面这个图例太多了，
             //    而且显得莫名其妙」。图例是第一次见到这套编码时的辅助，熟了就是噪音。

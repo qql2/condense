@@ -103,4 +103,36 @@ class PartsTest {
         assertEquals(listOf("A", "B"), partOf(parts, "B")?.titles)
         assertNull(partOf(parts, "不存在"))
     }
+
+    @Test
+    fun `槽位_团少时全画`() {
+        val parts = (0 until 3).map { Part(listOf("n$it"), "n$it") }
+        val slots = minimapSlots(parts, 1)
+        assertEquals(3, slots.size)
+        assertTrue(slots.none { it.rest })
+        assertEquals(listOf(0, 1, 2), slots.map { it.partIndex })
+    }
+
+    @Test
+    fun `槽位_团多时前五加剩余`() {
+        val parts = (0 until 30).map { Part(List(it + 1) { i -> "n$i" }, "n0") }
+        val slots = minimapSlots(parts, 0)
+        assertEquals(6, slots.size)
+        assertEquals(5, slots.count { !it.rest })
+        assertTrue(slots.last().rest)
+        // 剩余格装的是第 6..30 团（大小 6..30）的合计 = 450
+        assertEquals((6..30).sum(), slots.last().count)
+    }
+
+    @Test
+    fun `槽位_当前团必须到场`() {
+        val parts = (0 until 30).map { Part(List(it + 1) { i -> "n$i" }, "n0") }
+        val slots = minimapSlots(parts, 20)
+        assertTrue("当前团被并进剩余就找不到『我在哪』了", slots.any { it.partIndex == 20 })
+    }
+
+    @Test
+    fun `槽位_空输入返回空`() {
+        assertTrue(minimapSlots(emptyList(), -1).isEmpty())
+    }
 }
