@@ -70,6 +70,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import com.qql2.condense.data.Goal
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.derivedStateOf
@@ -1062,7 +1063,21 @@ fun BrainScreen(
             // Compose 没有 z-index 的概念，后组合的就是在上面。
             val sn = sheetNode
             if (sn != null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                // S82：收起后的抽屉**必须裁在内容区里**。
+                //
+                // `NodeSheet` 按 S32 的设计「收起不销毁」——`sheetNode` 还在、状态还在，
+                // `slideUpFrom` 只把整块往下平移 `自身高度 + 24dp`，既不裁剪也不隐藏。
+                // 那 24dp 余量正好落在底部导航栏那一带；Compose 不裁溢出子节点的绘制，
+                // 于是抽屉表面从**半透明导航栏**（surfaceVariant @0.7）底下透出来，
+                // 用户看到的就是「收回抽屉后导航栏多了一条淡白横条」。
+                //
+                // 这里做结构性保证：内容区之外的东西一律不画。抽屉仍在组合里、
+                // 草稿和档位都不丢，S32 的语义一点没动；展开时抽屉本来就在边界内，
+                // 只有它向下溢出的阴影被裁掉——那阴影本来也不该压到导航栏上。
+                Box(
+                    Modifier.fillMaxSize().clipToBounds(),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
                     NodeSheet(
                         node = sn,
                         relations = relationsOf(sn, nodes),
