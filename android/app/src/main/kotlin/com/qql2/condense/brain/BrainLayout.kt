@@ -58,6 +58,9 @@ fun interface TextWidth {
     fun width(text: String, center: Boolean): Float
 }
 
+/** 一条要画的边。depth=1 时全部从中心辐射；多层时 from 是各自的父节点。 */
+data class BrainEdge(val from: String, val to: String, val type: String)
+
 data class BrainLayout(
     val positions: Map<String, Pt>,
     val boxes: Map<String, Box>,
@@ -66,6 +69,14 @@ data class BrainLayout(
     val cy: Float,
     /** 没画出来的邻居数（配额裁掉的 + 排不下的）。图例要如实说「未展开 N 个」。 */
     val hidden: Int,
+    /**
+     * 要画的边（S87）。原来绘制层自己从 center 往每个邻居拉线，等于把「星形」写死在
+     * 渲染里；多层之后边是树形的（子接父），所以边必须由布局产出。
+     * 空表 = 老行为（绘制层退回从中心辐射），保证 depth=1 的路径一行都不用改。
+     */
+    val edges: List<BrainEdge> = emptyList(),
+    /** 每个节点在第几层（S87）：绘制与字号要按层区分。空表 = 全是第 1 层。 */
+    val depths: Map<String, Int> = emptyMap(),
 )
 
 
@@ -505,5 +516,9 @@ fun layoutBrain(
         cx = cx,
         cy = cy,
         hidden = neighbors.size - pos.size,
+        edges = neighbors.filter { pos.containsKey(it.title) }.map {
+            BrainEdge(center, it.title, it.edgeType)
+        },
+        depths = pos.keys.associateWith { 1 },
     )
 }
