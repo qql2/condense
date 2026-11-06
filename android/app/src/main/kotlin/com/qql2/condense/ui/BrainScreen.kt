@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -497,606 +498,614 @@ fun BrainScreen(
         }
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .onSizeChanged { size = it },
-    ) {
-        Canvas(
+    // 页面骨架（S78）：目标导轨在**画布之外**，画布里只剩图和它自己的操作件。
+    //
+    // 这修的是一个结构性问题，不是一处遮挡：导轨以前是浮在画布上的一枚胶囊（展开后是一块
+    // 面板），而脑图的换行带是从画布顶端开始铺的（BrainLayout 的 EDGE_T 只有 48dp）。
+    // 邻居一多，最上面那一行必然钻进胶囊底下——不是「偶尔撞上」，是「迟早撞上」，
+    // 而且节点越多撞得越狠。挪出画布之后画布缩到导轨以下，「压住节点」在结构上不可能发生。
+    //
+    // 代价是这一页顶上多了约 44dp 的常驻高度。它不是白花的：以前那枚胶囊虽然"只占图上一角"，
+    // 但为了让开它，用户得反复移动视角；而它的展开面板盖住的是半张图。
+    Column(Modifier.fillMaxSize()) {
+        // 一个目标都没有时不出现：没建目标的人不需要一行「只有全部」的导航，
+        // 画布拿走这一条的高度更划算（建目标的入口在知识库/复习页，S77 之前本来也在那儿）
+        if (goals.isNotEmpty()) {
+            GoalRail(
+                goals = goals,
+                goalId = goalId,
+                onSelect = onSelectGoal,
+                onManage = onManageGoals,
+            )
+        }
+        Box(
             Modifier
-                .fillMaxSize()
-                // 「推后」+「对焦」都只作用在图上，不作用在图例、缩放条：
-                // 那些是操作件，跟着一起缩会让人以为按钮也变小了。
-                .graphicsLayer {
-                    val k = 1f - 0.035f * pushBack + 0.02f * (1f - zoomFocus.value)
-                    scaleX = k
-                    scaleY = k
-                    transformOrigin = TransformOrigin(0.5f, 0f)
-                    alpha = (1f - 0.12f * pushBack) * (0.68f + 0.32f * zoomFocus.value)
-                }
-                .pointerInput(entries, center, nodes) {
-                    // **不用 `detectTapGestures`**：它在「没有任何组件消费这次拖动」时
-                    // 不会取消，抬手就照发一次点击。脑图是整块 Canvas，手指滑过去没有任何
-                    // 东西消费，于是「随便滑一下、抬手正好压在某个节点上」= 跳过去了。
-                    // 用户实测踩到，而且很容易误触——滑动的落点完全不由人控制。
-                    //
-                    // 判据回到手指本身：按下到抬起，**位移不超过 touchSlop（8dp）**才算点击。
-                    val slop = viewConfiguration.touchSlop
-                    // 长按阈值。比系统默认 500ms 略短：脑图上的长按只有一件事（开抽屉），
-                    // 不需要和「选择文字」那种精细操作对齐。
-                    val longMs = 450L
-                    // 命中查询：**倒序**（后画的在上层）。命中用目标位置：
-                    // 动画中点到的概率极低，而按目标位置判断更「跟手」——
-                    // 手指落点与心里想的那块更一致。
-                    fun hitAt(off: Offset): String? = entries.lastOrNull { (_, p, b) ->
-                        val x = p.x * density
-                        val y = p.y * density
-                        val w = b.w * density / 2
-                        val h = b.h * density / 2
-                        off.x >= x - w && off.x <= x + w && off.y >= y - h && off.y <= y + h
-                    }?.first
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        // 按下就亮（S28）：不等抬手。抬手才反馈的话，手指按住不动的那几百
-                        // 毫秒里界面是死的——「到底按上了没有」全靠猜。
-                        pressTitle = hitAt(down.position)
-                        var last = down
-                        var moved = false
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (change.isConsumed) break // 被别的组件（如外层横滑）接管
-                            if ((change.position - down.position).getDistance() > slop) {
-                                moved = true
-                                pressTitle = null // 变成滑动了：这一下不再是「按某个节点」
-                            }
-                            last = change
-                            if (!change.pressed) break
-                        }
-                        pressTitle = null
-                        if (moved || last.pressed || last.isConsumed) return@awaitEachGesture
-                        val title = hitAt(last.position) ?: return@awaitEachGesture
-                        // 长按 = 直接看这个节点的详情，**不用先飞过去再点中心**。
-                        // 手势语义：点=导航（飞过去），长按=看内容（开抽屉）——
-                        // 两者不抢同一个动作，所以不会「分不清自己触发了哪个」。
-                        val held = last.uptimeMillis - down.uptimeMillis
-                        if (held >= longMs) {
-                            Haptics.confirm(view)
-                            openSheet(nodes.firstOrNull { it.title == title })
-                            return@awaitEachGesture
-                        }
-                        if (title == center) {
-                            // 中心已被点中：它是「当前在读的那个」，点它看详情
-                            Haptics.confirm(view)
-                            openSheet(nodes.firstOrNull { it.title == center })
-                            return@awaitEachGesture
-                        }
-                        Haptics.segmentTick(view)
-                        from = center
-                        prevCenter = center
-                        center = title
-                    }
-                },
+                .fillMaxWidth()
+                .weight(1f)
+                .onSizeChanged { size = it },
         ) {
-            val l = layout ?: return@Canvas
-            // 布局是 dp，绘制是物理像素——只在这一层换算
-            fun px(v: Float) = v * density
-            val pl = prevLayout
-            val p = prog.value
-            fun at(t: String): Offset {
-                val to = l.positions[t] ?: return Offset.Zero
-                val target = Offset(px(to.x), px(to.y))
-                // 旧中心成了新邻居：从**画面正中**飞出去。
-                // 它不在 prevLayout.positions 里（那张表只装邻居），不特判就会在终点
-                // 凭空出现——「退场」变成「闪现」，这是「不穿梭」的来源之一。
-                if (t == prevCenter) {
-                    return Offset(px(l.cx + (to.x - l.cx) * p), px(l.cy + (to.y - l.cy) * p))
+            Canvas(
+                Modifier
+                    .fillMaxSize()
+                    // 「推后」+「对焦」都只作用在图上，不作用在图例、缩放条：
+                    // 那些是操作件，跟着一起缩会让人以为按钮也变小了。
+                    .graphicsLayer {
+                        val k = 1f - 0.035f * pushBack + 0.02f * (1f - zoomFocus.value)
+                        scaleX = k
+                        scaleY = k
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                        alpha = (1f - 0.12f * pushBack) * (0.68f + 0.32f * zoomFocus.value)
+                    }
+                    .pointerInput(entries, center, nodes) {
+                        // **不用 `detectTapGestures`**：它在「没有任何组件消费这次拖动」时
+                        // 不会取消，抬手就照发一次点击。脑图是整块 Canvas，手指滑过去没有任何
+                        // 东西消费，于是「随便滑一下、抬手正好压在某个节点上」= 跳过去了。
+                        // 用户实测踩到，而且很容易误触——滑动的落点完全不由人控制。
+                        //
+                        // 判据回到手指本身：按下到抬起，**位移不超过 touchSlop（8dp）**才算点击。
+                        val slop = viewConfiguration.touchSlop
+                        // 长按阈值。比系统默认 500ms 略短：脑图上的长按只有一件事（开抽屉），
+                        // 不需要和「选择文字」那种精细操作对齐。
+                        val longMs = 450L
+                        // 命中查询：**倒序**（后画的在上层）。命中用目标位置：
+                        // 动画中点到的概率极低，而按目标位置判断更「跟手」——
+                        // 手指落点与心里想的那块更一致。
+                        fun hitAt(off: Offset): String? = entries.lastOrNull { (_, p, b) ->
+                            val x = p.x * density
+                            val y = p.y * density
+                            val w = b.w * density / 2
+                            val h = b.h * density / 2
+                            off.x >= x - w && off.x <= x + w && off.y >= y - h && off.y <= y + h
+                        }?.first
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            // 按下就亮（S28）：不等抬手。抬手才反馈的话，手指按住不动的那几百
+                            // 毫秒里界面是死的——「到底按上了没有」全靠猜。
+                            pressTitle = hitAt(down.position)
+                            var last = down
+                            var moved = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.isConsumed) break // 被别的组件（如外层横滑）接管
+                                if ((change.position - down.position).getDistance() > slop) {
+                                    moved = true
+                                    pressTitle = null // 变成滑动了：这一下不再是「按某个节点」
+                                }
+                                last = change
+                                if (!change.pressed) break
+                            }
+                            pressTitle = null
+                            if (moved || last.pressed || last.isConsumed) return@awaitEachGesture
+                            val title = hitAt(last.position) ?: return@awaitEachGesture
+                            // 长按 = 直接看这个节点的详情，**不用先飞过去再点中心**。
+                            // 手势语义：点=导航（飞过去），长按=看内容（开抽屉）——
+                            // 两者不抢同一个动作，所以不会「分不清自己触发了哪个」。
+                            val held = last.uptimeMillis - down.uptimeMillis
+                            if (held >= longMs) {
+                                Haptics.confirm(view)
+                                openSheet(nodes.firstOrNull { it.title == title })
+                                return@awaitEachGesture
+                            }
+                            if (title == center) {
+                                // 中心已被点中：它是「当前在读的那个」，点它看详情
+                                Haptics.confirm(view)
+                                openSheet(nodes.firstOrNull { it.title == center })
+                                return@awaitEachGesture
+                            }
+                            Haptics.segmentTick(view)
+                            from = center
+                            prevCenter = center
+                            center = title
+                        }
+                    },
+            ) {
+                val l = layout ?: return@Canvas
+                // 布局是 dp，绘制是物理像素——只在这一层换算
+                fun px(v: Float) = v * density
+                val pl = prevLayout
+                val p = prog.value
+                fun at(t: String): Offset {
+                    val to = l.positions[t] ?: return Offset.Zero
+                    val target = Offset(px(to.x), px(to.y))
+                    // 旧中心成了新邻居：从**画面正中**飞出去。
+                    // 它不在 prevLayout.positions 里（那张表只装邻居），不特判就会在终点
+                    // 凭空出现——「退场」变成「闪现」，这是「不穿梭」的来源之一。
+                    if (t == prevCenter) {
+                        return Offset(px(l.cx + (to.x - l.cx) * p), px(l.cy + (to.y - l.cy) * p))
+                    }
+                    val f = pl?.positions?.get(t) ?: return target
+                    return Offset(px(f.x + (to.x - f.x) * p), px(f.y + (to.y - f.y) * p))
                 }
-                val f = pl?.positions?.get(t) ?: return target
-                return Offset(px(f.x + (to.x - f.x) * p), px(f.y + (to.y - f.y) * p))
-            }
 
-            // 目标模式（S77 起**只看有没有选目标**）：
-            //
-            // 以前还要同时满足 `layers.goal`——于是「角标点为什么不出现」有两个可能的原因，
-            // 界面上没有任何地方能把它们区分开（用户只会觉得"坏了"）。现在选目标就是开，
-            // 选「不看目标」就是关，一个真相源。
-            // 空目标仍然不生效：它不该把整张图变灰（新库常见）。
-            val goalActive = goalId != null && goalWeights.isNotEmpty()
-            val lineAlpha = if (prog.isRunning) 0.12f else 1f
-            // 新中心从**它原来的屏幕位置**飞进来：你点的那个节点从手指按住的地方滑到正中。
-            // 这是「从哪来」的另一半。之前中心是直接画在 (cx, cy) 的，所以点下去像换了一张图。
-            val centerPt = run {
-                val f = pl?.positions?.get(center)
-                if (f != null && p < 1f) {
-                    Offset(px(f.x + (l.cx - f.x) * p), px(f.y + (l.cy - f.y) * p))
-                } else {
-                    Offset(px(l.cx), px(l.cy))
+                // 目标模式（S77 起**只看有没有选目标**）：
+                //
+                // 以前还要同时满足 `layers.goal`——于是「角标点为什么不出现」有两个可能的原因，
+                // 界面上没有任何地方能把它们区分开（用户只会觉得"坏了"）。现在选目标就是开，
+                // 选「不看目标」就是关，一个真相源。
+                // 空目标仍然不生效：它不该把整张图变灰（新库常见）。
+                val goalActive = goalId != null && goalWeights.isNotEmpty()
+                val lineAlpha = if (prog.isRunning) 0.12f else 1f
+                // 新中心从**它原来的屏幕位置**飞进来：你点的那个节点从手指按住的地方滑到正中。
+                // 这是「从哪来」的另一半。之前中心是直接画在 (cx, cy) 的，所以点下去像换了一张图。
+                val centerPt = run {
+                    val f = pl?.positions?.get(center)
+                    if (f != null && p < 1f) {
+                        Offset(px(f.x + (l.cx - f.x) * p), px(f.y + (l.cy - f.y) * p))
+                    } else {
+                        Offset(px(l.cx), px(l.cy))
+                    }
                 }
-            }
 
-            // 0) 离场的邻居：淡出 + 微缩。**不许瞬间消失**——那一下最像网页。
-            //    画在最底层，所以新邻居会盖在它们上面。
-            if (pl != null && p < 1f) {
-                val fade = 1f - p
-                // 旧中心没变成新邻居（边太弱被裁、或者方向不对）：它也得走。
-                // 从正中缩小淡出，而不是凭空消失——它是「你刚才在读的那个」。
-                val pc = prevCenter
-                if (pc != null && !l.positions.containsKey(pc)) {
-                    val cb0 = pl.centerBox
-                    val sc0 = 0.94f + 0.06f * fade
-                    val c0 = Offset(px(pl.cx), px(pl.cy))
-                    drawNode(
-                        bc = bc,
-                        center = c0,
-                        w = px(cb0.w) * sc0,
-                        h = px(cb0.h) * sc0,
-                        status = nodes.firstOrNull { it.title == pc }?.status ?: NodeStatus.UNKNOWN,
-                        alpha = fade,
-                        showStatus = layers.status,
-                    )
-                    drawLines(
-                        prevCenterLines.orEmpty(),
-                        c0,
-                        px(cb0.lineHeight) * sc0,
-                        bc.textStrong.copy(alpha = fade),
-                    )
+                // 0) 离场的邻居：淡出 + 微缩。**不许瞬间消失**——那一下最像网页。
+                //    画在最底层，所以新邻居会盖在它们上面。
+                if (pl != null && p < 1f) {
+                    val fade = 1f - p
+                    // 旧中心没变成新邻居（边太弱被裁、或者方向不对）：它也得走。
+                    // 从正中缩小淡出，而不是凭空消失——它是「你刚才在读的那个」。
+                    val pc = prevCenter
+                    if (pc != null && !l.positions.containsKey(pc)) {
+                        val cb0 = pl.centerBox
+                        val sc0 = 0.94f + 0.06f * fade
+                        val c0 = Offset(px(pl.cx), px(pl.cy))
+                        drawNode(
+                            bc = bc,
+                            center = c0,
+                            w = px(cb0.w) * sc0,
+                            h = px(cb0.h) * sc0,
+                            status = nodes.firstOrNull { it.title == pc }?.status ?: NodeStatus.UNKNOWN,
+                            alpha = fade,
+                            showStatus = layers.status,
+                        )
+                        drawLines(
+                            prevCenterLines.orEmpty(),
+                            c0,
+                            px(cb0.lineHeight) * sc0,
+                            bc.textStrong.copy(alpha = fade),
+                        )
+                    }
+                    for ((t, pp) in pl.positions) {
+                        if (l.positions.containsKey(t) || t == center) continue
+                        val b = pl.boxes[t] ?: continue
+                        val sc = 0.94f + 0.06f * fade
+                        val c = Offset(px(pp.x), px(pp.y))
+                        drawLine(
+                            color = bc.jump.copy(alpha = fade * 0.45f),
+                            start = centerPt,
+                            end = c,
+                            strokeWidth = 1.2f.dp.toPx(),
+                        )
+                        drawNode(
+                            bc = bc,
+                            center = c,
+                            w = px(b.w) * sc,
+                            h = px(b.h) * sc,
+                            status = nodes.firstOrNull { it.title == t }?.status ?: NodeStatus.UNKNOWN,
+                            alpha = fade,
+                            showStatus = layers.status,
+                        )
+                        drawLines(
+                            prevLineLayouts[t].orEmpty(),
+                            c,
+                            px(b.lineHeight) * sc,
+                            bc.text.copy(alpha = fade),
+                        )
+                    }
                 }
-                for ((t, pp) in pl.positions) {
-                    if (l.positions.containsKey(t) || t == center) continue
-                    val b = pl.boxes[t] ?: continue
-                    val sc = 0.94f + 0.06f * fade
-                    val c = Offset(px(pp.x), px(pp.y))
+
+                // 1) 连线：**按边类型着色**（S11）。以前只按「三桶」（父/子/跳）上色，
+                //    Base/Use/Mention 全被压成同一种灰——强类型系统在界面上等于不存在。
+                for (n in neighbors) {
+                    if (!l.positions.containsKey(n.title)) continue
+                    // 图层「关系类型」关掉时：五色、粗细、虚线全部收成一条统一的淡灰线。
+                    // 只关颜色不关粗细的话，矛盾仍是 2.4dp —— 图上还在用另一种语言说同一件事。
                     drawLine(
-                        color = bc.jump.copy(alpha = fade * 0.45f),
+                        color = (if (layers.edgeTypes) bc.relation(n.edgeType) else bc.jump)
+                            .copy(alpha = lineAlpha * if (layers.edgeTypes) 1f else 0.55f),
                         start = centerPt,
-                        end = c,
-                        strokeWidth = 1.2f.dp.toPx(),
+                        end = at(n.title),
+                        strokeWidth = (when {
+                            !layers.edgeTypes -> 1.5f
+                            // 矛盾最粗（要看得出冲突），Mention 最细且虚线（它是弱关系）
+                            n.edgeType == "Contradicts" -> 2.4f
+                            n.edgeType == "Mention" -> 1.2f
+                            else -> 1.8f
+                        }).dp.toPx(),
+                        pathEffect = if (layers.edgeTypes && n.edgeType == "Mention") {
+                            PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
+                        } else {
+                            null
+                        },
                     )
+                }
+
+                // 2) 来路：**柔光，不是描边框**（S10-5）。
+                //    原来是 2dp 紫描边 + 一条虚线连到中心，读起来像「多了一个选中态」外加一根辐条；
+                //    现在改成三层同心柔光，没有描边、没有虚线——它只负责说「你从这儿过来的」。
+                val fromTitle = from
+                val ta = trailAlpha.value
+                if (layers.trail && fromTitle != null && ta > 0.01f && l.positions.containsKey(fromTitle)) {
+                    val fp = at(fromTitle)
+                    val b = l.boxes.getValue(fromTitle)
+                    val hw = px(b.w) / 2
+                    val hh = px(b.h) / 2
+                    // 外层最大最淡，内层贴着节点——叠起来才有「光」的层次
+                    val layers = listOf(13f to 0.09f, 7f to 0.13f, 2f to 0.20f)
+                    for ((padDp, a) in layers) {
+                        val pad = padDp.dp.toPx()
+                        drawRoundRect(
+                            color = bc.trail.copy(alpha = a * ta),
+                            topLeft = Offset(fp.x - hw - pad, fp.y - hh - pad),
+                            size = Size((hw + pad) * 2, (hh + pad) * 2),
+                            cornerRadius = CornerRadius(hh + pad),
+                        )
+                    }
+                }
+
+                // 3) 邻居节点（新冒出来的放大淡入，不是「啪」地出现）
+                for (n in neighbors) {
+                    if (!l.positions.containsKey(n.title)) continue
+                    val c = at(n.title)
+                    val b = l.boxes.getValue(n.title)
+                    val node = nodes.firstOrNull { it.title == n.title }
+                    val known = pl?.positions?.containsKey(n.title) == true
+                    // 新邻居晚 15% 出场：先让老邻居开始动，视线才跟得上落点
+                    val t = if (known) 1f else (((p - 0.15f) / 0.85f).coerceIn(0f, 1f))
+                    val sc = 0.90f + 0.10f * t
+                    // 目标模式（D27）：目标内的照常，目标外淡到 45%——**不是删掉**。
+                    // 删掉会让人误判「这个节点是孤立的」；淡掉是「它在，但这次不背」。
+                    // 目标模式只剩「淡出」这一种表达（S75b）：节点右上角不再画点。
+                    // 二分之后一个点只能表示「这个节点里有句子在目标里」——那件事
+                    // 标题下的「N 条」说得更清楚，而满图的点只会让人以为还有轻重之分。
+                    val dim = if (goalActive && !goalWeights.containsKey(n.title)) 0.45f else 1f
+                    // 诊断（S47）：空框/极窄框必须留痕，否则只能靠眼睛猜是哪个节点
+                    if (b.lines.isEmpty() || b.lines.all { it.isBlank() } || b.w < 30f) {
+                        com.qql2.condense.data.Diagnostics.append(
+                            "脑图可疑空框 title=[${n.title}] w=${b.w} lines=${b.lines.size} " +
+                                "codes=${n.title.map { it.code }}",
+                        )
+                    }
                     drawNode(
                         bc = bc,
                         center = c,
                         w = px(b.w) * sc,
                         h = px(b.h) * sc,
-                        status = nodes.firstOrNull { it.title == t }?.status ?: NodeStatus.UNKNOWN,
-                        alpha = fade,
+                        status = node?.status ?: NodeStatus.UNKNOWN,
+                        alpha = t * dim,
                         showStatus = layers.status,
                     )
                     drawLines(
-                        prevLineLayouts[t].orEmpty(),
+                        lineLayouts[n.title].orEmpty(),
                         c,
                         px(b.lineHeight) * sc,
-                        bc.text.copy(alpha = fade),
+                        bc.text.copy(alpha = t * dim),
                     )
                 }
-            }
 
-            // 1) 连线：**按边类型着色**（S11）。以前只按「三桶」（父/子/跳）上色，
-            //    Base/Use/Mention 全被压成同一种灰——强类型系统在界面上等于不存在。
-            for (n in neighbors) {
-                if (!l.positions.containsKey(n.title)) continue
-                // 图层「关系类型」关掉时：五色、粗细、虚线全部收成一条统一的淡灰线。
-                // 只关颜色不关粗细的话，矛盾仍是 2.4dp —— 图上还在用另一种语言说同一件事。
-                drawLine(
-                    color = (if (layers.edgeTypes) bc.relation(n.edgeType) else bc.jump)
-                        .copy(alpha = lineAlpha * if (layers.edgeTypes) 1f else 0.55f),
-                    start = centerPt,
-                    end = at(n.title),
-                    strokeWidth = (when {
-                        !layers.edgeTypes -> 1.5f
-                        // 矛盾最粗（要看得出冲突），Mention 最细且虚线（它是弱关系）
-                        n.edgeType == "Contradicts" -> 2.4f
-                        n.edgeType == "Mention" -> 1.2f
-                        else -> 1.8f
-                    }).dp.toPx(),
-                    pathEffect = if (layers.edgeTypes && n.edgeType == "Mention") {
-                        PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
-                    } else {
-                        null
-                    },
-                )
-            }
+                // 3.5) 关系标签：白色药丸 + 类型文字。压在节点之上、中心之下。
+                if (layers.edgeLabels && prog.value >= 0.35f) { // 动画前半段不画，避免标签在乱飞时闪
+                    for ((title, lp) in labelLayouts) {
+                        val (pos, tl, w) = lp
+                        val c = Offset(px(pos.x), px(pos.y))
+                        val bw = px(w) / 2
+                        val bh = tl.size.height / 2 + px(2f)
+                        drawRoundRect(
+                            color = labelBg.copy(alpha = 0.82f),
+                            topLeft = Offset(c.x - bw, c.y - bh),
+                            size = Size(bw * 2, bh * 2),
+                            cornerRadius = CornerRadius(px(4f)),
+                        )
+                        drawText(
+                            textLayoutResult = tl,
+                            topLeft = Offset(c.x - tl.size.width / 2f, c.y - tl.size.height / 2f),
+                            color = bc.relation(neighbors.firstOrNull { it.title == title }?.edgeType),
+                        )
+                    }
+                }
 
-            // 2) 来路：**柔光，不是描边框**（S10-5）。
-            //    原来是 2dp 紫描边 + 一条虚线连到中心，读起来像「多了一个选中态」外加一根辐条；
-            //    现在改成三层同心柔光，没有描边、没有虚线——它只负责说「你从这儿过来的」。
-            val fromTitle = from
-            val ta = trailAlpha.value
-            if (layers.trail && fromTitle != null && ta > 0.01f && l.positions.containsKey(fromTitle)) {
-                val fp = at(fromTitle)
-                val b = l.boxes.getValue(fromTitle)
-                val hw = px(b.w) / 2
-                val hh = px(b.h) / 2
-                // 外层最大最淡，内层贴着节点——叠起来才有「光」的层次
-                val layers = listOf(13f to 0.09f, 7f to 0.13f, 2f to 0.20f)
-                for ((padDp, a) in layers) {
-                    val pad = padDp.dp.toPx()
+                // 4) 中心（最后画，压在最上层）
+                val cb = l.centerBox
+                // 落定光晕：一圈从中心扩出去、同时淡掉的光。切换中心时「像换了个地方」的
+                // 突兀感主要来自「没有任何过渡证据」，这一圈就是那个证据。
+                val pv = pulse.value
+                if (pv < 1f) {
+                    val grow = 1f + pv * 0.20f
+                    val a = (1f - pv) * 0.28f
                     drawRoundRect(
-                        color = bc.trail.copy(alpha = a * ta),
-                        topLeft = Offset(fp.x - hw - pad, fp.y - hh - pad),
-                        size = Size((hw + pad) * 2, (hh + pad) * 2),
-                        cornerRadius = CornerRadius(hh + pad),
-                    )
-                }
-            }
-
-            // 3) 邻居节点（新冒出来的放大淡入，不是「啪」地出现）
-            for (n in neighbors) {
-                if (!l.positions.containsKey(n.title)) continue
-                val c = at(n.title)
-                val b = l.boxes.getValue(n.title)
-                val node = nodes.firstOrNull { it.title == n.title }
-                val known = pl?.positions?.containsKey(n.title) == true
-                // 新邻居晚 15% 出场：先让老邻居开始动，视线才跟得上落点
-                val t = if (known) 1f else (((p - 0.15f) / 0.85f).coerceIn(0f, 1f))
-                val sc = 0.90f + 0.10f * t
-                // 目标模式（D27）：目标内的照常，目标外淡到 45%——**不是删掉**。
-                // 删掉会让人误判「这个节点是孤立的」；淡掉是「它在，但这次不背」。
-                // 目标模式只剩「淡出」这一种表达（S75b）：节点右上角不再画点。
-                // 二分之后一个点只能表示「这个节点里有句子在目标里」——那件事
-                // 标题下的「N 条」说得更清楚，而满图的点只会让人以为还有轻重之分。
-                val dim = if (goalActive && !goalWeights.containsKey(n.title)) 0.45f else 1f
-                // 诊断（S47）：空框/极窄框必须留痕，否则只能靠眼睛猜是哪个节点
-                if (b.lines.isEmpty() || b.lines.all { it.isBlank() } || b.w < 30f) {
-                    com.qql2.condense.data.Diagnostics.append(
-                        "脑图可疑空框 title=[${n.title}] w=${b.w} lines=${b.lines.size} " +
-                            "codes=${n.title.map { it.code }}",
-                    )
-                }
-                drawNode(
-                    bc = bc,
-                    center = c,
-                    w = px(b.w) * sc,
-                    h = px(b.h) * sc,
-                    status = node?.status ?: NodeStatus.UNKNOWN,
-                    alpha = t * dim,
-                    showStatus = layers.status,
-                )
-                drawLines(
-                    lineLayouts[n.title].orEmpty(),
-                    c,
-                    px(b.lineHeight) * sc,
-                    bc.text.copy(alpha = t * dim),
-                )
-            }
-
-            // 3.5) 关系标签：白色药丸 + 类型文字。压在节点之上、中心之下。
-            if (layers.edgeLabels && prog.value >= 0.35f) { // 动画前半段不画，避免标签在乱飞时闪
-                for ((title, lp) in labelLayouts) {
-                    val (pos, tl, w) = lp
-                    val c = Offset(px(pos.x), px(pos.y))
-                    val bw = px(w) / 2
-                    val bh = tl.size.height / 2 + px(2f)
-                    drawRoundRect(
-                        color = labelBg.copy(alpha = 0.82f),
-                        topLeft = Offset(c.x - bw, c.y - bh),
-                        size = Size(bw * 2, bh * 2),
-                        cornerRadius = CornerRadius(px(4f)),
-                    )
-                    drawText(
-                        textLayoutResult = tl,
-                        topLeft = Offset(c.x - tl.size.width / 2f, c.y - tl.size.height / 2f),
-                        color = bc.relation(neighbors.firstOrNull { it.title == title }?.edgeType),
-                    )
-                }
-            }
-
-            // 4) 中心（最后画，压在最上层）
-            val cb = l.centerBox
-            // 落定光晕：一圈从中心扩出去、同时淡掉的光。切换中心时「像换了个地方」的
-            // 突兀感主要来自「没有任何过渡证据」，这一圈就是那个证据。
-            val pv = pulse.value
-            if (pv < 1f) {
-                val grow = 1f + pv * 0.20f
-                val a = (1f - pv) * 0.28f
-                drawRoundRect(
-                    color = bc.accent.copy(alpha = a),
-                    topLeft = Offset(centerPt.x - px(cb.w) * grow / 2, centerPt.y - px(cb.h) * grow / 2),
-                    size = Size(px(cb.w) * grow, px(cb.h) * grow),
-                    cornerRadius = CornerRadius(17.dp.toPx()),
-                    style = Stroke(width = 3.dp.toPx()),
-                )
-            }
-            // 中心自己也从 0.97 回弹到 1：和光晕同一个节拍，才像「落定」而不是「换了一张图」
-            val cs = 1f - 0.03f * (1f - pv)
-            val cw = px(cb.w) * cs
-            val ch = px(cb.h) * cs
-            val tl = Offset(centerPt.x - cw / 2, centerPt.y - ch / 2)
-            val sz = Size(cw, ch)
-            // 中心**不淡化**：它是你正在读的那个节点，压暗到 45% 就直接看不清了
-            // （第一版这么干过，中心标题变成一团暗紫）。目标外这件事在中心上不表达——
-            // 你正在读它，它当然在这次目标里（S75b 连点都不画了）。
-            val cDim = 1f
-            drawRoundRect(bc.centerBg.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs))
-            // 中心的描边**也要说状态**（S23）。原来固定紫实线：候选和正式在中心看起来一样，
-            // 而中心恰恰是你正在读的那个节点——它是什么状态反而最需要一眼看出来。
-            // S48：与邻居节点、抽屉、数据页同取 BrainColors.status()，不再另写一份 when。
-            val cStatus = nodes.firstOrNull { it.title == center }?.status ?: NodeStatus.UNKNOWN
-            val (cStroke, cDashed) = if (!layers.status) {
-                bc.accent to false
-            } else {
-                bc.status(cStatus) to (cStatus == NodeStatus.CANDIDATE)
-            }
-            drawRoundRect(
-                cStroke.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs),
-                style = Stroke(
-                    width = 2.5f.dp.toPx(),
-                    pathEffect = if (cDashed) {
-                        PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 5.dp.toPx()))
-                    } else {
-                        null
-                    },
-                ),
-            )
-            // 「你的」在中心保留第二道内圈：双圈是这个状态的形状语言，不该因为「在中心」而丢
-            if (layers.status && cStatus == NodeStatus.YOURS) {
-                val inset = 3.dp.toPx()
-                drawRoundRect(
-                    bc.stYours.copy(alpha = 0.7f),
-                    Offset(tl.x + inset, tl.y + inset),
-                    Size(sz.width - inset * 2, sz.height - inset * 2),
-                    CornerRadius(13.dp.toPx()),
-                    style = Stroke(width = 1f.dp.toPx()),
-                )
-            }
-            drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.textStrong.copy(alpha = cDim))
-
-            // 5) 按压光晕（S28）：最后画 = 压在最上层，连中心也压得过。
-            //    用户按的可能是任何一个节点，这一圈必须出现在**他按下的那一个**上。
-            val pt = pressTitle
-            val glow = pressGlow.value
-            if (pt != null && glow > 0.01f) {
-                val pb = if (pt == center) l.centerBox else l.boxes[pt]
-                if (pb != null && (pt == center || l.positions.containsKey(pt))) {
-                    val pc2 = if (pt == center) centerPt else at(pt)
-                    val grow = 1f + 0.06f * glow
-                    val w = px(pb.w) * grow
-                    val h = px(pb.h) * grow
-                    drawRoundRect(
-                        color = bc.accent.copy(alpha = 0.55f * glow),
-                        topLeft = Offset(pc2.x - w / 2, pc2.y - h / 2),
-                        size = Size(w, h),
+                        color = bc.accent.copy(alpha = a),
+                        topLeft = Offset(centerPt.x - px(cb.w) * grow / 2, centerPt.y - px(cb.h) * grow / 2),
+                        size = Size(px(cb.w) * grow, px(cb.h) * grow),
                         cornerRadius = CornerRadius(17.dp.toPx()),
-                        style = Stroke(width = 2f.dp.toPx()),
+                        style = Stroke(width = 3.dp.toPx()),
                     )
                 }
-            }
-        }
-
-        // 目标模式（S77）：入口就长在图上，左上角一枚胶囊。
-        //
-        // 为什么是「胶囊 + 就地展开」而不是又一个抽屉：
-        //  - 目标模式改的是**这张图的画法**（谁淡出、谁打点），切换它的动作发生在图上，
-        //    切完要立刻看见图变了。弹一个盖住半张图的抽屉，等于「先蒙住眼睛再改」；
-        //  - 它属于「当前视图是什么」这类状态，和右下角那组（缩放/搜索/显示）同性质，
-        //    所以不做成大按钮，只在角落占一行字；
-        //  - 选中时胶囊自己变色 + 左边一颗档位色点：**开没开一眼看得出**，不用点开确认。
-        GoalModeChip(
-            goals = goals,
-            goalId = goalId,
-            onSelect = onSelectGoal,
-            onManage = onManageGoals,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                // 顶部安全区（状态栏 ∪ 挖孔）。脑图是整块画布，自己不避让就顶到摄像头里
-                .padding(start = 12.dp, top = topSafeInset() + 8.dp),
-        )
-
-        // 底部信息区：图例 + 「还有 N 个未展开」，**竖着排**。
-        // 第一版图例在 BottomStart、未展开文字在 BottomCenter，两者在同一行上撞成一团。
-        Column(
-            Modifier
-                .align(Alignment.BottomStart)
-                // 手势导航条会压住最后一行文字（模拟器上「还有 10 个未展开」正被压着）
-                .navigationBarsPadding()
-                .padding(start = 12.dp, bottom = 10.dp),
-        ) {
-        // 图例（S11/S21）：
-        // 1) 整块由 `layers.legend` 控制，**默认关**——用户原话「下面这个图例太多了，
-        //    而且显得莫名其妙」。图例是第一次见到这套编码时的辅助，熟了就是噪音。
-        // 2) 打开时也不再是「五个色点 + 五个词」裸着摆：
-        //    每行前面先写清它在讲什么（「线色 = 关系类型」），否则用户只能猜。
-        // 3) 开关现在有进出场（S28）：图例是从左下「长」出来的一行字，
-        //    硬出现会让人以为点错了什么东西。
-        AnimatedVisibility(
-            visible = layers.legend && layers.edgeTypes,
-            enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)) +
-                expandVertically(tween(Motion.BASE, easing = Motion.EASE)),
-            exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
-                shrinkVertically(tween(Motion.BASE, easing = Motion.EASE)),
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "线色 = 关系类型",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // 中心自己也从 0.97 回弹到 1：和光晕同一个节拍，才像「落定」而不是「换了一张图」
+                val cs = 1f - 0.03f * (1f - pv)
+                val cw = px(cb.w) * cs
+                val ch = px(cb.h) * cs
+                val tl = Offset(centerPt.x - cw / 2, centerPt.y - ch / 2)
+                val sz = Size(cw, ch)
+                // 中心**不淡化**：它是你正在读的那个节点，压暗到 45% 就直接看不清了
+                // （第一版这么干过，中心标题变成一团暗紫）。目标外这件事在中心上不表达——
+                // 你正在读它，它当然在这次目标里（S75b 连点都不画了）。
+                val cDim = 1f
+                drawRoundRect(bc.centerBg.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs))
+                // 中心的描边**也要说状态**（S23）。原来固定紫实线：候选和正式在中心看起来一样，
+                // 而中心恰恰是你正在读的那个节点——它是什么状态反而最需要一眼看出来。
+                // S48：与邻居节点、抽屉、数据页同取 BrainColors.status()，不再另写一份 when。
+                val cStatus = nodes.firstOrNull { it.title == center }?.status ?: NodeStatus.UNKNOWN
+                val (cStroke, cDashed) = if (!layers.status) {
+                    bc.accent to false
+                } else {
+                    bc.status(cStatus) to (cStatus == NodeStatus.CANDIDATE)
+                }
+                drawRoundRect(
+                    cStroke.copy(alpha = cDim), tl, sz, CornerRadius(15.dp.toPx() * cs),
+                    style = Stroke(
+                        width = 2.5f.dp.toPx(),
+                        pathEffect = if (cDashed) {
+                            PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 5.dp.toPx()))
+                        } else {
+                            null
+                        },
+                    ),
                 )
-                // 与类型 chips / 复习卡 / 写盘词表同一份名字（S48），不再抄一份
-                EDGE_TYPES.map { it to edgeTypeName(it) }.forEach { (type, name) ->
-                    Box(
-                        Modifier
-                            .size(6.dp)
-                            .background(bc.relation(type), CircleShape),
+                // 「你的」在中心保留第二道内圈：双圈是这个状态的形状语言，不该因为「在中心」而丢
+                if (layers.status && cStatus == NodeStatus.YOURS) {
+                    val inset = 3.dp.toPx()
+                    drawRoundRect(
+                        bc.stYours.copy(alpha = 0.7f),
+                        Offset(tl.x + inset, tl.y + inset),
+                        Size(sz.width - inset * 2, sz.height - inset * 2),
+                        CornerRadius(13.dp.toPx()),
+                        style = Stroke(width = 1f.dp.toPx()),
                     )
+                }
+                drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.textStrong.copy(alpha = cDim))
+
+                // 5) 按压光晕（S28）：最后画 = 压在最上层，连中心也压得过。
+                //    用户按的可能是任何一个节点，这一圈必须出现在**他按下的那一个**上。
+                val pt = pressTitle
+                val glow = pressGlow.value
+                if (pt != null && glow > 0.01f) {
+                    val pb = if (pt == center) l.centerBox else l.boxes[pt]
+                    if (pb != null && (pt == center || l.positions.containsKey(pt))) {
+                        val pc2 = if (pt == center) centerPt else at(pt)
+                        val grow = 1f + 0.06f * glow
+                        val w = px(pb.w) * grow
+                        val h = px(pb.h) * grow
+                        drawRoundRect(
+                            color = bc.accent.copy(alpha = 0.55f * glow),
+                            topLeft = Offset(pc2.x - w / 2, pc2.y - h / 2),
+                            size = Size(w, h),
+                            cornerRadius = CornerRadius(17.dp.toPx()),
+                            style = Stroke(width = 2f.dp.toPx()),
+                        )
+                    }
+                }
+            }
+
+            // 目标模式（S77）的入口在**画布外面**（见上面 Column 的 GoalRail）。
+            // 第一版是浮在左上角的一枚胶囊：那里是脑图布局里"最空的一块"——这个假设只在
+            // 邻居少的时候成立。邻居一多，换行带从画布顶端铺下来，左上角立刻被填满，
+            // 胶囊就和节点叠在一起了。入口从这个 Box 里搬出去之后，这条约束彻底消失。
+
+            // 底部信息区：图例 + 「还有 N 个未展开」，**竖着排**。
+            // 第一版图例在 BottomStart、未展开文字在 BottomCenter，两者在同一行上撞成一团。
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    // 手势导航条会压住最后一行文字（模拟器上「还有 10 个未展开」正被压着）
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, bottom = 10.dp),
+            ) {
+            // 图例（S11/S21）：
+            // 1) 整块由 `layers.legend` 控制，**默认关**——用户原话「下面这个图例太多了，
+            //    而且显得莫名其妙」。图例是第一次见到这套编码时的辅助，熟了就是噪音。
+            // 2) 打开时也不再是「五个色点 + 五个词」裸着摆：
+            //    每行前面先写清它在讲什么（「线色 = 关系类型」），否则用户只能猜。
+            // 3) 开关现在有进出场（S28）：图例是从左下「长」出来的一行字，
+            //    硬出现会让人以为点错了什么东西。
+            AnimatedVisibility(
+                visible = layers.legend && layers.edgeTypes,
+                enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)) +
+                    expandVertically(tween(Motion.BASE, easing = Motion.EASE)),
+                exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
+                    shrinkVertically(tween(Motion.BASE, easing = Motion.EASE)),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        name,
+                        "线色 = 关系类型",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // 与类型 chips / 复习卡 / 写盘词表同一份名字（S48），不再抄一份
+                    EDGE_TYPES.map { it to edgeTypeName(it) }.forEach { (type, name) ->
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .background(bc.relation(type), CircleShape),
+                        )
+                        Text(
+                            name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
-        }
 
-        // 目标模式图例（D27 / S75b）：二分之后只有一条编码——「淡色 = 不在这次目标里」。
-        // 点早就不画了，图例也就不该再提颜色。
-        if (layers.legend && goalId != null && goalWeights.isNotEmpty()) {
-            Text(
-                "淡色的节点 = 不在这次目标里",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
+            // 目标模式图例（D27 / S75b）：二分之后只有一条编码——「淡色 = 不在这次目标里」。
+            // 点早就不画了，图例也就不该再提颜色。
+            if (layers.legend && goalId != null && goalWeights.isNotEmpty()) {
+                Text(
+                    "淡色的节点 = 不在这次目标里",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+
+            val hidden = layout?.hidden ?: 0
+            // 被裁掉的计数也要能变：从 9 变成 13 时数字滚一下，
+            // 读者才知道「是同一个数在变」而不是「换了一行字」。
+            val hiddenAnim by animateIntAsState(
+                targetValue = hidden,
+                animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+                label = "hiddenCount",
             )
-        }
-
-        val hidden = layout?.hidden ?: 0
-        // 被裁掉的计数也要能变：从 9 变成 13 时数字滚一下，
-        // 读者才知道「是同一个数在变」而不是「换了一行字」。
-        val hiddenAnim by animateIntAsState(
-            targetValue = hidden,
-            animationSpec = tween(Motion.BASE, easing = Motion.EASE),
-            label = "hiddenCount",
-        )
-        AnimatedVisibility(
-            visible = hidden > 0,
-            enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
-            exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
-        ) {
-            // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
-            Text(
-                "还有 $hiddenAnim 个未展开 · 缩小看更多",
-                style = Ty.caption(),
-                modifier = Modifier.padding(top = 3.dp),
-            )
-        }
-        }
-
-        // 右下角：一组图上的操作（S41 重排）。
-        //
-        // 改法：**缩放三格装进一个药丸**，它是一件事（「看多少」），
-        // 不是"一个减号 + 一个数字 + 一个加号"三个独立物件；
-        // 「搜索」「显示」用统一的 ActionPill，和知识库页那几个动作同一种形状。
-        // 以前这里是 5 个松散的胶囊并排，右边缘参差不齐，扫一眼不知道哪些是一组。
-        Row(
-            Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 12.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                Modifier.pillSurface(MaterialTheme.colorScheme.surfaceVariant),
-                verticalAlignment = Alignment.CenterVertically,
+            AnimatedVisibility(
+                visible = hidden > 0,
+                enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
+                exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
             ) {
-                ZoomStep(
-                    label = "−",
-                    enabled = zoom != BrainZoom.MAP,
+                // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
+                Text(
+                    "还有 $hiddenAnim 个未展开 · 缩小看更多",
+                    style = Ty.caption(),
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+            }
+
+            // 右下角：一组图上的操作（S41 重排）。
+            //
+            // 改法：**缩放三格装进一个药丸**，它是一件事（「看多少」），
+            // 不是"一个减号 + 一个数字 + 一个加号"三个独立物件；
+            // 「搜索」「显示」用统一的 ActionPill，和知识库页那几个动作同一种形状。
+            // 以前这里是 5 个松散的胶囊并排，右边缘参差不齐，扫一眼不知道哪些是一组。
+            Row(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    Modifier.pillSurface(MaterialTheme.colorScheme.surfaceVariant),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ZoomStep(
+                        label = "−",
+                        enabled = zoom != BrainZoom.MAP,
+                        onClick = {
+                            Haptics.segmentTick(hapticView)
+                            onZoom(zoom.zoomOut())
+                        },
+                    )
+                    // 百分比同时是「回标准」的按钮：档位只有三档，点中间那个数字最直觉
+                    Text(
+                        zoom.percent,
+                        style = Ty.num(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clickable {
+                                Haptics.tick(hapticCtx)
+                                onZoom(BrainZoom.STANDARD)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                    )
+                    ZoomStep(
+                        label = "+",
+                        enabled = zoom != BrainZoom.STANDARD,
+                        onClick = {
+                            Haptics.segmentTick(hapticView)
+                            onZoom(zoom.zoomIn())
+                        },
+                    )
+                }
+                // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
+                ActionPill(
+                    text = "搜索",
                     onClick = {
-                        Haptics.segmentTick(hapticView)
-                        onZoom(zoom.zoomOut())
+                        Haptics.tick(hapticCtx)
+                        showSearch = true
                     },
                 )
-                // 百分比同时是「回标准」的按钮：档位只有三档，点中间那个数字最直觉
-                Text(
-                    zoom.percent,
-                    style = Ty.num(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clickable {
-                            Haptics.tick(hapticCtx)
-                            onZoom(BrainZoom.STANDARD)
-                        }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                )
-                ZoomStep(
-                    label = "+",
-                    enabled = zoom != BrainZoom.STANDARD,
+                ActionPill(
+                    text = "显示",
                     onClick = {
-                        Haptics.segmentTick(hapticView)
-                        onZoom(zoom.zoomIn())
+                        Haptics.tick(hapticCtx)
+                        showLayers = true
                     },
                 )
             }
-            // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
-            ActionPill(
-                text = "搜索",
-                onClick = {
-                    Haptics.tick(hapticCtx)
-                    showSearch = true
-                },
-            )
-            ActionPill(
-                text = "显示",
-                onClick = {
-                    Haptics.tick(hapticCtx)
-                    showLayers = true
-                },
-            )
-        }
 
-        // 搜索面板（S40 写好了实现，S50 才接上）。
-        // 之前点「搜索」只把 `showSearch` 置 true，而这个状态**没有任何地方读**——
-        // `BrainSearchSheet` 一行调用点都没有，所以按钮看起来完全没反应。
-        if (showSearch) {
-            BrainSearchSheet(
-                nodes = nodes,
-                current = center,
-                onPick = { title ->
-                    showSearch = false
-                    if (title != center) {
-                        // 与点邻居走同一条路：先记来路再换中心，
-                        // 否则穿梭动画会退化成「旧节点消失、新节点凭空出现」。
-                        Haptics.segmentTick(hapticView)
-                        from = center
-                        prevCenter = center
-                        center = title
-                    }
-                },
-                onDismiss = { showSearch = false },
-            )
-        }
-        if (showLayers) {
-            LayersDialog(
-                layers = layers,
-                onChange = onLayersChange,
-                onDismiss = { showLayers = false },
-            )
-        }
-
-        // 详情抽屉必须是 Box 的**最后一个**子节点。
-        // 第一版把它放在「还有 N 个未展开」之前，结果那行字画在抽屉上面——
-        // Compose 没有 z-index 的概念，后组合的就是在上面。
-        val sn = sheetNode
-        if (sn != null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                NodeSheet(
-                    node = sn,
-                    relations = relationsOf(sn, nodes),
-                    // 视口高度用本组件的（已经在顶栏之下），所以 topbarH 传 0：
-                    // focus 档正好铺满这块区域，不会盖住顶部的分段切换。
-                    viewportHeightPx = size.height.toFloat(),
-                    topbarHeightPx = 0f,
-                    onClose = { sheetVisible = false },
-                    visible = sheetVisible,
-                    goalId = goalId,
-                    goalTitle = goalTitle,
-                    goalItemIds = activeGoal?.items?.get(sn.title)?.toSet().orEmpty(),
-                    actions = actions.copy(
-                        // 改名后中心切到新名字、抽屉跟过去：旧 title 已经不存在了
-                        onRenamed = { newTitle ->
-                            center = newTitle
-                            pendingOpen = newTitle // 快照刷新后再打开
-                        },
-                    ),
-                    allNodes = nodes,
-                    onJumpToNode = { title ->
-                        // 只有全库里真有这个节点才跳：关系可能指向一个还没生成的占位名。
-                        if (nodes.any { it.title == title }) {
-                            if (title != center) {
-                                from = center
-                                prevCenter = center
-                                center = title
-                            }
-                            // 抽屉换绑到新节点并收起：收起是为了让出画面看穿梭动画，
-                            // 换绑是为了下次拉开看到的是「刚跳过去的那个」，不是旧的。
-                            sheetNode = nodes.firstOrNull { it.title == title }
-                            sheetVisible = false
+            // 搜索面板（S40 写好了实现，S50 才接上）。
+            // 之前点「搜索」只把 `showSearch` 置 true，而这个状态**没有任何地方读**——
+            // `BrainSearchSheet` 一行调用点都没有，所以按钮看起来完全没反应。
+            if (showSearch) {
+                BrainSearchSheet(
+                    nodes = nodes,
+                    current = center,
+                    onPick = { title ->
+                        showSearch = false
+                        if (title != center) {
+                            // 与点邻居走同一条路：先记来路再换中心，
+                            // 否则穿梭动画会退化成「旧节点消失、新节点凭空出现」。
+                            Haptics.segmentTick(hapticView)
+                            from = center
+                            prevCenter = center
+                            center = title
                         }
                     },
+                    onDismiss = { showSearch = false },
                 )
+            }
+            if (showLayers) {
+                LayersDialog(
+                    layers = layers,
+                    onChange = onLayersChange,
+                    onDismiss = { showLayers = false },
+                )
+            }
+
+            // 详情抽屉必须是 Box 的**最后一个**子节点。
+            // 第一版把它放在「还有 N 个未展开」之前，结果那行字画在抽屉上面——
+            // Compose 没有 z-index 的概念，后组合的就是在上面。
+            val sn = sheetNode
+            if (sn != null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    NodeSheet(
+                        node = sn,
+                        relations = relationsOf(sn, nodes),
+                        // 视口高度用本组件的（已经在顶栏之下），所以 topbarH 传 0：
+                        // focus 档正好铺满这块区域，不会盖住顶部的分段切换。
+                        viewportHeightPx = size.height.toFloat(),
+                        topbarHeightPx = 0f,
+                        onClose = { sheetVisible = false },
+                        visible = sheetVisible,
+                        goalId = goalId,
+                        goalTitle = goalTitle,
+                        goalItemIds = activeGoal?.items?.get(sn.title)?.toSet().orEmpty(),
+                        actions = actions.copy(
+                            // 改名后中心切到新名字、抽屉跟过去：旧 title 已经不存在了
+                            onRenamed = { newTitle ->
+                                center = newTitle
+                                pendingOpen = newTitle // 快照刷新后再打开
+                            },
+                        ),
+                        allNodes = nodes,
+                        onJumpToNode = { title ->
+                            // 只有全库里真有这个节点才跳：关系可能指向一个还没生成的占位名。
+                            if (nodes.any { it.title == title }) {
+                                if (title != center) {
+                                    from = center
+                                    prevCenter = center
+                                    center = title
+                                }
+                                // 抽屉换绑到新节点并收起：收起是为了让出画面看穿梭动画，
+                                // 换绑是为了下次拉开看到的是「刚跳过去的那个」，不是旧的。
+                                sheetNode = nodes.firstOrNull { it.title == title }
+                                sheetVisible = false
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -1183,142 +1192,105 @@ private fun DrawScope.drawLines(
 }
 
 /**
- * 脑图上的目标模式入口（S77）。
+ * 脑图的**目标导轨**（S78）。画布之上、常驻一行。
  *
- * ## 为什么这个入口长这样
+ * ## 为什么从「角落一枚胶囊」改到这里
  *
- * **1. 它必须在图上。** 目标模式改的是这张图的画法——目标外的节点淡下去、核心/相关打点。
- * 以前切换只能去「复习」或「知识库」tab，等于「改完这个视图，再走回来看看变成什么样」。
- * 视图的状态只有一个家：这个视图自己。
+ * 第一版是浮在画布左上角的胶囊，理由是「左上角是脑图布局里最空的一块」。
+ * 那个假设只在邻居少的时候成立：`BrainLayout` 是**换行带**布局，从画布顶端
+ * （`EDGE_T` = 48dp）开始一行行铺下来，邻居一多，左上角立刻被填满——
+ * 于是胶囊和节点叠在一起。这不是某一次的回退，是结构必然。
  *
- * **2. 一行字，不是一颗按钮。** 它表达的是「我现在在看什么」，属于状态，
- * 和右下角那组操作件（缩放 / 搜索 / 显示）不一样——那些是「要做一件事」。
- * 所以只占左上角一枚小胶囊：约 90dp 宽、28dp 高，图上永远能看见，也不挡节点
- * （左上角是脑图布局里最空的一块：中心在屏幕正中，邻居按极角分布，正上方最少）。
+ * 把入口移到画布之外后：**画布只剩图和它自己的操作件**，
+ * 「压在节点上」在结构上不可能发生，而不再是"调个位置碰运气"。
  *
- * **3. 开了要看得出来。** 选中目标时胶囊整体换成主色淡底、字也变主色，
- * 左边那颗点跟图上「核心」角标同色。**不点开就能确认"我现在在目标模式里"**——
- * 这正是以前最缺的一条：角标点不出现时，没人说得清是"没选目标"还是"图层被关了"。
+ * ## 三个设计决定
  *
- * **4. 就地展开，不弹抽屉。** 点开是往下长出一条横向胶囊行（全部 / 各目标 / 管理…），
- * 选完自动收起。抽屉会盖住半张图——「先蒙住眼睛再改配色」。
+ * **1. 不再有展开态。** 以前是「点胶囊 → 长出一条横排 → 再点目标」，两步；
+ * 现在目标自己就是一行 chip，一步。顺带解决了最丑的那一幕：展开面板是一块
+ * 盖住半张图的实色板（不实就读不清底下的线），点开的那一瞬间图就瞎了。
+ *
+ * **2. 前面加一个「目标」标签。** 单独一枚「全部」说不清是"全部什么"——
+ * 全部节点？全部目标？标签是三个字成本，换掉一次误解。
+ *
+ * **3. 「管理…」钉在最右。** 它不是目标，是一件动作。跟着列表横向滚出去之后，
+ * 想新建目标就得先滑一下找它——这个成本在每次建目标时都要付。
+ *
+ * 选中态即模式态：选中的那枚是主色淡底 + 主色字，一眼看得出「现在在看哪个目标」，
+ * 不用点开确认（这正是以前最缺的一条：角标不出现时，说不清是没选目标还是图层被关）。
  */
 @Composable
-private fun GoalModeChip(
+private fun GoalRail(
     goals: List<Goal>,
     goalId: String?,
     onSelect: (String?) -> Unit,
     onManage: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    var open by remember { mutableStateOf(false) }
-    val current = goals.firstOrNull { it.id == goalId }
-    val on = current != null
-    val accent = MaterialTheme.colorScheme.primary
-    val rest = MaterialTheme.colorScheme.onSurfaceVariant
-    // 展开时是浮在图上的面板，得够实才读得清（底下是线和节点）
-    val panelBg = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f)
-    val bg = when {
-        open -> panelBg
-        on -> accent.copy(alpha = 0.16f)
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+    val scroll = rememberScrollState()
+    // 右端渐隐：目标名比一行宽是常态（标题动辄十几个字），
+    // 直接裁会在半个汉字上断开，看着像界面坏了。渐隐同时告诉人「右边还有」。
+    val more = remember { derivedStateOf { scroll.value < scroll.maxValue } }
+    val bg = MaterialTheme.colorScheme.background
+    val view = LocalView.current
+    val ctx = LocalContext.current
+    // 切目标是「换了一整张图的画法」，不是点了个按钮：给一段分段切换的触感，
+    // 和顶部分页、脑图切中心同一档（S26 的语义分级）
+    fun pick(id: String?) {
+        if (id == goalId) return
+        Haptics.segmentTick(view)
+        onSelect(id)
     }
-
-    Column(
-        modifier
-            .clip(if (open) Rd.card else Rd.pill)
-            .background(bg),
+    Row(
+        Modifier
+            .fillMaxWidth()
+            // 顶部安全区（状态栏 ∪ 挖孔）：这一行现在是页面的第一条内容，
+            // 不自己避让就会顶进摄像头里
+            .padding(top = topSafeInset())
+            .padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier
-                .clickable { open = !open }
-                .padding(horizontal = 11.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(6.dp).background(if (on) accent else rest.copy(alpha = 0.45f), CircleShape))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                // 8 个字：再长就得挤到中心节点上去。完整标题在展开行里
-                current?.title?.let { if (it.length > 8) it.take(8) + "…" else it } ?: "目标",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (on) accent else rest,
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(if (open) "▴" else "▾", style = MaterialTheme.typography.labelSmall, color = if (on) accent else rest)
-        }
-        AnimatedVisibility(
-            visible = open,
-            enter = fadeIn(tween(Motion.FAST, easing = Motion.EASE)) +
-                expandVertically(tween(Motion.BASE, easing = Motion.EASE)),
-            exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
-                shrinkVertically(tween(Motion.BASE, easing = Motion.EASE)),
-        ) {
-            Column(Modifier.widthIn(max = 300.dp)) {
-                Hairline(Modifier.padding(horizontal = 10.dp))
-                // 「管理…」**固定在最右**，不跟目标一起横向滚。
-                // 它不是一个目标，是一件动作；滚出去之后用户就得先滑一下才能找到新建入口。
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val scroll = rememberScrollState()
-                    // 右端渐隐：目标名比这一行宽是常态（标题动辄十几个字），
-                    // 直接裁会在半个汉字上断开，看着像界面坏了。渐隐同时告诉人「右边还有」。
-                    val more = remember { derivedStateOf { scroll.value < scroll.maxValue } }
-                    Box(Modifier.weight(1f)) {
-                        Row(
-                            Modifier.horizontalScroll(scroll),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            GoalPickChip("全部", selected = goalId == null) {
-                                open = false
-                                onSelect(null)
-                            }
-                            goals.forEach { g ->
-                                GoalPickChip(
-                                    g.title.let { if (it.length > 12) it.take(12) + "…" else it },
-                                    selected = g.id == goalId,
-                                ) {
-                                    open = false
-                                    onSelect(g.id)
-                                }
-                            }
-                        }
-                        if (more.value) {
-                            // 外层 matchParentSize：**不参与父盒子的测量**。
-                            // 直接给渐变块写 fillMaxHeight 会被当成"无限高"，
-                            // 把整块面板撑成一屏（真踩到）。
-                            Box(Modifier.matchParentSize()) {
-                                Box(
-                                    Modifier
-                                        .align(Alignment.CenterEnd)
-                                        .width(20.dp)
-                                        .fillMaxHeight()
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                listOf(Color.Transparent, panelBg.copy(alpha = 0.99f)),
-                                            ),
-                                        ),
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    // 文案固定写「管理…」：新建/删除/AI 起草都在那儿，
-                    // 只写「＋」的话用户得先猜它是新建还是更多
-                    GoalPickChip("管理…", selected = false, tone = accent) {
-                        open = false
-                        onManage()
-                    }
+        Text(
+            "目标",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f)) {
+            Row(
+                Modifier.horizontalScroll(scroll),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GoalPickChip("全部", selected = goalId == null) { pick(null) }
+                goals.forEach { g ->
+                    GoalPickChip(
+                        g.title.let { if (it.length > 10) it.take(10) + "…" else it },
+                        selected = g.id == goalId,
+                    ) { pick(g.id) }
                 }
-                Text(
-                    "目标外淡出 · 核心/相关打点",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = rest,
-                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
-                )
             }
+            if (more.value) {
+                // 外层 matchParentSize：**不参与父盒子的测量**。
+                // 直接给渐变块写 fillMaxHeight 会被当成"无限高"，把整行撑成一屏（真踩到）。
+                Box(Modifier.matchParentSize()) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(22.dp)
+                            .fillMaxHeight()
+                            .background(
+                                Brush.horizontalGradient(listOf(Color.Transparent, bg)),
+                            ),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        // 文案固定写「管理…」：新建/删除/AI 起草都在那儿，
+        // 只写「＋」用户得先猜它是新建还是更多
+        GoalPickChip("管理…", selected = false, tone = MaterialTheme.colorScheme.primary) {
+            Haptics.tick(ctx)
+            onManage()
         }
     }
 }
@@ -1337,7 +1309,16 @@ private fun GoalPickChip(
     }
     val chipBg = when {
         selected -> MaterialTheme.colorScheme.primaryContainer
-        else -> MaterialTheme.colorScheme.surfaceVariant
+        // 未选中不再用实心 surfaceVariant：一整行实心块会把这一条横带压得很重，
+        // 像工具栏。描边在这个位置更准——它是「可选项」，不是「按钮」
+        else -> Color.Transparent
+    }
+    val stroke = if (selected) {
+        Color.Transparent
+    } else {
+        // 「管理…」也走描边：它是一枚按钮（会弹出抽屉），在一排 chip 里保持同一个骨架，
+        // 只靠字色（主色）区分「这是动作，不是目标」。整排只有它没有边，会显得像散落的文字
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
     }
     Text(
         label,
@@ -1346,8 +1327,11 @@ private fun GoalPickChip(
         modifier = Modifier
             .clip(Rd.pill)
             .background(chipBg)
+            .border(1.dp, stroke, Rd.pill)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            // 28dp 高（13sp 字 + 6dp×2 内边距 + 边框）：这一行的目标名是高频点击目标，
+            // 比旧胶囊（22dp）给足了一点，又不至于让整条导轨变厚
+            .padding(horizontal = 11.dp, vertical = 6.dp),
     )
 }
 
