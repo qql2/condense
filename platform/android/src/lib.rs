@@ -702,6 +702,63 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             let (system, user) = condense::dialogue::goal_draft_messages(&digest, &desc);
             Ok(format!("{{\"system\":{},\"user\":{}}}", jstr(&system), jstr(&user)))
         }
+        "goal_maintain_prompt" => {
+            // AI 维护**已有目标**（S85）：只产提示词，手机端自己发请求（与 goal_draft_prompt 同款分工）。
+            // 两段清单在 core 拼：已覆盖的别重复建议 + 候选（新摄入优先）。
+            let root = session_root(dir);
+            let goal_id = str_arg("goalId")?;
+            let note = opt_str_arg("note").unwrap_or_default();
+            let d = condense::goals::maintain_digest_at(
+                &root.join("goals.json"),
+                &root.join("nodes"),
+                &goal_id,
+                240,
+            )?;
+            let (system, user) = condense::dialogue::goal_maintain_messages(
+                &d.goal_title,
+                &d.in_goal,
+                &d.candidates,
+                &note,
+            );
+            Ok(format!(
+                "{{\"system\":{},\"user\":{},\"candidates\":{},\"truncated\":{}}}",
+                jstr(&system),
+                jstr(&user),
+                d.candidate_total,
+                d.truncated
+            ))
+        }
+        "goal_apply_additions" => {
+            // 学生勾选之后才写盘（提议与执行分开）。core 只增不减、跳过脏标题并记账。
+            let root = session_root(dir);
+            let goal_id = str_arg("goalId")?;
+            let titles: Vec<String> = a
+                .get("nodes")
+                .and_then(|v| v.as_arr())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let r = condense::goals::apply_additions_at(
+                &root.join("goals.json"),
+                &root.join("nodes"),
+                &goal_id,
+                &titles,
+            )?;
+            let added = r.added.iter().map(|t| jstr(t)).collect::<Vec<_>>().join(",");
+            let skipped = r
+                .skipped
+                .iter()
+                .map(|(t, why)| format!("{{\"title\":{},\"why\":{}}}", jstr(t), jstr(why)))
+                .collect::<Vec<_>>()
+                .join(",");
+            Ok(format!(
+                "{{\"ok\":true,\"added\":[{added}],\"skipped\":[{skipped}],\"items\":{}}}",
+                r.items_added
+            ))
+        }
         "goal_save" => {
             // 保存目标（AI 起草你认可 / 手动建都走这里）。
             // 逻辑在 core（goals::save_goal_at）：校验、排序、新建即激活、日志文案都只有一处，

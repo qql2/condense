@@ -477,6 +477,50 @@ object CoreOps {
         return r.system to r.user
     }
 
+    /**
+     * AI 维护**已有目标**的提示词（S85）。补充说明可为空；候选数 / 是否截断给界面显示，
+     * 免得清单被截了用户还以为 AI 看过了全库。
+     */
+    fun goalMaintainPrompt(dir: File, goalId: String, note: String): MaintainPrompt {
+        val args = "{\"goalId\":\"${esc(goalId)}\",\"note\":\"${esc(note)}\"}"
+        return decode<MaintainPrompt>(
+            call(dir, "goal_maintain_prompt", args, "AI 维护目标"),
+            "AI 维护目标",
+        )
+    }
+
+    @Serializable
+    data class MaintainPrompt(
+        val system: String = "",
+        val user: String = "",
+        val candidates: Int = 0,
+        val truncated: Boolean = false,
+    )
+
+    /**
+     * 把学生**勾选过**的节点增量加进已有目标。只增不减：AI 编造的标题、
+     * 已在目标里的、无可标条目的都会被跳过并带原因回来，界面不能静默吞掉。
+     */
+    fun goalApplyAdditions(dir: File, goalId: String, titles: List<String>): ApplyResult {
+        val arr = titles.joinToString(",") { "\"${esc(it)}\"" }
+        val args = "{\"goalId\":\"${esc(goalId)}\",\"nodes\":[$arr]}"
+        return decode<ApplyResult>(
+            call(dir, "goal_apply_additions", args, "补进目标"),
+            "补进目标",
+        )
+    }
+
+    @Serializable
+    data class Skipped(val title: String = "", val why: String = "")
+
+    @Serializable
+    data class ApplyResult(
+        val ok: Boolean = false,
+        val added: List<String> = emptyList(),
+        val skipped: List<Skipped> = emptyList(),
+        val items: Int = 0,
+    )
+
     /** 保存目标（AI 起草 / 手动都走这里），返回新目标 id（内核把它设为 active）。 */
     fun goalSave(dir: File, title: String, nodes: Map<String, Int>, via: String): String {
         val arr = nodes.entries.joinToString(",") { (t, w) ->
