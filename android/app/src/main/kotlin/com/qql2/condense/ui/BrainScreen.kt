@@ -1317,8 +1317,11 @@ private fun GoalPickChip(
         Color.Transparent
     } else {
         // 「管理…」也走描边：它是一枚按钮（会弹出抽屉），在一排 chip 里保持同一个骨架，
-        // 只靠字色（主色）区分「这是动作，不是目标」。整排只有它没有边，会显得像散落的文字
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+        // 只靠字色（主色）区分「这是动作，不是目标」。整排只有它没有边，会显得像散落的文字。
+        //
+        // 用 onSurfaceVariant 而不是 outline：outline 在两套主题里差得太远
+        // （深色 #3B3648 / 浅色 #D8D4E4），浅色下那圈边几乎看不见。
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
     }
     Text(
         label,
