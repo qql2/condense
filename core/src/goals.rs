@@ -603,6 +603,47 @@ pub fn save_goal_at(
     Ok(gf)
 }
 
+/// 目标改名（S84）。只改 `Goal.title` —— `active` 按 id 引用、`items` 是节点→条目 id，
+/// 目标又不进图谱，所以**没有任何级联**要跟：一次读-改-写 goals.json 就够了。
+///
+/// 对比 `writeback::rename`（节点改名）要级联更新所有指向它的边与文件：目标是
+/// 一层筛选，不是图谱实体，改名碰不到任何节点。这也是它值得单独做、又很便宜的原因。
+///
+/// 与 `save_goal_at` / 手机端 `goal_create` 同一套纪律：trim、非空、按 title 查重、
+/// 序列化先自校验再原子写（都在 [save_at] 里）。改名写一条 log，历史可追溯。
+///
+/// 返回 `(旧名, 新名)`。改成自己现在的名字是**无操作**：返回 ok，但不写盘、不记 log
+/// ——误触一次不该在历史里留一条假改动。
+pub fn rename_goal_at(
+    goals_path: &std::path::Path,
+    id: &str,
+    new_title: &str,
+) -> Result<(String, String), String> {
+    let new_title = new_title.trim();
+    if new_title.is_empty() {
+        return Err("目标名字不能为空".into());
+    }
+    let mut gf = load_at(goals_path);
+    let old = gf
+        .goals
+        .iter()
+        .find(|g| g.id == id)
+        .map(|g| g.title.clone())
+        .ok_or_else(|| "没有这个目标".to_string())?;
+    if old == new_title {
+        return Ok((old.clone(), old));
+    }
+    // 按 title 查重要**排除自己**：名字唯一由内核保证，改名时自己不算撞名。
+    if gf.goals.iter().any(|g| g.id != id && g.title == new_title) {
+        return Err(format!("已经有叫「{new_title}」的目标了"));
+    }
+    let g = gf.find_mut(id).expect("上面已确认 id 存在");
+    g.title = new_title.to_string();
+    g.log.push(stamp_log(&format!("改名：「{old}」→「{new_title}」")));
+    save_at(goals_path, &gf)?;
+    Ok((old, new_title.to_string()))
+}
+
 pub fn stamp_log(what: &str) -> GoalLog {
     GoalLog { at: now_shanghai(), by: "你".into(), what: what.to_string() }
 }
@@ -868,5 +909,85 @@ mod save_goal_tests {
         assert!(g.legacy_nodes.is_empty(), "有节点目录就该直接写条目");
         assert!(g.in_goal("编码"));
         assert_eq!(g.items["编码"].len(), 1);
+    }
+
+    /* ────────────────── S84：目标改名 ────────────────── */
+
+    fn seed_goals(p: &std::path::Path) -> GoalsFile {
+        let mut gf = GoalsFile::default();
+        for (i, t) in ["本月目标", "另一个目标"].iter().enumerate() {
+            let mut items = BTreeMap::new();
+            if i == 0 {
+                items.insert("编码".to_string(), vec!["编码-s1".to_string()]);
+            }
+            gf.goals.push(Goal {
+                id: format!("g{i}"),
+                title: (*t).to_string(),
+                created: "2026-11-06T00:00".into(),
+                note: None,
+                items,
+                legacy_nodes: Vec::new(),
+                log: vec![stamp_log("种子")],
+            });
+        }
+        gf.active = Some("g0".into());
+        save_at(p, &gf).unwrap();
+        gf
+    }
+
+    #[test]
+    fn 改名只动标题_id_激活项_条目全不动() {
+        let p = tmp("rename-basic");
+        let before = seed_goals(&p);
+        let (old, new) = rename_goal_at(&p, "g0", "  搞懂渲染管线  ").unwrap();
+        assert_eq!(old, "本月目标");
+        assert_eq!(new, "搞懂渲染管线", "前后空格要 trim 掉");
+
+        let back = load_at(&p);
+        assert_eq!(back.goals.len(), 2);
+        assert_eq!(back.goals[0].id, "g0");
+        assert_eq!(back.goals[0].title, "搞懂渲染管线");
+        assert_eq!(back.active.as_deref(), Some("g0"), "active 按 id 引用，不该被改名牵动");
+        assert_eq!(back.goals[0].items, before.goals[0].items, "条目集合一个字都不该动");
+        assert_eq!(back.goals[1].title, "另一个目标", "别的目标不受影响");
+        assert!(back.goals[0].log.last().unwrap().what.contains("改名"));
+        assert!(!back.goals.iter().any(|g| g.title == "本月目标"));
+    }
+
+    #[test]
+    fn 改名被拒时文件逐字节不变() {
+        let p = tmp("rename-reject");
+        seed_goals(&p);
+        let before = fs::read(&p).unwrap();
+
+        assert!(rename_goal_at(&p, "g0", "  ").is_err(), "空名");
+        assert!(rename_goal_at(&p, "g0", "另一个目标").is_err(), "撞别人的名字");
+        assert!(rename_goal_at(&p, "g999", "随便").is_err(), "id 不存在");
+        assert_eq!(fs::read(&p).unwrap(), before, "被拒的三种情况都不能落盘");
+    }
+
+    #[test]
+    fn 改成同名是无操作_不写盘不记日志() {
+        let p = tmp("rename-noop");
+        seed_goals(&p);
+        let before = fs::read(&p).unwrap();
+        let (old, new) = rename_goal_at(&p, "g0", "本月目标").unwrap();
+        assert_eq!(old, new);
+        assert_eq!(fs::read(&p).unwrap(), before, "无操作不该重写文件");
+        assert_eq!(load_at(&p).goals[0].log.len(), 1, "不该多一条假改动");
+    }
+
+    #[test]
+    fn 连续改名后读回仍是最后一次的名字() {
+        let p = tmp("rename-twice");
+        seed_goals(&p);
+        rename_goal_at(&p, "g0", "中间名").unwrap();
+        rename_goal_at(&p, "g0", "最终名").unwrap();
+        let g = &load_at(&p).goals[0];
+        assert_eq!(g.title, "最终名");
+        assert_eq!(g.id, "g0");
+        assert_eq!(g.log.iter().filter(|l| l.what.contains("改名")).count(), 2);
+        // 中间名让出来之后可以再用（唯一性只针对现存目标）
+        assert!(rename_goal_at(&p, "g1", "中间名").is_ok());
     }
 }
