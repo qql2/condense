@@ -105,38 +105,78 @@ class PartsTest {
     }
 
     @Test
-    fun `四角_团少时一团一角按大小排`() {
+    fun `云团_不画当前团`() {
         val parts = (0 until 3).map { Part(List(it + 1) { i -> "n$i" }, "n0") }
-        val slots = cornerSlots(parts, 1)
-        assertEquals(3, slots.size)
-        assertEquals(
-            listOf(Corner.TOP_START, Corner.TOP_END, Corner.BOTTOM_START),
-            slots.map { it.corner },
-        )
-        assertTrue(slots.none { it.rest })
+        val slots = cloudSlots(parts, 1)
+        // 你就站在那团里：再画一朵"你在的云"既没用，还会让人以为点了能走
+        assertEquals(2, slots.size)
+        assertTrue("当前团不该出现在云里", slots.none { it.partIndex == 1 })
     }
 
     @Test
-    fun `四角_团多时当前团固定在左上`() {
-        val parts = (0 until 30).map { Part(List(it + 1) { i -> "n$i" }, "n0") }
-        val slots = cornerSlots(parts, 12)
+    fun `云团_只剩一团时不出云`() {
+        val parts = listOf(Part(listOf("a", "b"), "a"))
+        assertTrue("只有一团（且是当前团）时不该有云", cloudSlots(parts, 0).isEmpty())
+    }
+
+    @Test
+    fun `云团_团多时取最大的几团加一朵剩余`() {
+        // parts 已按大小降序：大小 30,29,...,1
+        val parts = (0 until 30).map { Part(List(30 - it) { i -> "n$i" }, "n0") }
+        val slots = cloudSlots(parts, 0, max = 4)
         assertEquals(4, slots.size)
-        assertEquals("当前团必须落在左上角，位置固定才记得住", Corner.TOP_START, slots[0].corner)
-        assertEquals(12, slots[0].partIndex)
-        assertTrue("第 4 个角是剩余合计", slots[3].rest)
-    }
-
-    @Test
-    fun `四角_剩余角装的是没上角那些团的合计`() {
-        val parts = (0 until 10).map { Part(List(it + 1) { i -> "n$i" }, "n0") }
-        val slots = cornerSlots(parts, 0)
-        val chosen = slots.filter { !it.rest }.map { it.partIndex }.toSet()
-        val expect = parts.indices.filter { it !in chosen }.sumOf { parts[it].size }
+        assertEquals("前三个是最大的三团", listOf(1, 2, 3), slots.take(3).map { it.partIndex })
+        assertTrue("最后一朵是剩余合计", slots.last().rest)
+        val kept = slots.take(3).map { it.partIndex }.toSet()
+        val expect = parts.indices.filter { it != 0 && it !in kept }.sumOf { parts[it].size }
         assertEquals(expect, slots.last().count)
     }
 
     @Test
-    fun `四角_空输入返回空`() {
-        assertTrue(cornerSlots(emptyList(), -1).isEmpty())
+    fun `云团_剩余那朵指向剩下里最大的`() {
+        val parts = (0 until 10).map { Part(List(10 - it) { i -> "n$i" }, "n0") }
+        val slots = cloudSlots(parts, 0, max = 3)
+        // 当前是 0，取 1、2 两团，剩余指向 3（原表第三大）
+        assertEquals(1, slots[0].partIndex)
+        assertEquals(2, slots[1].partIndex)
+        assertEquals(3, slots.last().partIndex)
+    }
+
+    @Test
+    fun `云团_半径按节点数开方_大的那朵更大`() {
+        val a = cloudAnchors(400f, 700f, listOf(1, 100))
+        assertEquals(2, a.size)
+        assertTrue("100 个节点的云应该比 1 个的大", a[1].r > a[0].r)
+        // √ 编码：10 倍差距不该变成 10 倍半径
+        assertTrue("半径比 ${a[1].r / a[0].r} 不该接近 10", a[1].r / a[0].r < 2.2f)
+    }
+
+    @Test
+    fun `云团_都落在视口内`() {
+        val a = cloudAnchors(400f, 700f, listOf(5, 5, 5, 5))
+        a.forEach { c ->
+            assertTrue("x=${c.x} 跑出视口", c.x in 0f..400f)
+            assertTrue("y=${c.y} 跑出视口", c.y in 0f..700f)
+            assertTrue("半径 ${c.r} 太离谱", c.r in 40f..120f)
+        }
+    }
+
+    @Test
+    fun `云团_命中只认云内的点`() {
+        val slots = listOf(CloudSlot(5, 1, false))
+        val a = cloudAnchors(400f, 700f, listOf(5))
+        assertEquals(0, cloudHit(a[0].x, a[0].y, a, slots))
+        assertTrue("离云心远得多不该命中", cloudHit(a[0].x + a[0].r * 2f, a[0].y, a, slots) < 0)
+    }
+
+    @Test
+    fun `云团_两朵重叠取最近的那朵`() {
+        val anchors = listOf(
+            com.qql2.condense.brain.CloudAnchor(100f, 100f, 60f),
+            com.qql2.condense.brain.CloudAnchor(140f, 100f, 60f),
+        )
+        val slots = listOf(CloudSlot(1, 0, false), CloudSlot(1, 1, false))
+        assertEquals(0, cloudHit(105f, 100f, anchors, slots))
+        assertEquals(1, cloudHit(135f, 100f, anchors, slots))
     }
 }

@@ -122,6 +122,14 @@ data class BrainColors(
      * 浅色主题近黑、深色主题近白，靠**对比**而不是靠色相站出队列。
      */
     val centerRing: Color,
+    /**
+     * 背景云团的浓淡系数（S94）。
+     *
+     * 同一份 alpha 在两套主题上不等价：深色下 0.165 是"一层微光"，
+     * 浅色下同样的值会变成"屏幕上的一块灰污"（实测截图确认）。
+     * 浅色降到 0.55 倍才回到"几乎只是背景不纯白"的程度。
+     */
+    val cloudAlpha: Float,
 
     /* ── 语义色（S48）─────────────────────────────────────────────
      * 以前「关系类型色」和「节点状态色」散在 4 个文件里各写一份 when，
@@ -185,6 +193,7 @@ val LightBrainColors = BrainColors(
     dashed = Color(0xFFC9C6D6),
     yoursColor = Color(0xFF1F7AE0),
     centerRing = Color(0xFF14131A),
+    cloudAlpha = 0.45f,
 )
 
 val DarkBrainColors = BrainColors(
@@ -202,6 +211,7 @@ val DarkBrainColors = BrainColors(
     dashed = Color(0xFF4A4558),
     yoursColor = Color(0xFF6DB3FF),
     centerRing = Color(0xFFF2EFFA),
+    cloudAlpha = 1f,
 )
 
 val LocalBrainColors = staticCompositionLocalOf { LightBrainColors }

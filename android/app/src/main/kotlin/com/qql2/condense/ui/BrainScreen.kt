@@ -85,6 +85,10 @@ import com.qql2.condense.brain.Bucket
 import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.TextWidth
 import com.qql2.condense.brain.buildNeighbors
+import com.qql2.condense.brain.CloudSlot
+import com.qql2.condense.brain.cloudAnchors
+import com.qql2.condense.brain.cloudHit
+import com.qql2.condense.brain.cloudSlots
 import com.qql2.condense.brain.connectedParts
 import com.qql2.condense.brain.expandLayered
 import com.qql2.condense.brain.LayerCaps
@@ -257,6 +261,8 @@ fun BrainScreen(
     // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
     var pendingOpen by remember { mutableStateOf<String?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
+    // 点了背景云团但还没确认的那一团（S94）。null = 没有待确认的跳转。
+    var cloudPick by remember { mutableStateOf<CloudSlot?>(null) }
     // 展开层数（S87）：1 = 原来的一圈；≥2 换极坐标布局。上限由屏幕算，不是写死。
     var depth by remember { mutableStateOf(1) }
     // 首屏给一次「双指可以展开」的提示：没有提示的话这个手势永远不存在。
@@ -370,6 +376,24 @@ fun BrainScreen(
     }
     // 中心落在哪一团（换目标后可能落空 → -1，此时缩略图不标"你在这")
     val currentPart = remember(parts, center) { parts.indexOfFirst { center in it.titles } }
+
+    // 背景云团（S94）：其余几团画成背景里的雾。
+    // 只在 ≥2 团时才有意义（连通图里"别处还有东西"是假信息），
+    // 而且**不画当前团**——你就站在那团里，画一朵"你在的云"只会误导。
+    val cloudList = remember(parts, currentPart) { cloudSlots(parts, currentPart) }
+    val cloudAnchorList = remember(cloudList, size, density) {
+        if (size.width == 0 || cloudList.isEmpty()) {
+            emptyList()
+        } else {
+            cloudAnchors(size.width / density, size.height / density, cloudList.map { it.count })
+        }
+    }
+    // 淡入而不是硬出现：它是背景，突然多一块雾比慢慢渗进来更像"脏"
+    val cloudFade by animateFloatAsState(
+        targetValue = if (cloudAnchorList.isEmpty()) 0f else 1f,
+        animationSpec = tween(700, easing = Motion.EASE),
+        label = "cloudFade",
+    )
 
     val neighbors = remember(center, adjacency, from) {
         val raw = buildNeighbors(center, adjacency[center].orEmpty(), known)
@@ -645,7 +669,7 @@ fun BrainScreen(
                         transformOrigin = TransformOrigin(0.5f, 0f)
                         alpha = (1f - 0.12f * pushBack) * (0.68f + 0.32f * zoomFocus.value)
                     }
-                    .pointerInput(entries, center, nodes, maxDepth) {
+                    .pointerInput(entries, center, nodes, maxDepth, cloudAnchorList, cloudList) {
                         // **不用 `detectTapGestures`**：它在「没有任何组件消费这次拖动」时
                         // 不会取消，抬手就照发一次点击。脑图是整块 Canvas，手指滑过去没有任何
                         // 东西消费，于是「随便滑一下、抬手正好压在某个节点上」= 跳过去了。
@@ -732,7 +756,22 @@ fun BrainScreen(
                             pressTitle = null
                             if (pinching) return@awaitEachGesture
                             if (moved || last.pressed || last.isConsumed) return@awaitEachGesture
-                            val title = hitAt(last.position) ?: return@awaitEachGesture
+                            val title = hitAt(last.position)
+                            if (title == null) {
+                                // 没点中节点 → 看看是不是落在背景云团那片雾上（S94）。
+                                // 云团不抢节点：节点优先，只有点空处才轮到它。
+                                val hit = cloudHit(
+                                    last.position.x / density,
+                                    last.position.y / density,
+                                    cloudAnchorList,
+                                    cloudList,
+                                )
+                                if (hit >= 0) {
+                                    Haptics.tick(hapticCtx)
+                                    cloudPick = cloudList[hit]
+                                }
+                                return@awaitEachGesture
+                            }
                             // 长按 = 直接看这个节点的详情，**不用先飞过去再点中心**。
                             // 手势语义：点=导航（飞过去），长按=看内容（开抽屉）——
                             // 两者不抢同一个动作，所以不会「分不清自己触发了哪个」。
@@ -758,6 +797,10 @@ fun BrainScreen(
                 val l = layout ?: return@Canvas
                 // 布局是 dp，绘制是物理像素——只在这一层换算
                 fun px(v: Float) = v * density
+
+                // 背景雾团（S94）：画在**最底层**，连线和节点都压在它上面。
+                // 一旦画在节点之上，它就从"图外面还有东西"变成"图上有几块脏"。
+                drawClouds(cloudAnchorList, bc.jump, density, cloudFade * bc.cloudAlpha)
                 val pl = prevLayout
                 val p = prog.value
                 fun at(t: String): Offset {
@@ -1060,21 +1103,49 @@ fun BrainScreen(
                 }
             }
 
-            // 未连通子图的四角云团（S90）：一团一角，当前团固定左上。
-            // 必须是画布的兄弟节点——塞进左下那个 Column 里就只能贴一个角。
-            if (parts.size > 1) {
-                CornerClouds(
-                    parts = parts,
-                    currentIndex = currentPart,
-                    onPick = { p ->
-                        // 落点用团里的枢纽：它是这一团里最像"中心"的那个，
-                        // 一进去就能看见这团的大部分结构，而不是掉在一个只有一条边的末端。
-                        if (p.hub != center) {
-                            Haptics.segmentTick(hapticView)
-                            from = center
-                            prevCenter = center
-                            center = p.hub
-                        }
+            // 二次确认（S94）。云团只是背景，点它不该直接把视图搬走——
+            // 那是一次「毫无预警的空间跳跃」，用户会失去"我刚才在哪"。
+            // 所以点云 → 先说清楚那是哪一团、多大、从谁进去 → 再走。
+            val pick = cloudPick
+            if (pick != null) {
+                val target = parts.getOrNull(pick.partIndex)
+                AlertDialog(
+                    onDismissRequest = { cloudPick = null },
+                    title = {
+                        Text(
+                            if (pick.rest) "还有几小团节点" else "另一团节点",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    },
+                    text = {
+                        Text(
+                            if (pick.rest) {
+                                "另外 ${pick.count} 个节点分散在几个小团里，和你现在读的这团不相连。" +
+                                    "从最大的那团里的「${target?.hub.orEmpty()}」进去。"
+                            } else {
+                                "这团有 ${pick.count} 个节点，和你现在读的这团不相连。" +
+                                    "从「${target?.hub.orEmpty()}」进去，能看见它的结构。"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                cloudPick = null
+                                // 落点用团里的枢纽：它是这一团里最像"中心"的那个，
+                                // 一进去就能看见这团的大部分结构，而不是掉在一个只有一条边的末端。
+                                if (target != null && target.hub != center) {
+                                    Haptics.segmentTick(hapticView)
+                                    from = center
+                                    prevCenter = center
+                                    center = target.hub
+                                }
+                            },
+                        ) { Text("过去") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { cloudPick = null }) { Text("留在这") }
                     },
                 )
             }

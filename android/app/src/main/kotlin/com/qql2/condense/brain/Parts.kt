@@ -1,5 +1,7 @@
 package com.qql2.condense.brain
 
+import kotlin.math.sqrt
+
 /**
  * 连通分量（S87）。
  *
@@ -87,54 +89,95 @@ private fun hubOf(
 /** 某个节点落在哪一团；不在任何一团里返回 null。 */
 fun partOf(parts: List<Part>, title: String): Part? = parts.firstOrNull { title in it.titles }
 
-/** 屏幕四角之一（S90）：云团不再是"一块缩略图"，而是四个角各一团。 */
-enum class Corner { TOP_START, TOP_END, BOTTOM_START, BOTTOM_END }
-
-/** 一个角上的云团：代表哪一团、多少节点、是不是"剩余合计"。 */
-data class CornerSlot(
-    val corner: Corner,
+/** 背景里的一朵云：代表哪一团、多少节点、是不是"剩余合计"（S94）。 */
+data class CloudSlot(
     val count: Int,
     val partIndex: Int,
     val rest: Boolean,
 )
 
 /**
- * 挑哪四团上角（S90）。
+ * 挑哪几团画成背景里的云（S94）。
  *
- * 用户原话：「未联通子图云团，不用全聚在左下角。屏幕四个角，四个角各放一个云团。」
+ * 用户原话：「做成一个类似于存在于背景的云团图案，点击时二次确认跳转，
+ * 而不是像现在这样子弄几个浮动的云团，非常难看。」
  *
- * 规则：
- * - ≤4 团：一团一角，按大小降序；
- * - >4 团：**当前团固定在左上角**（位置固定才记得住），再补最大的两团，
- *   剩下的合成第 4 个角的「剩余」团——点了去剩下那些里最大的那个；
- * - 当前团永远在场：它要是小而挤不进前 3，就顶掉第 3 个。
+ * ## 和上一版（四角各一朵）的区别
+ *
+ * 上一版把云当**控件**：四角各占一格、当前团固定左上、还描边。于是它必须跟
+ * 目标导轨、缩放胶囊、未展开文字抢四角的四块地，看起来就是"浮在上面的图标"。
+ * 这一版把云当**背景**：贴边、大而弥散、极低对比，不同意也不描边。
+ *
+ * ## 规则
+ * - **不画当前团**：你就站在那团里，再画一朵"你在的云"没有意义，
+ *   还会让人以为点了能走。（上一版为了标示"我在哪"反而画了它。）
+ * - 最多 [max] 朵；超过时取最大的 `max-1` 团 + 一朵"剩余"（点了去剩下里最大的）。
+ * - 按大小降序 → 位置固定 → 同一朵云每次都在同一个方向。
  */
-fun cornerSlots(parts: List<Part>, currentIndex: Int): List<CornerSlot> {
-    if (parts.isEmpty()) return emptyList()
-    val corners = Corner.entries
-    // 当前团永远排第一 → 永远落在左上角。团少的时候也要这样：
-    // 位置会随团大小变的话，用户每次都得重新找"我在哪"。
-    val ordered = ArrayList<Int>(parts.size)
-    if (currentIndex in parts.indices) ordered.add(currentIndex)
-    parts.indices.forEach { if (it !in ordered) ordered.add(it) }
-
-    if (parts.size <= corners.size) {
-        return ordered.mapIndexed { k, idx -> CornerSlot(corners[k], parts[idx].size, idx, false) }
+fun cloudSlots(parts: List<Part>, currentIndex: Int, max: Int = 4): List<CloudSlot> {
+    val others = parts.indices.filter { it != currentIndex }
+    if (others.isEmpty()) return emptyList()
+    if (others.size <= max) {
+        return others.map { CloudSlot(parts[it].size, it, false) }
     }
-    val chosen = ordered.take(corners.size - 1).toMutableList()
-    val out = chosen.mapIndexed { k, idx -> CornerSlot(corners[k], parts[idx].size, idx, false) }
-        .toMutableList()
-    // 第 4 个角：其余所有团的合计
-    val rest = parts.indices.filter { it !in chosen }
-    if (rest.isNotEmpty()) {
-        out.add(
-            CornerSlot(
-                corners[out.size.coerceAtMost(corners.lastIndex)],
-                rest.sumOf { parts[it].size },
-                rest.first(),
-                rest = true,
-            ),
-        )
-    }
+    val keep = others.take(max - 1)
+    val restIdx = others.drop(max - 1)
+    val out = keep.map { CloudSlot(parts[it].size, it, false) }.toMutableList()
+    // 「剩余」指向剩下那些里最大的那个（parts 已按大小降序，取第一个即可）
+    out.add(CloudSlot(restIdx.sumOf { parts[it].size }, restIdx.first(), rest = true))
     return out
+}
+
+/**
+ * 一朵云在画布上的位置与大小（dp）。
+ *
+ * 中心点**贴着屏幕边**而不是缩在角里：这样它像"从外面渗进来的一角雾"，
+ * 而不是"摆在角上的一个东西"。半径按 √节点数 缩放——面积编码数量，
+ * 10 倍差距只显示成 3 倍，扫一眼比得出大小，不用读数字。
+ */
+data class CloudAnchor(val x: Float, val y: Float, val r: Float)
+
+/** 四个固定落点（视口比例）。右下角抬高让开「缩放 / 搜索 / 显示」那一排。 */
+private val CLOUD_SPOTS = listOf(
+    0.90f to 0.12f,
+    0.09f to 0.82f,
+    0.10f to 0.14f,
+    0.91f to 0.56f,
+)
+
+/**
+ * 按节点数算出每朵云的位置与半径（dp 空间，绘制时乘 density）。
+ *
+ * @param counts 每朵云代表多少节点，顺序与 [cloudSlots] 一致
+ */
+fun cloudAnchors(vw: Float, vh: Float, counts: List<Int>): List<CloudAnchor> {
+    if (counts.isEmpty()) return emptyList()
+    val base = (minOf(vw, vh) * 0.19f).coerceIn(58f, 116f)
+    val maxC = counts.max().coerceAtLeast(1).toFloat()
+    return counts.mapIndexed { i, c ->
+        val spot = CLOUD_SPOTS[i % CLOUD_SPOTS.size]
+        val k = 0.78f + 0.42f * sqrt(c / maxC)
+        CloudAnchor(spot.first * vw, spot.second * vh, base * k)
+    }
+}
+
+/**
+ * 点击落在哪朵云上（返回下标，没命中返回 -1）。坐标为 dp。
+ *
+ * 阈值取 `r × 0.95` 而不是云的实际可见轮廓：云是弥散的，没有边，
+ * 用户按的是"那片区域"。取最近的一朵，避免两朵重叠时随机。
+ */
+fun cloudHit(x: Float, y: Float, anchors: List<CloudAnchor>, slots: List<CloudSlot>): Int {
+    var best = -1
+    var bestD = Float.MAX_VALUE
+    anchors.forEachIndexed { i, a ->
+        val dx = a.x - x
+        val dy = a.y - y
+        val d = sqrt(dx * dx + dy * dy)
+        if (d <= a.r * 0.95f && d < bestD && i < slots.size) {
+            bestD = d
+            best = i
+        }
+    }
+    return best
 }
