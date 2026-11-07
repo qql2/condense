@@ -119,11 +119,13 @@ class RealGraphShapeTest {
 
         // 真机 RMX3357：1080x2400 @ 3.0，全图档 scale=0.72；脑图区约 660dp 高。
         val l = layoutVertical(
-            layered = layered, vw = 360f, vh = 660f,
+            layered = layered, vw = 360f, vh = 665.33f,
             measure = measure, measureDeep = measureDeep,
             capN = BrainConst.capNFor(360f) * 0.72f,
-            deepScale = 0.82f, scale = 0.72f,
-            labelW = 33f, labelH = 21f,
+            // 这三项按真机日志（CONDENSE_LAYOUT）抄，不是猜的：
+            // deepScale = scale * 0.82；labelW/H 是 9sp「父话题」标签的实测尺寸。
+            deepScale = 0.72f * 0.82f, scale = 0.72f,
+            labelW = 37f, labelH = 17.67f,
         )
         assertEquals("展开出的 11 个节点一个都不该被裁（hidden=${l.hidden}）", 11, l.positions.size)
         for (t in g2) assertTrue("「$t」被裁掉了，下方明明还有空间", t in l.positions)

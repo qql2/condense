@@ -65,8 +65,11 @@ data class LayerCaps(val perParent: Int, val perLayer: Int)
 /**
  * 从中心按方向展开 [depth] 层。
  *
- * @param ring1 第一圈（已由 [buildNeighbors] 选好、排好序）。**顺序即优先级**：
- *              越靠前越不容易被配额刷掉，沿用「来路提首位 = 免疫裁剪」的老规则。
+ * @param ring1 第一圈（已由 [buildNeighbors] 选好、排好序）。**顺序即优先级**，
+ *              而这个顺序**只由数据决定，与来路无关**（S103）：同一张中心图，
+ *              不管从哪个节点走进来，排出来的顺序必须一模一样 —— 否则图会「变」。
+ * @param keep 这一路必须留下的节点（来路节点）。唯一允许影响结果的例外：
+ *             它只在**配额真的装不下**时插队，其余情况一概不动顺序。
  * @param linksOf 某节点的全部邻居（出边 + 入边，调用方已合并）
  * @param caps 每一层的配额；下标 0 对应第 1 层
  */
@@ -76,9 +79,20 @@ fun expandLayered(
     linksOf: (String) -> List<Link>,
     depth: Int,
     caps: List<LayerCaps>,
+    keep: Set<String> = emptySet(),
 ): Layered {
     val cap1 = caps.getOrNull(0) ?: LayerCaps(24, 24)
-    val picked1 = ring1.take(cap1.perLayer)
+    val picked1 = run {
+        val take = ring1.take(cap1.perLayer).toMutableList()
+        // 来路节点被配额刷掉了才能插队（正常情况下它本来就在里面，顺序一点不动）
+        if (keep.isNotEmpty() && take.none { it.title in keep }) {
+            val rescue = ring1.firstOrNull { it.title in keep && take.none { t -> t.title == it.title } }
+            if (rescue != null) {
+                if (take.isNotEmpty()) take[take.lastIndex] = rescue else take.add(rescue)
+            }
+        }
+        take
+    }
     val nodes = ArrayList<LayerNode>(picked1.size + 8)
     val seen = HashSet<String>()
     seen.add(center)
@@ -130,7 +144,8 @@ fun expandLayered(
                 )
             var taken = 0
             for (l in cands) {
-                if (taken >= cap.perParent || used >= cap.perLayer) {
+                val overCap = taken >= cap.perParent || used >= cap.perLayer
+                if (overCap && l.to !in keep) {
                     hidden++
                     continue
                 }
@@ -301,22 +316,242 @@ fun layoutVertical(
      * 垂直预算必须按它算而不是按"代数"算：一代 6 个节点在窄屏上会折成 2 行，
      * 按代数算会少算一半高度，最后就是把节点压到中心上。
      */
-    data class VLine(val side: Side, val gen: Int, val items: List<LayerNode>, val h: Float)
+    data class VLine(val side: Side, val gen: Int, val items: List<LayerNode>, val h: Float) {
+        /** 深层行的 x 在编排阶段就算好了（见 [deepLines]）；第一层留空，由 [spreadRow] 现算。 */
+        var xs: List<Float>? = null
+    }
 
-    var lines = ArrayList<VLine>().apply {
+    /**
+     * 第一层的横向分配：均匀铺满主列，再按顺序右推消重叠。
+     *
+     * 深层**不用**它 —— 见 [deepLines]。第一层所有节点的父都是中心，天然不冲突，
+     * 均匀铺开就是最优。
+     */
+    fun spreadRow(items: List<LayerNode>): List<Float> {
+        val n = items.size
+        if (n == 0) return emptyList()
+        val ws = items.map { boxes.getValue(it.title).w }
+
+        // 主列被两条关联列挤到比某个框还窄时，上下界会颠倒；coerceIn 遇 from>to 会抛异常。
+        fun clampX(v: Float, w: Float): Float {
+            val a = mainLeft + w / 2f
+            val b = mainRight - w / 2f
+            return if (a <= b) v.coerceIn(a, b) else cx
+        }
+
+        val xs = FloatArray(n)
+        var prevRight = Float.NEGATIVE_INFINITY
+        for (i in 0 until n) {
+            val w = ws[i]
+            xs[i] = max(clampX(mainLeft + mainW * (i + 0.5f) / n, w), prevRight + lineGap + w / 2f)
+            prevRight = xs[i] + w / 2f
+        }
+        var minL = Float.POSITIVE_INFINITY
+        var maxR = Float.NEGATIVE_INFINITY
+        for (i in 0 until n) {
+            minL = min(minL, xs[i] - ws[i] / 2f)
+            maxR = max(maxR, xs[i] + ws[i] / 2f)
+        }
+        // 一次求解：两个独立 if 会互相覆盖，窄主列下右边界仍溢出（审查 M4）
+        val shift = when {
+            maxR - minL > mainRight - mainLeft -> mainLeft - minL
+            maxR > mainRight -> mainRight - maxR
+            minL < mainLeft -> mainLeft - minL
+            else -> 0f
+        }
+        return List(n) { xs[it] + shift }
+    }
+
+    /** 上一轮布局的真实 y（title → y）。深层选行要用真实斜线几何。 */
+    val prevY = HashMap<String, Float>()
+
+    /** 一个**块**：同一个父的全部孩子，横向上不许拆开。 */
+    data class Block(val parent: String, val items: List<LayerNode>, val w: Float)
+
+    fun blocksOf(items: List<LayerNode>): List<Block> {
+        val raw = ArrayList<MutableList<LayerNode>>()
+        for (it in items) {
+            val last = raw.lastOrNull()
+            if (last != null && last[0].parent == it.parent) last.add(it) else raw.add(mutableListOf(it))
+        }
+        return raw.map { g ->
+            Block(
+                parent = g[0].parent,
+                items = g,
+                w = g.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat() + lineGap * (g.size - 1),
+            )
+        }
+    }
+
+    /**
+     * 深层的行编排（S102）—— **按父分块 + 贪心选行**，替掉旧的「一条队往右推」。
+     *
+     * ## 旧版错在哪（测试机截图）
+     *
+     * 旧版把所有孩子排成一条队，x 从父的位置起步、撞到谁就往右推。于是
+     * 「编码」的两个孩子在 218dp 的主列里被一路推到「能力」正下方 ——
+     * 占了「能力」的槽位；「能力」的孩子再往下就被判穿框裁掉，
+     * 屏幕上就是「编码的两个挤在右边，能力下面一个都没有，左边一片空」。
+     *
+     * ## 现在的两条规则
+     *
+     * 1. **块不可拆**：同一个父的孩子永远连着放，块中心尽量对准父的 x
+     *    （全局位移最小，而不是一味向右）；
+     * 2. **选最早的一行，但要求块扫过的竖条在这行及以上都是空的**。
+     *    这条约束等价于「父→子」的线不会穿过别人的框——不要去裁，
+     *    一开始就别把它们摆到别人的轨道上。
+     *
+     * 深层允许用**整个画布宽度**（[deepL]..[deepR]）：关联列只在中心那一行有节点，
+     * 下方本来就有大片空地，旧版把这半屏白白让出来，才把三块挤进 218dp。
+     */
+    fun deepLines(
+        side: Side,
+        gen: Int,
+        items: List<LayerNode>,
+        parentX: Map<String, Float>,
+        l: Float,
+        r: Float,
+    ): List<VLine> {
+        /** 这一行在 a..b 这条竖条上有没有东西。 */
+        fun occupied(row: List<Pair<LayerNode, Float>>, a: Float, b: Float): Boolean {
+            for ((n, x) in row) {
+                val w = boxes.getValue(n.title).w
+                if (b > x - w / 2f - 2f && a < x + w / 2f + 2f) return true
+            }
+            return false
+        }
+
+        /** 上一轮这一行的真实 y（第一轮还没有，退回等距估算）。 */
+        fun rowY(rows: List<List<Pair<LayerNode, Float>>>, idx: Int): Float? =
+            rows.getOrNull(idx)?.firstOrNull()?.let { prevY[it.first.title] }
+
+        /** 斜线在第 j 行的高度比例：有真实 y 就用真实的，否则退回等距。 */
+        fun frac(rows: List<List<Pair<LayerNode, Float>>>, j: Int, k: Int, parent: String): Float {
+            val yp = prevY[parent]
+            val yk = rowY(rows, k) ?: rowY(rows, k - 1)?.let { it - tightGap }
+            val yj = rowY(rows, j)
+            return if (yp != null && yk != null && yj != null && yk != yp) {
+                ((yj - yp) / (yk - yp)).coerceIn(0f, 1f)
+            } else {
+                (j + 1f) / (k + 1f)
+            }
+        }
+
+        // 两种排法各试一次，谁放下的孩子多就用谁（S102）：
+        //  - 优先「对准自己的父」：这正是用户要的「往空槽横向铺开」；
+        //  - 放不下时退回「整行贴左起排」：把右边整块让给下一行的父，
+        //    否则右边父的走廊会被挡住（真机「能力」就是这么被挡的）。
+        val blocks = blocksOf(items).sortedBy { parentX[it.parent] ?: cx }
+
+        fun attempt(leftPack: Boolean): ArrayList<ArrayList<Pair<LayerNode, Float>>> {
+            val out = ArrayList<ArrayList<Pair<LayerNode, Float>>>()
+            val cursors = ArrayList<Float>()
+
+            /** 把一段孩子放进最早可行的行。放不下就返回 false，绝不硬塞。 */
+            fun place(group: List<LayerNode>, px: Float): Boolean {
+                val w = group.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat() +
+                    lineGap * (group.size - 1)
+                for (k in 0..out.size) {
+                    val cursor = cursors.getOrElse(k) { l }
+                    val ideal = if (r - l > w) (px - w / 2f).coerceIn(l, r - w) else l
+                    val left0 = if (leftPack && k == 0) cursor else max(cursor, ideal)
+                    if (left0 + w > r + 0.5f) continue
+                    if (k < out.size && occupied(out[k], left0, left0 + w)) continue
+                    // 「父→子」的斜线不许扫到上面任何一行的框
+                    var ok = true
+                    var c0 = left0
+                    val cxLocal = ArrayList<Float>()
+                    for (n in group) {
+                        val bw = boxes.getValue(n.title).w
+                        cxLocal.add(c0 + bw / 2f); c0 += bw + lineGap
+                    }
+                    for (j in 0 until k) {
+                        val t = frac(out, j, k, group[0].parent)
+                        for (cx0 in cxLocal) {
+                            val xj = px + (cx0 - px) * t
+                            if (occupied(out[j], xj - 3f, xj + 3f)) { ok = false; break }  // 3dp 余量：比例是估的
+                        }
+                        if (!ok) break
+                    }
+                    if (!ok) continue
+                    if (k >= out.size) {
+                        out.add(ArrayList())
+                        cursors.add(l)
+                    }
+                    val row = out[k]
+                    var cur = left0
+                    for (n in group) {
+                        val bw = boxes.getValue(n.title).w
+                        row.add(n to (cur + bw / 2f))
+                        cur += bw + lineGap
+                    }
+                    cursors[k] = cur
+                    return true
+                }
+                return false
+            }
+
+            for (b in blocks) {
+                val px = parentX[b.parent] ?: cx
+                // 一整块先试；整块放不下就**拆成单个孩子**再试——宁可多占一行，
+                // 也不要把这个父的孩子整批丢掉（旧版就是整批丢，「能力」下面才一个不剩）。
+                if (b.w <= r - l && place(b.items, px)) continue
+                for (n in b.items) place(listOf(n), px)
+            }
+            return out
+        }
+
+        val centered = attempt(leftPack = false)
+        val packed = attempt(leftPack = true)
+        val nCentered = centered.sumOf { it.size }
+        val nPacked = packed.sumOf { it.size }
+        val rows = if (nPacked > nCentered) packed else centered
+        return rows.mapNotNull { row ->
+            if (row.isEmpty()) {
+                null
+            } else {
+                VLine(side, gen, row.map { it.first }, row.maxOf { boxes.getValue(it.first.title).h })
+                    .also { v -> v.xs = row.map { it.second } }
+            }
+        }
+    }
+
+    // 深层可以用整幅画布：关联列只贴在中心那一行，下方是空的
+    val deepL = margin
+    val deepR = vw - margin
+
+    var lines = ArrayList<VLine>()
+    /** 冲突裁剪掉的节点：重排时永远不再放回来。 */
+    val dropped = HashSet<String>()
+
+    /** 按当前的父 x / 上一轮真实 y 重新编排所有行。冲突裁剪后要重排，所以做成函数。 */
+    fun buildLines() {
+        lines = ArrayList<VLine>()
         for (side in listOf(Side.UP, Side.DOWN)) {
-            val gens = layered.nodes.filter { it.side == side }.map { it.gen }.distinct().sorted()
-            for (g in gens) {
-                val items = layered.nodes.filter { it.side == side && it.gen == g }
-                for (line in packLines(items, mainW)) {
-                    add(VLine(side, g, line, line.maxOf { boxes.getValue(it.title).h }))
+            val mine = layered.nodes.filter { it.side == side && it.title !in dropped }
+            if (mine.isEmpty()) continue
+            val parentX = HashMap<String, Float>()
+            for (g in mine.map { it.gen }.distinct().sorted()) {
+                val items = mine.filter { it.gen == g }
+                if (g <= 1) {
+                    for (line in packLines(items, mainW)) {
+                        val xs = spreadRow(line)
+                        lines.add(VLine(side, g, line, line.maxOf { boxes.getValue(it.title).h }).also { it.xs = xs })
+                        for ((i, n) in line.withIndex()) parentX[n.title] = xs[i]
+                    }
+                } else {
+                    for (v in deepLines(side, g, items, parentX, deepL, deepR)) {
+                        lines.add(v)
+                        for ((i, n) in v.items.withIndex()) parentX[n.title] = v.xs!![i]
+                    }
                 }
             }
         }
     }
-    var clipped = 0
 
     fun linesOf(side: Side): List<VLine> = lines.filter { it.side == side }
+    var clipped = 0
+    buildLines()
 
     fun dropOutermost(side: Side) {
         val maxGen = linesOf(side).maxOfOrNull { it.gen } ?: return
@@ -386,68 +621,6 @@ fun layoutVertical(
     var gap = gapMin
     var conflictDropped = 0
 
-    /**
-     * 一行的横向分配（S99）。
-     *
-     * 以前整行居中、`spread` 封顶 46dp：节点少时缩在中轴、两侧大片空白，
-     * 而且 x 与父节点完全无关 —— 深层节点全挤在中间。
-     *
-     * **父子共用一套槽位**（审查后重做，S99 第二版）：
-     * 1. 第一层：理想 x 按序号均匀铺满主列。父占满整行，于是「没有子节点的
-     *    那些父」下方就是现成的空槽。
-     * 2. 深层：理想 x **直接取父的 x**，不归一化、不拉伸。孩子贴着自己的父，
-     *    同父多出来的孩子被一维推挤自然推到相邻空槽 —— 这才是用户说的
-     *    「往第二层中没有第三层节点的空间横向铺开」，而且边始终近竖直。
-     * 3. 按理想 x 稳定排序后推挤消重叠（保序 ⇒ 父子边不交叉），整体平移回主列。
-     *
-     * 第一版曾按「本行父的 min/max」把 anchor 拉伸铺满整个主列：折行后某一行
-     * 只含部分父的孩子，最右那个父的孩子被钉到屏幕边缘，边变成长对角线 →
-     * 穿框被裁，折行越多裁得越狠，与目标反向。已废弃。
-     *
-     * 只改 x，不改 y、不改框宽；空间靠**位置**换，不靠缩节点。
-     */
-    fun rowX(l: VLine): List<Float> {
-        val n = l.items.size
-        if (n == 0) return emptyList()
-        val ws = l.items.map { boxes.getValue(it.title).w }
-
-        // 主列被两条关联列挤到比某个框还窄时，上下界会颠倒；
-        // Kotlin 的 coerceIn 遇到 from > to 会抛 IllegalArgumentException。
-        // 旧代码没有横向 clamp（越界交给 inside 静默裁掉），这里必须自己兜住。
-        fun clampX(v: Float, w: Float): Float {
-            val a = mainLeft + w / 2f
-            val b = mainRight - w / 2f
-            return if (a <= b) v.coerceIn(a, b) else cx
-        }
-
-        // `l.items` 天然按父分组连续（expandLayered 按 frontier 顺序追加），
-        // 所以深层的父 x 序列已按父顺序排好；仍做一次稳定排序兜底，
-        // 防止将来裁剪漏留后代时 x 乱序导致边交叉。
-        val anchor = if (l.gen <= 1) {
-            List(n) { i -> clampX(mainLeft + mainW * (i + 0.5f) / n, ws[i]) }
-        } else {
-            l.items.map { clampX(positions[it.parent]?.x ?: cx, boxes.getValue(it.title).w) }
-        }
-        val order = (0 until n).sortedWith(compareBy<Int> { anchor[it] }.thenBy { it })
-        val xs = FloatArray(n)
-        var prevRight = Float.NEGATIVE_INFINITY
-        for (idx in order) {
-            val w = ws[idx]
-            xs[idx] = max(anchor[idx], prevRight + lineGap + w / 2f)
-            prevRight = xs[idx] + w / 2f
-        }
-        val left = xs[order.first()] - ws[order.first()] / 2f
-        val right = xs[order.last()] + ws[order.last()] / 2f
-        // 一次求解：两个独立 if 会互相覆盖，窄主列下右边界仍溢出（审查 M4）
-        val shift = when {
-            right - left > mainRight - mainLeft -> mainLeft - left
-            right > mainRight -> mainRight - right
-            left < mainLeft -> mainLeft - left
-            else -> 0f
-        }
-        return List(n) { xs[it] + shift }
-    }
-
     // 主列：从中心往上/往下铺。**父侧只往上、子侧只往下**——整个布局的地基。
     fun placeChain(side: Side) {
         val ls = linesOf(side).sortedBy { it.gen }
@@ -458,7 +631,7 @@ fun layoutVertical(
             val step = if (prevGen == l.gen) tightGap else gap
             prevGen = l.gen
             cursor += if (side == Side.UP) -step else step
-            val xs = rowX(l)
+            val xs = l.xs ?: spreadRow(l.items)
             val rowCy = if (side == Side.UP) cursor - l.h / 2f else cursor + l.h / 2f
             for ((i, n) in l.items.withIndex()) {
                 positions[n.title] = Pt(xs[i], rowCy)
@@ -518,25 +691,22 @@ fun layoutVertical(
         cy = cy,
     )
 
-    for (round in 0 until 4) {
+    for (round in 0 until 5) {
+        buildLines()
         relayout()
         val bad = conflicts()
         if (bad.isEmpty()) break
-        // 摘掉冲突节点（含后代）后**用剩下的行重算**：这是空间还回去的关键。
-        // 重排之后原来冲突的节点可能就散开了，所以下一轮要重新判而不是直接丢。
-        val next = ArrayList<VLine>(lines.size)
-        for (l in lines) {
-            val kept = l.items.filter { it.title !in bad }
-            if (kept.isNotEmpty()) {
-                next.add(l.copy(items = kept, h = kept.maxOf { boxes.getValue(it.title).h }))
-            }
-        }
+        // S102：深层行的编排依赖**真实 y**（斜线会不会扫到别的框，跟行距直接相关）。
+        // 所以把上一轮的真实 y 喂回去，下一轮重新选行——而不是留在原地硬裁。
+        prevY.clear()
+        for ((t, p) in positions) prevY[t] = p.y
+        // 摘掉冲突节点（含后代），下一轮用剩下的节点重排：这是空间还回去的关键。
+        dropped.addAll(bad)
         leftNodes.removeAll { it.title in bad }
         rightNodes.removeAll { it.title in bad }
-        if (next.size == lines.size) break   // 没摘掉行（全在关联列），防死循环
-        lines = next
         conflictDropped += bad.size
     }
+    buildLines()
     relayout()
     val finalBad = conflicts()
 

@@ -570,4 +570,41 @@ class LayoutNoCrossTest {
             )
         }
     }
+
+    /**
+     * 同一张中心图，来路不同必须长得一样（S103）。
+     *
+     * 用户实测：A→B 看到一张图，C→B 看到另一张，问「稳定性是不是刚需」。
+     * 结论是刚需——空间记忆靠它，A→B→A 能回到原样靠它，截图能当回归基线也靠它。
+     * 旧版为了保住来路节点，把它的 bucket 提到首位，于是**顺序**跟着路走，图就变了。
+     * 现在顺序只由数据决定，来路交给 keep 参数。
+     */
+    @Test
+    fun `来路不影响展开顺序_同一中心同一张图`() {
+        val g = Graph()
+        val r = ring(parents = 2, children = 3, jumps = 1)
+        for (n in r) g.edge("中心", n.title, n.edgeType)
+        g.edge("子级0", "孙X", "Child")
+        g.edge("子级2", "孙Y", "Child")
+        val viaA = expandLayered("中心", r, g::of, depth = 2, caps = caps(), keep = setOf("子级0"))
+        val viaC = expandLayered("中心", r, g::of, depth = 2, caps = caps(), keep = setOf("子级2"))
+        assertEquals(
+            "两张图的节点顺序必须完全一致",
+            viaA.nodes.map { it.title },
+            viaC.nodes.map { it.title },
+        )
+        assertEquals(viaA.hidden, viaC.hidden)
+    }
+
+    /** 配额真的装不下时，来路节点仍然要留下（这时允许顺序上有一次插队）。 */
+    @Test
+    fun `配额装不下时来路节点仍然留下`() {
+        val many = ring(parents = 0, children = 6, jumps = 0)
+        val tight = listOf(LayerCaps(24, 4), LayerCaps(4, 10), LayerCaps(3, 8))
+        val plain = expandLayered("中心", many, { emptyList() }, depth = 1, caps = tight)
+        val kept = expandLayered("中心", many, { emptyList() }, depth = 1, caps = tight, keep = setOf("子级5"))
+        assertEquals(4, plain.nodes.size)
+        assertFalse("默认情况下第 5 个是被配额刷掉的", plain.nodes.any { it.title == "子级5" })
+        assertTrue("来路节点必须留下", kept.nodes.any { it.title == "子级5" })
+    }
 }
