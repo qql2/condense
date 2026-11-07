@@ -263,11 +263,12 @@ fun layoutVertical(
             val sumW = items.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat()
             if (sumW + lineGap * (n - 1) <= mainW) continue   // 本来就放得下
             val cap = (mainW - lineGap * (n - 1)) / n
-            // 下限（S98 从 0.55 → 0.25）：折行本身正是深层连线交叉的源头——
-            // 父代一行、子代三行时，斜线必然穿过别家框。宁可让标题多折几行，
-            // 也要让同一代排成一行；8 个同代在 390dp 主列上约需 43dp/个。
-            // 框变高但行数变少，净收益是正的（实测竖向还够放）。
-            if (cap < capMain * 0.25f) continue
+            // 下限（S99 恢复 S97 的 0.55；S98 曾降到 0.25）：
+            // 折行确实会增加深层连线交叉，但把框压到 ~43dp/个，fitTitle 会把标题
+            // 折成三行 + 省略号，节点成细长竖条 —— 用户读不出内容，「显示了 8 个」
+            // 并没有真的多显示信息。宽度是内容的下限，不拿来换数量。
+            // 空间利用率改由「深层代横向铺开到空槽」解决（见 placeChain）。
+            if (cap < capMain * 0.55f) continue
             for (it in items) {
                 boxes[it.title] = if (it.gen == 1) {
                     BrainConst.fitTitle(it.title, false, cap, measure, scale)
@@ -385,6 +386,78 @@ fun layoutVertical(
     var gap = gapMin
     var conflictDropped = 0
 
+    /**
+     * 一行的横向分配（S99）。
+     *
+     * 以前整行居中、`spread` 封顶 46dp：一行只有两三个节点时必然缩在画面中轴，
+     * 两侧空出一大片；而且 x 与父节点完全无关 —— 深层节点全挤在中间，
+     * 上一层里「没有子节点的那些父」对应的横向槽位白白浪费。
+     *
+     * 现在三步，**只改 x，不改 y、不改框宽**：
+     * 1. 理想 x：第一层均匀铺满主列；深层取父节点的 x（父代已按 gen 升序摆好）。
+     * 2. 多父时把父的相对次序/间距**整体拉伸铺满主列**；同一父的多个孩子则
+     *    均匀铺满整行 —— 两种情况都会借走两侧空槽，正是用户说的
+     *    「往没有第三层节点的空间横向铺开」。
+     * 3. 按理想 x 稳定排序后一维推挤消重叠（保序 ⇒ 父子边不交叉），越界整体平移。
+     *
+     * 空间靠**位置**换，不靠缩节点：S98 那种 43dp 竖条不会再出现。
+     */
+    fun rowX(l: VLine): List<Float> {
+        val n = l.items.size
+        if (n == 0) return emptyList()
+        val ws = l.items.map { boxes.getValue(it.title).w }
+        val sumW = ws.sum()
+
+        // 第一层保持原逻辑（居中 + spread 封顶），不动已验证的层级不变量。
+        // 用户抱怨的是深层节点缩在中间、两侧空着，改的只是深层。
+        if (l.gen <= 1) {
+            val spread = if (n > 1) ((mainW - sumW) / n).coerceIn(lineGap, 46f) else lineGap
+            val totalW = sumW + spread * (n - 1)
+            var x = cx - totalW / 2f
+            return List(n) { i ->
+                val c = x + ws[i] / 2f
+                x += ws[i] + spread
+                c
+            }
+        }
+
+        val lo = mainLeft + ws[0] / 2f
+        val hi = mainRight - ws[n - 1] / 2f
+        // 一行只有一个深层节点：没有"空槽"可借，铺满只会把它钉到屏幕边缘、
+        // 把边斜拉成一根长线。跟着父走（近竖直）才读得出关系（模拟器截图实测）。
+        if (n == 1) {
+            val px = positions[l.items[0].parent]?.x ?: cx
+            return listOf(if (lo <= hi) px.coerceIn(lo, hi) else cx)
+        }
+        // 深层以**父节点 x**为理想位置：父代已按 gen 升序摆好，这里必然取得到。
+        val px = l.items.map { positions[it.parent]?.x ?: cx }
+        val minP = px.minOrNull() ?: cx
+        val maxP = px.maxOrNull() ?: cx
+        val anchor = if (maxP - minP > 1f) {
+            // 多个父：保留父的相对次序与间距，整体拉伸铺满主列 → 借走两侧空槽
+            px.map { lo + (it - minP) / (maxP - minP) * (hi - lo) }
+        } else {
+            // 只有一个父有孩子：它的孩子们均匀铺满整行
+            List(n) { i -> lo + (hi - lo) * i / max(1, n - 1) }
+        }
+        // 稳定保序：理想 x 相同时保持展开顺序（= 父顺序），边才不会交叉
+        val order = (0 until n).sortedWith(compareBy<Int> { anchor[it] }.thenBy { it })
+        val xs = FloatArray(n)
+        var prevRight = Float.NEGATIVE_INFINITY
+        for (idx in order) {
+            val w = ws[idx]
+            val ideal = anchor[idx].coerceIn(mainLeft + w / 2f, mainRight - w / 2f)
+            xs[idx] = max(ideal, prevRight + lineGap + w / 2f)
+            prevRight = xs[idx] + w / 2f
+        }
+        val left = xs[order.first()] - ws[order.first()] / 2f
+        val right = xs[order.last()] + ws[order.last()] / 2f
+        var shift = 0f
+        if (right > mainRight) shift = mainRight - right
+        if (left + shift < mainLeft) shift = mainLeft - left
+        return List(n) { xs[it] + shift }
+    }
+
     // 主列：从中心往上/往下铺。**父侧只往上、子侧只往下**——整个布局的地基。
     fun placeChain(side: Side) {
         val ls = linesOf(side).sortedBy { it.gen }
@@ -395,21 +468,12 @@ fun layoutVertical(
             val step = if (prevGen == l.gen) tightGap else gap
             prevGen = l.gen
             cursor += if (side == Side.UP) -step else step
-            val sumW = l.items.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat()
-            val spread = if (l.items.size > 1) {
-                ((mainW - sumW) / l.items.size).coerceIn(lineGap, 46f)
-            } else {
-                lineGap
-            }
-            val totalW = sumW + spread * (l.items.size - 1)
-            var x = cx - totalW / 2f
+            val xs = rowX(l)
             val rowCy = if (side == Side.UP) cursor - l.h / 2f else cursor + l.h / 2f
-            for (n in l.items) {
-                val b = boxes.getValue(n.title)
-                positions[n.title] = Pt(x + b.w / 2f, rowCy)
+            for ((i, n) in l.items.withIndex()) {
+                positions[n.title] = Pt(xs[i], rowCy)
                 depths[n.title] = n.gen
                 edges.add(BrainEdge(n.parent, n.title, n.edgeType, n.dir))
-                x += b.w + spread
             }
             cursor = if (side == Side.UP) cursor - l.h else cursor + l.h
         }

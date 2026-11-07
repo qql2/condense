@@ -387,8 +387,18 @@ class VerticalSpaceTest {
  */
 class LayoutNoCrossTest {
 
+    /**
+     * S99：S98 那两条「8 个全留」的断言，是靠把框压到 0.25×capMain（~43dp 竖条）
+     * 才达标的。用户明确否决了这条路（「你只是缩小了节点的大小，文字都被压缩了」）。
+     * 恢复尺寸之后，411dp 主列一行放不下 8 个 114dp 大框，折行不可避免，
+     * 深层边必然穿过前一行的框 —— S97 用户已授权「宁可折叠一些节点」。
+     *
+     * 所以这里守的是两条**不能退**的底线，而不是硬凑显示数量：
+     * ① 不许靠压窄框来凑数（S99 的核心回归）；
+     * ② 留下来的深层边仍不穿框、不交叉。
+     */
     @Test
-    fun `拥挤的两层图_布局后深层边不穿框也不交叉`() {
+    fun `极端拥挤图_宁可折叠也不许把节点压窄`() {
         val g = Graph()
         val ring = ArrayList<Neighbor>()
         val long = "这是一个足够长的节点标题用来触发折行"
@@ -405,14 +415,18 @@ class LayoutNoCrossTest {
             deepScale = 0.82f, scale = 1f,
             labelW = 33f, labelH = 21f,
         )
-        val deep = l.positions.keys.count { (l.depths[it] ?: 1) >= 2 }
-        assertTrue("至少要有几个深层节点留下来，否则是把图裁空了", l.positions.size >= 3)
-        // S98：以前「摆完再裁、不重排」只留 2~3 个第二层节点，中间空一大片。
-        // 造的是 8 个深层节点，至少应留下一半，否则空间利用率仍然不合格。
-        assertTrue(
-            "8 个深层节点只留下 $deep 个（hidden=${l.hidden}），裁剪还是太激进",
-            deep >= 4,
-        )
+        assertTrue("至少要有几个节点留下来，否则是把图裁空了", l.positions.size >= 3)
+
+        // 长标题节点一律不许被压到 0.55×capMain 以下（S98 曾压到 43dp）
+        val floor = 0.55f * BrainConst.capNFor(411f)
+        for (t in l.positions.keys) {
+            if (long !in t) continue
+            val w = l.boxes.getValue(t).w
+            assertTrue(
+                "「$t」只剩 ${w}dp（下限 ${floor}dp）—— 又在用尺寸换数量",
+                w >= floor - 1f,
+            )
+        }
 
         val centerPt = Pt(l.cx, l.cy)
         val visible = l.edges.mapNotNull { e ->
@@ -440,17 +454,20 @@ class LayoutNoCrossTest {
         }
     }
 
+    /**
+     * 用户给的正解（S99）：「第三层，你可以往第二层中没有第三层节点的空间横向铺开」。
+     * 真实图形态 = 上一层节点多、但只有少数几个有孩子。那几个孩子不该缩在画面中轴，
+     * 而应借走两侧空槽；边跟着父走（近竖直），于是不穿框、不交叉、一个都不用裁。
+     */
     @Test
-    fun `子侧四个父各带两个子_深层节点也能全留`() {
-        // 测试机截图的形态：中心在上方，第一层 4 个，第二层 8 个挤在下半屏。
-        // 以前这里只画得出 3 个，中间空一大片（S98 修）。
+    fun `父多子少_深层节点借空槽横向铺开且一个不裁`() {
         val g = Graph()
         val ring = ArrayList<Neighbor>()
         val long = "一个足够长的节点标题用来触发折行"
-        repeat(4) { i ->
-            ring.add(Neighbor("子$i$long", Bucket.CHILD, "child", "in", "Child"))
-            repeat(2) { k -> g.edge("孙${i}_$k$long", "子$i$long", "Child") }
-        }
+        repeat(4) { i -> ring.add(Neighbor("子$i$long", Bucket.CHILD, "child", "in", "Child")) }
+        // 只有最左和最右两个父各带一个孩子，中间两列是空的
+        g.edge("孙左$long", "子0$long", "Child")
+        g.edge("孙右$long", "子3$long", "Child")
         val layered = expandLayered("中心节点", ring, g::of, depth = 2, caps = caps())
         val l = layoutVertical(
             layered = layered,
@@ -460,14 +477,36 @@ class LayoutNoCrossTest {
             deepScale = 0.82f, scale = 1f,
             labelW = 33f, labelH = 21f,
         )
-        val deep = l.positions.keys.count { (l.depths[it] ?: 1) >= 2 }
+        val deep = l.positions.keys.filter { (l.depths[it] ?: 1) >= 2 }
+        assertEquals("两个深层节点都该留下（hidden=${l.hidden}）", 2, deep.size)
+
+        val xs = deep.map { l.positions.getValue(it).x }.sorted()
         assertTrue(
-            "子侧 8 个深层节点只留下 $deep 个（hidden=${l.hidden}）",
-            deep >= 6,
+            "深层节点仍缩在中间一小撮：x=$xs，应当铺到两侧空槽",
+            xs[1] - xs[0] > 200f,
         )
-        // 留下的节点必须铺在下半屏，而不是缩在中间一小撮
-        val ys = l.positions.filterKeys { (l.depths[it] ?: 1) >= 2 }.values.map { it.y }
-        assertTrue("深层节点不全在中心下方", ys.all { it > l.cy })
-        assertTrue("下半屏空间没用上：最远只到 ${ys.maxOrNull()}", ys.maxOrNull() ?: 0f > l.cy + 200f)
+        // 铺开不等于压窄：两个大框都得保住宽度
+        val floor = 0.55f * BrainConst.capNFor(411f)
+        for (t in deep) {
+            assertTrue(
+                "「$t」被压到 ${l.boxes.getValue(t).w}dp（下限 ${floor}dp）",
+                l.boxes.getValue(t).w >= floor - 1f,
+            )
+        }
+        // 边跟着父走：近竖直，不穿框、不交叉
+        val centerPt = Pt(l.cx, l.cy)
+        val visible = l.edges.mapNotNull { e ->
+            val a = if (e.from == "中心节点") centerPt else l.positions[e.from] ?: return@mapNotNull null
+            val b = l.positions[e.to] ?: return@mapNotNull null
+            Triple(e, a, b)
+        }
+        for ((e, a, b) in visible) {
+            if ((l.depths[e.to] ?: 1) < 2) continue
+            for ((t, c) in l.positions) {
+                if (t == e.to || t == e.from) continue
+                val bx = l.boxes[t] ?: continue
+                assertFalse("深层边 ${e.from}→${e.to} 穿过「$t」", segHitsBox(a, b, c, bx.w / 2f, bx.h / 2f))
+            }
+        }
     }
 }
