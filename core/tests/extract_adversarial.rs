@@ -149,3 +149,67 @@ fn 材料改了以后重提_新陈述进来_旧陈述不重复() {
     let st3 = apply_extraction(&raw, &nodes, Some(&out), "m.md", v2, "m", false).unwrap();
     assert_eq!(2, st3.statements, "同样的内容重提不该把陈述堆成 4 条");
 }
+
+/// 7) 重提是**替换**不是叠加：旧版本的陈述必须消失，被删掉的节点不该留壳。
+#[test]
+fn 改后重提_旧版本贡献被替换() {
+    let dir = tmp("revoke");
+    let raw = dir.join("raw");
+    let nodes = dir.join("nodes");
+    let out = dir.join("out");
+    fs::create_dir_all(&raw).unwrap();
+    fs::write(raw.join("m.md"), "第一版").unwrap();
+
+    let v1 = r#"{"nodes":[
+        {"title":"A","statements":[{"content":"陈述一","kind":"ai_written","citations":[]}]},
+        {"title":"B","statements":[{"content":"陈述二","kind":"ai_written","citations":[]}]}
+    ],"edges":[]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", v1, "m", false).unwrap();
+
+    // 用户把 B 那一节删了，并把 A 的说法改了
+    fs::write(raw.join("m.md"), "第二版：只剩 A，而且说法变了").unwrap();
+    let v2 = r#"{"nodes":[{"title":"A","statements":[{"content":"陈述一（新版）","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", v2, "m", false).unwrap();
+
+    let mut st = NodeStore::new();
+    st.load_dir(&nodes).unwrap();
+    let a = st.nodes.get(&condense::extract::normalize_name("A")).expect("A 还要在");
+    assert_eq!(
+        vec!["陈述一（新版）".to_string()],
+        a.statements.iter().map(|s| s.text.clone()).collect::<Vec<_>>(),
+        "旧版本的陈述必须被替换掉，不许两代内容并存",
+    );
+    assert!(
+        st.nodes.get(&condense::extract::normalize_name("B")).is_none(),
+        "被删掉的段落对应的节点不该留一个空壳",
+    );
+}
+
+/// 8) 撤销只针对**改动的那一份材料**，别把别的材料贡献的陈述一起清掉。
+#[test]
+fn 撤销只影响改动的那一份材料() {
+    let dir = tmp("revoke2");
+    let raw = dir.join("raw");
+    let nodes = dir.join("nodes");
+    let out = dir.join("out");
+    fs::create_dir_all(&raw).unwrap();
+    fs::write(raw.join("m.md"), "材料甲").unwrap();
+    fs::write(raw.join("n.md"), "材料乙").unwrap();
+
+    let a1 = r#"{"nodes":[{"title":"A","statements":[{"content":"甲的说法","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    let b1 = r#"{"nodes":[{"title":"A","statements":[{"content":"乙的说法","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", a1, "m", false).unwrap();
+    apply_extraction(&raw, &nodes, Some(&out), "n.md", b1, "m", false).unwrap();
+
+    fs::write(raw.join("m.md"), "材料甲（改过）").unwrap();
+    let a2 = r#"{"nodes":[{"title":"A","statements":[{"content":"甲的新说法","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", a2, "m", false).unwrap();
+
+    let mut st = NodeStore::new();
+    st.load_dir(&nodes).unwrap();
+    let a = st.nodes.get(&condense::extract::normalize_name("A")).unwrap();
+    let texts: Vec<&str> = a.statements.iter().map(|s| s.text.as_str()).collect();
+    assert!(texts.contains(&"乙的说法"), "另一份材料的贡献不许被清掉：{texts:?}");
+    assert!(texts.contains(&"甲的新说法"), "改动那份的新贡献要进来：{texts:?}");
+    assert!(!texts.contains(&"甲的说法"), "改动那份的旧贡献要撤掉：{texts:?}");
+}

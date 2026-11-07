@@ -854,6 +854,65 @@ impl NodeStore {
         Ok(false)
     }
 
+    /// 撤销某一份材料的全部贡献（S108）。
+    ///
+    /// 材料正文改过之后重提，旧陈述的引文行号已经和新正文对不上了。只是「新的追加在
+    /// 旧的后面」的话，节点上会同时留着两代内容，读的人无法分辨哪句基于哪一版正文。
+    /// 所以重提前先把这份材料**上一版**贡献的东西撤掉——只撤能归属到它的：
+    /// `built` 里记了 `via=extract, src=本文` 的脚注 id，以及由这些脚注支撑的陈述。
+    ///
+    /// 边撤不掉：`apply_edges` 建的边脚注没有记来源（那里没有 src 上下文），
+    /// 而边本来按 (type, 目标) 去重，重提不会翻倍；代价是「被删掉的段落对应的边」
+    /// 会留在节点上。这是已知残留，记在 progress S108。
+    pub fn revoke_source(&mut self, src: &str) -> Vec<String> {
+        let mut emptied: Vec<String> = Vec::new();
+        let mut deleted: Vec<String> = Vec::new();
+        for (key, node) in self.nodes.iter_mut() {
+            let ids: HashSet<String> = node
+                .built
+                .iter()
+                .filter(|b| b.via == "extract" && b.src.as_deref() == Some(src))
+                .flat_map(|b| b.targets.iter().cloned())
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let before = node.statements.len();
+            node.statements.retain(|s| !ids.contains(&s.footnote_id));
+            node.footnotes.retain(|f| !ids.contains(&f.id));
+            node.built
+                .retain(|b| !(b.via == "extract" && b.src.as_deref() == Some(src)));
+            let _ = before;
+            if node.statements.is_empty() && node.edges.is_empty() {
+                emptied.push(key.clone());
+            }
+            let _ = key;
+        }
+        // 撤空的**候选**节点直接删掉：既没陈述也没关系，留在图上就是个噪音点。
+        // 但有两种坚决不删：① 已经被认可/动过的（那是人的东西）；
+        // ② 还有别的节点拿边指着它（删了会留下悬空引用）。
+        for k in emptied {
+            let deletable = self
+                .nodes
+                .get(&k)
+                .map(|n| n.status == crate::writeback::STATUS_CANDIDATE)
+                .unwrap_or(false);
+            if !deletable {
+                continue;
+            }
+            let referenced = self
+                .nodes
+                .iter()
+                .any(|(other, n)| other != &k && n.edges.iter().any(|e| normalize_name(&e.to) == k));
+            if !referenced {
+                let title = self.nodes.get(&k).map(|n| n.title.clone()).unwrap_or_default();
+                self.nodes.remove(&k);
+                deleted.push(title);
+            }
+        }
+        deleted
+    }
+
     /// 边分配：from 归一化命中哪个节点就挂哪个文件（含本次运行之前已存在的）。
     ///
     /// ## S51：多一层「去括号补充」的兜底
@@ -1151,13 +1210,26 @@ pub fn apply_extraction(
     let before = store.nodes.len();
     let at = now_shanghai();
     // 材料正文改过（同步/编辑）时，旧贡献已经和新正文对不上了。若还按「已贡献过
-    // 就跳过」处理，用户点了重提也什么都进不去，界面却报「已提取」——那是谎报。
-    // 所以内容变了就允许重新贡献；重复的陈述由 merge_node 的陈述级去重挡掉（S107）。
-    let force = force || crate::materials::cache_stale(raw_dir, out_dir, name);
+    // 就跳过」处理，用户点了重提也什么都进不去，界面却报「已提取」——那是谎报（S107）。
+    // 但只放开追加也不行：旧陈述会和新陈述并存，同一节点上留着两代内容（S108）。
+    // 所以内容变了就先把这份材料上一版的贡献撤掉，再允许重新贡献。
+    let stale = crate::materials::cache_stale(raw_dir, out_dir, name);
+    let revoked = if stale { store.revoke_source(name) } else { Vec::new() };
+    let force = force || stale;
     let processed = process_content(&mut store, name, llm_content, model, &at, force)?;
     let nodes = processed.nodes;
     let new_nodes = store.nodes.len().saturating_sub(before);
     let (written, renamed) = flush_store(&mut store, nodes_dir)?;
+    // 撤空后删掉的节点，磁盘上的 .md 也要删——flush_store 只写不删，
+    // 留下的文件会被下次 load 读回来，节点「删了又活」（S108）。
+    for t in &revoked {
+        // 同名节点可能在这次提取里又长回来了（改写后的正文仍然提到它）——那就不能删。
+        if store.nodes.contains_key(&normalize_name(t)) {
+            continue;
+        }
+        let p = nodes_dir.join(format!("{}.md", crate::node_file::title_to_filename(t)));
+        let _ = std::fs::remove_file(p);
+    }
 
     // 落提取缓存：**这就是「已提取」的物证**（不再另立标记文件）。
     // 写失败不算提取失败——节点已经写进库里了，缓存缺一份的代价是多花一次模型调用。
