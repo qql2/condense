@@ -1,6 +1,7 @@
 package com.qql2.condense.brain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -31,12 +32,37 @@ class ViewLevelTest {
     @Test
     fun `档位顺序是逐层展开再缩字`() {
         // 1 层 → 2 层 → 2 层更小 → 3 层更小：每走一步只该变一件事
-        val seq = ViewLevel.entries
+        // 调试档「全部」不算在日常顺序里（见 visible）
+        val seq = ViewLevel.visible(debug = false)
         assertEquals(listOf(1, 2, 2, 3), seq.map { it.depth })
         assertEquals(
             listOf(BrainZoom.STANDARD, BrainZoom.STANDARD, BrainZoom.DENSE, BrainZoom.MAP),
             seq.map { it.zoom },
         )
+    }
+
+    @Test
+    fun `调试模式才有多出来的全部档`() {
+        // S106：普通用户点不到「全部」，否则会一路滑到 7sp 的读不清档
+        assertTrue(ViewLevel.visible(debug = false).none { it == ViewLevel.FULL })
+        assertEquals(ViewLevel.FULL, ViewLevel.visible(debug = true).last())
+        // 调试模式：到顶不再是全图，而是全部；再往远走到顶停住
+        assertEquals(ViewLevel.FULL, ViewLevel.MAP.next(debug = true))
+        assertEquals(ViewLevel.FULL, ViewLevel.FULL.next(debug = true))
+        // 胶囊循环也会绕上「全部」
+        assertEquals(ViewLevel.FULL, ViewLevel.MAP.cycle(debug = true))
+        assertEquals(ViewLevel.STANDARD, ViewLevel.FULL.cycle(debug = true))
+        // 非调试模式下停在「全部」的人（关掉调试开关）退回全图，不许卡死
+        assertEquals(ViewLevel.STANDARD, ViewLevel.FULL.next(debug = false))
+    }
+
+    @Test
+    fun `调试模式突破屏幕层数上限`() {
+        // 要让用户真的看到「全展开」，就不能按屏幕算上限
+        assertEquals(4, ViewLevel.FULL.depthOn(3, debug = true))
+        assertEquals(3, ViewLevel.FULL.depthOn(3, debug = false))
+        assertEquals(ViewLevel.FULL, ViewLevel.FULL.clamped(3, debug = true))
+        assertEquals(ViewLevel.MAP, ViewLevel.FULL.clamped(3, debug = false))
     }
 
     @Test

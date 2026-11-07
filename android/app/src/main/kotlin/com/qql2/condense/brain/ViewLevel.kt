@@ -41,30 +41,60 @@ enum class ViewLevel(val depth: Int, val zoom: BrainZoom, val label: String) {
 
     /** 三层 + 最小字：只为"看见有哪些节点" */
     MAP(3, BrainZoom.MAP, "全图"),
+
+    /**
+     * 调试档（S106）：四层 + 微缩字。**突破屏幕层数上限与配额**，只给调试模式。
+     *
+     * 用途不是日常阅读，是回答「这张图完全展开到底是什么形状」——
+     * 用户要的是「看一眼全貌」，所以它允许字小到读不清、允许挤。
+     */
+    FULL(4, BrainZoom.TINY, "全部"),
     ;
 
     /** 往远走一档。**到顶停住**——手势到头要能停下，不能弹回最近。 */
-    fun next(): ViewLevel = entries.getOrElse(ordinal + 1) { this }
+    fun next(debug: Boolean = false): ViewLevel {
+        val l = visible(debug)
+        val i = l.indexOf(this)
+        return if (i < 0) l.first() else l.getOrElse(i + 1) { l.last() }
+    }
 
     /** 往近走一档。到底停住。 */
-    fun prev(): ViewLevel = entries.getOrElse(ordinal - 1) { this }
+    fun prev(debug: Boolean = false): ViewLevel {
+        val l = visible(debug)
+        val i = l.indexOf(this)
+        return if (i < 0) l.last() else l.getOrElse(i - 1) { l.first() }
+    }
 
     /** 胶囊用：往远走一档，到顶回到最近（否则点到"全图"之后再点毫无反应）。 */
-    fun cycle(): ViewLevel = entries[(ordinal + 1) % entries.size]
+    fun cycle(debug: Boolean = false): ViewLevel {
+        val l = visible(debug)
+        val i = l.indexOf(this)
+        return l[((if (i < 0) -1 else i) + 1) % l.size]
+    }
 
-    /** 屏幕放不下这么多层时退到这个上限。 */
-    fun clamped(maxDepth: Int): ViewLevel =
-        if (depth <= maxDepth) this else entries.last { it.depth <= maxDepth }
+    /**
+     * 屏幕放不下这么多层时退到这个上限。
+     *
+     * 调试模式**不钳制**：用户要的就是「突破屏幕限制看一眼全展开」，钳制了就没意义。
+     */
+    fun clamped(maxDepth: Int, debug: Boolean = false): ViewLevel =
+        if (debug || depth <= maxDepth) this else entries.last { it.depth <= maxDepth }
 
-    /** 实际生效的层数（受屏幕上限钳制）。 */
-    fun depthOn(maxDepth: Int): Int = minOf(depth, maxDepth)
+    /** 实际生效的层数（受屏幕上限钳制；调试模式不钳制）。 */
+    fun depthOn(maxDepth: Int, debug: Boolean = false): Int =
+        if (debug) depth else minOf(depth, maxDepth)
 
     companion object {
+        /** 当前能选到的档位：[FULL] 只在调试模式里出现。 */
+        fun visible(debug: Boolean): List<ViewLevel> =
+            if (debug) entries else entries.filter { it != FULL }
+
         /** 从持久化的密度反查档位：老版本只存过 zoom，升级后不能把人的选择丢掉。 */
         fun of(zoom: BrainZoom): ViewLevel = when (zoom) {
             BrainZoom.STANDARD -> STANDARD
             BrainZoom.DENSE -> DENSE
             BrainZoom.MAP -> MAP
+            BrainZoom.TINY -> FULL
         }
     }
 }

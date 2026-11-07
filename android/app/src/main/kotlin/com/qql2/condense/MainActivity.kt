@@ -710,6 +710,8 @@ private fun AppRoot(
                         val dir = KnowledgeStore.nodesDir(context)
                         BrainScreen(
                             nodes = s.nodes,
+                            // 调试模式解锁「全部」档（4 层 + 微缩字，不裁交叉）
+                            debug = debug,
                             // 上次看到的那个节点：关掉再打开应该回到同一张图。
                             // 只在进入时喂一次初值，之后由 BrainScreen 自己维护。
                             goalId = goalId,

@@ -141,6 +141,11 @@ fun BrainScreen(
     focus: String? = null,
     onFocusConsumed: () -> Unit = {},
     actions: NodeSheetActions = NodeSheetActions(),
+    /**
+     * 调试模式（S106）：解锁「全部」档——4 层 + 微缩字，**不受屏幕层数上限与配额钳制**。
+     * 它只回答一个问题：「这张图完全展开到底长什么样」。
+     */
+    debug: Boolean = false,
     /** 当前目标 id（null = 看全库）。目标对象自己从下面那份 [goals] 里查——
      *  同一个事实只传一次，免得「id 变了名字没变」这种对不上的状态出现。 */
     goalId: String? = null,
@@ -428,13 +433,19 @@ fun BrainScreen(
     }
 
     // 这块屏幕最多能展开几层（S87）：短边的一半能容下几个层间距，就几层。
-    val maxDepth = remember(size, scale) {
-        if (size.width == 0) 1
-        else maxDepthFor(size.width / density, size.height / density, scale)
+    val maxDepth = remember(size, scale, debug) {
+        if (size.width == 0) {
+            1
+        } else if (debug) {
+            // 调试模式不按屏幕算：要的就是「突破限制看全展开」
+            ViewLevel.FULL.depth
+        } else {
+            maxDepthFor(size.width / density, size.height / density, scale)
+        }
     }
     // 实际生效的层数：屏幕放不下时自动退档，但**不改档位本身**——
     // 换到大屏（横屏/平板）时该展开的层会自己回来。
-    val depth = level.depthOn(maxDepth)
+    val depth = level.depthOn(maxDepth, debug)
 
     // 深层的字号再小一档（用户裁决：逐层缩小标签，而不是少放几个）
     val deepScale = scale * 0.82f
@@ -455,23 +466,28 @@ fun BrainScreen(
     // S87 曾让 depth=1 走旧的带式布局（父在左）、depth≥2 走极坐标——结果是
     // 捏一下就换了一套坐标系，父从"左"跳到"上"。那本身就是"乱"的一部分。
     // 现在所有层统一：父永远在上、子永远在下、关联永远在左右两列。
-    val layered = remember(center, neighbors, depth, level) {
+    val layered = remember(center, neighbors, depth, level, debug) {
         expandLayered(
             center = center,
             ring1 = neighbors,
             linksOf = { t -> adjacency[t].orEmpty().map { Link(it.first, it.second, it.third) } },
             depth = depth,
-            caps = listOf(
-                // 第一圈的配额：标准档沿用"宁裁不压"的 24；缩小档放开，让面积说话
-                LayerCaps(perParent = 40, perLayer = if (zoomNow == BrainZoom.STANDARD) 24 else 40),
-                LayerCaps(perParent = 4, perLayer = 10),
-                LayerCaps(perParent = 3, perLayer = 8),
-            ),
+            caps = if (debug) {
+                // 调试档（S106）：配额形同取消，让「全展开」真的全展开
+                List(4) { LayerCaps(perParent = 60, perLayer = 80) }
+            } else {
+                listOf(
+                    // 第一圈的配额：标准档沿用"宁裁不压"的 24；缩小档放开，让面积说话
+                    LayerCaps(perParent = 40, perLayer = if (zoomNow == BrainZoom.STANDARD) 24 else 40),
+                    LayerCaps(perParent = 4, perLayer = 10),
+                    LayerCaps(perParent = 3, perLayer = 8),
+                )
+            },
             keep = setOfNotNull(from),
         )
     }
 
-    val layout = remember(neighbors, size, center, scale, depth, layered, layers.edgeLabels) {
+    val layout = remember(neighbors, size, center, scale, depth, layered, layers.edgeLabels, debug) {
         if (size.width == 0 || size.height == 0) {
             null
         } else {
@@ -497,6 +513,8 @@ fun BrainScreen(
                 scale = scale,
                 labelW = lbl.first,
                 labelH = lbl.second,
+                // 调试模式的「全部」档：不裁交叉，把整张图原样摆出来（S106）
+                strictCrossings = !(debug && level == ViewLevel.FULL),
             )
             BrainLayout(
                 positions = r.positions,
@@ -768,8 +786,8 @@ fun BrainScreen(
                                         if (step != 0) {
                                             pinchFired = true
                                             // 捏合 = 往远走，张开 = 往近走；到顶/到底停住
-                                            val target = (if (step > 0) level.next() else level.prev())
-                                                .clamped(maxDepth)
+                                            val target = (if (step > 0) level.next(debug) else level.prev(debug))
+                                                .clamped(maxDepth, debug)
                                             if (target != level) {
                                                 Haptics.segmentTick(view)
                                                 level = target
@@ -1375,10 +1393,11 @@ fun BrainScreen(
                 // 现在三颗刻度点就是那三档，点整枚胶囊循环。双指捏合改的是**同一个状态**，
                 // 所以手势和这里从来不是两个功能，只是一件事的两个入口。
                 LevelPill(
-                    level = level,
+                    level = if (debug) level else level.clamped(maxDepth),
+                    debug = debug,
                     onClick = {
                         Haptics.segmentTick(hapticView)
-                        level = level.cycle()
+                        level = level.cycle(debug)
                     },
                 )
                 // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
@@ -1883,7 +1902,7 @@ private fun LayerRow(
  * 所以 S95 把层数和密度也并进同一条轴：手势和这枚胶囊动的是**同一个变量**。
  */
 @Composable
-private fun LevelPill(level: ViewLevel, onClick: () -> Unit) {
+private fun LevelPill(level: ViewLevel, debug: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier
             .clip(Rd.pill)
@@ -1894,7 +1913,7 @@ private fun LevelPill(level: ViewLevel, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        ViewLevel.entries.forEach { l ->
+        ViewLevel.visible(debug).forEach { l ->
             val on = l == level
             Box(
                 Modifier

@@ -221,6 +221,13 @@ fun layoutVertical(
     /** 关系标签的实际尺寸（dp）。布局要**给标签留出空位**，不然它会因为压到节点而消失。 */
     labelW: Float = 0f,
     labelH: Float = 0f,
+    /**
+     * 严格模式（S106）：默认开。关掉 = **不裁交叉**，把整张图原样摆出来。
+     *
+     * 只给调试模式的「全部」档用：那一档的用途是「看一眼全展开是什么形状」，
+     * 为了这个目的，线穿过框、线交叉都是可接受的代价；日常档位一律保持严格。
+     */
+    strictCrossings: Boolean = true,
 ): VerticalLayout {
     val centerBox = BrainConst.fitTitle(layered.center, true, capN, measure, scale)
     // 主列可能左宽右窄（某一侧没有关联节点），中心跟着主列中线走
@@ -790,15 +797,19 @@ fun layoutVertical(
         placeSides()
     }
 
-    fun conflicts() = pruneCrossings(
+    fun conflicts() = if (!strictCrossings) {
+        emptySet()
+    } else {
+        pruneCrossings(
         positions = positions,
         sizes = boxes.mapValues { NodeRect(it.value.w, it.value.h) },
         edges = edges,
         depths = depths,
-        center = layered.center,
-        cx = cx,
-        cy = cy,
-    )
+            center = layered.center,
+            cx = cx,
+            cy = cy,
+        )
+    }
 
     var fed = false
     for (round in 0 until 5) {
