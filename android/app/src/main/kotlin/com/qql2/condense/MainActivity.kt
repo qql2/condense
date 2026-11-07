@@ -392,6 +392,8 @@ private fun AppRoot(
     var brainLayers by remember { mutableStateOf(AppPrefs.brainLayers(context)) }
     // 缩放档位（S21）：同样存本机，重开还是同一档
     var brainZoom by remember { mutableStateOf(AppPrefs.brainZoom(context)) }
+    // 动画速度（S97）：慢/标准/快，同样是本机手感
+    var animSpeed by remember { mutableStateOf(AppPrefs.animSpeed(context)) }
     val visibleScreens = remember(debug) {
         // 质检台不是开发者页：AI 给的裁决建议，普通用户也该看得到。
         Screen.entries.filter {
@@ -731,6 +733,11 @@ private fun AppRoot(
                             onZoom = { z ->
                                 brainZoom = z
                                 AppPrefs.setBrainZoom(context, z)
+                            },
+                            animSpeed = animSpeed,
+                            onAnimSpeedChange = { v ->
+                                animSpeed = v
+                                AppPrefs.setAnimSpeed(context, v)
                             },
                             active = pager.currentPage == brainIndex,
                             // 写盘一律切到 IO：主线程做文件 IO 会卡帧，而抽屉正开着动画。

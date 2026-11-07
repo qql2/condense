@@ -2,6 +2,7 @@ package com.qql2.condense.data
 
 import android.content.Context
 import com.qql2.condense.brain.BrainZoom
+import com.qql2.condense.ui.AnimSpeed
 
 /**
  * 本机偏好（不是知识库的一部分，**不参与同步**）。
@@ -30,6 +31,7 @@ object AppPrefs {
     private const val K_LIBRARY = "library_path"
     private const val K_BRAIN_LAYERS = "brain_layers"
     private const val K_BRAIN_ZOOM = "brain_zoom"
+    private const val K_ANIM_SPEED = "anim_speed"
     private const val K_EXIT_CONFIRM = "exit_confirm"
     private const val K_PRICE_IN = "price_in"
     private const val K_PRICE_OUT = "price_out"
@@ -156,5 +158,13 @@ object AppPrefs {
 
     fun setBrainZoom(ctx: Context, zoom: BrainZoom) {
         p(ctx).edit().putString(K_BRAIN_ZOOM, zoom.name).apply()
+    }
+
+    /* ── 脑图动画速度（S97）── */
+
+    fun animSpeed(ctx: Context): AnimSpeed = AnimSpeed.parse(p(ctx).getString(K_ANIM_SPEED, null))
+
+    fun setAnimSpeed(ctx: Context, speed: AnimSpeed) {
+        p(ctx).edit().putString(K_ANIM_SPEED, speed.name).apply()
     }
 }

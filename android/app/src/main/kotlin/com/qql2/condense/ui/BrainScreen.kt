@@ -169,6 +169,9 @@ fun BrainScreen(
     /** 缩放档位（S21）：不是把图缩小，而是换一套尺寸重排，于是能多放几个节点 */
     zoom: BrainZoom = BrainZoom.DEFAULT,
     onZoom: (BrainZoom) -> Unit = {},
+    /** 动画速度（S97）：慢 / 标准 / 快，由外层持久化 */
+    animSpeed: AnimSpeed = AnimSpeed.DEFAULT,
+    onAnimSpeedChange: (AnimSpeed) -> Unit = {},
 ) {
     // 当前目标对象与**派生节点档**（S75：节点档 = 该节点条目里的最高档）。
     // 以前这两个是外部传进来的参数，现在从 goals + goalId 自己算：少一个可能对不上的来源。
@@ -288,7 +291,7 @@ fun BrainScreen(
     // 用「缩小 + 压暗」表达「它退到后面去了」，不撒谎。
     val pushBack by animateFloatAsState(
         targetValue = if (sheetVisible) 1f else 0f,
-        animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
+        animationSpec = tween(animSpeed.ms(Motion.SLOW), easing = Motion.EASE),
         label = "mapPushBack",
     )
     // 换缩放档 = 换一套尺寸重排，位置有 FLIP 兜着，但**字号和盒子是瞬变的**。
@@ -299,13 +302,13 @@ fun BrainScreen(
         if (lastZoom == zoom) return@LaunchedEffect
         lastZoom = zoom
         zoomFocus.snapTo(0f)
-        zoomFocus.animateTo(1f, tween(Motion.BASE, easing = Motion.EASE))
+        zoomFocus.animateTo(1f, tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE))
     }
     // 按压光晕：按下快亮、松开慢熄。慢熄是留给「按下即导航」那条路——
     // 节点已经飞走了，光圈还跟着它走一段，才看得出「飞的是我刚点的那个」。
     LaunchedEffect(pressTitle) {
         if (pressTitle != null) pressGlow.snapTo(1f)
-        else pressGlow.animateTo(0f, tween(Motion.BASE, easing = Motion.EASE))
+        else pressGlow.animateTo(0f, tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE))
     }
 
     // 抽屉合上时必须通知外面放开顶部分页——不然「开着抽屉翻到复习页、再想滑回脑图」
@@ -399,7 +402,7 @@ fun BrainScreen(
     // 淡入而不是硬出现：它是背景，突然多一块雾比慢慢渗进来更像"脏"
     val cloudFade by animateFloatAsState(
         targetValue = if (cloudAnchorList.isEmpty()) 0f else 1f,
-        animationSpec = tween(700, easing = Motion.EASE),
+        animationSpec = tween(animSpeed.ms(700), easing = Motion.EASE),
         label = "cloudFade",
     )
 
@@ -539,7 +542,7 @@ fun BrainScreen(
                 1f,
                 spring(
                     dampingRatio = 0.86f,
-                    stiffness = 300f,
+                    stiffness = animSpeed.stiffness,
                     visibilityThreshold = 0.0005f,
                 ),
             )
@@ -558,7 +561,7 @@ fun BrainScreen(
             return@LaunchedEffect
         }
         pulse.snapTo(0f)
-        pulse.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
+        pulse.animateTo(1f, tween(animSpeed.ms(480), easing = FastOutSlowInEasing))
     }
 
     // 来路寿命：亮起 → 停 2.8s → 淡出 0.9s。常驻标记是噪音（v0.9.35 用户否过），
@@ -570,7 +573,7 @@ fun BrainScreen(
         }
         trailAlpha.snapTo(1f)
         delay(2800)
-        trailAlpha.animateTo(0f, tween(900, easing = FastOutSlowInEasing))
+        trailAlpha.animateTo(0f, tween(animSpeed.ms(900), easing = FastOutSlowInEasing))
     }
 
     val lineLayouts = remember(layout, deepStyle, nodeStyle) {
@@ -1237,10 +1240,10 @@ fun BrainScreen(
             AnimatedVisibility(
                 // S93：颜色现在也是**节点描边**的语义，所以它是常驻编码，不再跟着线色开关走
                 visible = layers.legend,
-                enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)) +
-                    expandVertically(tween(Motion.BASE, easing = Motion.EASE)),
-                exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
-                    shrinkVertically(tween(Motion.BASE, easing = Motion.EASE)),
+                enter = fadeIn(tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE)) +
+                    expandVertically(tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE)),
+                exit = fadeOut(tween(animSpeed.ms(Motion.FAST), easing = Motion.EASE)) +
+                    shrinkVertically(tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE)),
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1283,13 +1286,13 @@ fun BrainScreen(
             // 读者才知道「是同一个数在变」而不是「换了一行字」。
             val hiddenAnim by animateIntAsState(
                 targetValue = hidden,
-                animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+                animationSpec = tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE),
                 label = "hiddenCount",
             )
             AnimatedVisibility(
                 visible = hidden > 0,
-                enter = fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
-                exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
+                enter = fadeIn(tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE)),
+                exit = fadeOut(tween(animSpeed.ms(Motion.FAST), easing = Motion.EASE)),
             ) {
                 // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
                 // 只报数，不再带「缩小看更多」：界面里已经没有"缩小"这个按钮了（S93 并成了
@@ -1388,6 +1391,8 @@ fun BrainScreen(
                 LayersDialog(
                     layers = layers,
                     onChange = onLayersChange,
+                    animSpeed = animSpeed,
+                    onAnimSpeed = onAnimSpeedChange,
                     onDismiss = { showLayers = false },
                 )
             }
@@ -1696,6 +1701,8 @@ private fun GoalPickChip(
 private fun LayersDialog(
     layers: BrainLayers,
     onChange: (BrainLayers) -> Unit,
+    animSpeed: AnimSpeed,
+    onAnimSpeed: (AnimSpeed) -> Unit,
     onDismiss: () -> Unit,
 ) {
     // 弹窗 → 抽屉（S32）：开关一拨就要看图上变化，弹窗正好把图盖住了一半。
@@ -1704,7 +1711,10 @@ private fun LayersDialog(
         subtitle = "关掉的图层不画；选择存在这台机器上",
         onDismiss = onDismiss,
         headerActions = {
-            TextButton(onClick = { onChange(BrainLayers.DEFAULT) }) { Text("恢复默认") }
+            TextButton(onClick = {
+                onChange(BrainLayers.DEFAULT)
+                onAnimSpeed(AnimSpeed.DEFAULT)
+            }) { Text("恢复默认") }
         },
     ) {
             Column(Modifier.padding(horizontal = 18.dp)) {
@@ -1739,7 +1749,62 @@ private fun LayersDialog(
                     "左下那两行说明。看熟了就是噪音，默认不显示",
                     layers.legend,
                 ) { onChange(layers.copy(legend = it)) }
+                Hairline()
+                SpeedRow(speed = animSpeed, onNext = { onAnimSpeed(animSpeed.next()) })
             }
+    }
+}
+
+/**
+ * 动画速度（S97）：三颗刻度点 + 当前档名，点整行循环换档。
+ * 和「视野胶囊」同一个视觉语法，不额外发明一种控件。
+ */
+@Composable
+private fun SpeedRow(speed: AnimSpeed, onNext: () -> Unit) {
+    val ctx = LocalContext.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable {
+                Haptics.tick(ctx)
+                onNext()
+            }
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("动画速度", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "切换、落定光晕、云团一起变速；存在这台机器上",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(
+            Modifier
+                .clip(Rd.pill)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(horizontal = 11.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            AnimSpeed.entries.forEach { s ->
+                Box(
+                    Modifier
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (s == speed) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                            },
+                        ),
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(speed.label, style = Ty.caption())
+        }
     }
 }
 
