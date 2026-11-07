@@ -341,4 +341,41 @@ class VerticalSpaceTest {
             l.cy > mid + 20f,
         )
     }
+
+    @Test
+    fun `同代折行比换代更紧_否则兄弟像父子`() {
+        // 一代放不下会拆成多行。若两种间距一样，用户就会把"同代第二行"
+        // 读成"下一代"——这正是「两个平行的顶层节点看起来像一条链」的成因（S95）。
+        val g = Graph()
+        val ring = ArrayList<Neighbor>()
+        val long = "这是一个相当长的节点标题用来强制折行"
+        repeat(3) { i ->
+            ring.add(Neighbor("父级$i$long", Bucket.PARENT, "parent", "out", "Child"))
+            g.edge("父级$i$long", "祖父$i", "Child")
+        }
+        val layered = expandLayered("中心节点", ring, g::of, depth = 2, caps = caps())
+        val l = layoutVertical(
+            layered = layered,
+            vw = 300f, vh = 900f,
+            measure = measure, measureDeep = measureDeep,
+            capN = BrainConst.capNFor(300f),
+            deepScale = 0.82f,
+            scale = 1f,
+            labelW = 33f, labelH = 21f,
+        )
+        fun cy(t: String) = l.positions[t]?.y
+        fun half(t: String) = (l.boxes[t]?.h ?: 0f) / 2f
+        val p0 = cy("父级0$long")
+        val p1 = cy("父级1$long")
+        val p2 = cy("父级2$long")
+        val gp = cy("祖父0")
+        assertTrue("同代三行没排出来（测试图或布局变了）", p0 != null && p1 != null && p2 != null && gp != null)
+        // UP 侧是往上长：y 越小越远
+        val sameGen = (p0!! - half("父级0$long")) - (p1!! + half("父级1$long"))
+        val nextGen = (p2!! - half("父级2$long")) - (gp!! + half("祖父0"))
+        assertTrue(
+            "同代行距 ${sameGen}dp 不比代距 ${nextGen}dp 明显更小",
+            sameGen < nextGen - 8f,
+        )
+    }
 }

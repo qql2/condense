@@ -231,6 +231,10 @@ fun layoutVertical(
     // 可用高度（扣掉上下留白与中心自身）：垂直分配的唯一预算
     val availH = vh - padTop - padBottom - centerBox.h
     val gapMin = max(12f * scale, if (labelH > 0f) labelH + 8f else 0f)
+    // 同代放不下时会被拆成多行。这两类"缝"必须长得不一样（S95）：
+    // 一样的话，「兄弟换行」和「父子换层」在图上完全同形，
+    // 用户就会把两个平行的节点读成一条链（实测投诉原话）。
+    val tightGap = 6f * scale
     // 上限只是"别把两代拉成一根面条"的保险：行少时 gap 自然变大，这是**想要的**
     // （用户原话「上下有大片空白」——把富余留在那儿不用才是问题）。
     // 取可用高的 34%：9 个节点那种密度也能完全铺满；只有两三个节点时仍会被它截住，
@@ -247,6 +251,29 @@ fun layoutVertical(
 
     val boxes = LinkedHashMap<String, Box>()
     for (n in layered.nodes) boxes[n.title] = boxOf(n)
+
+    // **同级优先并排**（S95）：一代放不下就折行，可"折行"在竖排布局里长得和
+    // "下一代"一模一样——用户就是这么把两个平行节点读成一条链的。
+    // 所以先试一次：把这一代的框压窄到刚好一行，压不到下限才允许折行。
+    run {
+        val groups = layered.nodes.filter { it.side != Side.SIDE }.groupBy { it.side to it.gen }
+        for ((_, items) in groups) {
+            val n = items.size
+            if (n < 2) continue
+            val sumW = items.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat()
+            if (sumW + lineGap * (n - 1) <= mainW) continue   // 本来就放得下
+            val cap = (mainW - lineGap * (n - 1)) / n
+            // 下限：再窄就只能看见两三个字，那不如折行
+            if (cap < capMain * 0.55f) continue
+            for (it in items) {
+                boxes[it.title] = if (it.gen == 1) {
+                    BrainConst.fitTitle(it.title, false, cap, measure, scale)
+                } else {
+                    BrainConst.fitTitle(it.title, false, cap, measureDeep, deepScale)
+                }
+            }
+        }
+    }
 
     /** 一行放不下就拆成多行（同代第 2 行，视觉上仍相邻且同侧）。 */
     fun packLines(items: List<LayerNode>, maxW: Float): List<List<LayerNode>> {
@@ -294,12 +321,36 @@ fun layoutVertical(
         clipped += gone.sumOf { it.items.size }
     }
 
-    // 这一侧用**最小可读缝**排下来要多高（含与中心之间那一缝）
-    fun minHeight(side: Side): Float {
+    /** 这一侧按给定 gap 排下来要多高。**同代折行只算 [tightGap]**，不占代际缝。 */
+    fun sideHeight(side: Side, g: Float): Float {
         val ls = linesOf(side)
         if (ls.isEmpty()) return 0f
-        return ls.sumOf { it.h.toDouble() }.toFloat() + gapMin * ls.size
+        var h = 0f
+        var prevGen = -1
+        for ((i, l) in ls.withIndex()) {
+            h += l.h
+            h += when {
+                i == 0 -> g                    // 与中心之间那一缝
+                l.gen == prevGen -> tightGap   // 同一代的第二行：紧挨着上面那行
+                else -> g                      // 换一代：这才是"父子距离"
+            }
+            prevGen = l.gen
+        }
+        return h
     }
+
+    /** 这一侧有几个**代际缝**（含与中心那一缝）。同代折行不占 gap。 */
+    fun sideGapCount(side: Side): Int = linesOf(side).map { it.gen }.distinct().size
+
+    /** 这一侧有几处「同代折行」。 */
+    fun sideTightCount(side: Side): Int {
+        val ls = linesOf(side)
+        var n = 0
+        for (i in ls.indices) if (i > 0 && ls[i].gen == ls[i - 1].gen) n++
+        return n
+    }
+
+    fun minHeight(side: Side): Float = sideHeight(side, gapMin)
 
     // 放不下就从**最外层**开始丢：保住靠近中心的语义层。
     // 两侧共享同一块高度，所以先丢"更高的那侧"，丢到比对面矮再换边——
@@ -323,15 +374,16 @@ fun layoutVertical(
     val upLines = linesOf(Side.UP)
     val downLines = linesOf(Side.DOWN)
     val rowsH = lines.sumOf { it.h.toDouble() }.toFloat()
-    val nGaps = lines.size
+    val tightSum = tightGap * (sideTightCount(Side.UP) + sideTightCount(Side.DOWN))
+    val nGaps = sideGapCount(Side.UP) + sideGapCount(Side.DOWN)
     val gap = if (nGaps == 0) {
         gapMin
     } else {
-        ((availH - rowsH) / nGaps).coerceIn(gapMin, gapMax)
+        ((availH - rowsH - tightSum) / nGaps).coerceIn(gapMin, gapMax)
     }
 
-    val upNeed = upLines.sumOf { it.h.toDouble() }.toFloat() + gap * upLines.size
-    val downNeed = downLines.sumOf { it.h.toDouble() }.toFloat() + gap * downLines.size
+    val upNeed = sideHeight(Side.UP, gap)
+    val downNeed = sideHeight(Side.DOWN, gap)
     // gap 被 gapMax 截住时还有富余 → 平分到上下两端，中心仍大致居中
     val free = (availH - upNeed - downNeed).coerceAtLeast(0f)
     val cy = padTop + upNeed + free / 2f + centerBox.h / 2f
@@ -345,8 +397,13 @@ fun layoutVertical(
         val ls = linesOf(side).sortedBy { it.gen }
         // UP 是**往上长**：cursor 记的是"这一行的下边界"，每行往更上方退。
         var cursor = if (side == Side.UP) cy - centerBox.h / 2f else cy + centerBox.h / 2f
+        var prevGen = -1
         for (l in ls) {
-            cursor += if (side == Side.UP) -gap else gap
+            // 同一代的第二行紧挨上一行；换一代才用 gap。
+            // 这一处就是"同级像父子"的根因：两个缝以前是同一个值（S95）。
+            val step = if (prevGen == l.gen) tightGap else gap
+            prevGen = l.gen
+            cursor += if (side == Side.UP) -step else step
             val sumW = l.items.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat()
             // 一行没占满就**均匀摊开**（上限 46dp）：两三个节点时不再挤在中间一小撮
             val spread = if (l.items.size > 1) {

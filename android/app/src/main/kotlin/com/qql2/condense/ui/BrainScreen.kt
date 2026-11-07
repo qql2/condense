@@ -83,6 +83,7 @@ import com.qql2.condense.brain.BrainEdge
 import com.qql2.condense.brain.BrainLayout
 import com.qql2.condense.brain.Bucket
 import com.qql2.condense.brain.Pt
+import com.qql2.condense.brain.ViewLevel
 import com.qql2.condense.brain.TextWidth
 import com.qql2.condense.brain.buildNeighbors
 import com.qql2.condense.brain.CloudSlot
@@ -192,7 +193,13 @@ fun BrainScreen(
 
     // 字号是「缩放」真正要缩的东西：胶囊宽高都从文字量出来，字不缩盒子就缩不下去。
     // 下限 13 × 0.72 ≈ 9.4sp（见 BrainZoom），再小就只剩字的形状了。
-    val scale = zoom.scale
+    // 「看多远」只有一条轴（S95）：层数与密度不再是两个状态、两个入口。
+    // 初值从持久化的密度反查（老版本只存过 zoom），之后一次手势/一次点击都只动这一个变量。
+    var level by remember { mutableStateOf(ViewLevel.of(zoom)) }
+    // 档位变了通知外部持久化（prefs 里仍存 zoom 那三个值，schema 不动）
+    LaunchedEffect(level) { if (level.zoom != zoom) onZoom(level.zoom) }
+    val zoomNow = level.zoom
+    val scale = zoomNow.scale
     val nodeStyle = remember(bc, scale) { TextStyle(fontSize = (13f * scale).sp, color = bc.text) }
     val centerStyle = remember(bc, scale) {
         TextStyle(
@@ -263,8 +270,6 @@ fun BrainScreen(
     var size by remember { mutableStateOf(IntSize.Zero) }
     // 点了背景云团但还没确认的那一团（S94）。null = 没有待确认的跳转。
     var cloudPick by remember { mutableStateOf<CloudSlot?>(null) }
-    // 展开层数（S87）：1 = 原来的一圈；≥2 换极坐标布局。上限由屏幕算，不是写死。
-    var depth by remember { mutableStateOf(1) }
     // 首屏给一次「双指可以展开」的提示：没有提示的话这个手势永远不存在。
     // 只在真的能展开时才提（小屏/窄屏 maxDepth 可能就是 1）。
     var depthHintSeen by remember { mutableStateOf(false) }
@@ -417,8 +422,9 @@ fun BrainScreen(
         if (size.width == 0) 1
         else maxDepthFor(size.width / density, size.height / density, scale)
     }
-    // 换缩放档后上限可能变小（字大了层距也大了）：把当前层数收进新上限
-    LaunchedEffect(maxDepth) { if (depth > maxDepth) depth = maxDepth }
+    // 实际生效的层数：屏幕放不下时自动退档，但**不改档位本身**——
+    // 换到大屏（横屏/平板）时该展开的层会自己回来。
+    val depth = level.depthOn(maxDepth)
 
     // 深层的字号再小一档（用户裁决：逐层缩小标签，而不是少放几个）
     val deepScale = scale * 0.82f
@@ -439,7 +445,7 @@ fun BrainScreen(
     // S87 曾让 depth=1 走旧的带式布局（父在左）、depth≥2 走极坐标——结果是
     // 捏一下就换了一套坐标系，父从"左"跳到"上"。那本身就是"乱"的一部分。
     // 现在所有层统一：父永远在上、子永远在下、关联永远在左右两列。
-    val layered = remember(center, neighbors, depth, zoom) {
+    val layered = remember(center, neighbors, depth, level) {
         expandLayered(
             center = center,
             ring1 = neighbors,
@@ -447,7 +453,7 @@ fun BrainScreen(
             depth = depth,
             caps = listOf(
                 // 第一圈的配额：标准档沿用"宁裁不压"的 24；缩小档放开，让面积说话
-                LayerCaps(perParent = 40, perLayer = if (zoom == BrainZoom.STANDARD) 24 else 40),
+                LayerCaps(perParent = 40, perLayer = if (zoomNow == BrainZoom.STANDARD) 24 else 40),
                 LayerCaps(perParent = 4, perLayer = 10),
                 LayerCaps(perParent = 3, perLayer = 8),
             ),
@@ -727,10 +733,12 @@ fun BrainScreen(
                                         }
                                         if (step != 0) {
                                             pinchFired = true
-                                            val target = (depth + step).coerceIn(1, maxDepth)
-                                            if (target != depth) {
+                                            // 捏合 = 往远走，张开 = 往近走；到顶/到底停住
+                                            val target = (if (step > 0) level.next() else level.prev())
+                                                .clamped(maxDepth)
+                                            if (target != level) {
                                                 Haptics.segmentTick(view)
-                                                depth = target
+                                                level = target
                                                 depthHintSeen = true
                                             } else if (step > 0) {
                                                 // 已经到这块屏幕的极限：用一声轻响说明"到头了"，
@@ -1243,7 +1251,7 @@ fun BrainScreen(
             // 手势进得去出不来的话，用户会把这张图拉黑，而不是去猜外搓。
             if (depth > 1) {
                 Text(
-                    "第 $depth 层 · 双指外搓收起",
+                    "$depth 层 · 双指张开看近一点",
                     style = Ty.caption(),
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 3.dp),
@@ -1251,7 +1259,7 @@ fun BrainScreen(
             } else if (maxDepth > 1 && !depthHintSeen) {
                 // 只在能展开时才提。提示只活到第一次触发，之后就是噪音。
                 Text(
-                    "双指捏合 · 展开第 2 层",
+                    "双指捏合 · 看远一点",
                     style = Ty.caption(),
                     modifier = Modifier.padding(top = 3.dp),
                 )
@@ -1276,11 +1284,11 @@ fun BrainScreen(
                 // 以前这里是「− / 100% / +」三格——其中百分比还是个第三个按钮（点了回标准）。
                 // 现在三颗刻度点就是那三档，点整枚胶囊循环。双指捏合改的是**同一个状态**，
                 // 所以手势和这里从来不是两个功能，只是一件事的两个入口。
-                DensityPill(
-                    zoom = zoom,
+                LevelPill(
+                    level = level,
                     onClick = {
                         Haptics.segmentTick(hapticView)
-                        onZoom(zoom.next())
+                        level = level.cycle()
                     },
                 )
                 // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
@@ -1711,28 +1719,29 @@ private fun LayerRow(
 }
 
 /**
- * 密度胶囊（S93）：一枚控件表达「看多少」。
+ * 视野胶囊（S95）：一枚控件表达「看多远」。
  *
- * 三颗刻度点 = 三档（标准 / 紧凑 / 全图），当前档是一道短横。点整枚胶囊循环切换。
+ * 四颗刻度点 = 四档（标准 / 展开 / 紧凑 / 全图），当前档是一道短横。
+ * 点整枚胶囊往远走一档，到头回到最近。
  *
- * 为什么不再有 `−` `+`：三档循环最多点两下就到任意档，而「减号 + 数字 + 加号」
- * 是三个物件在讲同一件事——用户的原话是「两种交互逻辑，显得太繁杂」。
- * 手势（双指捏合）改的是同一个状态，所以**一个状态、一种呈现、两种输入**。
+ * S93 曾把「− / 百分比 / +」三个物件并成一枚胶囊，但那时**层数**仍是另一套
+ * （双指捏合单独控制）。用户的原话是「用户就不用在意什么双指捏合和缩放了」——
+ * 所以 S95 把层数和密度也并进同一条轴：手势和这枚胶囊动的是**同一个变量**。
  */
 @Composable
-private fun DensityPill(zoom: BrainZoom, onClick: () -> Unit) {
+private fun LevelPill(level: ViewLevel, onClick: () -> Unit) {
     Row(
         Modifier
             .clip(Rd.pill)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable(onClick = onClick)
-            // 高度给到 40dp：它现在是一个人扛下整个缩放，热区不能再像原来那样靠两个 34dp 分着撑
+            // 高度给到 40dp：它现在是一个人扛下整个「看多远」，热区要够
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        BrainZoom.entries.forEach { z ->
-            val on = z == zoom
+        ViewLevel.entries.forEach { l ->
+            val on = l == level
             Box(
                 Modifier
                     .width(if (on) 12.dp else 4.dp)
@@ -1746,7 +1755,7 @@ private fun DensityPill(zoom: BrainZoom, onClick: () -> Unit) {
         }
         Spacer(Modifier.width(7.dp))
         Text(
-            zoom.label,
+            level.label,
             style = Ty.caption(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
