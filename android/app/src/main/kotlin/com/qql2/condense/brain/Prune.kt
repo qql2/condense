@@ -17,12 +17,26 @@ package com.qql2.condense.brain
  * 如实计入「还有 N 个未展开」。宁可少显示，也不给一张读不出谁连谁的图。
  *
  * ## 两条判据
- * 1. 深层边（`depths[to] >= 2`）的线段不许穿过任何**别家**节点框；
+ * 1. 深层边（`depths[to] >= 2`）的线段不许穿过**会让人误读**的节点框；
  * 2. 深层边不许与**其他深层边**交叉（共享端点的不算交叉，那是正常连接）。
  *
  * 第一层边完全豁免：它们都从同一个中心出发，是辐射线，穿过节点也读得出。
  * S98 起也不参与"交叉"判定——否则中心→P2 的辐射线会把 P1→C1 这条本来
  * 干净的深层线连带裁掉，实测砍多了好几个本该显示的第二层节点。
+ *
+ * ## S100：同源穿框不算冲突
+ *
+ * 真机「学习」图暴露的病灶：左侧一个长标题关联节点占掉 122dp，主列只剩 218dp，
+ * 第一层 5 个节点被迫折成 2 行；第 2 行恰好挡在第一层与深层之间，于是
+ * 「编码→贮存于个体内的知识」这条几乎竖直的边穿过兄弟「提取与迁移」，
+ * 「技能→Fitts & Posner」穿过同父兄弟「ACT-R」—— 3 个深层节点被裁，
+ * 而 `clipped=0`、越界 0、屏幕高度从 620 改到 800dp 结果完全一样。
+ * 用户原话：「明明下面还有这么多空间」。
+ *
+ * 这类穿框的框与这条边**同源**：要么是同一个父的兄弟，要么与边的起点一样
+ * 都直接从中心长出（第一层折行行）。线的源头唯一、终点明确，不会被读成
+ * 「连到中间那个框」，正是 S97 那条约束真正要防的「多个源头分不清」的反面。
+ * 所以只豁免这两种，**深层边之间的交叉一条都不放过**，穿过旁支深层节点也照裁。
  */
 data class NodeRect(val w: Float, val h: Float)
 
@@ -90,6 +104,18 @@ fun pruneCrossings(
 ): Set<String> {
     val alive = LinkedHashSet(positions.keys)
     val centerPt = Pt(cx, cy)
+    // 每个节点的父（edges 是「每节点一条、from=parent」）；用来判同源，见文件头 S100。
+    val parentOf = HashMap<String, String>()
+    for (e in edges) parentOf[e.to] = e.from
+
+    /** 穿过的框是否与这条边同源：同父兄弟，或与边的起点同源于中心的折行行。 */
+    fun homologous(t: String, e: BrainEdge): Boolean {
+        val pt = parentOf[t] ?: return false
+        val pe = parentOf[e.to] ?: return false
+        if (pt == pe) return true
+        val pf = parentOf[e.from] ?: return false
+        return pt == pf && pt == center
+    }
 
     fun pointOf(t: String): Pt? = if (t == center) centerPt else positions[t]?.takeIf { t in alive }
 
@@ -119,6 +145,7 @@ fun pruneCrossings(
         for ((e, a, b) in deep) {
             val hitsBox = alive.any { t ->
                 if (t == e.to || t == e.from) return@any false
+                if (homologous(t, e)) return@any false   // S100：同父兄弟 / 第一层折行行
                 val r = sizes[t] ?: return@any false
                 val c = positions[t] ?: return@any false
                 segHitsBox(a, b, c, r.w / 2f, r.h / 2f)

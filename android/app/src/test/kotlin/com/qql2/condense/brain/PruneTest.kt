@@ -41,14 +41,19 @@ class PruneTest {
     }
 
     @Test
-    fun `第二层的线穿过别家节点_裁掉这个节点`() {
+    fun `第二层的线穿过旁支深层节点_裁掉这个节点`() {
+        // S100 起「同父兄弟 / 第一层折行行」的穿框被豁免，所以挡路节点必须真的是
+        // **另一条支路的深层节点**（父 P2），才能继续测「穿过别家节点 → 裁」。
         val pos = mapOf(
-            "P1" to Pt(-100f, -100f),   // 第一层父
-            "X" to Pt(0f, -150f),        // 挡在斜线中间的别家节点
-            "C1" to Pt(100f, -200f),    // 第二层
+            "P1" to Pt(-100f, -100f),
+            "P2" to Pt(250f, -100f),
+            "X" to Pt(0f, -150f),        // P2 的深层子节点，挡在 P1→C1 中间
+            "C1" to Pt(200f, -250f),
         )
-        val edges = listOf(edge("C", "P1"), edge("C", "X"), edge("P1", "C1"))
-        val dropped = prune(pos, edges, mapOf("P1" to 1, "X" to 1, "C1" to 2))
+        val edges = listOf(
+            edge("C", "P1"), edge("C", "P2"), edge("P2", "X"), edge("P1", "C1"),
+        )
+        val dropped = prune(pos, edges, mapOf("P1" to 1, "P2" to 1, "X" to 2, "C1" to 2))
         assertEquals(setOf("C1"), dropped)
     }
 
@@ -71,19 +76,69 @@ class PruneTest {
 
     @Test
     fun `裁掉父节点时连带裁掉它的后代_不留悬空边`() {
+        // 同上：X 改成旁支深层节点，避免被 S100 的同源豁免放过。
         val pos = mapOf(
             "P1" to Pt(-100f, -100f),
+            "P2" to Pt(250f, -100f),
             "X" to Pt(0f, -150f),
-            "C1" to Pt(100f, -200f),
-            "G1" to Pt(100f, -300f),   // C1 的子
+            "C1" to Pt(200f, -250f),
+            "G1" to Pt(200f, -350f),   // C1 的子
         )
         val edges = listOf(
-            edge("C", "P1"), edge("C", "X"),
+            edge("C", "P1"), edge("C", "P2"), edge("P2", "X"),
             edge("P1", "C1"), edge("C1", "G1"),
         )
-        val dropped = prune(pos, edges, mapOf("P1" to 1, "X" to 1, "C1" to 2, "G1" to 3))
+        val dropped = prune(pos, edges, mapOf("P1" to 1, "P2" to 1, "X" to 2, "C1" to 2, "G1" to 3))
         assertTrue("冲突节点没裁掉：$dropped", "C1" in dropped)
         assertTrue("C1 裁了但 G1 还在，会留一条悬空线：$dropped", "G1" in dropped)
+    }
+
+    // ── S100：同源穿框豁免的边界，逐条钉死 ──────────────────────────────
+
+    @Test
+    fun `深层线穿过同父兄弟_不裁`() {
+        // 真机「技能 → Fitts & Posner」的线穿过同父兄弟「ACT-R」，
+        // 源头唯一、终点明确，不该因此把节点裁掉（裁了下方就空一大片）。
+        val pos = mapOf(
+            "P1" to Pt(0f, -100f),
+            "S1" to Pt(0f, -200f),
+            "S2" to Pt(0f, -320f),     // P1→S2 必然穿过 S1
+        )
+        val edges = listOf(edge("C", "P1"), edge("P1", "S1"), edge("P1", "S2"))
+        val dropped = prune(pos, edges, mapOf("P1" to 1, "S1" to 2, "S2" to 2))
+        assertTrue("同父兄弟的穿框被误裁：$dropped", dropped.isEmpty())
+    }
+
+    @Test
+    fun `深层线穿过第一层折行行的兄弟_不裁`() {
+        // 真机「编码 → 贮存于个体内的知识」穿过第一层折行行的「提取与迁移」，
+        // 两者都直接从中心长出，属于同一个源头。
+        val pos = mapOf(
+            "P1" to Pt(0f, -100f),
+            "B1" to Pt(0f, -160f),     // 第一层折行行
+            "C1" to Pt(0f, -300f),
+        )
+        val edges = listOf(edge("C", "P1"), edge("C", "B1"), edge("P1", "C1"))
+        val dropped = prune(pos, edges, mapOf("P1" to 1, "B1" to 1, "C1" to 2))
+        assertTrue("第一层折行行不该把深层节点裁掉：$dropped", dropped.isEmpty())
+    }
+
+    @Test
+    fun `同源穿框被豁免_但深层边交叉仍裁`() {
+        // 豁免只放宽「穿框」，S97 最核心的「深层线不许交叉」一条都没松。
+        val pos = mapOf(
+            "P1" to Pt(-100f, -100f),
+            "P2" to Pt(100f, -100f),
+            "B1" to Pt(0f, -160f),     // 同源折行行（豁免穿框）
+            "C1" to Pt(100f, -260f),   // P1 → 右
+            "C2" to Pt(-100f, -260f),  // P2 → 左：两条深层边交叉
+        )
+        val edges = listOf(
+            edge("C", "P1"), edge("C", "P2"), edge("C", "B1"),
+            edge("P1", "C1"), edge("P2", "C2"),
+        )
+        val dropped = prune(pos, edges, mapOf("P1" to 1, "P2" to 1, "B1" to 1, "C1" to 2, "C2" to 2))
+        assertTrue("深层边交叉必须裁掉一条：$dropped", dropped.isNotEmpty())
     }
 
     @Test
