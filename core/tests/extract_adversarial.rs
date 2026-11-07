@@ -213,3 +213,53 @@ fn 撤销只影响改动的那一份材料() {
     assert!(texts.contains(&"甲的新说法"), "改动那份的新贡献要进来：{texts:?}");
     assert!(!texts.contains(&"甲的说法"), "改动那份的旧贡献要撤掉：{texts:?}");
 }
+
+/// 9) 改材料重提：**上一版挂的边也要跟着撤**。
+///
+/// 边脚注里没有来源字段，来源记在提取缓存的 meta 里（`meta.edges`）。
+/// 不撤边的话，删掉的段落对应的关系会永远留在图上——「陈述更新了，关系还是老一版」。
+#[test]
+fn 改后重提_旧版本的边也要撤掉() {
+    let dir = tmp("edgerevoke");
+    let raw = dir.join("raw");
+    let nodes = dir.join("nodes");
+    let out = dir.join("out");
+    fs::create_dir_all(&raw).unwrap();
+    fs::write(raw.join("m.md"), "第一版：A 用 B").unwrap();
+
+    let v1 = r#"{"nodes":[
+        {"title":"A","statements":[{"content":"甲","kind":"ai_written","citations":[]}]},
+        {"title":"B","statements":[{"content":"乙","kind":"ai_written","citations":[]}]}
+    ],"edges":[{"from":"A","to":"B","type":"Use"}]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", v1, "m", false).unwrap();
+
+    let mut st = NodeStore::new();
+    st.load_dir(&nodes).unwrap();
+    assert!(st.has_edge("A", "Use", "B"), "第一版该挂上 A -Use-> B");
+
+    // 用户删掉了「A 用 B」这一层关系
+    fs::write(raw.join("m.md"), "第二版：只说 A").unwrap();
+    let v2 = r#"{"nodes":[{"title":"A","statements":[{"content":"甲（新版）","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", v2, "m", false).unwrap();
+
+    let mut st2 = NodeStore::new();
+    st2.load_dir(&nodes).unwrap();
+    assert!(!st2.has_edge("A", "Use", "B"), "旧版本挂的边必须撤掉");
+    assert!(
+        st2.nodes.get(&condense::extract::normalize_name("B")).is_none(),
+        "边的另一头如果只剩这个关系撑着，节点也该随边一起消失",
+    );
+
+    // 第三版又把关系加回来：能挂上，且不会挂两条
+    fs::write(raw.join("m.md"), "第三版：A 又用 B 了").unwrap();
+    let v3 = r#"{"nodes":[
+        {"title":"A","statements":[{"content":"甲（三版）","kind":"ai_written","citations":[]}]},
+        {"title":"B","statements":[{"content":"乙（三版）","kind":"ai_written","citations":[]}]}
+    ],"edges":[{"from":"A","to":"B","type":"Use"}]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", v3, "m", false).unwrap();
+    let mut st3 = NodeStore::new();
+    st3.load_dir(&nodes).unwrap();
+    let a = st3.nodes.get(&condense::extract::normalize_name("A")).unwrap();
+    let n = a.edges.iter().filter(|e| e.r#type == "Use").count();
+    assert_eq!(1, n, "关系只该有一条，实际 {n}");
+}

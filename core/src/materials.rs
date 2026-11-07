@@ -97,6 +97,48 @@ pub fn cache_usable(raw_dir: &Path, out_dir: &Path, name: &str) -> bool {
     true
 }
 
+/// 一份材料贡献过的边（from 节点 key / 类型 / 目标标题）。
+pub type EdgeTriple = (String, String, String);
+
+/// 读缓存 meta 里记录的「这份材料挂上的边」。
+///
+/// 边脚注里没有来源字段（apply_edges 拿不到 src 上下文），要给「改材料重提」提供
+/// 撤销依据，只能把来源记在**缓存**里——缓存是私有产物，不碰节点文件的共享格式（S109）。
+pub fn read_cache_edges(out_dir: &Path, name: &str) -> Vec<EdgeTriple> {
+    let raw = match std::fs::read_to_string(cache_path(out_dir, name)) {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    let j = match crate::json_mini::parse_json(&raw) {
+        Ok(j) => j,
+        Err(_) => return Vec::new(),
+    };
+    let Some(list) = j.get("meta").and_then(|m| m.get("edges")).and_then(|e| e.as_arr()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        let Some(xs) = item.as_arr() else { continue };
+        if xs.len() != 3 { continue; }
+        let (Some(a), Some(b), Some(c)) = (xs[0].as_str(), xs[1].as_str(), xs[2].as_str()) else { continue };
+        out.push((a.to_string(), b.to_string(), c.to_string()));
+    }
+    out
+}
+
+/// 序列化成 meta 里的紧凑数组：`[["from","类型","to"], …]`。
+pub fn edges_json(edges: &[EdgeTriple]) -> String {
+    let items: Vec<String> = edges
+        .iter()
+        .map(|(a, b, c)| format!("[\"{}\",\"{}\",\"{}\"]", escape(a), escape(b), escape(c)))
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn escape(s: &str) -> String {
+    crate::extract::json_escape(s)
+}
+
 /// 缓存里的指纹和现在的正文对不上 = 材料改过了（没有指纹的老缓存不算改过）。
 pub fn cache_stale(raw_dir: &Path, out_dir: Option<&Path>, name: &str) -> bool {
     let Some(out) = out_dir else { return false };

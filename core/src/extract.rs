@@ -690,6 +690,8 @@ pub struct MergeNote {
     /// 以前只统计「丢了什么」，不统计「成了什么」——手机端因此只能看着
     /// 「一条关系都没有」发死，分不清是模型没给、还是全被判成悬空。
     pub edges_applied: usize,
+    /// 本次真的挂上节点的边（from, type, to）。撤销某份材料时要按它反查（S109）。
+    pub applied_edges: Vec<(String, String, String)>,
 }
 
 pub struct NodeStore {
@@ -700,7 +702,7 @@ pub struct NodeStore {
 
 impl NodeStore {
     pub fn new() -> Self {
-        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0, skipped_contrib: Vec::new(), edges_applied: 0 } }
+        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0, skipped_contrib: Vec::new(), edges_applied: 0, applied_edges: Vec::new() } }
     }
 
     pub fn load_dir(&mut self, dir: &Path) -> Result<(), String> {
@@ -854,6 +856,46 @@ impl NodeStore {
         Ok(false)
     }
 
+    /// 撤销某份材料贡献的边（S109）。
+    ///
+    /// 边脚注本身没有来源字段（`apply_edges` 拿不到 src 上下文），所以来源记在
+    /// **提取缓存的 meta 里**：`out/<材料>.json` 的 `meta.edges` 就是这份材料挂上的边。
+    /// 这样既不碰节点文件的共享格式，又能把「上一版贡献的边」精确撤掉。
+    /// 这条边现在还在不在图上（撤销后要判断「旧边是不是被新版又挂上了」）。
+    pub fn has_edge(&self, from: &str, etype: &str, to: &str) -> bool {
+        let Some(key) = self.resolve_owner(from) else { return false };
+        self.nodes
+            .get(&key)
+            .map(|n| {
+                n.edges
+                    .iter()
+                    .any(|e| e.r#type == etype && normalize_name(&e.to) == normalize_name(to))
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn revoke_edges(&mut self, edges: &[(String, String, String)]) -> usize {
+        let mut n = 0;
+        for (from, etype, to) in edges {
+            let Some(key) = self.resolve_owner(from) else { continue };
+            let Some(node) = self.nodes.get_mut(&key) else { continue };
+            let mut note_ids = Vec::new();
+            let before = node.edges.len();
+            node.edges.retain(|e| {
+                let hit = e.r#type == *etype && normalize_name(&e.to) == normalize_name(to);
+                if hit {
+                    note_ids.push(e.note_id.clone());
+                }
+                !hit
+            });
+            n += before - node.edges.len();
+            if !note_ids.is_empty() {
+                node.footnotes.retain(|f| !note_ids.contains(&f.id));
+            }
+        }
+        n
+    }
+
     /// 撤销某一份材料的全部贡献（S108）。
     ///
     /// 材料正文改过之后重提，旧陈述的引文行号已经和新正文对不上了。只是「新的追加在
@@ -954,6 +996,11 @@ impl NodeStore {
                 note_id: id, note_text: e.note,
             });
             self.notes.edges_applied += 1;
+            if let Some(last) = node.edges.last() {
+                self.notes
+                    .applied_edges
+                    .push((key.clone(), last.r#type.clone(), last.to.clone()));
+            }
         }
     }
 
@@ -1214,7 +1261,19 @@ pub fn apply_extraction(
     // 但只放开追加也不行：旧陈述会和新陈述并存，同一节点上留着两代内容（S108）。
     // 所以内容变了就先把这份材料上一版的贡献撤掉，再允许重新贡献。
     let stale = crate::materials::cache_stale(raw_dir, out_dir, name);
-    let revoked = if stale { store.revoke_source(name) } else { Vec::new() };
+    // 上一版这份材料挂上的边：先撤边、再撤陈述（撤边后节点才可能真的空掉）
+    let old_edges = match out_dir {
+        Some(o) => crate::materials::read_cache_edges(o, name),
+        None => Vec::new(),
+    };
+    let revoked = if stale {
+        if !old_edges.is_empty() {
+            store.revoke_edges(&old_edges);
+        }
+        store.revoke_source(name)
+    } else {
+        Vec::new()
+    };
     let force = force || stale;
     let processed = process_content(&mut store, name, llm_content, model, &at, force)?;
     let nodes = processed.nodes;
@@ -1237,12 +1296,21 @@ pub fn apply_extraction(
         // 正文指纹（S107）：材料内容改过 → 缓存作废，界面才会把它重新列进「未提取」。
         let src_hash = crate::materials::src_hash_of(raw_dir, name)
             .unwrap_or_else(|| "missing".to_string());
+        // 这份材料「现在仍然挂着」的边：旧版留下的（这次没被撤掉）+ 这次新挂上的。
+        // 不这样合并的话，第二次重提会把 attribution 丢掉，第三次就撤不动了。
+        let mut edges_now: Vec<crate::materials::EdgeTriple> = Vec::new();
+        for (f, t, to) in old_edges.iter().chain(store.notes.applied_edges.iter()) {
+            if store.has_edge(f, t, to) && !edges_now.iter().any(|x| x == &(f.clone(), t.clone(), to.clone())) {
+                edges_now.push((f.clone(), t.clone(), to.clone()));
+            }
+        }
         let meta = format!(
-            "{{\"file\":\"{}\",\"model\":\"{}\",\"at\":\"{}\",\"src_hash\":\"{}\"}}",
+            "{{\"file\":\"{}\",\"model\":\"{}\",\"at\":\"{}\",\"src_hash\":\"{}\",\"edges\":{}}}",
             json_escape(name),
             json_escape(model),
             at,
-            src_hash
+            src_hash,
+            crate::materials::edges_json(&edges_now)
         );
         let _ = crate::materials::write_cache(out, name, llm_content, &meta);
     }
