@@ -37,22 +37,83 @@ pub fn cache_path(out_dir: &Path, name: &str) -> PathBuf {
     out_dir.join(format!("{name}.json"))
 }
 
+/// 材料正文的指纹（FNV-1a 64 位，无依赖）。
+///
+/// 缓存键一直是**材料文件名**，这有个致命后果：用户在电脑上改了正文、同步回手机，
+/// 文件名没变 → 缓存还在 → 界面仍显示「已提取」，而且没有人能重新提它。
+/// 所以缓存里记一份正文指纹，比对不上就判失效（S107）。
+pub fn content_hash(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// 读材料正文算指纹；读不到（文件没了）返回 None。
+///
+/// 存成 16 位十六进制字符串而不是数字：u64 超过 i64::MAX 时，
+/// 数字形式在解析器里会掉精度/被判非法，字符串没有这个问题。
+pub fn src_hash_of(raw_dir: &Path, name: &str) -> Option<String> {
+    std::fs::read(raw_dir.join(name))
+        .ok()
+        .map(|b| format!("{:016x}", content_hash(&b)))
+}
+
 /// 缓存可用 = 文件存在且能解析出非空 content。
 ///
 /// 与 `run_extract` 里那段判据**必须一致**：中断写坏的、被截断的空响应混在里面，
 /// 会让每次重跑都撞同一条死路（解析失败），而用户只看到「提取没反应」。
-pub fn cache_usable(out_dir: &Path, name: &str) -> bool {
+pub fn cache_usable(raw_dir: &Path, out_dir: &Path, name: &str) -> bool {
     let p = cache_path(out_dir, name);
-    match std::fs::read_to_string(&p) {
-        Ok(raw) => match crate::json_mini::parse_json(&raw) {
-            Ok(j) => j
-                .get("content")
-                .and_then(|c| c.as_str())
-                .map(|c| !c.trim().is_empty())
-                .unwrap_or(false),
-            Err(_) => false,
-        },
-        Err(_) => false,
+    let raw = match std::fs::read_to_string(&p) {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+    let j = match crate::json_mini::parse_json(&raw) {
+        Ok(j) => j,
+        Err(_) => return false,
+    };
+    if !j
+        .get("content")
+        .and_then(|c| c.as_str())
+        .map(|c| !c.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    // 正文改过 ⇒ 缓存作废。老缓存没记指纹（升级前的），只能按「可用」处理，
+    // 否则升级当天全库的材料都会被打回未提取，用户以为数据丢了。
+    if let Some(old) = j
+        .get("meta")
+        .and_then(|m| m.get("src_hash"))
+        .and_then(|h| h.as_str())
+    {
+        if let Some(now) = src_hash_of(raw_dir, name) {
+            return now == old;
+        }
+    }
+    true
+}
+
+/// 缓存里的指纹和现在的正文对不上 = 材料改过了（没有指纹的老缓存不算改过）。
+pub fn cache_stale(raw_dir: &Path, out_dir: Option<&Path>, name: &str) -> bool {
+    let Some(out) = out_dir else { return false };
+    let raw = match std::fs::read_to_string(cache_path(out, name)) {
+        Ok(r) => r,
+        Err(_) => return false,     // 没有缓存 = 第一次提，谈不上「改过」
+    };
+    let j = match crate::json_mini::parse_json(&raw) {
+        Ok(j) => j,
+        Err(_) => return false,
+    };
+    let Some(old) = j.get("meta").and_then(|m| m.get("src_hash")).and_then(|h| h.as_str()) else {
+        return false;
+    };
+    match src_hash_of(raw_dir, name) {
+        Some(now) => now != old,
+        None => false,
     }
 }
 
@@ -85,7 +146,7 @@ pub fn list(raw_dir: &Path, out_dir: &Path) -> Vec<Material> {
         .into_iter()
         .map(|n| {
             let bytes = std::fs::metadata(raw_dir.join(&n)).map(|m| m.len()).unwrap_or(0);
-            let extracted = cache_usable(out_dir, &n);
+            let extracted = cache_usable(raw_dir, out_dir, &n);
             Material { name: n, bytes, extracted }
         })
         .collect()

@@ -277,8 +277,16 @@ fn 材料级幂等_force_可绕过() {
     process_content(&mut store, "m.md", &c, "deepseek-flash", "t1", false).unwrap();
     process_content(&mut store, "m.md", &c, "deepseek-flash", "t2", true).unwrap();
     let node = store.nodes.values().next().unwrap();
-    assert_eq!(node.statements.len(), 2, "force 下允许重复贡献");
-    assert!(store.notes.skipped_contrib.is_empty());
+    // force 绕的是**材料级**幂等（built 会再记一条，说明这次真的走了合并），
+    // 但**陈述级**去重仍然生效：正文一字不差的陈述写两遍对读图没有任何价值，
+    // 只会在节点里堆出两条一样的句子（S107）。
+    assert_eq!(node.built.len(), 2, "force 下允许重新贡献（built 记两条）");
+    assert_eq!(node.statements.len(), 1, "内容相同的陈述不许写两遍");
+    assert!(
+        store.notes.skipped_contrib.iter().any(|x| x.contains("重复陈述")),
+        "被去重的陈述要记账：{:?}",
+        store.notes.skipped_contrib,
+    );
 }
 
 #[test]

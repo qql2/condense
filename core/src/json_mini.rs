@@ -288,6 +288,14 @@ impl<'a> Parser<'a> {
             match c {
                 b',' => {
                     self.i += 1;
+                    // 尾逗号容忍（S107）：模型经常输出 [1,] / {"a":1,}。
+                    // 以前这里直接报「期望 ]」，整篇提取失败——用户看到的是
+                    // 「点了提取没反应」，代价是一整次模型调用的钱。
+                    self.skip_ws();
+                    if self.b.get(self.i) == Some(&b']') {
+                        self.i += 1;
+                        return Ok(JsonValue::Arr(out));
+                    }
                 }
                 b']' => {
                     self.i += 1;
@@ -329,7 +337,15 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             let c = *self.b.get(self.i).ok_or_else(|| JsonError("对象未闭合".into()))?;
             match c {
-                b',' => self.i += 1,
+                // 尾逗号容忍（S107），同 parse_arr_inner 的理由
+                b',' => {
+                    self.i += 1;
+                    self.skip_ws();
+                    if self.b.get(self.i) == Some(&b'}') {
+                        self.i += 1;
+                        return Ok(JsonValue::Obj(out));
+                    }
+                }
                 b'}' => {
                     self.i += 1;
                     return Ok(JsonValue::Obj(out));
@@ -384,18 +400,23 @@ mod tests {
     #[test]
     fn 畸形输入一律报错不panic() {
         for bad in [
-            "", "{", "[1,", "{\"a\"}", "{\"a\":}", "{a:1}", "[1,]", "tru",
+            "", "{", "[1,", "{\"a\"}", "{\"a\":}", "{a:1}", "tru",
             "\"未闭合", "\\",
         ] {
             assert!(parse_json(bad).is_err(), "{bad:?} 应当报错");
         }
-        // 刻意**不**拒绝的两类（别当 bug 修）：
+        // 刻意**不**拒绝的三类（别当 bug 修）：
+        //   [1,] / {"a":1,} —— 尾逗号。模型最爱犯的一处，以前整篇提取失败，
+        //                用户只看到「点了没反应」，还白付一次模型调用（S107）；
         //   [01]      —— 前导零按 JSON 规范非法，但 LLM 输出里偶尔出现，
         //                严格拒绝会把能救回来的数据判成坏数据；
         //   字符串里的裸换行/控制字符 —— LLM 拼 JSON 时常不转义，放行比报错有用。
         // 这两条属于「相信 AI，原谅 AI 的错误」，与 core-design 结论 10 同门。
         assert!(parse_json("[01]").is_ok());
         assert!(parse_json("\"a\nb\"").is_ok());
+        assert!(parse_json("[1,]").is_ok(), "尾逗号要救回来");
+        assert!(parse_json("{\"a\":1,}").is_ok(), "对象尾逗号同样要救回来");
+        assert!(parse_json("[1,,2]").is_err(), "逗号重复仍然算坏数据");
     }
 
     #[test]

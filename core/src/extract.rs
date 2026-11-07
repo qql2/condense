@@ -784,7 +784,21 @@ impl NodeStore {
         };
         let mut statements = Vec::new();
         let mut new_footnotes = Vec::new();
+        // 陈述级去重（S107）：材料改了内容之后重提，模型往往把没变的那些陈述
+        // 原样再输出一遍。以前会整段追加，同一个节点于是出现两条一模一样的陈述。
+        // 这里按正文比对，已有的直接跳过（重复陈述对读图没有任何价值）。
+        let existing_stmt: std::collections::HashSet<String> = self
+            .nodes
+            .get(&key)
+            .map(|n| n.statements.iter().map(|x| x.text.trim().to_string()).collect())
+            .unwrap_or_default();
         for st in raw.statements {
+            if existing_stmt.contains(st.content.trim()) {
+                self.notes
+                    .skipped_contrib
+                    .push(format!("{via_src} → 重复陈述：{}", st.content.chars().take(20).collect::<String>()));
+                continue;
+            }
             next_st += 1;
             let id = format!("{base}-s{}", next_st);
             // D22：问题写进脚注的文本行——格式里本来就有「原话『…』」这类自由文本行，
@@ -852,6 +866,14 @@ impl NodeStore {
     pub fn apply_edges(&mut self) {
         let edges = std::mem::take(&mut self.raw_edges);
         for e in edges {
+            // 自环边（A → A）：写进去图上就是「节点连到自己」，读起来像渲染 bug。
+            // 记进 dangling（= 这条边没落地）而不是静默丢，界面能看见。
+            if normalize_name(&e.from) == normalize_name(&e.to) {
+                self.notes
+                    .dangling_edges
+                    .push(format!("{} →{}→ {}（自环，已丢弃）", e.from, e.etype, e.to));
+                continue;
+            }
             let Some(key) = self.resolve_owner(&e.from) else {
                 self.notes.dangling_edges.push(format!("{} →{}→ {}（from 节点不存在）", e.from, e.etype, e.to));
                 continue;
@@ -1120,9 +1142,18 @@ pub fn apply_extraction(
     force: bool,
 ) -> Result<ApplyStats, String> {
     let mut store = NodeStore::new();
+    // 库目录还不存在（全新仓库、或刚被清理）不该让提取直接失败：
+    // 这一步是「读已有的节点」，没有就是空的，不是错误（S107）。
+    if !nodes_dir.exists() {
+        std::fs::create_dir_all(nodes_dir).map_err(|e| format!("建 {nodes_dir:?}: {e}"))?;
+    }
     store.load_dir(nodes_dir)?;
     let before = store.nodes.len();
     let at = now_shanghai();
+    // 材料正文改过（同步/编辑）时，旧贡献已经和新正文对不上了。若还按「已贡献过
+    // 就跳过」处理，用户点了重提也什么都进不去，界面却报「已提取」——那是谎报。
+    // 所以内容变了就允许重新贡献；重复的陈述由 merge_node 的陈述级去重挡掉（S107）。
+    let force = force || crate::materials::cache_stale(raw_dir, out_dir, name);
     let processed = process_content(&mut store, name, llm_content, model, &at, force)?;
     let nodes = processed.nodes;
     let new_nodes = store.nodes.len().saturating_sub(before);
@@ -1131,11 +1162,15 @@ pub fn apply_extraction(
     // 落提取缓存：**这就是「已提取」的物证**（不再另立标记文件）。
     // 写失败不算提取失败——节点已经写进库里了，缓存缺一份的代价是多花一次模型调用。
     if let Some(out) = out_dir {
+        // 正文指纹（S107）：材料内容改过 → 缓存作废，界面才会把它重新列进「未提取」。
+        let src_hash = crate::materials::src_hash_of(raw_dir, name)
+            .unwrap_or_else(|| "missing".to_string());
         let meta = format!(
-            "{{\"file\":\"{}\",\"model\":\"{}\",\"at\":\"{}\"}}",
+            "{{\"file\":\"{}\",\"model\":\"{}\",\"at\":\"{}\",\"src_hash\":\"{}\"}}",
             json_escape(name),
             json_escape(model),
-            at
+            at,
+            src_hash
         );
         let _ = crate::materials::write_cache(out, name, llm_content, &meta);
     }

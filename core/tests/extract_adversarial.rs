@@ -1,0 +1,151 @@
+/**
+ * 材料提取的对抗测试（S107）。
+ *
+ * 出发点：提取是核心体验，它出错的方式不是「崩」，而是**悄悄丢东西**——
+ * 一篇材料提完看起来成功，其实节点没写、内容没更新、或者整篇白跑。
+ * 所以这里的每条用例都盯着「用户会看到什么」：
+ *
+ *   1. 两条不同的标题如果净化后撞成同一个文件名，现在会整篇失败（白花钱）
+ *   2. 材料内容被同步改过，缓存却还说「已提取」→ 界面不给重提
+ *   3. 纯符号标题会不会写出一个没名字的节点
+ *   4. 模型常见的尾逗号 JSON 会不会让整篇失败
+ *   5. 自环边、重复边会不会污染图
+ */
+
+use condense::extract::*;
+use condense::materials;
+use condense::node_file::plan_filenames;
+use std::fs;
+
+fn tmp(tag: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("condense_adv_{tag}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// 1) 长标题在前 80 字节相同 → 截断后撞名。
+///
+/// 真实现场：模型给的长标题经常共享前缀（「官方文档｜异步组件｜…」），
+/// 文件名按字节截断，撞名是常态而不是极端情况。
+#[test]
+fn 长标题截断后撞名_不该让整篇提取失败() {
+    let head = "官方文档｜异步组件的挂载与卸载顺序以及错误边界处理说明";
+    let a = format!("{head}（第一部分）");
+    let b = format!("{head}（第二部分）");
+    let r = plan_filenames(&[a.clone(), b.clone()]);
+    match r {
+        Ok(names) => {
+            assert_eq!(names.len(), 2);
+            assert_ne!(names[0], names[1], "撞名必须自动消歧，不能给同一个文件名");
+        }
+        Err(e) => panic!("两条正常标题不该让整篇提取失败：{e}"),
+    }
+}
+
+/// 2) 材料内容被改过（同步/编辑器），缓存必须失效，否则界面永远不给重提。
+///
+/// 这是真实现场：用户在电脑上改正文，微力同步把同名文件推到手机。
+/// 缓存键一直是文件名，于是「已提取」永远成立，材料再也不会出现在提取队列里。
+#[test]
+fn 材料内容改了以后不该还算已提取() {
+    let dir = tmp("cache");
+    let raw = dir.join("raw");
+    let nodes = dir.join("nodes");
+    let out = dir.join("out");
+    fs::create_dir_all(&raw).unwrap();
+    fs::write(raw.join("m.md"), "第一版内容\n第二行").unwrap();
+    let llm = r#"{"nodes":[{"title":"A","statements":[{"content":"x","kind":"ai_written","citations":[{"file":"m.md","line":1,"quote":"第一版内容"}]}]}],"edges":[]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", llm, "m", false).unwrap();
+
+    let before = materials::list(&raw, &out);
+    assert!(before[0].extracted, "刚提完应该是已提取");
+
+    fs::write(raw.join("m.md"), "第二版内容，多了很多新东西\n又一行").unwrap();
+    let after = materials::list(&raw, &out);
+    assert!(
+        !after[0].extracted,
+        "内容变了还报「已提取」，用户根本没有入口重新提取",
+    );
+
+    // 旧缓存（升级前写的、没有指纹）仍然按可用处理，避免升级当天全库被打回未提
+    let legacy_out = dir.join("out_legacy");
+    fs::create_dir_all(&legacy_out).unwrap();
+    materials::write_cache(&legacy_out, "m.md", "{\"nodes\":[]}", "{}").unwrap();
+    let legacy = materials::list(&raw, &legacy_out);
+    assert!(legacy[0].extracted, "老缓存没有指纹，不能一夜之间全变未提取");
+}
+
+/// 3) 纯符号标题：不许写出一个没有名字的节点，也不许 key 为空串。
+#[test]
+fn 纯符号标题不会生成空名节点() {
+    let mut store = NodeStore::new();
+    let raw = r#"{"nodes":[{"title":"（）","statements":[{"content":"x","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    let _ = process_content(&mut store, "m.md", raw, "m", "2026-11-07T00:00", false);
+    for (key, n) in &store.nodes {
+        assert!(!key.trim().is_empty(), "节点归一化 key 不许为空：{:?}", n.title);
+        assert!(!n.title.trim().is_empty(), "节点标题不许为空");
+    }
+}
+
+/// 4) 模型输出尾逗号（最常见的「合法但不多」），不该整篇失败。
+#[test]
+fn 宽松解析_尾逗号不该整篇失败() {
+    let raw = r#"{"nodes":[{"title":"A","statements":[{"content":"x","kind":"ai_written","citations":[],},],},],"edges":[],}"#;
+    let parsed = parse_extraction(raw, "m.md");
+    match parsed {
+        Ok((nodes, _, _)) => assert_eq!(1, nodes.len(), "尾逗号不该丢节点"),
+        Err(e) => panic!("尾逗号是模型常见输出，整篇失败等于白花钱：{e}"),
+    }
+}
+
+/// 5) 自环边（A→A）不该进图：它会让图上的节点连到自己。
+#[test]
+fn 自环边不落盘() {
+    let dir = tmp("selfloop");
+    let nodes = dir.join("nodes");
+    let mut store = NodeStore::new();
+    // 节点必须有有效陈述才会落盘（空壳节点会被跳过），所以这里给它一条
+    let raw = r#"{"nodes":[{"title":"A","statements":[{"content":"x","kind":"ai_written","citations":[{"file":"m.md","line":1,"quote":"x"}]}]}],"edges":[{"from":"A","to":"A","type":"Use"}]}"#;
+    process_content(&mut store, "m.md", raw, "m", "2026-11-07T00:00", false).unwrap();
+    flush_store(&mut store, &nodes).unwrap();
+    let f = fs::read_dir(&nodes).unwrap().next().unwrap().unwrap();
+    let text = fs::read_to_string(f.path()).unwrap();
+    let node = condense::node_file::read_node(&text).unwrap();
+    assert!(
+        node.edges.iter().all(|e| e.to != "A"),
+        "自环边必须被丢掉，否则图上节点连到自己：\n{text}",
+    );
+}
+
+/// 6) 材料改过之后重提：该进来的进来、不该重复的别重复、缓存指纹要更新。
+///
+/// 这一条把前面几条串起来，模拟用户真实动作：改正文 → 同步到手机 → 再点一次提取。
+#[test]
+fn 材料改了以后重提_新陈述进来_旧陈述不重复() {
+    let dir = tmp("reapply");
+    let raw = dir.join("raw");
+    let nodes = dir.join("nodes");
+    let out = dir.join("out");
+    fs::create_dir_all(&raw).unwrap();
+    fs::write(raw.join("m.md"), "第一行\n第二行").unwrap();
+
+    let v1 = r#"{"nodes":[{"title":"A","statements":[{"content":"陈述一","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", v1, "m", false).unwrap();
+
+    // 用户改正文（多了一段），同步回手机
+    fs::write(raw.join("m.md"), "第一行\n第二行\n新增的第三行").unwrap();
+    assert!(!materials::list(&raw, &out)[0].extracted, "改过之后必须回到未提取");
+
+    // 模型这次把没变的那条也照原样输出了一遍，外加一条新的
+    let v2 = r#"{"nodes":[{"title":"A","statements":[{"content":"陈述一","kind":"ai_written","citations":[]},{"content":"陈述二","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    let st = apply_extraction(&raw, &nodes, Some(&out), "m.md", v2, "m", false).unwrap();
+    assert_eq!(2, st.statements, "节点上应该只有两条陈述：{}", st.statements);
+    assert!(st.skipped.iter().all(|s| !s.contains("重复")), "重复陈述走的是 notes，不进 skipped");
+    assert!(materials::list(&raw, &out)[0].extracted, "重提之后回到已提取");
+
+    // 再改一次、再提一次：内容没变的仍然不许翻倍
+    fs::write(raw.join("m.md"), "第一行\n第二行\n新增的第三行\n第四行").unwrap();
+    let st3 = apply_extraction(&raw, &nodes, Some(&out), "m.md", v2, "m", false).unwrap();
+    assert_eq!(2, st3.statements, "同样的内容重提不该把陈述堆成 4 条");
+}
