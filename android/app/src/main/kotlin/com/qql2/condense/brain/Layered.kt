@@ -408,6 +408,15 @@ fun layoutVertical(
         val ws = l.items.map { boxes.getValue(it.title).w }
         val sumW = ws.sum()
 
+        // 主列被两条关联列挤到比某个框还窄时，上下界会颠倒；
+        // Kotlin 的 coerceIn 遇到 from > to 会直接抛 IllegalArgumentException。
+        // 旧代码没有横向 clamp（越界交给 inside 静默裁掉），这里必须自己兜住。
+        fun clampX(v: Float, w: Float): Float {
+            val a = mainLeft + w / 2f
+            val b = mainRight - w / 2f
+            return if (a <= b) v.coerceIn(a, b) else cx
+        }
+
         // 第一层保持原逻辑（居中 + spread 封顶），不动已验证的层级不变量。
         // 用户抱怨的是深层节点缩在中间、两侧空着，改的只是深层。
         if (l.gen <= 1) {
@@ -422,12 +431,12 @@ fun layoutVertical(
         }
 
         val lo = mainLeft + ws[0] / 2f
-        val hi = mainRight - ws[n - 1] / 2f
+        val hi = max(lo, mainRight - ws[n - 1] / 2f)
         // 一行只有一个深层节点：没有"空槽"可借，铺满只会把它钉到屏幕边缘、
         // 把边斜拉成一根长线。跟着父走（近竖直）才读得出关系（模拟器截图实测）。
         if (n == 1) {
             val px = positions[l.items[0].parent]?.x ?: cx
-            return listOf(if (lo <= hi) px.coerceIn(lo, hi) else cx)
+            return listOf(clampX(px, ws[0]))
         }
         // 深层以**父节点 x**为理想位置：父代已按 gen 升序摆好，这里必然取得到。
         val px = l.items.map { positions[it.parent]?.x ?: cx }
@@ -446,7 +455,7 @@ fun layoutVertical(
         var prevRight = Float.NEGATIVE_INFINITY
         for (idx in order) {
             val w = ws[idx]
-            val ideal = anchor[idx].coerceIn(mainLeft + w / 2f, mainRight - w / 2f)
+            val ideal = clampX(anchor[idx], w)
             xs[idx] = max(ideal, prevRight + lineGap + w / 2f)
             prevRight = xs[idx] + w / 2f
         }

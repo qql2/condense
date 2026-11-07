@@ -455,6 +455,33 @@ class LayoutNoCrossTest {
     }
 
     /**
+     * 窄视口 + 两侧都有长标题关联节点时，主列会被挤到比某个深层框还窄。
+     * 横向 clamp 的上下界会颠倒，Kotlin `coerceIn` 直接抛异常 ——
+     * 旧版没有横向 clamp（越界交给 inside 静默裁掉）不会崩，S99 引入了就必须兜住。
+     */
+    @Test
+    fun `主列比框还窄时不崩溃`() {
+        val g = Graph()
+        val ring = ArrayList<Neighbor>()
+        val long = "一个足够长的节点标题用来触发折行"
+        ring.add(Neighbor("子0$long", Bucket.CHILD, "child", "in", "Child"))
+        g.edge("孙0$long", "子0$long", "Child")
+        ring.add(Neighbor("关联左$long", Bucket.JUMP, "jump", "out", "Use"))
+        ring.add(Neighbor("关联右$long", Bucket.JUMP, "jump", "out", "Use"))
+        val layered = expandLayered("中心节点", ring, g::of, depth = 2, caps = caps())
+        val l = layoutVertical(
+            layered = layered,
+            vw = 280f, vh = 700f,
+            measure = measure, measureDeep = measureDeep,
+            capN = BrainConst.capNFor(280f),
+            deepScale = 0.82f, scale = 1f,
+            labelW = 33f, labelH = 21f,
+        )
+        assertTrue("布局要能完整返回（cx=${l.cx}, cy=${l.cy}）", l.cx > 0f && l.cy > 0f)
+        assertTrue("中心框必须还在", l.centerBox.w > 0f)
+    }
+
+    /**
      * 用户给的正解（S99）：「第三层，你可以往第二层中没有第三层节点的空间横向铺开」。
      * 真实图形态 = 上一层节点多、但只有少数几个有孩子。那几个孩子不该缩在画面中轴，
      * 而应借走两侧空槽；边跟着父走（近竖直），于是不穿框、不交叉、一个都不用裁。
