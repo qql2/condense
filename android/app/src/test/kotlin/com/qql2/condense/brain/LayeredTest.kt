@@ -379,3 +379,57 @@ class VerticalSpaceTest {
         )
     }
 }
+
+/**
+ * 用**真实布局结果**验证不变量：不是拿手工坐标测裁剪函数本身，
+ * 而是造一张和测试机截图同形的拥挤图（第一层 4 个折两行、第二层 8 个折多行），
+ * 跑完 layoutVertical 后逐条检查深层边。
+ */
+class LayoutNoCrossTest {
+
+    @Test
+    fun `拥挤的两层图_布局后深层边不穿框也不交叉`() {
+        val g = Graph()
+        val ring = ArrayList<Neighbor>()
+        val long = "这是一个足够长的节点标题用来触发折行"
+        repeat(4) { i ->
+            ring.add(Neighbor("父$i$long", Bucket.PARENT, "parent", "out", "Child"))
+            repeat(2) { k -> g.edge("父$i$long", "祖${i}_$k$long", "Child") }
+        }
+        val layered = expandLayered("中心节点", ring, g::of, depth = 2, caps = caps())
+        val l = layoutVertical(
+            layered = layered,
+            vw = 411f, vh = 900f,
+            measure = measure, measureDeep = measureDeep,
+            capN = BrainConst.capNFor(411f),
+            deepScale = 0.82f, scale = 1f,
+            labelW = 33f, labelH = 21f,
+        )
+        assertTrue("至少要有几个深层节点留下来，否则是把图裁空了", l.positions.size >= 3)
+
+        val centerPt = Pt(l.cx, l.cy)
+        val visible = l.edges.mapNotNull { e ->
+            val a = if (e.from == "中心节点") centerPt else l.positions[e.from] ?: return@mapNotNull null
+            val b = l.positions[e.to] ?: return@mapNotNull null
+            Triple(e, a, b)
+        }
+        for ((e, a, b) in visible) {
+            if ((l.depths[e.to] ?: 1) < 2) continue   // 第一层豁免
+            for ((t, c) in l.positions) {
+                if (t == e.to || t == e.from) continue
+                val bx = l.boxes[t] ?: continue
+                assertFalse(
+                    "深层边 ${e.from}→${e.to} 穿过了「$t」的框",
+                    segHitsBox(a, b, c, bx.w / 2f + 1f, bx.h / 2f + 1f),
+                )
+            }
+            for ((o, c, d) in visible) {
+                if (o === e || sharesEndpoint(e, o)) continue
+                assertFalse(
+                    "深层边 ${e.from}→${e.to} 与 ${o.from}→${o.to} 交叉",
+                    segCross(a, b, c, d),
+                )
+            }
+        }
+    }
+}

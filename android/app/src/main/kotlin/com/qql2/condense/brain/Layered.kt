@@ -445,8 +445,21 @@ fun layoutVertical(
         if (rightNodes.isNotEmpty()) place(rightNodes, vw - margin - sideColW / 2f)
     }
 
+    // 连线冲突裁剪（S97）：深层边不许交叉、不许穿过别家节点框。
+    // 摆好位置才判，所以用的是**最终坐标**；裁掉的节点连同后代一起走，不留悬空边。
+    val conflicted = pruneCrossings(
+        positions = positions,
+        sizes = boxes.mapValues { NodeRect(it.value.w, it.value.h) },
+        edges = edges,
+        depths = depths,
+        center = layered.center,
+        cx = cx,
+        cy = cy,
+    )
+
     // 越界的如实裁掉（宁裁不压）
     val inside = positions.entries.filter { (t, p) ->
+        if (t in conflicted) return@filter false
         val b = boxes.getValue(t)
         p.x - b.w / 2 >= 2f && p.x + b.w / 2 <= vw - 2f &&
             p.y - b.h / 2 >= padTop - 2f && p.y + b.h / 2 <= vh - padBottom + 2f
@@ -458,8 +471,11 @@ fun layoutVertical(
         centerBox = centerBox,
         cx = cx,
         cy = cy,
+        // conflicted 已含在 (positions.size - inside.size) 里，不重复记
         hidden = layered.hidden + clipped + positions.size - inside.size,
-        edges = edges.filter { it.to in inside },
+        edges = edges.filter {
+            it.to in inside && (it.from == layered.center || it.from in inside)
+        },
         depths = depths.filterKeys { it in inside },
     )
 }
