@@ -389,27 +389,30 @@ fun layoutVertical(
     /**
      * 一行的横向分配（S99）。
      *
-     * 以前整行居中、`spread` 封顶 46dp：一行只有两三个节点时必然缩在画面中轴，
-     * 两侧空出一大片；而且 x 与父节点完全无关 —— 深层节点全挤在中间，
-     * 上一层里「没有子节点的那些父」对应的横向槽位白白浪费。
+     * 以前整行居中、`spread` 封顶 46dp：节点少时缩在中轴、两侧大片空白，
+     * 而且 x 与父节点完全无关 —— 深层节点全挤在中间。
      *
-     * 现在三步，**只改 x，不改 y、不改框宽**：
-     * 1. 理想 x：第一层均匀铺满主列；深层取父节点的 x（父代已按 gen 升序摆好）。
-     * 2. 多父时把父的相对次序/间距**整体拉伸铺满主列**；同一父的多个孩子则
-     *    均匀铺满整行 —— 两种情况都会借走两侧空槽，正是用户说的
-     *    「往没有第三层节点的空间横向铺开」。
-     * 3. 按理想 x 稳定排序后一维推挤消重叠（保序 ⇒ 父子边不交叉），越界整体平移。
+     * **父子共用一套槽位**（审查后重做，S99 第二版）：
+     * 1. 第一层：理想 x 按序号均匀铺满主列。父占满整行，于是「没有子节点的
+     *    那些父」下方就是现成的空槽。
+     * 2. 深层：理想 x **直接取父的 x**，不归一化、不拉伸。孩子贴着自己的父，
+     *    同父多出来的孩子被一维推挤自然推到相邻空槽 —— 这才是用户说的
+     *    「往第二层中没有第三层节点的空间横向铺开」，而且边始终近竖直。
+     * 3. 按理想 x 稳定排序后推挤消重叠（保序 ⇒ 父子边不交叉），整体平移回主列。
      *
-     * 空间靠**位置**换，不靠缩节点：S98 那种 43dp 竖条不会再出现。
+     * 第一版曾按「本行父的 min/max」把 anchor 拉伸铺满整个主列：折行后某一行
+     * 只含部分父的孩子，最右那个父的孩子被钉到屏幕边缘，边变成长对角线 →
+     * 穿框被裁，折行越多裁得越狠，与目标反向。已废弃。
+     *
+     * 只改 x，不改 y、不改框宽；空间靠**位置**换，不靠缩节点。
      */
     fun rowX(l: VLine): List<Float> {
         val n = l.items.size
         if (n == 0) return emptyList()
         val ws = l.items.map { boxes.getValue(it.title).w }
-        val sumW = ws.sum()
 
         // 主列被两条关联列挤到比某个框还窄时，上下界会颠倒；
-        // Kotlin 的 coerceIn 遇到 from > to 会直接抛 IllegalArgumentException。
+        // Kotlin 的 coerceIn 遇到 from > to 会抛 IllegalArgumentException。
         // 旧代码没有横向 clamp（越界交给 inside 静默裁掉），这里必须自己兜住。
         fun clampX(v: Float, w: Float): Float {
             val a = mainLeft + w / 2f
@@ -417,53 +420,31 @@ fun layoutVertical(
             return if (a <= b) v.coerceIn(a, b) else cx
         }
 
-        // 第一层保持原逻辑（居中 + spread 封顶），不动已验证的层级不变量。
-        // 用户抱怨的是深层节点缩在中间、两侧空着，改的只是深层。
-        if (l.gen <= 1) {
-            val spread = if (n > 1) ((mainW - sumW) / n).coerceIn(lineGap, 46f) else lineGap
-            val totalW = sumW + spread * (n - 1)
-            var x = cx - totalW / 2f
-            return List(n) { i ->
-                val c = x + ws[i] / 2f
-                x += ws[i] + spread
-                c
-            }
-        }
-
-        val lo = mainLeft + ws[0] / 2f
-        val hi = max(lo, mainRight - ws[n - 1] / 2f)
-        // 一行只有一个深层节点：没有"空槽"可借，铺满只会把它钉到屏幕边缘、
-        // 把边斜拉成一根长线。跟着父走（近竖直）才读得出关系（模拟器截图实测）。
-        if (n == 1) {
-            val px = positions[l.items[0].parent]?.x ?: cx
-            return listOf(clampX(px, ws[0]))
-        }
-        // 深层以**父节点 x**为理想位置：父代已按 gen 升序摆好，这里必然取得到。
-        val px = l.items.map { positions[it.parent]?.x ?: cx }
-        val minP = px.minOrNull() ?: cx
-        val maxP = px.maxOrNull() ?: cx
-        val anchor = if (maxP - minP > 1f) {
-            // 多个父：保留父的相对次序与间距，整体拉伸铺满主列 → 借走两侧空槽
-            px.map { lo + (it - minP) / (maxP - minP) * (hi - lo) }
+        // `l.items` 天然按父分组连续（expandLayered 按 frontier 顺序追加），
+        // 所以深层的父 x 序列已按父顺序排好；仍做一次稳定排序兜底，
+        // 防止将来裁剪漏留后代时 x 乱序导致边交叉。
+        val anchor = if (l.gen <= 1) {
+            List(n) { i -> clampX(mainLeft + mainW * (i + 0.5f) / n, ws[i]) }
         } else {
-            // 只有一个父有孩子：它的孩子们均匀铺满整行
-            List(n) { i -> lo + (hi - lo) * i / max(1, n - 1) }
+            l.items.map { clampX(positions[it.parent]?.x ?: cx, boxes.getValue(it.title).w) }
         }
-        // 稳定保序：理想 x 相同时保持展开顺序（= 父顺序），边才不会交叉
         val order = (0 until n).sortedWith(compareBy<Int> { anchor[it] }.thenBy { it })
         val xs = FloatArray(n)
         var prevRight = Float.NEGATIVE_INFINITY
         for (idx in order) {
             val w = ws[idx]
-            val ideal = clampX(anchor[idx], w)
-            xs[idx] = max(ideal, prevRight + lineGap + w / 2f)
+            xs[idx] = max(anchor[idx], prevRight + lineGap + w / 2f)
             prevRight = xs[idx] + w / 2f
         }
         val left = xs[order.first()] - ws[order.first()] / 2f
         val right = xs[order.last()] + ws[order.last()] / 2f
-        var shift = 0f
-        if (right > mainRight) shift = mainRight - right
-        if (left + shift < mainLeft) shift = mainLeft - left
+        // 一次求解：两个独立 if 会互相覆盖，窄主列下右边界仍溢出（审查 M4）
+        val shift = when {
+            right - left > mainRight - mainLeft -> mainLeft - left
+            right > mainRight -> mainRight - right
+            left < mainLeft -> mainLeft - left
+            else -> 0f
+        }
         return List(n) { xs[it] + shift }
     }
 

@@ -388,6 +388,37 @@ class VerticalSpaceTest {
 class LayoutNoCrossTest {
 
     /**
+     * 两条用例共用同一套几何口径（审查 L2）：+1dp 余量、穿框与交叉都查。
+     * 之前「父多子少」只查穿框、且不加余量，比另一条弱，交叉了也发现不了。
+     */
+    private fun assertDeepEdgesClean(l: VerticalLayout, center: String) {
+        val centerPt = Pt(l.cx, l.cy)
+        val visible = l.edges.mapNotNull { e ->
+            val a = if (e.from == center) centerPt else l.positions[e.from] ?: return@mapNotNull null
+            val b = l.positions[e.to] ?: return@mapNotNull null
+            Triple(e, a, b)
+        }
+        for ((e, a, b) in visible) {
+            if ((l.depths[e.to] ?: 1) < 2) continue   // 第一层豁免
+            for ((t, c) in l.positions) {
+                if (t == e.to || t == e.from) continue
+                val bx = l.boxes[t] ?: continue
+                assertFalse(
+                    "深层边 ${e.from}→${e.to} 穿过了「$t」的框",
+                    segHitsBox(a, b, c, bx.w / 2f + 1f, bx.h / 2f + 1f),
+                )
+            }
+            for ((o, c, d) in visible) {
+                if (o === e || sharesEndpoint(e, o)) continue
+                assertFalse(
+                    "深层边 ${e.from}→${e.to} 与 ${o.from}→${o.to} 交叉",
+                    segCross(a, b, c, d),
+                )
+            }
+        }
+    }
+
+    /**
      * S99：S98 那两条「8 个全留」的断言，是靠把框压到 0.25×capMain（~43dp 竖条）
      * 才达标的。用户明确否决了这条路（「你只是缩小了节点的大小，文字都被压缩了」）。
      * 恢复尺寸之后，411dp 主列一行放不下 8 个 114dp 大框，折行不可避免，
@@ -415,6 +446,13 @@ class LayoutNoCrossTest {
             deepScale = 0.82f, scale = 1f,
             labelW = 33f, labelH = 21f,
         )
+        // 审查 S1：只数总节点会让「深层全裁光」也通过（第一层本身就有 4 个）。
+        // 恢复大尺寸后允许折叠，但不许把深层归零 —— 实测这张图稳定留 3 个。
+        val keptDeep = l.positions.keys.count { (l.depths[it] ?: 1) >= 2 }
+        assertTrue(
+            "8 个深层节点只留下 $keptDeep 个（hidden=${l.hidden}）：允许折叠，但不许归零",
+            keptDeep >= 3,
+        )
         assertTrue("至少要有几个节点留下来，否则是把图裁空了", l.positions.size >= 3)
 
         // 长标题节点一律不许被压到 0.55×capMain 以下（S98 曾压到 43dp）
@@ -428,30 +466,7 @@ class LayoutNoCrossTest {
             )
         }
 
-        val centerPt = Pt(l.cx, l.cy)
-        val visible = l.edges.mapNotNull { e ->
-            val a = if (e.from == "中心节点") centerPt else l.positions[e.from] ?: return@mapNotNull null
-            val b = l.positions[e.to] ?: return@mapNotNull null
-            Triple(e, a, b)
-        }
-        for ((e, a, b) in visible) {
-            if ((l.depths[e.to] ?: 1) < 2) continue   // 第一层豁免
-            for ((t, c) in l.positions) {
-                if (t == e.to || t == e.from) continue
-                val bx = l.boxes[t] ?: continue
-                assertFalse(
-                    "深层边 ${e.from}→${e.to} 穿过了「$t」的框",
-                    segHitsBox(a, b, c, bx.w / 2f + 1f, bx.h / 2f + 1f),
-                )
-            }
-            for ((o, c, d) in visible) {
-                if (o === e || sharesEndpoint(e, o)) continue
-                assertFalse(
-                    "深层边 ${e.from}→${e.to} 与 ${o.from}→${o.to} 交叉",
-                    segCross(a, b, c, d),
-                )
-            }
-        }
+        assertDeepEdgesClean(l, "中心节点")
     }
 
     /**
@@ -520,20 +535,39 @@ class LayoutNoCrossTest {
                 l.boxes.getValue(t).w >= floor - 1f,
             )
         }
-        // 边跟着父走：近竖直，不穿框、不交叉
-        val centerPt = Pt(l.cx, l.cy)
-        val visible = l.edges.mapNotNull { e ->
-            val a = if (e.from == "中心节点") centerPt else l.positions[e.from] ?: return@mapNotNull null
-            val b = l.positions[e.to] ?: return@mapNotNull null
-            Triple(e, a, b)
-        }
-        for ((e, a, b) in visible) {
-            if ((l.depths[e.to] ?: 1) < 2) continue
-            for ((t, c) in l.positions) {
-                if (t == e.to || t == e.from) continue
-                val bx = l.boxes[t] ?: continue
-                assertFalse("深层边 ${e.from}→${e.to} 穿过「$t」", segHitsBox(a, b, c, bx.w / 2f, bx.h / 2f))
-            }
+        assertDeepEdgesClean(l, "中心节点")
+    }
+
+    /**
+     * 审查 L1：原来的宽度断言其实只防到 ~0.34 —— 极端图算出的 cap≈43.6dp，
+     * 下限常数哪怕从 0.55 悄悄降到 0.35 也照样「不压窄」，测试照过。
+     * 这里造 7 个同代长标题节点：cap≈50.7dp，正好落在
+     * [0.35×capMain≈44.5, 0.55×capMain≈69.9] 之间 ——
+     * 0.55 时必须保持大框（宁可折行），一旦降档就会被压成 50dp 竖条。
+     */
+    @Test
+    fun `同代七个节点时不许被压窄`() {
+        val ring = ArrayList<Neighbor>()
+        val long = "一个足够长的节点标题用来触发折行"
+        repeat(7) { i -> ring.add(Neighbor("子$i$long", Bucket.CHILD, "child", "in", "Child")) }
+        val layered = expandLayered(
+            "中心节点", ring, { _: String -> emptyList<Link>() }, depth = 1, caps = caps(),
+        )
+        val l = layoutVertical(
+            layered = layered,
+            vw = 411f, vh = 1200f,
+            measure = measure, measureDeep = measureDeep,
+            capN = BrainConst.capNFor(411f),
+            deepScale = 0.82f, scale = 1f,
+            labelW = 33f, labelH = 21f,
+        )
+        val floor = 0.55f * BrainConst.capNFor(411f)
+        assertTrue("七个节点要都在图上才测得准（留下 ${l.boxes.size}，hidden=${l.hidden}）", l.boxes.size >= 7)
+        for ((t, b) in l.boxes) {
+            assertTrue(
+                "「$t」被压到 ${b.w}dp（0.55 下限 ${floor}dp）—— 压宽下限被偷偷调低了",
+                b.w >= floor - 1f,
+            )
         }
     }
 }
