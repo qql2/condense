@@ -266,6 +266,11 @@ fun BrainScreen(
     var sheetNode by remember { mutableStateOf<CondenseNode?>(null) }
     // 「收起」和「销毁」分开（S32）：收起只把抽屉滑到屏幕外，内容和状态都还在。
     var sheetVisible by remember { mutableStateOf(false) }
+    /**
+     * 上滑拉抽屉时的**跟手进度**（S103）：null = 抽屉自己弹；0..1 = 手指正拉着它。
+     * 拖动期间进度直接由手指给（见手势段），松手置回 null 让动画接着走。
+     */
+    var sheetPull by remember { mutableStateOf<Float?>(null) }
     /** 搜索面板（S40）：孤立节点在图上永远画不出来，只能靠它落到 */
     var showSearch by remember { mutableStateOf(false) }
     // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
@@ -289,11 +294,14 @@ fun BrainScreen(
     // 抽屉开着时把地图「推后」一点（S28）。
     // 不用遮罩（scrim）：遮罩的语义是「下面点不动了」，可这里地图还能点（点邻居换中心）。
     // 用「缩小 + 压暗」表达「它退到后面去了」，不撒谎。
-    val pushBack by animateFloatAsState(
+    val pushBackAnim by animateFloatAsState(
         targetValue = if (sheetVisible) 1f else 0f,
         animationSpec = tween(animSpeed.ms(Motion.SLOW), easing = Motion.EASE),
         label = "mapPushBack",
     )
+    // 手指拉着的时候，地图的退后也跟着手指——否则「抽屉才露一寸，图已经缩到底」，
+    // 两件事的因果就断了（S103）。
+    val pushBack = sheetPull ?: pushBackAnim
     // 换缩放档 = 换一套尺寸重排，位置有 FLIP 兜着，但**字号和盒子是瞬变的**。
     // 用一次「对焦」把瞬变盖住：整张图暗一下再回来，像镜头重新对了一次。
     val zoomFocus = remember { Animatable(1f) }
@@ -406,21 +414,17 @@ fun BrainScreen(
         label = "cloudFade",
     )
 
-    val neighbors = remember(center, adjacency, from) {
-        val raw = buildNeighbors(center, adjacency[center].orEmpty(), known)
-        if (from == null) {
-            raw
-        } else {
-            // 来路提首位 = 免疫裁剪（所有裁剪都是从尾部淘汰的）
-            val byB = raw.groupBy { it.bucket }.toMutableMap()
-            for (k in byB.keys.toList()) {
-                val arr = byB.getValue(k).toMutableList()
-                val i = arr.indexOfFirst { it.title == from }
-                if (i > 0) arr.add(0, arr.removeAt(i))
-                byB[k] = arr
-            }
-            Bucket.entries.flatMap { byB[it].orEmpty() }
-        }
+    // 邻居表**与来路无关**（S103）。
+    //
+    // 旧版把来路节点提到同 bucket 的首位（「免疫裁剪」）。副作用是：同一个中心，
+    // 从 A 走进来和从 C 走进来，排出来的顺序不一样 —— 同一张图会「变」。
+    // 用户实测到 S1 ≠ S2，问这是不是刚需。
+    //
+    // 结论：稳定性是刚需，来路不该用**改顺序**来保护，只需要「别被裁掉」。
+    // 所以顺序完全交给数据（buildNeighbors 的 bucket + 度数 + 标题），
+    // 来路交给 expandLayered 的 keep 参数，只在配额真装不下时插队。
+    val neighbors = remember(center, adjacency) {
+        buildNeighbors(center, adjacency[center].orEmpty(), known)
     }
 
     // 这块屏幕最多能展开几层（S87）：短边的一半能容下几个层间距，就几层。
@@ -463,6 +467,7 @@ fun BrainScreen(
                 LayerCaps(perParent = 4, perLayer = 10),
                 LayerCaps(perParent = 3, perLayer = 8),
             ),
+            keep = setOfNotNull(from),
         )
     }
 
@@ -727,6 +732,11 @@ fun BrainScreen(
                             pressTitle = hitAt(down.position)
                             var last = down
                             var moved = false
+                            // 上滑拉抽屉（S103）：**跟手**——手指带多少，抽屉露多少。
+                            // 它不需要瞄准中心（中心在哪由布局决定，可能偏上偏下），
+                            // 这是它比「点中心」好的地方；松手才按过半与否吸附。
+                            var pulling = false
+                            val pullRangePx = 200.dp.toPx()
                             // 双指捏合（S87）：捏合 = 展开一层，外搓 = 收起一层。
                             //
                             // 为什么放在这个循环里而不是再挂一个 detectTransformGestures：
@@ -778,7 +788,26 @@ fun BrainScreen(
                                 }
                                 if (change == null) break
                                 if (change.isConsumed && !pinching) break // 被别的组件接管
-                                if ((change.position - down.position).getDistance() > slop) {
+                                // 竖向为主的上滑 → 由「拉抽屉」接管；横向留给外层分页
+                                if (!pulling && !pinching) {
+                                    val up = down.position.y - change.position.y
+                                    val dxA = kotlin.math.abs(change.position.x - down.position.x)
+                                    if (up > slop && up > dxA * 1.5f) {
+                                        pulling = true
+                                        moved = true
+                                        pressTitle = null
+                                        if (sheetNode?.title != center) {
+                                            sheetNode = nodes.firstOrNull { it.title == center }
+                                        }
+                                        sheetVisible = true
+                                        sheetPull = 0f
+                                    }
+                                }
+                                if (pulling) {
+                                    val up = down.position.y - change.position.y
+                                    sheetPull = ((up - slop) / pullRangePx).coerceIn(0f, 1f)
+                                    change.consume()   // 拉抽屉这一下不交给别人
+                                } else if ((change.position - down.position).getDistance() > slop) {
                                     moved = true
                                     pressTitle = null // 变成滑动了：这一下不再是「按某个节点」
                                 }
@@ -787,6 +816,20 @@ fun BrainScreen(
                             }
                             pressTitle = null
                             if (pinching) return@awaitEachGesture
+                            if (pulling) {
+                                // 松手：过了三成就算「要」，弹到全开；否则滑回去。
+                                // 阈值偏低（0.35）是因为「拉出来一点就算数」比「必须拉一半」
+                                // 更接近人对抽屉的预期。
+                                val p = sheetPull ?: 0f
+                                sheetPull = null
+                                if (p >= 0.35f) {
+                                    Haptics.confirm(view)
+                                    sheetVisible = true
+                                } else {
+                                    sheetVisible = false
+                                }
+                                return@awaitEachGesture
+                            }
                             if (moved || last.pressed || last.isConsumed) return@awaitEachGesture
                             val title = hitAt(last.position)
                             if (title == null) {
@@ -1145,7 +1188,7 @@ fun BrainScreen(
                         style = Stroke(width = 1f.dp.toPx()),
                     )
                 }
-                drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.textStrong.copy(alpha = cDim))
+                drawLines(centerLines, centerPt, px(cb.lineHeight) * cs, bc.centerText.copy(alpha = cDim))
 
                 // 5) 按压光晕（S28）：最后画 = 压在最上层，连中心也压得过。
                 //    用户按的可能是任何一个节点，这一圈必须出现在**他按下的那一个**上。
@@ -1223,12 +1266,21 @@ fun BrainScreen(
 
             // 底部信息区：图例 + 「还有 N 个未展开」，**竖着排**。
             // 第一版图例在 BottomStart、未展开文字在 BottomCenter，两者在同一行上撞成一团。
-            Column(
+            // 底部这一行**只有一个容器**（S103）。
+            // 以前左列（图例/未展开计数）和右下那排胶囊是 Box 里的两个兄弟，
+            // 各自 wrap content、互不知道对方多宽，右边后画就直接盖在左边的字上——
+            // 真机上是「3 层 · 双指张开看近一点」被「全图」胶囊压掉半行。
+            // 现在左列 weight(1f)、右列 wrap，谁也不会压谁。
+            Row(
                 Modifier
-                    .align(Alignment.BottomStart)
-                    // 手势导航条会压住最后一行文字（模拟器上「还有 10 个未展开」正被压着）
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(start = 12.dp, bottom = 10.dp),
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+            Column(
+                Modifier.weight(1f),
             ) {
             // 图例（S11/S21）：
             // 1) 整块由 `layers.legend` 控制，**默认关**——用户原话「下面这个图例太多了，
@@ -1305,23 +1357,6 @@ fun BrainScreen(
                 )
             }
 
-            // 层数状态（S87）。不做按钮，只做「说清现在几层 + 怎么回去」：
-            // 手势进得去出不来的话，用户会把这张图拉黑，而不是去猜外搓。
-            if (depth > 1) {
-                Text(
-                    "$depth 层 · 双指张开看近一点",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 3.dp),
-                )
-            } else if (maxDepth > 1 && !depthHintSeen) {
-                // 只在能展开时才提。提示只活到第一次触发，之后就是噪音。
-                Text(
-                    "双指捏合 · 看远一点",
-                    style = Ty.caption(),
-                    modifier = Modifier.padding(top = 3.dp),
-                )
-            }
             }
 
             // 右下角：一组图上的操作（S41 重排）。
@@ -1331,10 +1366,7 @@ fun BrainScreen(
             // 「搜索」「显示」用统一的 ActionPill，和知识库页那几个动作同一种形状。
             // 以前这里是 5 个松散的胶囊并排，右边缘参差不齐，扫一眼不知道哪些是一组。
             Row(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 12.dp, bottom = 10.dp),
+                Modifier.padding(start = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1364,6 +1396,7 @@ fun BrainScreen(
                         showLayers = true
                     },
                 )
+            }
             }
 
             // 搜索面板（S40 写好了实现，S50 才接上）。
@@ -1426,6 +1459,7 @@ fun BrainScreen(
                         topbarHeightPx = 0f,
                         onClose = { sheetVisible = false },
                         visible = sheetVisible,
+                        openProgress = sheetPull,
                         goalId = goalId,
                         goalTitle = goalTitle,
                         goalItemIds = activeGoal?.items?.get(sn.title)?.toSet().orEmpty(),

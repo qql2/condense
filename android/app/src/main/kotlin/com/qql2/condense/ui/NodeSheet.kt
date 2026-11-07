@@ -225,6 +225,14 @@ fun NodeSheet(
      * 也只是在画一个静态面板——代价远小于「重新填一遍」。
      */
     visible: Boolean = true,
+    /**
+     * 手指正拉着抽屉时的**开启进度**（0 = 完全收起，1 = 完全展开）。null = 让抽屉自己弹。
+     *
+     * 上滑开抽屉要跟手（S103）：手指往上带多少，抽屉就露多少，松手才决定吸附。
+     * 所以拖动期间进度**直接由手指给**，不走动画；松手把这里置回 null，
+     * 动画从当前这个值接着往 1 或 0 走，不会先跳回 0 再弹。
+     */
+    openProgress: Float? = null,
 ) {
     val density = LocalDensity.current.density
     val view = LocalView.current
@@ -246,8 +254,12 @@ fun NodeSheet(
     // 位移几乎看不见，剩下的就只有透明度变化——用户的原话是「我看抽屉怎么是渐变展现的」。
     // 现在位移 = 抽屉自己的高度 + 24dp 余量，弹簧刚度 1200（约 190ms 到位，末尾一下回弹）。
     val enter = remember { Animatable(0f) }
-    LaunchedEffect(visible) {
-        if (visible) {
+    LaunchedEffect(visible, openProgress) {
+        if (openProgress != null) {
+            // 跟手阶段：进度就是手指，snapTo 不产生动画
+            closing = false
+            enter.snapTo(openProgress.coerceIn(0f, 1f))
+        } else if (visible) {
             closing = false
             enter.animateTo(1f, Motion.popUp())
         } else {

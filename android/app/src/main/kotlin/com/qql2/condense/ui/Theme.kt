@@ -123,6 +123,13 @@ data class BrainColors(
      */
     val centerRing: Color,
     /**
+     * 中心节点的文字色（S103）。
+     *
+     * 中心改用饱和填充之后，文字不能再跟 `textStrong` 走：浅色主题的 textStrong
+     * 近黑，压在饱和紫上直接糊掉。中心自己的字号也最大，必须给一个专属值。
+     */
+    val centerText: Color,
+    /**
      * 背景云团的浓淡系数（S94）。
      *
      * 同一份 alpha 在两套主题上不等价：深色下 0.165 是"一层微光"，
@@ -186,13 +193,16 @@ val LightBrainColors = BrainColors(
     warn = Color(0xFFD98A1F),
     trail = Color(0xFF7C5CFF),
     edgeBase = Color(0xFF1F7AE0),
-    centerBg = Color(0xFFEFEBFF),
+    // 中心改用饱和主色填充（S103）：用户原话「中心节点换一个更突出的颜色」。
+    // 以前是 0xFFEFEBFF（近乎白的淡紫），在一堆浅色框里靠描边区分，太弱。
+    centerBg = Color(0xFF4E3BD4),
     text = Color(0xFF4A4A55),
     textStrong = Color(0xFF14131A),
     nodeBg = Color(0xFFF7F7FA),
     dashed = Color(0xFFC9C6D6),
     yoursColor = Color(0xFF1F7AE0),
-    centerRing = Color(0xFF14131A),
+    centerRing = Color(0xFFFFFFFF),
+    centerText = Color(0xFFFFFFFF),
     cloudAlpha = 0.45f,
 )
 
@@ -204,13 +214,14 @@ val DarkBrainColors = BrainColors(
     warn = Color(0xFFE8B364),
     trail = Color(0xFFB9AFFF),
     edgeBase = Color(0xFF6DB3FF),
-    centerBg = Color(0xFF2B2547),
+    centerBg = Color(0xFF4E3BD4),
     text = Color(0xFFC7C3D4),
     textStrong = Color(0xFFF2EFFA),
     nodeBg = Color(0xFF1F1B28),
     dashed = Color(0xFF4A4558),
     yoursColor = Color(0xFF6DB3FF),
-    centerRing = Color(0xFFF2EFFA),
+    centerRing = Color(0xFFEDE8FF),
+    centerText = Color(0xFFFFFFFF),
     cloudAlpha = 1f,
 )
 
