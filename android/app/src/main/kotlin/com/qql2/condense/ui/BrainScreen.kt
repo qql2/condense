@@ -339,6 +339,9 @@ fun BrainScreen(
         // 中心节点没了（改名、或数据被换过）→ 退回枢纽节点。
         // 不兜这一下的话，改名后 center 还指着旧名字，画面上是一个空图。
         if (nodes.isNotEmpty() && nodes.none { it.title == center }) {
+            // 改名/换库后旧中心不在了：来路和旧中心都要记下来，
+            // 否则这次切换会缺"从哪来"，视窗平移也退化成逐节点插值（审查发现）
+            from = center
             prevCenter = center
             center = defaultCenter ?: nodes.first().title
         }
@@ -505,6 +508,19 @@ fun BrainScreen(
     // 那是原生控件的体感。FLIP_MS 只作为「大概多久」的锚，真时长交给弹簧。
     var prevLayout by remember { mutableStateOf<BrainLayout?>(null) }
     val prog = remember { Animatable(1f) }
+
+    // 视窗平移向量（S96）：**起点 = 目标节点在旧布局里的位置，终点 = 新布局的中心**。
+    //
+    // 基准必须用新布局的 (cx, cy)，不能用旧布局的：layoutVertical 会按两侧行数动态算 cy，
+    // 两张图的中心根本不是同一个点。用旧中心做基准时，中心节点终点在 (l.cx,l.cy)，
+    // 而其余元素的终点按 (pl.cx,pl.cy) 推，整幅图会"散开"而不是平移（审查抓到）。
+    // 统一之后：中心、未知节点、标签、离场内容的位移全都等于 -panDelta，才是同一个视窗在动。
+    val panDelta = remember(prevLayout, prevCenter, center, layout, density) pan@{
+        val pl = prevLayout ?: return@pan null
+        val l = layout ?: return@pan null
+        val t = pl.positions[center] ?: return@pan null
+        Offset((t.x - l.cx) * density, (t.y - l.cy) * density)
+    }
     // 新中心「落定」的一下：一圈光扩出去，比缩放整张图安静，也比什么都不做明确
     val pulse = remember { Animatable(1f) }
     // 来路的淡出要连续：之前是 3.6s 后硬切 null，视觉上「啪」地消失
@@ -518,15 +534,20 @@ fun BrainScreen(
             return@LaunchedEffect
         }
         prog.snapTo(0f)
-        prog.animateTo(
-            1f,
-            spring(
-                dampingRatio = 0.86f,
-                stiffness = 300f,
-                visibilityThreshold = 0.0005f,
-            ),
-        )
-        prevLayout = l
+        try {
+            prog.animateTo(
+                1f,
+                spring(
+                    dampingRatio = 0.86f,
+                    stiffness = 300f,
+                    visibilityThreshold = 0.0005f,
+                ),
+            )
+        } finally {
+            // 连点两次时上一次 animateTo 会被 CancellationException 打断；
+            // 不落盘的话 prevLayout 停在"上上次"，panDelta 拿旧图算 → 整幅图跳一下
+            prevLayout = l
+        }
     }
 
     // 中心变了才放光晕；首帧不放（不然一进页面就闪一下）
@@ -810,7 +831,7 @@ fun BrainScreen(
                 // 一旦画在节点之上，它就从"图外面还有东西"变成"图上有几块脏"。
                 drawClouds(cloudAnchorList, bc.jump, density, cloudFade * bc.cloudAlpha)
                 val pl = prevLayout
-                val p = prog.value
+                val p = prog.value.coerceIn(0f, 1f)
                 fun at(t: String): Offset {
                     val to = l.positions[t] ?: return Offset.Zero
                     val target = Offset(px(to.x), px(to.y))
@@ -818,9 +839,18 @@ fun BrainScreen(
                     // 它不在 prevLayout.positions 里（那张表只装邻居），不特判就会在终点
                     // 凭空出现——「退场」变成「闪现」，这是「不穿梭」的来源之一。
                     if (t == prevCenter) {
-                        return Offset(px(l.cx + (to.x - l.cx) * p), px(l.cy + (to.y - l.cy) * p))
+                        // 从"刚才那个中心"飞出去，起点得用旧布局的 cx/cy；
+                        // 用新布局的会让旧中心在按下那一帧先瞬移一次
+                        val ox = pl?.cx ?: l.cx
+                        val oy = pl?.cy ?: l.cy
+                        return Offset(px(ox + (to.x - ox) * p), px(oy + (to.y - oy) * p))
                     }
-                    val f = pl?.positions?.get(t) ?: return target
+                    val f = pl?.positions?.get(t)
+                    if (f == null) {
+                        // 新出现的节点：起点 = 自己在目标方向上的偏移位置。
+                        // 全场用同一个位移向量，才读得出"整幅图在平移"。
+                        return target + (panDelta ?: Offset.Zero) * (1f - p)
+                    }
                     return Offset(px(f.x + (to.x - f.x) * p), px(f.y + (to.y - f.y) * p))
                 }
 
@@ -847,13 +877,15 @@ fun BrainScreen(
                 //    画在最底层，所以新邻居会盖在它们上面。
                 if (pl != null && p < 1f) {
                     val fade = 1f - p
+                    // 旧内容朝**反方向**滑出：和新内容从目标侧滑入合起来，就是一次整体平移
+                    val slideOut = (panDelta ?: Offset.Zero) * (-p)
                     // 旧中心没变成新邻居（边太弱被裁、或者方向不对）：它也得走。
                     // 从正中缩小淡出，而不是凭空消失——它是「你刚才在读的那个」。
                     val pc = prevCenter
                     if (pc != null && !l.positions.containsKey(pc)) {
                         val cb0 = pl.centerBox
                         val sc0 = 0.94f + 0.06f * fade
-                        val c0 = Offset(px(pl.cx), px(pl.cy))
+                        val c0 = Offset(px(pl.cx), px(pl.cy)) + slideOut
                         drawNode(
                             bc = bc,
                             center = c0,
@@ -877,9 +909,9 @@ fun BrainScreen(
                         if (l.positions.containsKey(t) || t == center) continue
                         val b = pl.boxes[t] ?: continue
                         val sc = 0.94f + 0.06f * fade
-                        val c = Offset(px(pp.x), px(pp.y))
+                        val c = Offset(px(pp.x), px(pp.y)) + slideOut
                         drawLine(
-                            color = bc.jump.copy(alpha = fade * 0.45f),
+                            color = bc.jump.copy(alpha = fade * 0.45f * lineAlpha),
                             start = centerPt,
                             end = c,
                             strokeWidth = 1.2f.dp.toPx(),
@@ -1008,14 +1040,37 @@ fun BrainScreen(
                 }
 
                 // 3.5) 关系标签：白色药丸 + 类型文字。压在节点之上、中心之下。
-                if (layers.edgeLabels && prog.value >= 0.35f) { // 动画前半段不画，避免标签在乱飞时闪
+                // 标签落点是静态布局算出来的，动画中端点在平移 → 它会悬在线旁边。
+                // 解法不是"干脆不画"（那就丢了"其他元素照常动画"这一条），
+                // 而是把**这条边中点的实时位移**补给它，让字跟着线走。
+                if (layers.edgeLabels && p >= 0.35f) {
                     for ((title, lp) in labelLayouts) {
                         val (pos, tl, w) = lp
-                        val c = Offset(px(pos.x), px(pos.y))
+                        var c = Offset(px(pos.x), px(pos.y))
+                        if (p < 1f) {
+                            val e = l.edges.firstOrNull { it.to == title }
+                            val fromTitle = e?.from
+                            val nowFrom = if (fromTitle == null || fromTitle == center) {
+                                centerPt
+                            } else {
+                                l.positions[fromTitle]?.let { at(fromTitle) } ?: centerPt
+                            }
+                            val nowTo = at(title)
+                            val staticFrom = if (fromTitle == null || fromTitle == center) {
+                                Offset(px(l.cx), px(l.cy))
+                            } else {
+                                l.positions[fromTitle]
+                                    ?.let { Offset(px(it.x), px(it.y)) } ?: Offset(px(l.cx), px(l.cy))
+                            }
+                            val staticTo = l.positions[title]
+                                ?.let { Offset(px(it.x), px(it.y)) } ?: nowTo
+                            // 边中点的实时位移 = 两端位移的平均
+                            c += ((nowFrom + nowTo) - (staticFrom + staticTo)) * 0.5f
+                        }
                         val bw = px(w) / 2
                         val bh = tl.size.height / 2 + px(2f)
                         drawRoundRect(
-                            color = labelBg.copy(alpha = 0.82f),
+                            color = labelBg.copy(alpha = 0.82f * p),
                             topLeft = Offset(c.x - bw, c.y - bh),
                             size = Size(bw * 2, bh * 2),
                             cornerRadius = CornerRadius(px(4f)),
@@ -1026,7 +1081,7 @@ fun BrainScreen(
                             color = bc.relation(
                                 l.edges.firstOrNull { it.to == title }?.type
                                     ?: neighbors.firstOrNull { it.title == title }?.edgeType,
-                            ),
+                            ).copy(alpha = p),
                         )
                     }
                 }
