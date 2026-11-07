@@ -18,9 +18,11 @@ package com.qql2.condense.brain
  *
  * ## 两条判据
  * 1. 深层边（`depths[to] >= 2`）的线段不许穿过任何**别家**节点框；
- * 2. 深层边不许与其他任何边交叉（共享端点的不算交叉，那是正常连接）。
+ * 2. 深层边不许与**其他深层边**交叉（共享端点的不算交叉，那是正常连接）。
  *
- * 第一层边完全豁免：它们都从同一个中心出发，穿过节点是可读的辐射线。
+ * 第一层边完全豁免：它们都从同一个中心出发，是辐射线，穿过节点也读得出。
+ * S98 起也不参与"交叉"判定——否则中心→P2 的辐射线会把 P1→C1 这条本来
+ * 干净的深层线连带裁掉，实测砍多了好几个本该显示的第二层节点。
  */
 data class NodeRect(val w: Float, val h: Float)
 
@@ -119,10 +121,11 @@ fun pruneCrossings(
                 if (t == e.to || t == e.from) return@any false
                 val r = sizes[t] ?: return@any false
                 val c = positions[t] ?: return@any false
-                segHitsBox(a, b, c, r.w / 2f + 1f, r.h / 2f + 1f)
+                segHitsBox(a, b, c, r.w / 2f, r.h / 2f)
             }
             val crosses = !hitsBox && visible.any { (o, c, d) ->
-                o !== e && !sharesEndpoint(e, o) && segCross(a, b, c, d)
+                (depths[o.to] ?: 1) >= 2 &&
+                    o !== e && !sharesEndpoint(e, o) && segCross(a, b, c, d)
             }
             if (hitsBox || crosses) {
                 dropWithDescendants(e.to)

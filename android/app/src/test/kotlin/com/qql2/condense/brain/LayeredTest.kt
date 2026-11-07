@@ -405,7 +405,14 @@ class LayoutNoCrossTest {
             deepScale = 0.82f, scale = 1f,
             labelW = 33f, labelH = 21f,
         )
+        val deep = l.positions.keys.count { (l.depths[it] ?: 1) >= 2 }
         assertTrue("至少要有几个深层节点留下来，否则是把图裁空了", l.positions.size >= 3)
+        // S98：以前「摆完再裁、不重排」只留 2~3 个第二层节点，中间空一大片。
+        // 造的是 8 个深层节点，至少应留下一半，否则空间利用率仍然不合格。
+        assertTrue(
+            "8 个深层节点只留下 $deep 个（hidden=${l.hidden}），裁剪还是太激进",
+            deep >= 4,
+        )
 
         val centerPt = Pt(l.cx, l.cy)
         val visible = l.edges.mapNotNull { e ->
@@ -431,5 +438,36 @@ class LayoutNoCrossTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `子侧四个父各带两个子_深层节点也能全留`() {
+        // 测试机截图的形态：中心在上方，第一层 4 个，第二层 8 个挤在下半屏。
+        // 以前这里只画得出 3 个，中间空一大片（S98 修）。
+        val g = Graph()
+        val ring = ArrayList<Neighbor>()
+        val long = "一个足够长的节点标题用来触发折行"
+        repeat(4) { i ->
+            ring.add(Neighbor("子$i$long", Bucket.CHILD, "child", "in", "Child"))
+            repeat(2) { k -> g.edge("孙${i}_$k$long", "子$i$long", "Child") }
+        }
+        val layered = expandLayered("中心节点", ring, g::of, depth = 2, caps = caps())
+        val l = layoutVertical(
+            layered = layered,
+            vw = 411f, vh = 900f,
+            measure = measure, measureDeep = measureDeep,
+            capN = BrainConst.capNFor(411f),
+            deepScale = 0.82f, scale = 1f,
+            labelW = 33f, labelH = 21f,
+        )
+        val deep = l.positions.keys.count { (l.depths[it] ?: 1) >= 2 }
+        assertTrue(
+            "子侧 8 个深层节点只留下 $deep 个（hidden=${l.hidden}）",
+            deep >= 6,
+        )
+        // 留下的节点必须铺在下半屏，而不是缩在中间一小撮
+        val ys = l.positions.filterKeys { (l.depths[it] ?: 1) >= 2 }.values.map { it.y }
+        assertTrue("深层节点不全在中心下方", ys.all { it > l.cy })
+        assertTrue("下半屏空间没用上：最远只到 ${ys.maxOrNull()}", ys.maxOrNull() ?: 0f > l.cy + 200f)
     }
 }

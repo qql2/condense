@@ -263,8 +263,11 @@ fun layoutVertical(
             val sumW = items.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat()
             if (sumW + lineGap * (n - 1) <= mainW) continue   // 本来就放得下
             val cap = (mainW - lineGap * (n - 1)) / n
-            // 下限：再窄就只能看见两三个字，那不如折行
-            if (cap < capMain * 0.55f) continue
+            // 下限（S98 从 0.55 → 0.25）：折行本身正是深层连线交叉的源头——
+            // 父代一行、子代三行时，斜线必然穿过别家框。宁可让标题多折几行，
+            // 也要让同一代排成一行；8 个同代在 390dp 主列上约需 43dp/个。
+            // 框变高但行数变少，净收益是正的（实测竖向还够放）。
+            if (cap < capMain * 0.25f) continue
             for (it in items) {
                 boxes[it.title] = if (it.gen == 1) {
                     BrainConst.fitTitle(it.title, false, cap, measure, scale)
@@ -367,45 +370,32 @@ fun layoutVertical(
         }
     }
 
-    // ── 垂直分配（S93 重写）────────────────────────────────────────────
-    // 旧版把中心钉在可用区正中，再用 gapMax = 2.4 × gapMin 封顶每个缝。
-    // 一侧行多、一侧行少时，两侧的富余全被那个 cap 吃掉 → 上下各留一大块空白。
-    // 现在反过来解：**父侧与子侧共用一个缝宽**，再解出让整段可用高度刚好填满的 gap。
-    val upLines = linesOf(Side.UP)
-    val downLines = linesOf(Side.DOWN)
-    val rowsH = lines.sumOf { it.h.toDouble() }.toFloat()
-    val tightSum = tightGap * (sideTightCount(Side.UP) + sideTightCount(Side.DOWN))
-    val nGaps = sideGapCount(Side.UP) + sideGapCount(Side.DOWN)
-    val gap = if (nGaps == 0) {
-        gapMin
-    } else {
-        ((availH - rowsH - tightSum) / nGaps).coerceIn(gapMin, gapMax)
-    }
+    // ── 垂直分配 + 冲突重排（S93 / S98）────────────────────────────────
+    // 旧版把中心钉在可用区正中，再用 gapMax 封顶每个缝；现在反过来解：
+    // 父子两侧共用一个缝宽，由可用高度反解 gap。
+    //
+    // S98：**裁剪必须参与重排**。以前裁剪发生在摆位之后，间距却仍按裁剪前的
+    // 行数算，被裁节点留下"幽灵行"——测试机上就看到中间一大片空白、只画了
+    // 3 个第二层节点。现在裁掉一个就从 lines 里摘掉，用剩下的行重算 gap / cy
+    // 再摆一次，空间立刻被还回去；下一轮还可能把原本冲突的节点重新排开。
+    var positions = LinkedHashMap<String, Pt>()
+    var depths = HashMap<String, Int>()
+    var edges = ArrayList<BrainEdge>()
+    var cy = padTop + availH / 2f + centerBox.h / 2f
+    var gap = gapMin
+    var conflictDropped = 0
 
-    val upNeed = sideHeight(Side.UP, gap)
-    val downNeed = sideHeight(Side.DOWN, gap)
-    // gap 被 gapMax 截住时还有富余 → 平分到上下两端，中心仍大致居中
-    val free = (availH - upNeed - downNeed).coerceAtLeast(0f)
-    val cy = padTop + upNeed + free / 2f + centerBox.h / 2f
-
-    val positions = LinkedHashMap<String, Pt>()
-    val depths = HashMap<String, Int>()
-    val edges = ArrayList<BrainEdge>()
-
-    // 主列：从中心往上/往下铺。**父侧只往上、子侧只往下**——这是整个布局的地基。
+    // 主列：从中心往上/往下铺。**父侧只往上、子侧只往下**——整个布局的地基。
     fun placeChain(side: Side) {
         val ls = linesOf(side).sortedBy { it.gen }
-        // UP 是**往上长**：cursor 记的是"这一行的下边界"，每行往更上方退。
         var cursor = if (side == Side.UP) cy - centerBox.h / 2f else cy + centerBox.h / 2f
         var prevGen = -1
         for (l in ls) {
-            // 同一代的第二行紧挨上一行；换一代才用 gap。
-            // 这一处就是"同级像父子"的根因：两个缝以前是同一个值（S95）。
+            // 同一代的第二行紧挨上一行；换一代才用 gap（S95：别把兄弟读成父子）
             val step = if (prevGen == l.gen) tightGap else gap
             prevGen = l.gen
             cursor += if (side == Side.UP) -step else step
             val sumW = l.items.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat()
-            // 一行没占满就**均匀摊开**（上限 46dp）：两三个节点时不再挤在中间一小撮
             val spread = if (l.items.size > 1) {
                 ((mainW - sumW) / l.items.size).coerceIn(lineGap, 46f)
             } else {
@@ -424,11 +414,9 @@ fun layoutVertical(
             cursor = if (side == Side.UP) cursor - l.h else cursor + l.h
         }
     }
-    placeChain(Side.UP)
-    placeChain(Side.DOWN)
 
     // 关联：左右两列，纵向锚定在它所连的那个节点那一行
-    if (sideNodes.isNotEmpty()) {
+    fun placeSides() {
         fun place(list: List<LayerNode>, x: Float) {
             var cursor = padTop
             for (n in list.sortedBy { positions[it.parent]?.y ?: cy }) {
@@ -436,7 +424,7 @@ fun layoutVertical(
                 val anchor = (positions[n.parent]?.y ?: cy) - b.h / 2f
                 val y = max(anchor, cursor)
                 positions[n.title] = Pt(x, y + b.h / 2f)
-                depths[n.title] = n.gen + 1 // 关联节点在绘制上按"深层"处理
+                depths[n.title] = n.gen + 1
                 edges.add(BrainEdge(n.parent, n.title, n.edgeType, n.dir))
                 cursor = y + b.h + lineGap
             }
@@ -445,9 +433,28 @@ fun layoutVertical(
         if (rightNodes.isNotEmpty()) place(rightNodes, vw - margin - sideColW / 2f)
     }
 
-    // 连线冲突裁剪（S97）：深层边不许交叉、不许穿过别家节点框。
-    // 摆好位置才判，所以用的是**最终坐标**；裁掉的节点连同后代一起走，不留悬空边。
-    val conflicted = pruneCrossings(
+    fun relayout() {
+        val rowsH = lines.sumOf { it.h.toDouble() }.toFloat()
+        val tightSum = tightGap * (sideTightCount(Side.UP) + sideTightCount(Side.DOWN))
+        val nGaps = sideGapCount(Side.UP) + sideGapCount(Side.DOWN)
+        gap = if (nGaps == 0) {
+            gapMin
+        } else {
+            ((availH - rowsH - tightSum) / nGaps).coerceIn(gapMin, gapMax)
+        }
+        val upNeed = sideHeight(Side.UP, gap)
+        val downNeed = sideHeight(Side.DOWN, gap)
+        val free = (availH - upNeed - downNeed).coerceAtLeast(0f)
+        cy = padTop + upNeed + free / 2f + centerBox.h / 2f
+        positions = LinkedHashMap()
+        depths = HashMap()
+        edges = ArrayList()
+        placeChain(Side.UP)
+        placeChain(Side.DOWN)
+        placeSides()
+    }
+
+    fun conflicts() = pruneCrossings(
         positions = positions,
         sizes = boxes.mapValues { NodeRect(it.value.w, it.value.h) },
         edges = edges,
@@ -457,9 +464,31 @@ fun layoutVertical(
         cy = cy,
     )
 
+    for (round in 0 until 4) {
+        relayout()
+        val bad = conflicts()
+        if (bad.isEmpty()) break
+        // 摘掉冲突节点（含后代）后**用剩下的行重算**：这是空间还回去的关键。
+        // 重排之后原来冲突的节点可能就散开了，所以下一轮要重新判而不是直接丢。
+        val next = ArrayList<VLine>(lines.size)
+        for (l in lines) {
+            val kept = l.items.filter { it.title !in bad }
+            if (kept.isNotEmpty()) {
+                next.add(l.copy(items = kept, h = kept.maxOf { boxes.getValue(it.title).h }))
+            }
+        }
+        leftNodes.removeAll { it.title in bad }
+        rightNodes.removeAll { it.title in bad }
+        if (next.size == lines.size) break   // 没摘掉行（全在关联列），防死循环
+        lines = next
+        conflictDropped += bad.size
+    }
+    relayout()
+    val finalBad = conflicts()
+
     // 越界的如实裁掉（宁裁不压）
     val inside = positions.entries.filter { (t, p) ->
-        if (t in conflicted) return@filter false
+        if (t in finalBad) return@filter false
         val b = boxes.getValue(t)
         p.x - b.w / 2 >= 2f && p.x + b.w / 2 <= vw - 2f &&
             p.y - b.h / 2 >= padTop - 2f && p.y + b.h / 2 <= vh - padBottom + 2f
@@ -471,8 +500,7 @@ fun layoutVertical(
         centerBox = centerBox,
         cx = cx,
         cy = cy,
-        // conflicted 已含在 (positions.size - inside.size) 里，不重复记
-        hidden = layered.hidden + clipped + positions.size - inside.size,
+        hidden = layered.hidden + clipped + conflictDropped + positions.size - inside.size,
         edges = edges.filter {
             it.to in inside && (it.from == layered.center || it.from in inside)
         },
