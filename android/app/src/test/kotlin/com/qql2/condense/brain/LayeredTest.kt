@@ -607,4 +607,42 @@ class LayoutNoCrossTest {
         assertFalse("默认情况下第 5 个是被配额刷掉的", plain.nodes.any { it.title == "子级5" })
         assertTrue("来路节点必须留下", kept.nodes.any { it.title == "子级5" })
     }
+
+    /**
+     * 主力机 Snapshot（S104）：中心有 7 个子话题、两侧各有一个长标题关联节点。
+     *
+     * 旧版**无条件**把两列关联列（各 92dp + 缝）从主列里扣掉，主列只剩 132dp，
+     * 而每个子话题标题折行后 ~120dp —— 于是一行只放得下一个，7 个竖着摞成一条，
+     * 左右两片全空。关联节点只在中心那一行有东西，下面几行的宽度不该被它们扣走。
+     */
+    @Test
+    fun `子话题多且两侧有关联节点时不该竖着摞成一条`() {
+        val g = Graph()
+        val ring = ArrayList<Neighbor>()
+        repeat(7) { i ->
+            ring.add(
+                Neighbor(
+                    "Super Agent 的第${i}个子话题标题够长会折成两三行",
+                    Bucket.CHILD, "child", "in", "Child",
+                ),
+            )
+        }
+        ring.add(Neighbor("传统 Agent 编排的一个很长很长的标题", Bucket.JUMP, "jump", "out", "Use"))
+        ring.add(Neighbor("Super Agent 的另一个很长很长的关联标题", Bucket.JUMP, "jump", "out", "Use"))
+        val layered = expandLayered("Super Agent（AI Agent 架构语境）", ring, g::of, depth = 1, caps = caps())
+        val l = layoutVertical(
+            layered = layered, vw = 360f, vh = 665.33f,
+            measure = measure, measureDeep = measureDeep,
+            capN = BrainConst.capNFor(360f) * 0.72f,
+            deepScale = 0.72f * 0.82f, scale = 0.72f,
+            labelW = 37f, labelH = 17.67f,
+        )
+        val gen1 = l.positions.filterKeys { (l.depths[it] ?: 0) == 1 }
+        assertEquals("7 个子话题都要在", 7, gen1.size)
+        val rows = gen1.values.map { it.y }.distinct().size
+        assertTrue("7 个子话题摞成了 $rows 行，左右两侧的宽度没用上", rows <= 4)
+        // 还要真的用上两侧：最左/最右的子话题不可能都挤在中轴附近
+        val xs = gen1.values.map { it.x }
+        assertTrue("横向没铺开：${xs.minOrNull()}..${xs.maxOrNull()}", xs.max() - xs.min() > 200f)
+    }
 }

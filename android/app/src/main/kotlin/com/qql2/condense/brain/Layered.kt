@@ -295,12 +295,16 @@ fun layoutVertical(
     }
 
     /** 一行放不下就拆成多行（同代第 2 行，视觉上仍相邻且同侧）。 */
-    fun packLines(items: List<LayerNode>, maxW: Float): List<List<LayerNode>> {
+    fun packLines(
+        items: List<LayerNode>,
+        maxW: Float,
+        weight: (LayerNode) -> Float = { boxes.getValue(it.title).w },
+    ): List<List<LayerNode>> {
         val out = ArrayList<ArrayList<LayerNode>>()
         var cur = ArrayList<LayerNode>()
         var w = 0f
         for (it in items) {
-            val bw = boxes.getValue(it.title).w + lineGap
+            val bw = weight(it) + lineGap
             if (cur.isNotEmpty() && w + bw - lineGap > maxW) {
                 out.add(cur); cur = ArrayList(); w = 0f
             }
@@ -327,23 +331,25 @@ fun layoutVertical(
      * 深层**不用**它 —— 见 [deepLines]。第一层所有节点的父都是中心，天然不冲突，
      * 均匀铺开就是最优。
      */
-    fun spreadRow(items: List<LayerNode>): List<Float> {
+    fun spreadRow(items: List<LayerNode>, l: Float = mainLeft, r: Float = mainRight): List<Float> {
         val n = items.size
         if (n == 0) return emptyList()
         val ws = items.map { boxes.getValue(it.title).w }
+        val span = r - l
 
-        // 主列被两条关联列挤到比某个框还窄时，上下界会颠倒；coerceIn 遇 from>to 会抛异常。
+        // 这一行可能比某个框还窄（关联列占着的时候）：上下界会颠倒，
+        // coerceIn 遇 from>to 会抛异常，必须自己兜住。
         fun clampX(v: Float, w: Float): Float {
-            val a = mainLeft + w / 2f
-            val b = mainRight - w / 2f
-            return if (a <= b) v.coerceIn(a, b) else cx
+            val a = l + w / 2f
+            val b = r - w / 2f
+            return if (a <= b) v.coerceIn(a, b) else (l + r) / 2f
         }
 
         val xs = FloatArray(n)
         var prevRight = Float.NEGATIVE_INFINITY
         for (i in 0 until n) {
             val w = ws[i]
-            xs[i] = max(clampX(mainLeft + mainW * (i + 0.5f) / n, w), prevRight + lineGap + w / 2f)
+            xs[i] = max(clampX(l + span * (i + 0.5f) / n, w), prevRight + lineGap + w / 2f)
             prevRight = xs[i] + w / 2f
         }
         var minL = Float.POSITIVE_INFINITY
@@ -354,9 +360,9 @@ fun layoutVertical(
         }
         // 一次求解：两个独立 if 会互相覆盖，窄主列下右边界仍溢出（审查 M4）
         val shift = when {
-            maxR - minL > mainRight - mainLeft -> mainLeft - minL
-            maxR > mainRight -> mainRight - maxR
-            minL < mainLeft -> mainLeft - minL
+            maxR - minL > span -> l - minL
+            maxR > r -> r - maxR
+            minL < l -> l - minL
             else -> 0f
         }
         return List(n) { xs[it] + shift }
@@ -412,9 +418,18 @@ fun layoutVertical(
         l: Float,
         r: Float,
     ): List<VLine> {
-        /** 这一行在 a..b 这条竖条上有没有东西。 */
-        fun occupied(row: List<Pair<LayerNode, Float>>, a: Float, b: Float): Boolean {
+        /** 这一行在 a..b 这条竖条上有没有东西（[skipParent] 是「同源」豁免，见下）。 */
+        fun occupied(
+            row: List<Pair<LayerNode, Float>>,
+            a: Float,
+            b: Float,
+            skipParent: String? = null,
+        ): Boolean {
             for ((n, x) in row) {
+                // 同一个父的兄弟不算挡路：pruneCrossings 的 homologous() 本来就豁免它们
+                // （线穿过自己兄弟的框读不出歧义），这里必须用同一套判据，
+                // 否则布局会为了避免一个「不会被裁」的冲突而把节点丢掉。
+                if (skipParent != null && n.parent == skipParent) continue
                 val w = boxes.getValue(n.title).w
                 if (b > x - w / 2f - 2f && a < x + w / 2f + 2f) return true
             }
@@ -428,7 +443,11 @@ fun layoutVertical(
         /** 斜线在第 j 行的高度比例：有真实 y 就用真实的，否则退回等距。 */
         fun frac(rows: List<List<Pair<LayerNode, Float>>>, j: Int, k: Int, parent: String): Float {
             val yp = prevY[parent]
-            val yk = rowY(rows, k) ?: rowY(rows, k - 1)?.let { it - tightGap }
+            // 新行还没有真实 y：按「同一代折行」的缝往**外侧**推一行。
+            // 父侧朝上（y 变小）、子侧朝下（y 变大）——方向搞反会让走廊比例算成负数。
+            val yk = rowY(rows, k) ?: rowY(rows, k - 1)?.let {
+                if (side == Side.UP) it - tightGap else it + tightGap
+            }
             val yj = rowY(rows, j)
             return if (yp != null && yk != null && yj != null && yk != yp) {
                 ((yj - yp) / (yk - yp)).coerceIn(0f, 1f)
@@ -469,7 +488,9 @@ fun layoutVertical(
                         val t = frac(out, j, k, group[0].parent)
                         for (cx0 in cxLocal) {
                             val xj = px + (cx0 - px) * t
-                            if (occupied(out[j], xj - 3f, xj + 3f)) { ok = false; break }  // 3dp 余量：比例是估的
+                            if (occupied(out[j], xj - 3f, xj + 3f, skipParent = group[0].parent)) {
+                                ok = false; break   // 3dp 余量：比例是估的
+                            }
                         }
                         if (!ok) break
                     }
@@ -524,9 +545,67 @@ fun layoutVertical(
     /** 冲突裁剪掉的节点：重排时永远不再放回来。 */
     val dropped = HashSet<String>()
 
-    /** 按当前的父 x / 上一轮真实 y 重新编排所有行。冲突裁剪后要重排，所以做成函数。 */
-    fun buildLines() {
-        lines = ArrayList<VLine>()
+    /**
+     * 关联列**实际占着的纵向区间**（用上一轮真实 y 估）。左右各一段。
+     *
+     * 关联节点全挂在中心上，所以它们只可能出现在中心那一行附近；主链往下走的
+     * 那些行根本没有东西，宽度不该被它们扣掉（S104）。旧版无条件把两列 92dp
+     * 从主列里扣走，于是主列只剩 132dp：7 个子话题只能一个一行、竖着摞成一条，
+     * 左右两片全空——主力机截图就是这样。
+     */
+    fun sideBand(list: List<LayerNode>): Pair<Float, Float>? {
+        if (list.isEmpty()) return null
+        var lo = Float.POSITIVE_INFINITY
+        var hi = Float.NEGATIVE_INFINITY
+        for (n in list) {
+            val y = prevY[n.title] ?: continue
+            val h = boxes.getValue(n.title).h
+            lo = min(lo, y - h / 2f)
+            hi = max(hi, y + h / 2f)
+        }
+        return if (lo <= hi) lo to hi else null
+    }
+
+    /**
+     * 一个节点**连它自己的子树**需要多宽。
+     *
+     * 折行时按它算，而不是按框宽算：一个只占 84dp 的父如果有 2 个 76dp 的孩子，
+     * 它需要 158dp 的槽位；按 84dp 排行会把它塞到边角，孩子只能横着跑出去，
+     * 于是走廊互相挡、最后整块被丢（真机「学习」图上 Fitts 就是这么丢的）。
+     */
+    fun needWidth(n: LayerNode): Float {
+        val kids = layered.nodes.filter { it.parent == n.title && it.side == n.side && it.title !in dropped }
+        if (kids.isEmpty()) return boxes.getValue(n.title).w
+        val kw = kids.sumOf { boxes.getValue(it.title).w.toDouble() }.toFloat() + lineGap * (kids.size - 1)
+        return max(boxes.getValue(n.title).w, kw)
+    }
+
+    /**
+     * 排版一套行。`permissive` = 允许把关联列没占着的那一侧宽度收回来。
+     *
+     * 为什么要两套（S104）：放宽宽度在「一堆窄孩子」的图上能一行放 2~3 个，
+     * 是明显改善；但在「几个宽孩子」的图上，父被摊得更开，它们的子块就没有
+     * 干净的行可放，反而会丢节点。所以两套都排，**谁能放下更多节点用谁**，
+     * 打平时用放宽的那套（同样多节点，当然选更会用空间的那个）。
+     */
+    fun planLines(permissive: Boolean): ArrayList<VLine> {
+        val out = ArrayList<VLine>()
+        val bandL = sideBand(leftNodes)
+        val bandR = sideBand(rightNodes)
+
+        /** 这一行的可用横向范围：哪一侧的关联列在这条带子上没东西，就把那一侧还回来。 */
+        fun boundsFor(items: List<LayerNode>): Pair<Float, Float> {
+            if (!permissive) return mainLeft to mainRight
+            val ys = items.mapNotNull { prevY[it.title] }
+            if (ys.isEmpty()) return mainLeft to mainRight      // 第一轮还不知道 y：保守
+            val h = items.maxOf { boxes.getValue(it.title).h }
+            val top = ys.min() - h / 2f
+            val bot = ys.max() + h / 2f
+            val l = if (bandL != null && bandL.first < bot && bandL.second > top) mainLeft else margin
+            val r = if (bandR != null && bandR.first < bot && bandR.second > top) mainRight else vw - margin
+            return l to r
+        }
+
         for (side in listOf(Side.UP, Side.DOWN)) {
             val mine = layered.nodes.filter { it.side == side && it.title !in dropped }
             if (mine.isEmpty()) continue
@@ -534,19 +613,30 @@ fun layoutVertical(
             for (g in mine.map { it.gen }.distinct().sorted()) {
                 val items = mine.filter { it.gen == g }
                 if (g <= 1) {
-                    for (line in packLines(items, mainW)) {
-                        val xs = spreadRow(line)
-                        lines.add(VLine(side, g, line, line.maxOf { boxes.getValue(it.title).h }).also { it.xs = xs })
+                    // 折行带宽与行内定位用**同一个**范围：否则会先按 132dp 折成一列，
+                    // 再拿 340dp 去摊，行数已经错了（S104）。
+                    val (bl, br) = boundsFor(items)
+                    for (line in packLines(items, br - bl)) {
+                        val xs = spreadRow(line, bl, br)
+                        out.add(VLine(side, g, line, line.maxOf { boxes.getValue(it.title).h }).also { it.xs = xs })
                         for ((i, n) in line.withIndex()) parentX[n.title] = xs[i]
                     }
                 } else {
                     for (v in deepLines(side, g, items, parentX, deepL, deepR)) {
-                        lines.add(v)
+                        out.add(v)
                         for ((i, n) in v.items.withIndex()) parentX[n.title] = v.xs!![i]
                     }
                 }
             }
         }
+        return out
+    }
+
+    /** 两套各排一次，放下的节点多者胜；打平用放宽的那套。 */
+    fun buildLines() {
+        val strict = planLines(permissive = false)
+        val loose = planLines(permissive = true)
+        lines = if (loose.sumOf { it.items.size } >= strict.sumOf { it.items.size }) loose else strict
     }
 
     fun linesOf(side: Side): List<VLine> = lines.filter { it.side == side }
@@ -691,11 +781,20 @@ fun layoutVertical(
         cy = cy,
     )
 
+    var fed = false
     for (round in 0 until 5) {
         buildLines()
         relayout()
         val bad = conflicts()
-        if (bad.isEmpty()) break
+        if (bad.isEmpty() && fed) break
+        if (!fed) {
+            // 第一轮用的是「保守宽度」：关联列还占着两侧。把真实 y 喂回去重排一次，
+            // 才开始知道哪些行的两侧其实是空的（S104）。
+            prevY.clear()
+            for ((t, p) in positions) prevY[t] = p.y
+            fed = true
+            if (bad.isEmpty()) continue
+        }
         // S102：深层行的编排依赖**真实 y**（斜线会不会扫到别的框，跟行距直接相关）。
         // 所以把上一轮的真实 y 喂回去，下一轮重新选行——而不是留在原地硬裁。
         prevY.clear()
@@ -724,7 +823,9 @@ fun layoutVertical(
         centerBox = centerBox,
         cx = cx,
         cy = cy,
-        hidden = layered.hidden + clipped + conflictDropped + positions.size - inside.size,
+        // 没能落位的（走廊全挡、放不下）也要计入：不报数等于谎报「图上是全部」
+        hidden = layered.hidden + clipped + conflictDropped +
+            positions.size - inside.size + layered.nodes.count { it.title !in positions },
         edges = edges.filter {
             it.to in inside && (it.from == layered.center || it.from in inside)
         },
