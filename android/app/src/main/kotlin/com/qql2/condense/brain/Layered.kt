@@ -113,13 +113,35 @@ fun expandLayered(
             ),
         )
     }
-    var hidden = (ring1.size - picked1.size).coerceAtLeast(0)
-    if (depth <= 1) return Layered(center, nodes, hidden)
-    // 关联节点的邻居不展开，但要**如实记账**——它们不进 frontier，
-    // 所以这段必须在循环外单独数，否则「未展开」会少算（写错过一次）
-    for (n in nodes.filter { it.side == Side.SIDE }) {
-        hidden += linksOf(n.title).count { it.to != center && it.to !in seen }
+    // 「还有 N 个未展开」的 N 是什么（S105）
+    //
+    // 旧口径是「这次展开因为配额/冲突没画出来的个数」。它有个致命问题：
+    // 档位越低，压根不去尝试展开，N 就是 0；档位越高，尝试得多、失败也多，N 反而变大。
+    // 于是真机上出现「全图说还有 1 个，标准说一个都没有」——用户直接读成 bug。
+    //
+    // 现在的口径是**存在但没画出来的相关节点数**：从中心沿关系走遍整个可达子图，
+    // 减去已经放进图里的。它天然单调——画得越多，剩下的越少；
+    // 也和 BrainLayoutTest 里那条「hidden 必须等于 全部 - 画出来的」一致。
+    fun countUnshown(): Int {
+        val visited = HashSet<String>(seen)
+        visited.add(center)
+        // **从所有已知节点一起出发**：只从中心走的话，一到「已经画出来的那些」
+        // 就被当成走过了不再展开，永远看不到它们外面还有谁（写错过一次）。
+        val queue = ArrayDeque(visited)
+        var n = 0
+        while (queue.isNotEmpty()) {
+            val t = queue.removeFirst()
+            for (l in linksOf(t)) {
+                if (!visited.add(l.to)) continue
+                n++
+                if (n >= 9999) return n          // 上限：数字只是提示，不值得为它把库走穿
+                queue.add(l.to)
+            }
+        }
+        return n
     }
+
+    if (depth <= 1) return Layered(center, nodes, countUnshown())
 
     // 只让主链节点继续展开：关联节点是弱关系，展开它会把图撑成网
     var frontier = nodes.filter { it.side != Side.SIDE }
@@ -145,10 +167,7 @@ fun expandLayered(
             var taken = 0
             for (l in cands) {
                 val overCap = taken >= cap.perParent || used >= cap.perLayer
-                if (overCap && l.to !in keep) {
-                    hidden++
-                    continue
-                }
+                if (overCap && l.to !in keep) continue   // 没画出来的都由 countUnshown 计
                 if (!seen.add(l.to)) continue
                 val child = LayerNode(
                     title = l.to,
@@ -166,7 +185,7 @@ fun expandLayered(
         }
         frontier = next
     }
-    return Layered(center, nodes, hidden)
+    return Layered(center, nodes, countUnshown())
 }
 
 /** 竖向树布局的结果。 */

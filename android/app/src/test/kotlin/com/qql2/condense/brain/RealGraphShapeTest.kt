@@ -129,7 +129,20 @@ class RealGraphShapeTest {
         )
         assertEquals("展开出的 11 个节点一个都不该被裁（hidden=${l.hidden}）", 11, l.positions.size)
         for (t in g2) assertTrue("「$t」被裁掉了，下方明明还有空间", t in l.positions)
-        assertEquals("只剩展开阶段本就该记的 2 个未展开", 2, l.hidden)
+        // 「未展开」的口径（S105）：库里与这张图相关的节点数 - 画出来的节点数。
+        // 不再是「这次因为配额/冲突丢掉的个数」——那个数会随档位反着走。
+        val reachable = HashSet<String>().apply {
+            add(center)
+            val q = ArrayDeque(listOf(center))
+            while (q.isNotEmpty()) {
+                for (l in adj[q.removeFirst()].orEmpty()) if (add(l.first)) q.add(l.first)
+            }
+        }
+        assertEquals(
+            "未展开 = 可达 ${reachable.size} - 画出 ${l.positions.size + 1}（含中心）",
+            reachable.size - l.positions.size - 1,
+            l.hidden,
+        )
 
         // 放宽的是「穿框」，S97 的「深层线不许交叉」原样保留。
         val cp = Pt(l.cx, l.cy)

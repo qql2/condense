@@ -645,4 +645,31 @@ class LayoutNoCrossTest {
         val xs = gen1.values.map { it.x }
         assertTrue("横向没铺开：${xs.minOrNull()}..${xs.maxOrNull()}", xs.max() - xs.min() > 200f)
     }
+
+    /**
+     * 档位越低，「未展开」不能更少（S105）。
+     *
+     * 用户实测到反过来的情况：全图（3 层）说「还有 1 个未展开」，标准（1 层）一个都没有。
+     * 旧口径是「这次因配额/冲突丢掉的个数」——低档位压根不尝试展开，所以是 0；
+     * 高档位尝试得多、失败也多，数字反而变大，读起来就是「看得越全，缺得越多」。
+     * 现在口径是「可达但没画出来」，它必须随层数单调不增。
+     */
+    @Test
+    fun `档位越低_未展开数不该更少`() {
+        val g = Graph()
+        val r = ring(parents = 1, children = 6, jumps = 1)
+        for (n in r) g.edge("中心", n.title, n.edgeType)
+        for (i in 0 until 6) {
+            g.edge("子级$i", "孙$i", "Child")
+            g.edge("孙$i", "曾孙$i", "Child")
+        }
+        val h1 = expandLayered("中心", r, g::of, depth = 1, caps = caps()).hidden
+        val h2 = expandLayered("中心", r, g::of, depth = 2, caps = caps()).hidden
+        val h3 = expandLayered("中心", r, g::of, depth = 3, caps = caps()).hidden
+        assertTrue(
+            "depth1=$h1 depth2=$h2 depth3=$h3：层数越多，剩下的不能更多",
+            h1 >= h2 && h2 >= h3,
+        )
+        assertTrue("低档位必须承认有东西没画（旧口径这里是 0）", h1 > 0)
+    }
 }
