@@ -91,7 +91,8 @@ class EdgeLabelsTest {
     }
 
     @Test
-    fun `长边的标签仍然贴着 58% 的位置`() {
+    fun `长边的标签落在两框中间_不再偏到五十八点`() {
+        // S118 用户裁决：长边明明有一大段空白，标签就该在正中间。
         val far = Pt(cx + 300f, cy + 60f)
         val out = placeEdgeLabels(
             cx, cy, center,
@@ -100,7 +101,68 @@ class EdgeLabelsTest {
         val s = out.getValue("远")
         val dx = far.x - cx; val dy = far.y - cy
         val t = ((s.x - cx) * dx + (s.y - cy) * dy) / (dx * dx + dy * dy)
-        assertTrue("长边上的标签不该被推走（t=$t）", abs(t - 0.58f) < 0.08f)
+        assertTrue("长边上的标签应当在中段（t=$t）", abs(t - 0.5f) < 0.06f)
+    }
+
+    @Test
+    fun `深层边的标签跟的是父到子这条线_不是中心的射线`() {
+        // 线上看到的「飘影」：第二层→第三层那一大段空白里，标签全挤在屏幕中间几列叠成竖排。
+        // 根因是旧算法把所有边都当成「中心 → 目标」的射线——第二层的父在横向几百 dp 之外，
+        // 算出来的落点和实际那条线毫无关系，于是全部堆到中心脚下互相避让。
+        val parent = Pt(60f, 470f)
+        val child = Pt(100f, 620f)
+        val out = placeEdgeLabels(
+            edges = listOf(BrainEdge("父", "子", "Base", "out")),
+            center = "中心",
+            cx = 180f,
+            cy = 400f,
+            centerBox = center,
+            positions = mapOf("父" to parent, "子" to child),
+            boxes = mapOf("父" to box(70f, 30f), "子" to box(80f, 30f)),
+        ) { 27f to 17f }
+        val s = out.getValue("子")
+        val dx = child.x - parent.x
+        val dy = child.y - parent.y
+        val t = ((s.x - parent.x) * dx + (s.y - parent.y) * dy) / (dx * dx + dy * dy)
+        assertTrue("应当落在父→子之间的中段（t=$t）", t > 0.4f && t < 0.62f)
+        // 到这条线的垂距：贴线放置时只有 h/2+1 ≈ 9.5dp 的偏移
+        val perp = abs((s.x - parent.x) * dy - (s.y - parent.y) * dx) / hypot(dx, dy)
+        assertTrue("标签离父→子这条线太远（垂距 $perp dp）", perp < 14f)
+    }
+
+    @Test
+    fun `多个深层边的标签各在各的线上_不叠成一列`() {
+        // 三个父各自一个子，纵向拉开。修好起点之后，标签应当跟着各自的线散开，而不是挤成一堆。
+        val parents = mapOf("甲" to Pt(60f, 470f), "乙" to Pt(180f, 470f), "丙" to Pt(300f, 470f))
+        val children = mapOf("甲子" to Pt(40f, 640f), "乙子" to Pt(180f, 640f), "丙子" to Pt(320f, 640f))
+        val pos = parents + children
+        val out = placeEdgeLabels(
+            edges = listOf(
+                BrainEdge("甲", "甲子", "Base", "out"),
+                BrainEdge("乙", "乙子", "Base", "out"),
+                BrainEdge("丙", "丙子", "Base", "out"),
+            ),
+            center = "中心",
+            cx = 180f,
+            cy = 400f,
+            centerBox = center,
+            positions = pos,
+            boxes = pos.mapValues { box(70f, 30f) },
+        ) { 27f to 17f }
+        assertEquals("三条边都应当拿到标签（实际 ${out.size}/3）", 3, out.size)
+        for ((title, s) in out) {
+            for ((other, o) in out) if (other != title) {
+                assertTrue("$title 与 $other 的标签叠在一起", !s.hits(o))
+            }
+        }
+        // 每个标签都该在**自己那条线**附近（垂距 < 14dp），不是被避让推到别处
+        for (e in listOf("甲" to "甲子", "乙" to "乙子", "丙" to "丙子")) {
+            val a = pos.getValue(e.first); val b = pos.getValue(e.second)
+            val s = out.getValue(e.second)
+            val dx = b.x - a.x; val dy = b.y - a.y
+            val perp = abs((s.x - a.x) * dy - (s.y - a.y) * dx) / hypot(dx, dy)
+            assertTrue("${e.second} 的标签不在自己那条线上（垂距 $perp dp）", perp < 14f)
+        }
     }
 
     @Test

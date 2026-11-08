@@ -631,20 +631,26 @@ fun BrainScreen(
         val edgeList = l.edges.ifEmpty {
             neighbors.map { BrainEdge(center, it.title, it.edgeType, it.dir) }
         }
-        val laid = edgeList
-            .filter { l.positions.containsKey(it.to) }
-            .mapNotNull { e ->
-                val tl = measurer.measure(AnnotatedString(edgeLabel(e.type, e.dir)), style = labelStyle)
-                e.to to (tl to (tl.size.width / density + 6f))
-            }.toMap()
+        // 一个节点只标一条边：同一 to 有多条边时，绘制层取 `firstOrNull { it.to == title }`
+        // 定颜色，这里也必须取同一条，否则标签写的是另一条边的关系，字和线对不上。
+        val seen = HashSet<String>()
+        val labelEdges = edgeList.filter { l.positions.containsKey(it.to) && seen.add(it.to) }
+        val laid = labelEdges.associate { e ->
+            val tl = measurer.measure(AnnotatedString(edgeLabel(e.type, e.dir)), style = labelStyle)
+            e.to to (tl to (tl.size.width / density + 6f))
+        }
         // 位置算法在 brain/EdgeLabels.kt（纯函数、有单测）。这里只喂尺寸、收落点。
+        //
+        // S118：喂的是**边**而不是「邻居列表」——标签必须按这条边自己的两端去算。
+        // 旧签名把所有边都当「中心 → 目标」的射线，多层图的标签就全挤到中心脚下了。
         val spots = placeEdgeLabels(
+            edges = labelEdges,
+            center = center,
             cx = l.cx,
             cy = l.cy,
             centerBox = l.centerBox,
             positions = l.positions,
             boxes = l.boxes,
-            order = laid.keys.toList(),
             sizeOf = { t ->
                 val (tl, w) = laid[t] ?: (null to 0f)
                 w to (tl?.size?.height?.div(density)?.plus(4f) ?: 0f)
