@@ -104,6 +104,9 @@ import com.qql2.condense.data.ReviewItem
 import com.qql2.condense.data.migratePrivateToPublic
 import com.qql2.condense.ui.BrainScreen
 import com.qql2.condense.ui.CondenseTheme
+import com.qql2.condense.ui.Handedness
+import com.qql2.condense.ui.LocalHandedness
+import com.qql2.condense.ui.mirroredFor
 import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.ExtractRunner
@@ -167,17 +170,28 @@ class MainActivity : ComponentActivity() {
                         .getOrDefault(ThemeMode.SYSTEM),
                 )
             }
-            CondenseTheme(mode) {
-                Surface(color = MaterialTheme.colorScheme.background) {
-                    AppRoot(
-                        themeMode = mode,
-                        onCycleTheme = { next ->
-                            mode = next
-                            AppPrefs.setThemeName(this, next.name)
-                        },
-                    )
+            // 手别（S119）：与外观同理，**首帧就要对**。真读一次而不是异步补，
+            // 否则左手用户每次冷启动都会先看到右手版镜像、再跳一下。
+            var hand by remember { mutableStateOf(Handedness.of(AppPrefs.handedness(this))) }
+            CompositionLocalProvider(LocalHandedness provides hand) {
+                CondenseTheme(mode) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        AppRoot(
+                            themeMode = mode,
+                            onCycleTheme = { next ->
+                                mode = next
+                                AppPrefs.setThemeName(this, next.name)
+                            },
+                            handedness = hand,
+                            onCycleHandedness = { next ->
+                                hand = next
+                                AppPrefs.setHandedness(this, next.wire)
+                            },
+                        )
+                    }
                 }
             }
+
         }
     }
 }
@@ -295,7 +309,10 @@ private fun CondenseNavBar(
             Modifier.fillMaxWidth().height(NAV_HEIGHT),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            tabs.forEach { tab ->
+            // 手别镜像（S119）：左手时整排反序——第一个 tab 从左手最难够到的左上外侧，
+            // 换到贴拇指的左侧。onSelect 传的还是 tab 本身，pager 用 indexOf 定位，
+            // 所以换的只是**显示顺序**，页面顺序和手势方向都不变。
+            tabs.mirroredFor(LocalHandedness.current).forEach { tab ->
                 NavItem(
                     tab = tab,
                     selected = tab == current,
@@ -368,6 +385,9 @@ private const val RELOAD_THROTTLE_MS = 1500L
 private fun AppRoot(
     themeMode: ThemeMode,
     onCycleTheme: (ThemeMode) -> Unit,
+    /** 手别（S119）。状态在 setContent 那一层持有：[LocalHandedness] 也从那儿提供。 */
+    handedness: Handedness,
+    onCycleHandedness: (Handedness) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -901,6 +921,8 @@ private fun AppRoot(
                     migrateMsg = migrateMsg,
                     themeMode = themeMode,
                     onCycleTheme = onCycleTheme,
+                    handedness = handedness,
+                    onCycleHandedness = onCycleHandedness,
                     debug = debug,
                     onToggleDebug = { on ->
                         debug = on

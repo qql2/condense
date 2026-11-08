@@ -36,6 +36,7 @@ object AppPrefs {
     private const val K_PRICE_IN = "price_in"
     private const val K_PRICE_OUT = "price_out"
     private const val K_REVIEW_ORDER = "review_order"
+    private const val K_HANDEDNESS = "handedness"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -53,8 +54,19 @@ object AppPrefs {
         p(ctx).edit().putString(K_REVIEW_ORDER, wire).apply()
     }
 
-    fun lastScreen(ctx: Context): String? = p(ctx).getString(K_SCREEN, null)
+    /**
+     * 用手习惯（S119）：`"right"` / `"left"`。没存过 = 右手（既有用户不受影响）。
+     *
+     * 存 wire 字符串而不是枚举序号，理由同 [reviewOrder]：以后若加「双手」之类的一档，
+     * 老值不会被解释成别的一档。读到不认识的值由 `Handedness.of` 兜回右手。
+     */
+    fun handedness(ctx: Context): String? = p(ctx).getString(K_HANDEDNESS, null)
 
+    fun setHandedness(ctx: Context, wire: String) {
+        p(ctx).edit().putString(K_HANDEDNESS, wire).apply()
+    }
+
+    fun lastScreen(ctx: Context): String? = p(ctx).getString(K_SCREEN, null)
     fun setLastScreen(ctx: Context, name: String) {
         p(ctx).edit().putString(K_SCREEN, name).apply()
     }

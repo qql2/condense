@@ -1,6 +1,7 @@
 package com.qql2.condense.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -86,26 +87,29 @@ fun QualityScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .padding(start = 16.dp, end = 16.dp, top = topSafeInset()),
+            .padding(top = topSafeInset()),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("质检台", style = Ty.screen())
-            Spacer(Modifier.weight(1f))
-            ActionPill(text = "重新读取", onClick = { tick++ })
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("质检台", style = Ty.screen())
+                // 「重新读取」在 S119 挪到底部拇指区：这一页只有这一枚动作，
+                // 而它原来待在右上角——全屏最难够到的地方，却要每次比对完点一次。
+            }
+
+            err?.let {
+                Text(
+                    "读不出提案：$it",
+                    style = Ty.body(),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
         }
 
-        err?.let {
-            Text(
-                "读不出提案：$it",
-                style = Ty.body(),
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-        }
-
+        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
         val list = items
         when {
             list == null -> Text("读取中…", style = Ty.caption())
@@ -139,6 +143,20 @@ fun QualityScreen(
                     )
                 }
                 item { Spacer(Modifier.height(24.dp)) }
+            }
+        }
+        }
+
+        // ── 底部拇指区（S119）────────────────────────────────────
+        // 只有一枚动作也放这里：单手时"有按钮"和"够得着"是两件事。
+        // 右手贴右、左手贴左，与其它页的 dock 同一条规矩。
+        ThumbDock {
+            val hand = LocalHandedness.current
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = if (hand.isLeft) Arrangement.Start else Arrangement.End,
+            ) {
+                ActionPill(text = "重新读取", onClick = { tick++ })
             }
         }
     }

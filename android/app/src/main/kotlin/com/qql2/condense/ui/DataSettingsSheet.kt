@@ -54,6 +54,9 @@ internal fun DataSettingsSheet(
     onOpenSync: () -> Unit,
     themeMode: ThemeMode,
     onCycleTheme: () -> Unit,
+    /** 手别（S119）：同一组里的「外观」一样是"这台机器的手感"，所以放在一起。 */
+    handedness: Handedness = Handedness.DEFAULT,
+    onCycleHandedness: () -> Unit = {},
     exitConfirm: Boolean,
     onToggleExitConfirm: (Boolean) -> Unit,
     debug: Boolean,
@@ -124,6 +127,19 @@ internal fun DataSettingsSheet(
                 title = "外观",
                 detail = themeMode.label,
                 onClick = onCycleTheme,
+            )
+            // 手别（S119）：一行两档，点了就切。不弹选择器——只有两档时，
+            // 多一次弹出就是多一次"我到底该选哪个"的停顿。
+            SettingRow(
+                title = "用手习惯",
+                detail = handedness.label + " · 点这里换" ,
+                onClick = onCycleHandedness,
+            )
+            Text(
+                "换手后：底部导航整排反序，贴边的主操作换到另一侧。按钮的文字和顺序不变。",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
             )
             SwitchRow(
                 title = "退出前确认",

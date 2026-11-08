@@ -400,18 +400,9 @@ fun ReviewScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        "结束",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clickable {
-                                Haptics.segmentTick(view)
-                                onSessionEnd()
-                                stage = "queue"
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
+                    // 「结束」不再放这里（S119）：它是这一页少数几个"能离开"的动作，
+                    // 而右上角正好是单手最难够的地方。现在它挪进底部推进条，
+                    // 与「下一张」同排——两个都是"这一页怎么走"，放一起才对。
                 }
                 // 进度条（S27）：从「第几张」变成「走了多远」。
                 // 用动画而不是直接跳：卡片切换是断的，进度条连续，才有「在推进」的感觉。
@@ -465,6 +456,12 @@ fun ReviewScreen(
                         onSkip = ::skip,
                         allDone = handled.containsAll(cardTodo.map { it.id }) && cardTodo.isNotEmpty(),
                         onNext = ::nextCard,
+                        // 结束本轮（S119 从页头挪下来）：和「下一张」同排，都是"往哪走"
+                        onEndSession = {
+                            Haptics.segmentTick(view)
+                            onSessionEnd()
+                            stage = "queue"
+                        },
                         // 目标归属（S75b）：只有选了目标时才给（没目标时这一行不该出现）
                         inGoalOf = { id -> inGoalOf(n.title, id) },
                         onToggleGoal = { id, next -> n.title.let { t -> toggleGoal(t, id, next) } },
@@ -587,57 +584,30 @@ private fun QueuePage(
     // 进场窗口（S29）：这段时间内的条目按序号错开，之后划进来的一律直接出现。
     // 窗口 = 最后一条的延迟 + 一档淡入（6×20 + 120 = 240ms）。
     var settled by remember { mutableStateOf(false) }
+    // 目标管理抽屉（S119 跟着胶囊下沉）：状态提到函数级，
+    // 因为触发它的胶囊现在在底部拇指区、而抽屉本身是浮层，两边不在同一个 run 块里了。
+    var showGoals by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay((Motion.STAGGER_MAX * Motion.STAGGER + Motion.FAST).toLong())
         settled = true
     }
-    // 顶部安全区（S73）：MainActivity 不再统一留白。队列页是「标题固定 + 列表滚动」，
-    // 标题自己避开状态栏/挖孔。
+    // S119：结构从「标题 + 一排选择器 + 列表」改成「标题 + 列表 + 底部拇指区」。
+    //
+    // 下沉的三件东西（切目标 / 换排序 / 开始）共同点是：**点完就改变接下来看什么**，
+    // 而且每天都要点。它们原来排在标题下面——阅读顺序是对的（先选再看），
+    // 但手要跨过半屏才够得着；而列表本身反而不用点，点条目才展开。
+    //
+    // 顶部只剩只读信息：在哪个目标里、这一轮多少张。扫一眼就能往下看列表。
     Column(
         Modifier
             .fillMaxSize()
-            .padding(start = 20.dp, end = 20.dp, top = topSafeInset()),
+            .padding(top = topSafeInset()),
     ) {
-        Spacer(Modifier.height(20.dp))
-        Text("复习", style = Ty.screen())
-        // 学习目标：一行胶囊选择器。**选中就按它过滤**，不需要再配一个开关。
-        // 目标胶囊（S66）：**永远显示**。
-        // 原来整行被 `if (goals.isNotEmpty())` 包着——新库里一个目标都没有时，
-        // 复习页连「建目标」的影子都看不到，用户只能猜「这东西是不是在别处」。
-        //
-        // 末尾那枚「＋」是入口：目标在复习页最有用，就该在这儿能建、能切、能删。
-        // 弹的是与知识库页同一份 GoalsSheet，不是又写一套。
-        run {
-            var showGoals by remember { mutableStateOf(false) }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                GoalChip("全部", selected = activeGoal == null) { onSelectGoal(null) }
-                goals.forEach { g ->
-                    // 标题长，胶囊只给到 12 个字；完整标题在下面那行说明里
-                    val label = if (g.title.length > 12) g.title.take(12) + "…" else g.title
-                    GoalChip(label, selected = g.id == activeGoal?.id) { onSelectGoal(g.id) }
-                }
-                // 文案固定写「＋ 新建」，不随状态变：只有一枚「＋」时，
-                // 用户得先猜它是「新建」还是「更多」——而这一枚恰恰是唯一的功能入口。
-                GoalChip("＋ 新建", selected = false) { showGoals = true }
-            }
-            if (showGoals) {
-                GoalsSheet(
-                    goals = goals,
-                    currentGoalId = activeGoal?.id,
-                    onSwitch = onSelectGoal,
-                    onCreate = onCreateGoal,
-                    onRename = onRenameGoal,
-                    onDelete = onDeleteGoal,
-                    onReload = onReload,
-                    onDismiss = { showGoals = false },
-                )
-            }
-            // 当前目标里放了什么：只列前三名，完整清单在脑图和知识库里
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Spacer(Modifier.height(20.dp))
+            Text("复习", style = Ty.screen())
+            // 当前目标里放了什么：只列前三名，完整清单在脑图和知识库里。
+            // 这行是**只读**的——切目标在下面的拇指区，这里只回答"我现在在哪个目标里"。
             activeGoal?.let { g ->
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -649,83 +619,42 @@ private fun QueuePage(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        Spacer(Modifier.height(6.dp))
-        // 排序口径（S117）：三枚胶囊，一眼看得出「现在按什么排、还能怎么排」。
-        // 不用下拉菜单——只有三档，展开一次多一步操作，还藏住了另外两个选项。
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ReviewOrder.entries.forEach { o ->
-                val sel = o == order
-                Box(
-                    Modifier
-                        .background(
-                            if (sel) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            Rd.pill,
-                        )
-                        .clickable(enabled = !sel) { onOrder(o) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        o.label,
-                        style = Ty.caption(),
-                        color = if (sel) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            Spacer(Modifier.height(6.dp))
             Text(
-                order.hint,
-                style = Ty.caption(),
-                modifier = Modifier.padding(start = 2.dp, top = 5.dp),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (queue.isEmpty()) "队列是空的" else "本轮 ${queue.size} 张 · " +
-                "${queue.sumOf { com.qql2.condense.review.pendingItems(it.node, today, LocalDateTime.now(), it.allowed).size }} 条要过",
-            style = Ty.row(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(Sp.xl))
-        if (queue.isEmpty()) {
-            Text(
-                if (activeGoal != null) {
-                    "这个目标里没有要复习的内容。\n\n" +
-                        "目标模式只排被标成「核心 / 相关」的**条目**（句子、关系说明），" +
-                        "而且它们所在的节点还得是「正式/你的」、且今天到期。" +
-                        "想让某几句进队列，去节点抽屉里给它们点上档位；想看整个库就切回「全部」。"
-                } else {
-                    "还没有要复习的内容。\n\n" +
-                        "复习队列只排「正式」和「你的」节点——候选还没过你的眼，不算数。" +
-                        "先去脑图里把学过的节点认可，它们就会排进这里。"
-                },
-                style = MaterialTheme.typography.bodyMedium,
+                if (queue.isEmpty()) "队列是空的" else "本轮 ${queue.size} 张 · " +
+                    "${queue.sumOf { com.qql2.condense.review.pendingItems(it.node, today, LocalDateTime.now(), it.allowed).size }} 条要过",
+                style = Ty.row(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        } else {
-            val startSrc = remember { MutableInteractionSource() }
-            Box(
-                Modifier
-                    .pillSurface(MaterialTheme.colorScheme.primary)
-                    .pressScale(startSrc, pressedScale = 0.94f)
-                    .clickable(interactionSource = startSrc, indication = null) { onStart() }
-                    .padding(horizontal = 28.dp, vertical = 12.dp),
-            ) {
+            // 排序口径的解释（S117 的 hint）。放只读区而不是紧贴胶囊：
+            // 底部那条放不下第二行小字，而这句话是"我为什么看到这个顺序"，读一次就够。
+            Spacer(Modifier.height(2.dp))
+            Text(order.hint, style = Ty.caption())
+        }
+        Spacer(Modifier.height(Sp.sm))
+        if (queue.isEmpty()) {
+            // 空态占住列表那块位置（weight）：底部拇指区仍然贴在屏幕最下方，
+            // 想换目标或换排序，手不用先读完这段解释再往上找按钮。
+            Box(Modifier.weight(1f).padding(horizontal = 20.dp)) {
                 Text(
-                    "开始复习",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    if (activeGoal != null) {
+                        "这个目标里没有要复习的内容。\n\n" +
+                            "目标模式只排被标成「核心 / 相关」的**条目**（句子、关系说明），" +
+                            "而且它们所在的节点还得是「正式/你的」、且今天到期。" +
+                            "想让某几句进队列，去节点抽屉里给它们点上档位；想看整个库就切回「全部」。"
+                    } else {
+                        "还没有要复习的内容。\n\n" +
+                            "复习队列只排「正式」和「你的」节点——候选还没过你的眼，不算数。" +
+                            "先去脑图里把学过的节点认可，它们就会排进这里。"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.height(20.dp))
-            Text(
-                "顺序：没复习过的新卡在前，其余按最早到期升序。",
-                style = Ty.caption(),
-            )
-            Spacer(Modifier.height(8.dp))
-            LazyColumn {
+        } else {
+            // 列表只吃中间剩余高度（weight 1f）：dock 因此永远贴底，
+            // 不会因为队列长短而在屏幕中间浮动。
+            LazyColumn(Modifier.weight(1f).padding(horizontal = 20.dp)) {
                 itemsIndexed(queue) { i, e ->
                     val n = e.node
                     // 队列条目也做交错进场：一屏 10 来条同时出现会糊成一片。
@@ -766,6 +695,122 @@ private fun QueuePage(
                 }
             }
         }
+
+        // ── 底部拇指区（S119）──────────────────────────────────────────
+        //
+        // 三件事全在这里：切目标 / 换排序 / 开始。前两件每天都会动，
+        // 第三件是这一页的**唯一主操作**——它原来在列表上方，拇指要跨半屏。
+        //
+        // 布局：第一行目标胶囊（可横滑），第二行「排序 + 开始」。
+        // 不把开始单独占一整行：它和排序语义不同（一个改怎么看、一个开始做），
+        // 但同排才看得出主次，而多一行会白白吃掉列表的可视高度。
+        val hand = LocalHandedness.current
+        val ready = queue.isNotEmpty()
+        // 交互源在**外层**建一次：StartButton 会被 if/else 两处调用（按手别换边），
+        // 若 remember 写在里面，切手别时两侧的 slot 会各自重建，按压态就断开了。
+        val startSrc = remember { MutableInteractionSource() }
+
+        @Composable
+        fun OrderChips() {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // 三档一次看全，不用下拉：只有三个选项，展开一次多一步还藏住另外两个
+                ReviewOrder.entries.forEach { o ->
+                    val sel = o == order
+                    Box(
+                        Modifier
+                            .background(
+                                if (sel) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                Rd.pill,
+                            )
+                            .clickable(enabled = !sel) { onOrder(o) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            o.label,
+                            style = Ty.caption(),
+                            color = if (sel) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        @Composable
+        fun StartButton() {
+            Box(
+                Modifier
+                    .pillSurface(
+                        if (ready) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                    .pressScale(startSrc, pressedScale = 0.94f)
+                    .clickable(interactionSource = startSrc, indication = null, enabled = ready) { onStart() }
+                    .padding(horizontal = 18.dp, vertical = 9.dp),
+            ) {
+                Text(
+                    if (ready) "开始复习" else "队列是空的",
+                    style = Ty.row(),
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (ready) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        ThumbDock {
+            // 目标胶囊：**永远显示**（S66）。新库里一个目标都没有时，
+            // 这一行仍然给出「全部 / ＋新建」——否则用户连"目标在哪儿建"都看不到。
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                GoalChip("全部", selected = activeGoal == null) { onSelectGoal(null) }
+                goals.forEach { g ->
+                    // 标题长，胶囊只给到 12 个字；完整标题在上面那行说明里
+                    val label = if (g.title.length > 12) g.title.take(12) + "…" else g.title
+                    GoalChip(label, selected = g.id == activeGoal?.id) { onSelectGoal(g.id) }
+                }
+                // 文案固定写「＋ 新建」，不随状态变：只有一枚「＋」时，
+                // 用户得先猜它是「新建」还是「更多」——而这一枚恰恰是唯一的功能入口。
+                GoalChip("＋ 新建", selected = false) { showGoals = true }
+            }
+            // 主按钮贴**手别那一侧**：右手在右、左手在左。排序留在另一侧，
+            // 让"开始"永远落在拇指最短的那段距离上。
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Sp.sm),
+            ) {
+                if (hand.isLeft) {
+                    StartButton()
+                    Spacer(Modifier.weight(1f))
+                }
+                OrderChips()
+                if (!hand.isLeft) {
+                    Spacer(Modifier.weight(1f))
+                    StartButton()
+                }
+            }
+        }
+
+        if (showGoals) {
+            GoalsSheet(
+                goals = goals,
+                currentGoalId = activeGoal?.id,
+                onSwitch = onSelectGoal,
+                onCreate = onCreateGoal,
+                onRename = onRenameGoal,
+                onDelete = onDeleteGoal,
+                onReload = onReload,
+                onDismiss = { showGoals = false },
+            )
+        }
     }
 }
 
@@ -784,6 +829,8 @@ private fun CardPage(
     onSkip: (PendingItem) -> Unit,
     allDone: Boolean,
     onNext: () -> Unit,
+    /** 结束本轮（S119）：原来是页头右上角那枚「结束」，现在挪进底部推进条。 */
+    onEndSession: () -> Unit = {},
     /** 考试面板（S19/D18）：由 ReviewScreen 提供，状态也留在那边，这里只给位置 */
     quizSlot: @Composable () -> Unit = {},
     /** 条目 → 在不在目标里（S75b）。没有目标时 showGoal=false，这一行不出现 */
@@ -836,6 +883,11 @@ private fun CardPage(
             }
         }
         // 底部推进区：全部条目处理完才亮（D23：什么时候算过完一张卡，由人决定）
+        //
+        // S119：这一条从「一枚通栏按钮」变成「主推进 + 结束本轮」。
+        // 「结束」原来在页头右上角，是全屏最难够到的一角；而它和「下一张」是同一类动作
+        // （都是"这一页怎么走"），并排放在拇指区才符合操作顺序。
+        // 主按钮贴手别那一侧，结束在另一侧——两个都够得着，但主次一眼分得清。
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -844,22 +896,19 @@ private fun CardPage(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
             val ready = allDone
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .pillSurface(
-                        if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    )
-                    .clickable(enabled = ready) { onNext() }
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center,
+            val hand = LocalHandedness.current
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Sp.sm),
             ) {
-                Text(
-                    if (ready) "下一张" else "把这一卡的条目过完再走",
-                    style = Ty.section(),
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (ready) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (hand.isLeft) {
+                    CardNextButton(ready, onNext, Modifier.weight(1f))
+                    ActionPill(text = "结束本轮", onClick = onEndSession)
+                } else {
+                    ActionPill(text = "结束本轮", onClick = onEndSession)
+                    CardNextButton(ready, onNext, Modifier.weight(1f))
+                }
             }
         }
         err?.let { m ->
@@ -877,6 +926,38 @@ private fun CardPage(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
+    }
+}
+
+/**
+ * 卡片页的主推进按钮（S119 抽出）。
+ *
+ * 抽出来只为一个原因：它要在「左手 / 右手」两个分支里各出现一次
+ * （贴拇指那一侧不同），而一个通栏按钮的样式细节有六七行——
+ * 复制两遍，以后改文案或圆角必然只改一处。
+ *
+ * 文案本身就是状态：不能走的时候写清**为什么**不能走
+ * （"把这一卡的条目过完再走"），而不是把「下一张」变灰了事。
+ */
+@Composable
+private fun CardNextButton(ready: Boolean, onNext: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .pillSurface(
+                if (ready) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceVariant,
+            )
+            .clickable(enabled = ready) { onNext() }
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (ready) "下一张" else "把这一卡的条目过完再走",
+            style = Ty.row(),
+            fontWeight = FontWeight.SemiBold,
+            color = if (ready) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

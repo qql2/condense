@@ -166,6 +166,10 @@ fun DataScreen(
     onRenameGoal: (String, String) -> Unit = { _, _ -> },
     /** 删除目标：传 id。**不可撤销**，界面先确认。 */
     onDeleteGoal: (String) -> Unit = {},
+    /** 手别（S119）：只影响界面镜像与底部拇指区的主次侧。 */
+    handedness: Handedness = Handedness.DEFAULT,
+    /** 切换手别：右手 ↔ 左手。写在本机偏好里，不同步。 */
+    onCycleHandedness: (Handedness) -> Unit = {},
 ) {
     /** 成本明细抽屉（S34） */
     var showCost by remember { mutableStateOf(false) }
@@ -297,6 +301,12 @@ fun DataScreen(
     // 整页可滚。之前是「一堆固定卡片 + LazyColumn(weight(1f))」：卡片总高一旦超过屏高，
     // weight 会被压成 0，列表就整块不可滚——开调试模式多两张卡正好越过这条线。
     // 现在卡片和结果都在同一个滚动容器里，多高都能滚。
+    //
+    // S119：外面套一层 Box，底部那 72dp 让给拇指区（[ThumbDock]）。
+    // 页头的「设置 / 重新读取」整块挪进 dock——它们原来在 S70 被放到页头，
+    // 理由是"放页尾要滚一屏才够得着"；但页头本身就是屏幕另一端，
+    // 单手够不着和要滚一屏是同一件事的两种表现。固定在底部两条都解决。
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier
             .fillMaxSize()
@@ -305,7 +315,9 @@ fun DataScreen(
             // 顶部安全区**放在 verticalScroll 之后**（S73）：它是滚动内容的内边距，
             // 滚上去时跟着一起走，页头就能穿过状态栏/挖孔区。
             // 放到 verticalScroll 前面就变回「固定留白、内容进不去」。
-            .padding(top = topSafeInset()),
+            .padding(top = topSafeInset())
+            // 最后一段内容别被 dock 盖住：dock 是叠在滚动层之上的固定条
+            .padding(bottom = 72.dp),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
@@ -326,15 +338,6 @@ fun DataScreen(
                     },
                 )
             }
-            // 设置入口放页头（S70）：放页尾得滚过一屏材料才够得着，
-            // 而它是「想改点东西」时第一个要找到的。
-            ActionPill(text = "设置", onClick = { showSettings = true })
-            Spacer(Modifier.width(6.dp))
-            ActionPill(
-                text = if (loading) "读取中…" else "重新读取",
-                onClick = onReload,
-                enabled = !loading,
-            )
         }
 
         // 切库入口收进「设置」抽屉（S70）。页头状态条上那个「库」仍然是一键直达，
@@ -802,6 +805,8 @@ fun DataScreen(
                 },
                 themeMode = themeMode,
                 onCycleTheme = { onCycleTheme(themeMode.next()) },
+                handedness = handedness,
+                onCycleHandedness = { onCycleHandedness(handedness.next()) },
                 exitConfirm = exitConfirm,
                 onToggleExitConfirm = onToggleExitConfirm,
                 debug = debug,
@@ -822,6 +827,54 @@ fun DataScreen(
             EmptyHint(s, debug = debug)
         }
         }
+    }
+
+    // ── 底部拇指区（S119）────────────────────────────────────────────
+    //
+    // 这里放三件事：**换库 / 重新读取 / 设置**。判据是"改变接下来看什么"——
+    // 换库换的是整页的数据来源，重新读取会改变所有卡片上的数字，
+    // 设置则是这一页唯一的配置入口。三者都属于每天会用、但原来都在屏幕顶端的动作。
+    //
+    // 主次：**设置与读取贴拇指那一侧，库在另一侧**。手别镜像时整组跟着换边，
+    // 而不是把每个按钮各自镜像——那样按顺序读起来会变成「设置、读取、库」，
+    // 与视觉重量相反的排法反而更难找。
+    ThumbDock(Modifier.align(Alignment.BottomCenter)) {
+        val libLabel = libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认"
+        val libPill: @Composable () -> Unit = {
+            ActionPill(
+                // 带上当前库名：切库这件事最怕"不知道自己现在在哪个库"
+                text = "库 · $libLabel",
+                onClick = { pick = true },
+            )
+        }
+        val reloadPill: @Composable () -> Unit = {
+            ActionPill(
+                text = if (loading) "读取中…" else "重新读取",
+                onClick = onReload,
+                enabled = !loading,
+            )
+        }
+        val settingsPill: @Composable () -> Unit = {
+            ActionPill(text = "设置", onClick = { showSettings = true })
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Sp.sm),
+        ) {
+            if (handedness.isLeft) {
+                settingsPill()
+                reloadPill()
+                Spacer(Modifier.weight(1f))
+                libPill()
+            } else {
+                libPill()
+                Spacer(Modifier.weight(1f))
+                reloadPill()
+                settingsPill()
+            }
+        }
+    }
     }
 }
 
