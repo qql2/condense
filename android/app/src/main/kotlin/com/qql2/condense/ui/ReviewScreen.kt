@@ -67,6 +67,7 @@ import com.qql2.condense.data.Srs
 import com.qql2.condense.data.todayShanghai
 import com.qql2.condense.haptic.Haptics
 import com.qql2.condense.review.PendingItem
+import com.qql2.condense.review.ReviewOrder
 import com.qql2.condense.review.buildQueue
 import com.qql2.condense.review.pendingItems
 import java.time.LocalDateTime
@@ -169,9 +170,25 @@ fun ReviewScreen(
     // 选择记在本机（不改 goals.json，那是 PC 端质检台的文件，手机端只读）；
     // **状态由 MainActivity 持有**——数据页也能切，两处必须是同一个值。
     val activeGoal = remember(goalId, goals) { goals.goals.firstOrNull { it.id == goalId } }
+    // 连接数（S117）：一个节点被越多条关系牵着，越是这张网的结构节点。
+    // 边在节点文件里是**每节点一条出边**，所以两头各记一次；
+    // 反过来存的（A→B 与 B→A）是两条真实关系，算两次是对的。
+    val degree = remember(nodes) {
+        // 用 HashSet 命中，别在内层循环里扫全表：库大起来（上千节点）那是几十万次比较
+        val known = nodes.mapTo(HashSet()) { it.title }
+        val d = HashMap<String, Int>()
+        for (n in nodes) for (e in n.edges) {
+            if (e.to !in known) continue   // 悬空边不算：图上根本没有它
+            d[n.title] = (d[n.title] ?: 0) + 1
+            d[e.to] = (d[e.to] ?: 0) + 1
+        }
+        d
+    }
+    // 排序口径记在本机（S117）。默认「到期」，与旧行为一致。
+    var order by remember { mutableStateOf(ReviewOrder.of(AppPrefs.reviewOrder(context))) }
     // S75：目标模式下队列按**条目**准入（核心+相关），每个节点带一张白名单
-    val dueQueue = remember(nodes, today, goalId, goals) {
-        buildQueue(nodes, today, now, activeGoal)
+    val dueQueue = remember(nodes, today, goalId, goals, order, degree) {
+        buildQueue(nodes, today, now, activeGoal, order, degree)
     }
     // 白名单按标题索引：会话用的是 title 列表（换卡只动下标），查白名单别再扫 dueQueue
     val allowedOf = remember(dueQueue) { dueQueue.associate { it.node.title to it.allowed } }
@@ -356,6 +373,12 @@ fun ReviewScreen(
             onRenameGoal = onRenameGoal,
             onDeleteGoal = onDeleteGoal,
             onReload = onReload,
+            order = order,
+            onOrder = { o ->
+                Haptics.segmentTick(view)
+                order = o
+                AppPrefs.setReviewOrder(context, o.wire)
+            },
             onStart = ::start,
         )
         "card" -> {
@@ -556,6 +579,9 @@ private fun QueuePage(
     onRenameGoal: (String, String) -> Unit,
     onDeleteGoal: (String) -> Unit,
     onReload: () -> Unit = {},
+    /** 当前排序口径（S117）。 */
+    order: ReviewOrder = ReviewOrder.DUE,
+    onOrder: (ReviewOrder) -> Unit = {},
     onStart: () -> Unit,
 ) {
     // 进场窗口（S29）：这段时间内的条目按序号错开，之后划进来的一律直接出现。
@@ -623,6 +649,36 @@ private fun QueuePage(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        Spacer(Modifier.height(6.dp))
+        // 排序口径（S117）：三枚胶囊，一眼看得出「现在按什么排、还能怎么排」。
+        // 不用下拉菜单——只有三档，展开一次多一步操作，还藏住了另外两个选项。
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ReviewOrder.entries.forEach { o ->
+                val sel = o == order
+                Box(
+                    Modifier
+                        .background(
+                            if (sel) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            Rd.pill,
+                        )
+                        .clickable(enabled = !sel) { onOrder(o) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        o.label,
+                        style = Ty.caption(),
+                        color = if (sel) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                order.hint,
+                style = Ty.caption(),
+                modifier = Modifier.padding(start = 2.dp, top = 5.dp),
+            )
         }
         Spacer(Modifier.height(6.dp))
         Text(

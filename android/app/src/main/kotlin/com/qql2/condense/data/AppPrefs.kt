@@ -35,10 +35,23 @@ object AppPrefs {
     private const val K_EXIT_CONFIRM = "exit_confirm"
     private const val K_PRICE_IN = "price_in"
     private const val K_PRICE_OUT = "price_out"
+    private const val K_REVIEW_ORDER = "review_order"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     /* ── 上次的界面位置 ── */
+
+    /**
+     * 复习队列的排序口径（S117）。
+     *
+     * 存字符串而不是枚举序号：以后再加一档、或调换顺序，老值不会被解释成别的一档。
+     * 读到不认识的值由 `ReviewOrder.of` 兜回「到期」。
+     */
+    fun reviewOrder(ctx: Context): String? = p(ctx).getString(K_REVIEW_ORDER, null)
+
+    fun setReviewOrder(ctx: Context, wire: String) {
+        p(ctx).edit().putString(K_REVIEW_ORDER, wire).apply()
+    }
 
     fun lastScreen(ctx: Context): String? = p(ctx).getString(K_SCREEN, null)
 

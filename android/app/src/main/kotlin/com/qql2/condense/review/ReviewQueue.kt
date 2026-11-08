@@ -99,13 +99,71 @@ private val TITLE_ORDER = java.text.Collator.getInstance(java.util.Locale.CHINES
  *
  * 其余排序不变：新卡（有未排期条目）最前 → 最早到期升序（逾期自然排最前）→ 标题拼音。
  */
+/**
+ * 复习队列的排序口径（S117）。
+ *
+ * 三种，对应三种「今天该先过什么」：
+ * - [DUE]：**时间驱动**。逾期最久的先过，这是间隔重复的默认语义；
+ * - [CORE]：**重要性驱动**。连接数（度数）越多越靠前——一个节点被越多条关系指着，
+ *   它越是这张知识网的结构性节点，忘了它塌的是一整片；
+ * - [QUICK]：**清空驱动**。待过条目少的节点先过，适合「先扫一遍，把零碎的清掉」。
+ *
+ * 为什么不是「按名称」：排序对复习没有意义，名字只在同分时做稳定兜底。
+ */
+enum class ReviewOrder(val wire: String, val label: String, val hint: String) {
+    DUE("due", "到期", "逾期最久的先过"),
+    CORE("core", "核心", "连接数越多越靠前"),
+    QUICK("quick", "快清", "待过条目少的先过"),
+    ;
+
+    companion object {
+        fun of(wire: String?): ReviewOrder = entries.firstOrNull { it.wire == wire } ?: DUE
+    }
+}
+
+/**
+ * 队列的一行排序键。**预先算好**再排：这三档共用同一批键，避免在比较器里反复查表。
+ *
+ * `titleKey` 用 [java.text.CollationKey] 而不是 String：中文按拼音排，不是按码点。
+ */
+data class QueueRank(
+    /** 有新条目（从没评过）的节点排前面——新知识比复习更急。 */
+    val isNew: Boolean,
+    /** 最早到期日；null = 全是新条目。 */
+    val due: String?,
+    /** 连接数（入边 + 出边）。 */
+    val degree: Int,
+    /** 今天要过的条目数。 */
+    val pending: Int,
+    val titleKey: java.text.CollationKey,
+)
+
+/** 按给定口径排。同分时的兜底顺序固定：新 → 到期 → 标题，保证结果稳定可复现。 */
+fun <T> orderByReviewRule(items: List<T>, order: ReviewOrder, rank: (T) -> QueueRank): List<T> {
+    val tail: Comparator<T> = compareBy(
+        { rank(it).isNew.not() },
+        { rank(it).due ?: "" },
+        { rank(it).titleKey },
+    )
+    val head: Comparator<T> = when (order) {
+        ReviewOrder.DUE -> tail
+        ReviewOrder.CORE -> compareByDescending<T> { rank(it).degree }.then(tail)
+        ReviewOrder.QUICK -> compareBy<T> { rank(it).pending }.then(tail)
+    }
+    return items.sortedWith(head)
+}
+
 fun buildQueue(
     nodes: List<CondenseNode>,
     today: String,
     now: LocalDateTime,
     goal: com.qql2.condense.data.Goal? = null,
-): List<QueueEntry> =
-    nodes
+    /** 排序口径（S117）。默认仍是「到期」，与旧行为一致。 */
+    order: ReviewOrder = ReviewOrder.DUE,
+    /** title → 连接数。调用方算一次，别在这里 O(n²)。 */
+    degree: Map<String, Int> = emptyMap(),
+): List<QueueEntry> {
+    val rows = nodes
         .filter {
             it.status == com.qql2.condense.data.NodeStatus.FORMAL ||
                 it.status == com.qql2.condense.data.NodeStatus.YOURS
@@ -115,17 +173,20 @@ fun buildQueue(
             // 没有目标 = null（不限，整节点全过）
             val allowed: Set<String>? = goal?.items?.get(n.title)?.toSet()
             if (goal != null && allowed.isNullOrEmpty()) return@mapNotNull null
-            if (pendingItems(n, today, now, allowed).isEmpty()) return@mapNotNull null
-            QueueEntry(n, allowed) to earliestDue(n)
+            val pending = pendingItems(n, today, now, allowed)
+            if (pending.isEmpty()) return@mapNotNull null
+            val k = earliestDue(n)
+            QueueEntry(n, allowed) to QueueRank(
+                isNew = k.first,
+                due = k.second,
+                degree = degree[n.title] ?: 0,
+                pending = pending.size,
+                titleKey = TITLE_ORDER.getCollationKey(n.title),
+            )
         }
-        // 排序键：newest / 最早到期（null 排最前）/ title（拼音序）。
-        // **没有权重键了**（S75b）：二分之后节点之间没有轻重之分，硬留一个恒为 2 的键
-        // 只会让人以为还能调优先级。
-        .sortedWith(
-            compareBy(
-                { (_, k) -> !k.first }, // 新卡（isNew=true）排前面
-                { (_, k) -> k.second ?: "" }, // 最早到期升序；null（新卡）按空串排最前
-                { (e, _) -> TITLE_ORDER.getCollationKey(e.node.title) },
-            ),
-        )
-        .map { it.first }
+    // 排序键：newest / 最早到期（null 排最前）/ title（拼音序）。
+    // 默认口径下**没有权重键**（S75b）：二分之后节点之间没有轻重之分，
+    // 硬留一个恒为 2 的键只会让人以为还能调优先级。要按重要性排，走 ReviewOrder.CORE
+    // ——那用的是真实的连接数，不是随手给的档位。
+    return orderByReviewRule(rows, order) { it.second }.map { it.first }
+}
