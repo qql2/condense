@@ -603,6 +603,16 @@ fun layoutVertical(
      * 它需要 158dp 的槽位；按 84dp 排行会把它塞到边角，孩子只能横着跑出去，
      * 于是走廊互相挡、最后整块被丢（真机「学习」图上 Fitts 就是这么丢的）。
      */
+    /**
+     * 这个节点下面还挂着孩子吗（同一侧、没被裁掉）。
+     *
+     * 判据只回答「它有没有下一层」，不关心下一层画没画出来——摆放顺序要在这里定，
+     * 那时深层还没排。
+     */
+    fun hasKids(n: LayerNode): Boolean = layered.nodes.any {
+        it.parent == n.title && it.side == n.side && it.title !in dropped
+    }
+
     fun needWidth(n: LayerNode): Float {
         val kids = layered.nodes.filter { it.parent == n.title && it.side == n.side && it.title !in dropped }
         if (kids.isEmpty()) return boxes.getValue(n.title).w
@@ -646,7 +656,21 @@ fun layoutVertical(
                     // 折行带宽与行内定位用**同一个**范围：否则会先按 132dp 折成一列，
                     // 再拿 340dp 去摊，行数已经错了（S104）。
                     val (bl, br) = boundsFor(items)
-                    for (line in packLines(items, br - bl)) {
+                    // **有孩子的排到最后一行**（S116，用户指出的正解）。
+                    //
+                    // 一代折成多行时，「父→子」的线要从父所在的那一行跨到下面的深层，
+                    // 中间隔着同代后面几行的框——这就是主力机上那条穿过三个框的长线。
+                    // 把有孩子的节点全排到**最靠近深层的那一行**，它的线只跨代际缝，
+                    // 中间不再隔着任何同代框。分支多的图靠这一步就能不裁一个节点。
+                    //
+                    // 顺序只在「有没有孩子」这一维上重排，同组内保持数据原序
+                    // （稳定排序），所以同一份数据永远排出同一张图。
+                    // 分两组**分开折行**：叶子全部排在前面，有孩子的从新的一行开始。
+                    // 只做「排序」不够——一行能放 3 个时，排完序第 3 个（有孩子的）
+                    // 还是会被塞进第一行，它的线照样横穿后面那行（真机就是这样）。
+                    val leaves = items.filter { !hasKids(it) }
+                    val parents = items.filter { hasKids(it) }
+                    for (line in packLines(leaves, br - bl) + packLines(parents, br - bl)) {
                         val xs = spreadRow(line, bl, br)
                         out.add(VLine(side, g, line, line.maxOf { boxes.getValue(it.title).h }).also { it.xs = xs })
                         for ((i, n) in line.withIndex()) parentX[n.title] = xs[i]

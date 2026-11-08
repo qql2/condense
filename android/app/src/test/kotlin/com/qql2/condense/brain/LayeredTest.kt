@@ -559,10 +559,13 @@ class LayoutNoCrossTest {
         val deep = l.positions.keys.filter { (l.depths[it] ?: 1) >= 2 }
         assertEquals("两个深层节点都该留下（hidden=${l.hidden}）", 2, deep.size)
 
+        // 两个父亲被排到同代最后一行（S116），各占一行里的 1/4、3/4 位，
+        // 孩子跟着父亲走 —— 所以判据是「分居中心两侧」，不是「跨度必须超过某个数」。
         val xs = deep.map { l.positions.getValue(it).x }.sorted()
+        val mid = l.cx
         assertTrue(
-            "深层节点仍缩在中间一小撮：x=$xs，应当铺到两侧空槽",
-            xs[1] - xs[0] > 200f,
+            "深层节点仍缩在中间一小撮：x=$xs（中心 $mid），两侧空槽没用上",
+            xs[0] < mid - 40f && xs[1] > mid + 40f,
         )
         // 铺开不等于压窄：两个大框都得保住宽度
         val floor = 0.55f * BrainConst.capNFor(411f)

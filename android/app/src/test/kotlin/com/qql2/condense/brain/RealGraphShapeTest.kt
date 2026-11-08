@@ -127,16 +127,15 @@ class RealGraphShapeTest {
             deepScale = 0.72f * 0.82f, scale = 0.72f,
             labelW = 37f, labelH = 17.67f,
         )
-        // S113：按用户定的规矩「第二层往下的线一条都不许穿框」，这条图上
-        // 「编码」折到了第一层的**内层行**，它的两个孩子在几何上无法避开下面那行的兄弟框
-        // （主列只有 218dp，行内没有能走线的空隙），于是被折——如实计入未展开。
-        // 想同时保住它们得让连线绕行，那是另一件事（见 progress S113「没做的」）。
-        assertEquals("11 个里 9 个能摆干净，2 个必须折（hidden=${l.hidden}）", 9, l.positions.size)
-        assertFalse("「编码」本身该在（它只是孩子被折）", "编码" in l.positions.keys.minus(l.positions.keys))
+        // S116：**排列对了，一个都不用折**。
+        //
+        // S113 那版只会「谁挡路就裁谁」，这条图上折掉了「编码」的两个孩子（9/11）。
+        // 按用户指出的正解——有孩子的节点排到该代最后一行——它们的线只跨代际缝，
+        // 中间不再隔着同代框，于是 11 个全留、且没有一条线穿框。
+        assertEquals("11 个都该在（hidden=${l.hidden}）", 11, l.positions.size)
         for (t in listOf("贮存于个体内的知识", "未编码的外部内容仍停在个体外")) {
-            assertFalse("「$t」穿框，必须折掉", t in l.positions)
+            assertTrue("「$t」是「编码」的孩子，排对之后不该再被裁", t in l.positions)
         }
-        assertTrue("挤掉的也要算进未展开", l.hidden >= 2)
         // 「未展开」的口径（S105）：库里与这张图相关的节点数 - 画出来的节点数。
         // 不再是「这次因为配额/冲突丢掉的个数」——那个数会随档位反着走。
         val reachable = HashSet<String>().apply {
