@@ -37,6 +37,24 @@ package com.qql2.condense.brain
  * 都直接从中心长出（第一层折行行）。线的源头唯一、终点明确，不会被读成
  * 「连到中间那个框」，正是 S97 那条约束真正要防的「多个源头分不清」的反面。
  * 所以只豁免这两种，**深层边之间的交叉一条都不放过**，穿过旁支深层节点也照裁。
+ *
+ * ## S113：第二种豁免撤销（用户否决）
+ *
+ * 主力机截图：以「Personal Agent（个人智能体）」为中心时，第一层 21 个节点折成
+ * 7 行；「Personal Agent 的责任范围 → 在边界内自主生成任务」（第二层边）一路穿过
+ * 「Personal Agent 的目标」「…的主动巡检…」「OpenAI dots」三个第一层框。
+ *
+ * 它被判成「同源」是因为：被穿过的框的父是中心，而这条边的起点（责任范围）的父
+ * 也是中心 —— 判据只问了「两者是不是都从中心长出来」，没问**边本身是不是从中心
+ * 出发的**。于是「第一层 → 第二层」这种边，穿任何第一层框都免检。
+ *
+ * 用户定的规矩原话：「只允许第一层节点的连线能穿过节点；第二、三层的连线不能
+ * 穿过节点」。第二层边正是「第二、三层的连线」。同源不是理由：读者看到的是线从
+ * 框里穿过去，而不是「这两个框有同一个爸爸」。
+ *
+ * 代价：第一层一折行，内层行的父节点，它的孩子几何上躲不开下面那几行的框
+ * （主列没有能走线的空隙），只能跟着折——如实计入「还有 N 个未展开」。
+ * 要同时保住它们得让连线绕行（折线/弧线），那是另一件事。
  */
 data class NodeRect(val w: Float, val h: Float)
 
@@ -104,17 +122,26 @@ fun pruneCrossings(
 ): Set<String> {
     val alive = LinkedHashSet(positions.keys)
     val centerPt = Pt(cx, cy)
-    // 每个节点的父（edges 是「每节点一条、from=parent」）；用来判同源，见文件头 S100。
+    // 每个节点的父（edges 是「每节点一条、from=parent」）；用来判同父兄弟，见文件头 S100/S113。
     val parentOf = HashMap<String, String>()
     for (e in edges) parentOf[e.to] = e.from
 
-    /** 穿过的框是否与这条边同源：同父兄弟，或与边的起点同源于中心的折行行。 */
+    /**
+     * 穿过的框是不是**同一个父**下的兄弟。
+     *
+     * 只保留这一条。S100 曾经还豁免「框的父与边起点的父都等于中心」——那实际放开的是
+     * 「第一层节点 → 它自己的第二层孩子」整类边，实测直接违反用户定的规矩（见 S113）。
+     */
     fun homologous(t: String, e: BrainEdge): Boolean {
         val pt = parentOf[t] ?: return false
         val pe = parentOf[e.to] ?: return false
         if (pt == pe) return true
-        val pf = parentOf[e.from] ?: return false
-        return pt == pf && pt == center
+        // S113：删掉「框的父 == 边的起点的父 == 中心」这条豁免。
+        // 它实际放开的是「第一层节点 → 它自己的第二层孩子」这种边：
+        // 起点是第一层、被穿过的框也是第一层（两者同父=中心），于是全部豁免。
+        // 真机上「责任范围 → 在边界内自主生成任务」就这样穿过「目标」「主动巡检」
+        // 「OpenAI dots」三个框——正是用户这次报的那一幕。
+        return false
     }
 
     fun pointOf(t: String): Pt? = if (t == center) centerPt else positions[t]?.takeIf { t in alive }

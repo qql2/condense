@@ -666,14 +666,12 @@ fun layoutVertical(
     }
 
     fun linesOf(side: Side): List<VLine> = lines.filter { it.side == side }
-    var clipped = 0
     buildLines()
 
     fun dropOutermost(side: Side) {
         val maxGen = linesOf(side).maxOfOrNull { it.gen } ?: return
         val gone = linesOf(side).filter { it.gen == maxGen }
         lines = ArrayList(lines.filter { !(it.side == side && it.gen == maxGen) })
-        clipped += gone.sumOf { it.items.size }
     }
 
     /** 这一侧按给定 gap 排下来要多高。**同代折行只算 [tightGap]**，不占代际缝。 */
@@ -735,7 +733,6 @@ fun layoutVertical(
     var edges = ArrayList<BrainEdge>()
     var cy = padTop + availH / 2f + centerBox.h / 2f
     var gap = gapMin
-    var conflictDropped = 0
 
     // 主列：从中心往上/往下铺。**父侧只往上、子侧只往下**——整个布局的地基。
     fun placeChain(side: Side) {
@@ -820,10 +817,14 @@ fun layoutVertical(
         if (!fed) {
             // 第一轮用的是「保守宽度」：关联列还占着两侧。把真实 y 喂回去重排一次，
             // 才开始知道哪些行的两侧其实是空的（S104）。
+            //
+            // **第一轮一律不裁**（S113）：这一轮里深层还不知道祖辈框在哪，
+            // 摆错是正常的。先喂 y、让它带着真实几何重排，再把剩下的冲突裁掉——
+            // 否则「布局本来能摆对」的节点会被第一轮的临时位置判死。
             prevY.clear()
             for ((t, p) in positions) prevY[t] = p.y
             fed = true
-            if (bad.isEmpty()) continue
+            continue
         }
         // S102：深层行的编排依赖**真实 y**（斜线会不会扫到别的框，跟行距直接相关）。
         // 所以把上一轮的真实 y 喂回去，下一轮重新选行——而不是留在原地硬裁。
@@ -833,7 +834,6 @@ fun layoutVertical(
         dropped.addAll(bad)
         leftNodes.removeAll { it.title in bad }
         rightNodes.removeAll { it.title in bad }
-        conflictDropped += bad.size
     }
     buildLines()
     relayout()
@@ -853,9 +853,14 @@ fun layoutVertical(
         centerBox = centerBox,
         cx = cx,
         cy = cy,
-        // 没能落位的（走廊全挡、放不下）也要计入：不报数等于谎报「图上是全部」
-        hidden = layered.hidden + clipped + conflictDropped +
-            positions.size - inside.size + layered.nodes.count { it.title !in positions },
+        // 「还有 N 个未展开」= 这一层展开没能进图的节点，**只数一遍**（S113）。
+        //
+        // 旧式子是 `clipped + conflictDropped + (positions - inside) + (没落位的)`。
+        // 前几项互相重叠：冲突裁掉的节点同时也在 positions 里、不在 inside 里，
+        // 于是同一个节点被数了两次——真机上「学习」图 17 个报成 19。
+        // 现在只有两段：① 根本没进本次展开的（[Layered.hidden]）；
+        // ② 进了展开、但没能画出来的（不在 inside 里，含冲突/越界/放不下）。
+        hidden = layered.hidden + layered.nodes.count { it.title !in inside },
         edges = edges.filter {
             it.to in inside && (it.from == layered.center || it.from in inside)
         },

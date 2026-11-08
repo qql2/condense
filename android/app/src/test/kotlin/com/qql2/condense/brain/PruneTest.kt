@@ -109,10 +109,19 @@ class PruneTest {
         assertTrue("同父兄弟的穿框被误裁：$dropped", dropped.isEmpty())
     }
 
+    /**
+     * 第二层边穿过第一层折行行的兄弟 → **必须裁**（S113）。
+     *
+     * S100 曾经豁免过这一条（理由是「两者同源于中心，读得出谁连谁」），
+     * 实测的代价是主力机上「责任范围 → 在边界内自主生成任务」这条线
+     * 一路穿过「目标」「主动巡检」「OpenAI dots」三个框——用户直接指着截图说违规。
+     *
+     * 按用户定的规矩：**只有从中心出发的第一层辐射线能穿框**，
+     * 第二层往下的线一条都不许。同源不是理由：读者看到的是线从框里穿过去，
+     * 而不是「这两个框有同一个爸爸」。
+     */
     @Test
-    fun `深层线穿过第一层折行行的兄弟_不裁`() {
-        // 真机「编码 → 贮存于个体内的知识」穿过第一层折行行的「提取与迁移」，
-        // 两者都直接从中心长出，属于同一个源头。
+    fun `深层线穿过第一层折行行的兄弟_必须裁`() {
         val pos = mapOf(
             "P1" to Pt(0f, -100f),
             "B1" to Pt(0f, -160f),     // 第一层折行行
@@ -120,7 +129,7 @@ class PruneTest {
         )
         val edges = listOf(edge("C", "P1"), edge("C", "B1"), edge("P1", "C1"))
         val dropped = prune(pos, edges, mapOf("P1" to 1, "B1" to 1, "C1" to 2))
-        assertTrue("第一层折行行不该把深层节点裁掉：$dropped", dropped.isEmpty())
+        assertTrue("穿框的深层节点必须裁掉：$dropped", "C1" in dropped)
     }
 
     @Test

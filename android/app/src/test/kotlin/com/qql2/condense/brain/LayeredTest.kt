@@ -470,6 +470,43 @@ class LayoutNoCrossTest {
     }
 
     /**
+     * **第二层的线不许穿过第一层的框**（S113，主力机截图）。
+     *
+     * 真机现场：「Personal Agent 的责任范围 → 在边界内自主生成任务」这条线
+     * 一路穿过「目标」「主动巡检」「OpenAI dots」三个框。原因是
+     * `pruneCrossings.homologous()` 有一条豁免——框的父、边起点的父**都等于中心**
+     * 就放过。于是「第一层节点 → 它自己的第二层孩子」这条线穿任何第一层框都免检。
+     *
+     * 这条用例搭的是同一形态：第一层 9 个节点折成 3 行，只给**第一行**的节点挂孩子。
+     * 从第一行往下走到深层，必然要跨过第二、三行——几何上躲不开，
+     * 所以正确行为只有一个：**折掉那个孩子**，并如实计入未展开。
+     */
+    @Test
+    fun `第二层边不许穿过第一层的任何框`() {
+        val g = Graph()
+        val ring = ArrayList<Neighbor>()
+        repeat(9) { i ->
+            val t = "第一层节点${'０' + i}号"
+            ring.add(Neighbor(t, Bucket.CHILD, "child", "in", "Child"))
+            if (i == 0) g.edge("挂在第一行的孩子", t, "Child")
+        }
+        val layered = expandLayered("中心节点", ring, g::of, depth = 2, caps = caps())
+        val l = layoutVertical(
+            layered = layered, vw = 360f, vh = 660f,
+            measure = measure, measureDeep = measureDeep,
+            capN = BrainConst.capNFor(360f),
+            deepScale = 0.82f, scale = 1f,
+            labelW = 33f, labelH = 21f,
+        )
+        // ① 底线：留下来的深层边一条都不许穿框（旧实现这里必挂）
+        assertDeepEdgesClean(l, "中心节点")
+        // ② 躲不开就得折，且折了要报数
+        if ("挂在第一行的孩子" !in l.positions) {
+            assertTrue("折掉的节点必须算进未展开（hidden=${l.hidden}）", l.hidden >= 1)
+        }
+    }
+
+    /**
      * 窄视口 + 两侧都有长标题关联节点时，主列会被挤到比某个深层框还窄。
      * 横向 clamp 的上下界会颠倒，Kotlin `coerceIn` 直接抛异常 ——
      * 旧版没有横向 clamp（越界交给 inside 静默裁掉）不会崩，S99 引入了就必须兜住。
