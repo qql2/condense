@@ -54,6 +54,7 @@ import com.qql2.condense.chat.AgentSessionStore
 import com.qql2.condense.chat.AgentStep
 import com.qql2.condense.chat.AgentTools
 import com.qql2.condense.chat.AgentTurn
+import com.qql2.condense.chat.AgentBatch
 import com.qql2.condense.chat.PendingState
 import com.qql2.condense.chat.AiJobs
 import com.qql2.condense.chat.ChatApi
@@ -265,6 +266,41 @@ fun AgentScreen(
 
     fun skip(turnId: Long, index: Int) {
         updatePending(turnId, index) { it.copy(state = PendingState.SKIPPED, result = "已跳过") }
+    }
+
+    /**
+     * 一次性执行这一轮所有待确认提案（S123）。
+     *
+     * **严格顺序执行**：写盘走同一把内核写锁，并发提交只会互相覆盖。
+     * 每条结果单独落状态，一条失败不挡后面的——用户能看见"第 2 条失败了，其余 3 条成功"，
+     * 而不是整批回滚后重来。
+     */
+    fun confirmAll(turnId: Long) {
+        AiJobs.scope.launch {
+            var touched = false
+            var done = 0
+            while (true) {
+                val turn = turns.firstOrNull { it.id == turnId } ?: break
+                val idx = AgentBatch.nextWaiting(turn.pendings)
+                if (idx < 0) break
+                val p = turn.pendings[idx]
+                val r = withContext(Dispatchers.IO) {
+                    AgentOps.apply(p.proposal, nodesDir, libraryRoot)
+                }
+                updatePending(turnId, idx) {
+                    it.copy(
+                        state = if (r.ok) PendingState.DONE else PendingState.FAILED,
+                        result = r.note,
+                    )
+                }
+                if (r.ok) {
+                    done++
+                    if (AgentOps.touchesGraph(p.proposal.op)) touched = true
+                }
+            }
+            if (touched) onReload()
+            if (done > 0) Haptics.confirm(view)
+        }
     }
 
     /**
@@ -562,6 +598,7 @@ fun AgentScreen(
                             turn = t,
                             onConfirm = { idx -> confirm(t.id, idx) },
                             onSkip = { idx -> skip(t.id, idx) },
+                            onConfirmAll = { confirmAll(t.id) },
                         )
                     }
                     if (busy) {
@@ -663,6 +700,7 @@ private fun AgentBubble(
     turn: AgentTurn,
     onConfirm: (Int) -> Unit,
     onSkip: (Int) -> Unit,
+    onConfirmAll: () -> Unit,
 ) {
     if (turn.role == "user") {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -682,6 +720,27 @@ private fun AgentBubble(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (turn.steps.isNotEmpty()) StepStrip(turn.steps)
         Text(turn.text, style = Ty.body())
+        // 批量执行：一轮 3~4 条同类改动时，逐条点是纯粹的机械劳动。
+        // 但它是"一次性放开 N 道确认门"，所以必须两下确认，且按钮上写清数量。
+        val waiting = turn.pendings.count { it.state == PendingState.WAITING }
+        if (waiting >= 2) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "$waiting 项待确认",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                ConfirmAction(
+                    label = "全部执行",
+                    confirmLabel = "确认执行 $waiting 项",
+                    onConfirm = onConfirmAll,
+                )
+            }
+        }
         turn.pendings.forEachIndexed { i, p ->
             PendingCard(p, onConfirm = { onConfirm(i) }, onSkip = { onSkip(i) })
         }
@@ -896,11 +955,19 @@ private fun AgentHistorySheet(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        // 轨迹回放（S123）：会话里存了每一步工具调用，历史列表先把它报出来，
+                        // 用户点进去展开步骤条就能复盘"它当时到底看了什么"
+                        val toolSteps = s.turns.sumOf { t ->
+                            t.steps.count { it.name != "思考" && it.name != "格式" }
+                        }
                         Text(
                             AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
-                                if (s.summary.isNotBlank()) " · 已压缩" else "",
+                                (if (toolSteps > 0) " · ${toolSteps} 次工具" else "") +
+                                (if (s.summary.isNotBlank()) " · 已压缩" else ""),
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     // 删除用两下确认：会话是用户和 Agent 的对话记录，删了没有回收站

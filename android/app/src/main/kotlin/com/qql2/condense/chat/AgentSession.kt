@@ -165,6 +165,18 @@ object AgentSessionStore {
 }
 
 /**
+ * 批量执行的取件口（S123）。
+ *
+ * 单独一个纯函数是为了让"什么时候停"能被单测锁住：批量循环每次重新读取当前状态，
+ * 靠 [nextWaiting] 找下一条，处理完（或全失败）自然退出。要是这里把 FAILED 也当成
+ * WAITING，就会对着同一条反复写盘——那种死循环在 UI 上表现为"卡住 + 文件被反复改"。
+ */
+object AgentBatch {
+    fun nextWaiting(pendings: List<AgentPending>): Int =
+        pendings.indexOfFirst { it.state == PendingState.WAITING }
+}
+
+/**
  * 上下文压缩（纯函数，可单测）。
  *
  * 策略：**保留最近 N 轮原文，更早的压成一段摘要**。

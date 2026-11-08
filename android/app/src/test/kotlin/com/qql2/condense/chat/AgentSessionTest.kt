@@ -115,6 +115,26 @@ class AgentSessionTest {
         return AgentSessionFile(id = "s", title = "t", createdAt = 1, updatedAt = 1, turns = turns)
     }
 
+    /* ── 批量执行（S123） ── */
+
+    @Test
+    fun `批量执行_按序取待确认_处理完就停`() {
+        val p = listOf(
+            AgentPending(state = PendingState.DONE),
+            AgentPending(state = PendingState.WAITING),
+            AgentPending(state = PendingState.SKIPPED),
+            AgentPending(state = PendingState.WAITING),
+        )
+        assertEquals(1, AgentBatch.nextWaiting(p))
+        // 模拟：把第 1 条改成 FAILED（执行失败也算处理完，不能卡住循环）
+        val after = p.toMutableList()
+        after[1] = after[1].copy(state = PendingState.FAILED, result = "内核拒绝")
+        assertEquals(3, AgentBatch.nextWaiting(after))
+        val all = after.toMutableList()
+        all[3] = all[3].copy(state = PendingState.DONE)
+        assertEquals(-1, AgentBatch.nextWaiting(all))
+    }
+
     @Test
     fun `短会话不压_压了反而丢细节`() {
         assertFalse(AgentCompact.needed(longSession(6)))
