@@ -1,0 +1,230 @@
+package com.qql2.condense.chat
+
+import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.Edge
+import com.qql2.condense.data.Footnote
+import com.qql2.condense.data.NodeStatus
+import com.qql2.condense.data.SourceKind
+import com.qql2.condense.data.Statement
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Agent 工具面（S120）。
+ *
+ * 锁三类会**静默出错**的地方：
+ * 1. 冗余判据太松/太紧——松了满屏假重复，紧了真重复看不见，两种都让人不再相信这个功能；
+ * 2. 提案校验漏了 id——模型编一个脚注 id，用户点了确认却改错条目；
+ * 3. 观察文本里没有 id——模型没法精确指认，只能猜标题。
+ */
+class AgentToolsTest {
+
+    private fun node(
+        title: String,
+        stmts: List<Pair<String, String>> = emptyList(),
+        edges: List<Edge> = emptyList(),
+        status: NodeStatus = NodeStatus.FORMAL,
+    ) = CondenseNode(
+        title = title,
+        status = status,
+        statements = stmts.map { Statement(it.second, it.first) },
+        footnotes = stmts.map {
+            Footnote(id = it.first, kind = SourceKind.AI_WRITTEN, text = it.second)
+        },
+        edges = edges,
+    )
+
+    @Test
+    fun `相似度_同一句话得一分_不相干接近零`() {
+        assertEquals(1.0, AgentTools.dice("适用范围", "适用范围"), 0.001)
+        assertTrue("完全不相干应当很低", AgentTools.dice("适用范围", "复习排期") < 0.2)
+        // 换词序 + 加一个字，人看是同一件事
+        assertTrue("近似标题应当明显偏高", AgentTools.dice("适用范围", "适用的范围") > 0.6)
+    }
+
+    @Test
+    fun `冗余_标题几乎一样但陈述不同_仍然报警_因为人该看一眼`() {
+        val a = node("适用范围", listOf("s1" to "能接低风险重复工作"))
+        val b = node("适用范围与边界", listOf("s2" to "不接需要审批的决策"))
+        val out = AgentTools.redundancy(listOf(a, b), 0.4)
+        assertTrue("标题很像就该报出来（实际：$out）", out.contains("适用范围"))
+    }
+
+    @Test
+    fun `冗余_陈述照抄的会被标出来`() {
+        val text = "低风险、可验证、重复性的准备工作可以交给它"
+        val a = node("适用范围", listOf("a1" to text))
+        val b = node("它接哪类活", listOf("b1" to text))
+        val out = AgentTools.redundancy(listOf(a, b), 0.4)
+        assertTrue("陈述相同应当命中（实际：$out）", out.contains("它接哪类活"))
+    }
+
+    @Test
+    fun `父子重叠_子把父的条目抄了一遍`() {
+        val p = node(
+            "Personal Agent",
+            listOf(
+                "p1" to "归类、打标、格式转换属于低风险重复工作",
+                "p2" to "写回复草稿、整理日程也属于这类",
+            ),
+        )
+        val c = node(
+            "适用范围",
+            listOf(
+                "c1" to "归类、打标、格式转换属于低风险重复工作",
+                "c2" to "写回复草稿、整理日程也属于这类",
+            ),
+        )
+        val parent = p.copy(edges = listOf(Edge("Base", "适用范围", noteId = "n1")))
+        val out = AgentTools.parentChildOverlap(listOf(parent, c), 0.5)
+        assertTrue("应当报出这对父子（实际：$out）", out.contains("适用范围"))
+        assertTrue("应当给出比例", out.contains("%"))
+    }
+
+    @Test
+    fun `父子重叠_各自说不同层次时不要误报`() {
+        val p = node("Personal Agent", listOf("p1" to "它是能承接一类工作的代理实体"))
+        val c = node("适用范围", listOf("c1" to "归类与打标", "c2" to "写回复草稿"))
+        val parent = p.copy(edges = listOf(Edge("Base", "适用范围", noteId = "n1")))
+        val out = AgentTools.parentChildOverlap(listOf(parent, c), 0.5)
+        assertTrue("不同层次不该报重叠（实际：$out）", out.contains("没有发现"))
+    }
+
+    @Test
+    fun `node_read_必须带脚注 id_否则模型没法精确指认`() {
+        val n = node("巩固", listOf("s3" to "巩固是把短时记忆转成长期", "s4" to "间隔重复能提升巩固"))
+        val out = AgentTools.runRead("node.read", mapOf("title" to "巩固"), listOf(n))
+        assertNotNull(out)
+        assertTrue("缺 s3（实际：$out）", out!!.contains("[s3]"))
+        assertTrue("缺 s4（实际：$out）", out.contains("[s4]"))
+    }
+
+    @Test
+    fun `提案_融合合法时给出影响面`() {
+        val n = node("适用范围", listOf("s1" to "归类与打标", "s2" to "格式转换"))
+        val r = AgentTools.proposal(
+            "stmt.absorb",
+            mapOf("title" to "适用范围", "text" to "低风险重复工作", "absorbs" to "s1\ns2"),
+            why = "父亲已经列过",
+            nodes = listOf(n),
+        )
+        assertTrue(r is AgentTools.ProposalResult.Ok)
+        val p = (r as AgentTools.ProposalResult.Ok).proposal
+        assertTrue("标题要写清做什么（实际：${p.headline}）", p.headline.contains("融合"))
+        assertTrue("要说清陈述数变化（实际：${p.detail}）", p.detail.contains("2"))
+    }
+
+    @Test
+    fun `提案_脚注 id 不存在时拒绝_并且说清是哪几个`() {
+        val n = node("适用范围", listOf("s1" to "归类与打标"))
+        val r = AgentTools.proposal(
+            "stmt.absorb",
+            mapOf("title" to "适用范围", "text" to "合并后", "absorbs" to "s1\ns9"),
+            why = "",
+            nodes = listOf(n),
+        )
+        assertTrue(r is AgentTools.ProposalResult.Bad)
+        val msg = (r as AgentTools.ProposalResult.Bad).reason
+        assertTrue("要指出 s9（实际：$msg）", msg.contains("s9"))
+    }
+
+    @Test
+    fun `提案_节点不存在时拒绝`() {
+        val r = AgentTools.proposal(
+            "node.rename",
+            mapOf("old" to "不存在", "new" to "新名"),
+            why = "",
+            nodes = listOf(node("甲")),
+        )
+        assertTrue(r is AgentTools.ProposalResult.Bad)
+    }
+
+    @Test
+    fun `提案_加关系到不存在的节点时拒绝`() {
+        val r = AgentTools.proposal(
+            "edge.add",
+            mapOf("from" to "甲", "to" to "乙", "type" to "Base"),
+            why = "",
+            nodes = listOf(node("甲")),
+        )
+        assertTrue(r is AgentTools.ProposalResult.Bad)
+        assertTrue((r as AgentTools.ProposalResult.Bad).reason.contains("乙"))
+    }
+
+    @Test
+    fun `提案_删关系要先在节点里找到那条边`() {
+        val n = node("甲", edges = listOf(Edge("Base", "乙", noteId = "n7")))
+        val ok = AgentTools.proposal(
+            "edge.remove", mapOf("from" to "甲", "noteId" to "n7"), "", listOf(n),
+        )
+        assertTrue(ok is AgentTools.ProposalResult.Ok)
+        val bad = AgentTools.proposal(
+            "edge.remove", mapOf("from" to "甲", "noteId" to "n8"), "", listOf(n),
+        )
+        assertTrue(bad is AgentTools.ProposalResult.Bad)
+    }
+
+    @Test
+    fun `未知工具给出可用清单_而不是静默失败`() {
+        val r = AgentTools.proposal("node.delete", mapOf("title" to "甲"), "", listOf(node("甲")))
+        assertTrue(r is AgentTools.ProposalResult.Bad)
+        assertTrue((r as AgentTools.ProposalResult.Bad).reason.contains("stmt.absorb"))
+    }
+
+    @Test
+    fun `概览_数清节点关系与孤立`() {
+        val a = node("甲", edges = listOf(Edge("Base", "乙", noteId = "n1")))
+        val b = node("乙")
+        val lonely = node("丙")
+        val out = AgentTools.runRead("graph.overview", emptyMap(), listOf(a, b, lonely))
+        assertNotNull(out)
+        assertTrue("缺节点数（实际：$out）", out!!.contains("节点 3"))
+        assertTrue("缺孤立节点（实际：$out）", out.contains("丙"))
+    }
+
+    @Test
+    fun `搜索_标题与陈述都算命中`() {
+        val a = node("适用范围", listOf("s1" to "归类与打标"))
+        val b = node("不适用范围", listOf("s2" to "需要审批的决策"))
+        val out = AgentTools.runRead("graph.search", mapOf("q" to "适用范围"), listOf(a, b))
+        assertNotNull(out)
+        assertTrue("缺不适用范围（实际：$out）", out!!.contains("不适用范围"))
+    }
+
+    @Test
+    fun `提案_记忆不需要节点存在_但内容不能为空`() {
+        val ok = AgentTools.proposal(
+            "memory.remember",
+            mapOf("text" to "父子粒度：清单留子节点", "section" to "这个库的约定"),
+            why = "用户说的",
+            nodes = emptyList(),
+        )
+        assertTrue(ok is AgentTools.ProposalResult.Ok)
+        val p = (ok as AgentTools.ProposalResult.Ok).proposal
+        assertTrue("要说清写到哪（实际：${p.detail}）", p.detail.contains("memory.md"))
+
+        val empty = AgentTools.proposal("memory.remember", mapOf("text" to "  "), "", emptyList())
+        assertTrue(empty is AgentTools.ProposalResult.Bad)
+    }
+
+    @Test
+    fun `提案_记忆里已有的内容不再给卡片`() {
+        val known = "## 这个库的约定\n- 审阅顺序偏好：先核心后外围\n"
+        val r = AgentTools.proposal(
+            "memory.remember",
+            mapOf("text" to "审阅顺序偏好：先核心后外围"),
+            why = "用户又确认了一次",
+            nodes = emptyList(),
+            knownMemory = known,
+        )
+        assertTrue("重复记忆应当拒绝（实际：$r）", r is AgentTools.ProposalResult.Bad)
+    }
+
+    @Test
+    fun `非只读工具名返回 null_由调用方转提案`() {
+        assertNull(AgentTools.runRead("stmt.absorb", emptyMap(), emptyList()))
+    }
+}

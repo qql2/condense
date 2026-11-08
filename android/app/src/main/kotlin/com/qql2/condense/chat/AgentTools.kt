@@ -1,0 +1,551 @@
+package com.qql2.condense.chat
+
+import com.qql2.condense.data.CondenseNode
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Agent 的工具面（S120）。
+ *
+ * ## 这一层为什么是纯函数
+ *
+ * 工具分两类，**两类都不在这里落盘**：
+ * - 只读工具：吃一个节点列表，吐一段人话（也正好是给模型看的观察）。可以单测、可以脱网跑。
+ * - 写工具：只产出 [AgentProposal]，真正的执行在 `AgentOps` 里，且必须用户点确认。
+ *
+ * 这条边界是安全模型的地基：**工具不会自己改东西**。如果把写操作直接写进工具里，
+ * "确认门"就退化成每个调用点各自记得拦一下——那种纪律迟早会漏。
+ *
+ * ## 观察为什么是文本而不是 JSON
+ *
+ * 模型下一步要读它。JSON 会把宝贵的上下文花在括号和引号上，而且模型对
+ * "节点 27 · 关系 36 · 孤立 2" 这种紧凑文本的利用率比对嵌套 JSON 高。
+ * 代价是解析不了——但观察**不需要**被程序解析，只有模型读。
+ */
+object AgentTools {
+
+    /** 只读工具名。加新工具要同时改这里、[runRead] 和 [catalog]。 */
+    val READ = listOf(
+        "graph.overview",
+        "graph.search",
+        "node.read",
+        "graph.neighbors",
+        "graph.redundancy",
+        "graph.parentChildOverlap",
+        "graph.lint",
+    )
+
+    /** 写工具名。每一个都只产提案，不执行。 */
+    val WRITE = listOf(
+        "stmt.absorb",
+        "node.rename",
+        "edge.add",
+        "edge.remove",
+        "edge.edit",
+        "memory.remember",
+    )
+
+    /**
+     * 给模型的工具清单。**写短**：这份文本每轮都进 system prompt，
+     * 冗长的说明会挤掉真正的知识上下文。参数格式靠示例，不靠长篇定义。
+     */
+    fun catalog(): String = """
+你可以调用工具（只读，直接执行）：${READ.joinToString(" / ")}
+- graph.overview() 规模与结构问题概览
+- graph.search(q, limit=20) 按关键词搜标题与陈述
+- node.read(title) 一个节点的全部陈述（带脚注 id）与关系
+- graph.neighbors(title, depth=1) 邻域
+- graph.redundancy(minScore=0.45) 同层内容重复候选
+- graph.parentChildOverlap(minOverlap=0.5) 父子粒度重叠（父的内容被子抄了一遍）
+- graph.lint() 孤立节点 / 悬空边 / 候选积压
+
+可以提出写操作（**不会立即执行**，要用户逐条确认）：${WRITE.joinToString(" / ")}
+- stmt.absorb(title, text, absorbs=脚注id换行分隔, question?) 把几条陈述融合成一条（旧陈述进历史，不丢内容）
+- node.rename(old, new)
+- edge.add(from, to, type, note?) / edge.remove(from, noteId) / edge.edit(from, noteId, type?, note?)
+- memory.remember(text, section?) 记一条**跨会话仍然成立**的约定或术语（用户确认后写入 agent/memory.md）
+""".trim()
+
+    /* ────────────────── 只读工具 ────────────────── */
+
+    /**
+     * 执行一个只读工具。
+     *
+     * @return null = 这个名字不是只读工具（调用方据此判定是不是写工具或未知工具）
+     */
+    fun runRead(name: String, args: Map<String, String>, nodes: List<CondenseNode>): String? =
+        when (name) {
+            "graph.overview" -> overview(nodes)
+            "graph.search" -> search(nodes, args["q"].orEmpty(), args["limit"]?.toIntOrNull() ?: 20)
+            "node.read" -> args["title"]?.let { read(nodes, it) }
+            "graph.neighbors" -> args["title"]?.let {
+                neighbors(nodes, it, (args["depth"]?.toIntOrNull() ?: 1).coerceIn(1, 2))
+            }
+            "graph.redundancy" -> redundancy(nodes, args["minScore"]?.toDoubleOrNull() ?: 0.45)
+            "graph.parentChildOverlap" ->
+                parentChildOverlap(nodes, args["minOverlap"]?.toDoubleOrNull() ?: 0.5)
+            "graph.lint" -> lint(nodes)
+            else -> null
+        }
+
+    private fun overview(nodes: List<CondenseNode>): String {
+        val known = nodes.mapTo(HashSet()) { it.title }
+        val edges = nodes.sumOf { n -> n.edges.count { it.to in known } }
+        val dangling = nodes.sumOf { n -> n.edges.count { it.to !in known } }
+        val stmts = nodes.sumOf { it.statements.size }
+        val byStatus = nodes.groupingBy { it.status.label }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .joinToString(" / ") { "${it.key} ${it.value}" }
+        val isolated = nodes.filter { n ->
+            n.edges.none { it.to in known } && nodes.none { m -> m.edges.any { it.to == n.title } }
+        }
+        val sb = StringBuilder()
+        sb.append("节点 ${nodes.size} · 关系 $edges · 陈述 $stmts\n")
+        sb.append("状态：$byStatus\n")
+        if (dangling > 0) sb.append("悬空边 $dangling（指向不存在的节点）\n")
+        if (isolated.isNotEmpty()) {
+            sb.append("孤立节点 ${isolated.size}：")
+            sb.append(isolated.take(8).joinToString("、") { it.title })
+            if (isolated.size > 8) sb.append(" 等")
+            sb.append('\n')
+        }
+        if (isolated.isEmpty() && dangling == 0) sb.append("结构上没有孤立节点或悬空边。\n")
+        return sb.toString().trimEnd()
+    }
+
+    private fun search(nodes: List<CondenseNode>, q: String, limit: Int): String {
+        val needle = q.trim()
+        if (needle.isEmpty()) return "缺少 q 参数：给我一个关键词。"
+        val hitTitle = mutableListOf<String>()
+        val hitStmt = mutableListOf<Pair<String, String>>()
+        for (n in nodes) {
+            if (n.title.contains(needle, ignoreCase = true)) hitTitle += n.title
+            for (s in n.statements) {
+                if (s.text.contains(needle, ignoreCase = true)) {
+                    hitStmt += n.title to s.text
+                    break
+                }
+            }
+        }
+        if (hitTitle.isEmpty() && hitStmt.isEmpty()) return "没有命中「$needle」的节点。"
+        val sb = StringBuilder()
+        sb.append("命中 ${hitTitle.size + hitStmt.size} 个节点（最多列 $limit）\n")
+        hitTitle.take(limit).forEach { sb.append("- $it（标题命中）\n") }
+        hitStmt.take(limit).forEach { (t, s) ->
+            sb.append("- $t（陈述命中）：${s.take(60)}${if (s.length > 60) "…" else ""}\n")
+        }
+        return sb.toString().trimEnd()
+    }
+
+    private fun read(nodes: List<CondenseNode>, title: String): String {
+        val n = nodes.firstOrNull { it.title == title }
+            ?: return "没有这个节点：「$title」。先用 graph.search 找准确标题。"
+        val sb = StringBuilder()
+        sb.append("节点「${n.title}」（${n.status.label}）\n")
+        sb.append("陈述 ${n.statements.size} 条：\n")
+        for (s in n.statements) {
+            val src = n.statementFootnotes[s.footnoteId]?.kind?.wire ?: "?"
+            sb.append("[${s.footnoteId}] ${s.text}（$src）\n")
+        }
+        val out = n.edges
+        if (out.isNotEmpty()) {
+            sb.append("出边 ${out.size}：\n")
+            out.forEach { e ->
+                val note = if (e.noteText.isNotBlank()) "｜${e.noteText.take(30)}" else ""
+                sb.append("→ ${e.to}（${e.type}，noteId=${e.noteId}$note）\n")
+            }
+        }
+        val incoming = nodes.filter { m -> m.edges.any { it.to == n.title } }
+        if (incoming.isNotEmpty()) {
+            sb.append("入边 ${incoming.size}：\n")
+            incoming.take(12).forEach { m ->
+                val types = m.edges.filter { it.to == n.title }.joinToString("/") { it.type }
+                sb.append("← ${m.title}（$types）\n")
+            }
+        }
+        n.srs.due?.let { sb.append("复习：下次 $it，已复习 ${n.srs.reps.toInt()} 次\n") }
+        return sb.toString().trimEnd()
+    }
+
+    private fun neighbors(nodes: List<CondenseNode>, title: String, depth: Int): String {
+        val exists = nodes.any { it.title == title }
+        if (!exists) return "没有这个节点：「$title」。"
+        val byTitle = nodes.associateBy { it.title }
+        val seen = LinkedHashSet<String>()
+        var frontier = listOf(title)
+        repeat(depth) {
+            val next = mutableListOf<String>()
+            for (t in frontier) {
+                val n = byTitle[t] ?: continue
+                for (e in n.edges) {
+                    if (e.to in byTitle && seen.add(e.to)) next += e.to
+                }
+                // 入边也算邻域：只给出边会让"谁指向我"永远查不到
+                for (m in nodes) {
+                    if (m.edges.any { it.to == t } && seen.add(m.title)) next += m.title
+                }
+            }
+            frontier = next
+        }
+        seen.remove(title)
+        if (seen.isEmpty()) return "「$title」没有任何关系边。"
+        val sb = StringBuilder("「$title」${depth} 跳内 ${seen.size} 个邻居：\n")
+        for (t in seen.take(20)) {
+            val n = byTitle[t] ?: continue
+            val outT = n.edges.filter { it.to == title }.map { it.type }
+            val inT = byTitle[title]?.edges?.filter { it.to == t }?.map { it.type }.orEmpty()
+            val rel = (outT + inT).distinct().joinToString("/").ifEmpty { "间接" }
+            sb.append("- $t（$rel）\n")
+        }
+        if (seen.size > 20) sb.append("…还有 ${seen.size - 20} 个\n")
+        return sb.toString().trimEnd()
+    }
+
+    /* ────────────────── 诊断算法（纯函数，有单测） ────────────────── */
+
+    /**
+     * 归一化：去掉空白、标点与**中文虚词**，英文小写。
+     *
+     * 虚词要去的理由（S120 实测）：`适用范围` 与 `适用的范围` 只差一个"的"，
+     * 但 bigram 从 3 个变 4 个，Dice 掉到 0.57——差一点就被判成"不像"。
+     * 人看这两个标题是同一件事，算法也该是。
+     */
+    internal fun norm(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (c in s) {
+            when {
+                c.isWhitespace() -> {}
+                c in STOP_CHARS -> {}
+                c.isLetterOrDigit() -> sb.append(c.lowercaseChar())
+                else -> {}
+            }
+        }
+        return sb.toString()
+    }
+
+    /** 只去掉最没有实义的一小撮：去多了会把"上下""前后"这种真语义也削掉。 */
+    private val STOP_CHARS = setOf('的', '了', '是', '在', '和', '与', '及', '之', '其', '也')
+
+    /** 字符二元组。抽出来是为了在批量比较时**只算一次**（冗余扫描会反复用同一条陈述）。 */
+    internal fun shingles(s: String): Set<String> {
+        val x = norm(s)
+        if (x.length < 2) return if (x.isEmpty()) emptySet() else setOf(x)
+        val out = HashSet<String>(x.length)
+        for (i in 0 until x.length - 1) out += x.substring(i, i + 2)
+        return out
+    }
+
+    /** 两个 bigram 集合的 Dice 相似度。 */
+    internal fun diceSets(a: Set<String>, b: Set<String>): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        if (a == b) return 1.0
+        val inter = a.count { it in b }
+        return 2.0 * inter / (a.size + b.size)
+    }
+
+    /**
+     * 字符二元组 Dice 相似度（0~1）。
+     *
+     * 为什么不用编辑距离：标题普遍很短（4~12 字），编辑距离对"增删两个字"过于敏感，
+     * 而 bigram 交集更像人判断"这俩是不是一回事"的方式。
+     */
+    internal fun dice(a: String, b: String): Double = diceSets(shingles(a), shingles(b))
+
+    /** 一条陈述被另一堆陈述"覆盖"的程度：取最大相似度。 */
+    internal fun coverage(stmt: String, others: List<String>): Double =
+        others.maxOfOrNull { dice(stmt, it) } ?: 0.0
+
+    /**
+     * 冗余候选（同一层之间内容重复）。
+     *
+     * 打分 = max(标题相似, 陈述互相覆盖率)。**取 max 而不是加权**：
+     * 标题几乎一样但内容不同（"适用范围" vs "适用边界"）和标题不同但陈述照抄，
+     * 是两个独立的强信号，任何一个成立都值得人看一眼。
+     *
+     * ## 规模
+     *
+     * 陈述层比较是 O(n²·m²)，所以：
+     * - 小库（≤300 节点）**全量比**。标题不同但内容照抄的情况必须能抓到——
+     *   那正是"两个节点其实是一回事"的最强证据，用标题做前置过滤会把它漏掉（实测踩到）。
+     * - 大库先比标题，只在标题相近时才下沉到陈述，并在输出里写明"这次只比了标题"，
+     *   不让模型把抽样说成全量。
+     */
+    internal fun redundancy(nodes: List<CondenseNode>, minScore: Double): String {
+        if (nodes.size < 2) return "库里的节点不足两个，没有可比的东西。"
+        val full = nodes.size <= 300
+        // bigram 只算一次：两两比较会反复用到同一条陈述/标题
+        val titleSets = nodes.map { shingles(it.title) }
+        val stmtSets = nodes.map { n -> n.statements.map { shingles(it.text) } }
+        val pairs = mutableListOf<Triple<String, String, Double>>()
+        for (i in nodes.indices) {
+            for (j in i + 1 until nodes.size) {
+                val t = diceSets(titleSets[i], titleSets[j])
+                var overlap = 0.0
+                val sa = stmtSets[i]
+                val sb = stmtSets[j]
+                if (sa.isNotEmpty() && sb.isNotEmpty() && (full || t >= minScore * 0.8)) {
+                    val ca = sa.map { a -> sb.maxOf { diceSets(a, it) } }
+                    val cb = sb.map { b -> sa.maxOf { diceSets(b, it) } }
+                    // 两个方向的平均值取大：一个是"甲的每条能不能在乙里找到"，反之亦然。
+                    // 单向才说明"乙是甲的子集"，那通常是下钻，不是重复；双向高才是同一件事。
+                    overlap = min(ca.average(), cb.average())
+                }
+                val score = max(t, overlap)
+                if (score >= minScore) pairs += Triple(nodes[i].title, nodes[j].title, score)
+            }
+        }
+        if (pairs.isEmpty()) {
+            return if (full) "没有达到 $minScore 的重复候选。"
+            else "没有达到 $minScore 的重复候选（库较大，这次只比了标题相近的节点）。"
+        }
+        pairs.sortByDescending { it.third }
+        val sb = StringBuilder("重复候选 ${pairs.size} 组（分数越高越像同一件事）：\n")
+        pairs.take(10).forEach { (a, b, s) ->
+            sb.append("- %.2f  「%s」 ↔  「%s」\n".format(s, a, b))
+        }
+        if (pairs.size > 10) sb.append("…另有 ${pairs.size - 10} 组，可提高 minScore 收窄\n")
+        if (!full) sb.append("（库较大，陈述层只比了标题相近的对，结论不要当全量）\n")
+        sb.append("提示：标题像但陈述不同，往往是两个不同概念；要判断该不该合并，用 node.read 看两边陈述。")
+        return sb.toString()
+    }
+
+    /**
+     * 父子粒度重叠：**父节点里的内容被子节点完整重复**。
+     *
+     * 这是用户报过的真实问题：父的「适用范围」列了七八条具体任务，子节点又列了一遍。
+     * 判据不是标题，是「父的每条陈述，能不能在子里找到近似版本」。
+     */
+    internal fun parentChildOverlap(nodes: List<CondenseNode>, minOverlap: Double): String {
+        val byTitle = nodes.associateBy { it.title }
+        val rows = mutableListOf<Triple<String, String, Double>>()
+        for (p in nodes) {
+            val kids = p.edges.mapNotNull { byTitle[it.to] }.distinctBy { it.title }
+            if (kids.isEmpty() || p.statements.isEmpty()) continue
+            val ps = p.statements.map { it.text }
+            for (k in kids) {
+                val ks = k.statements.map { it.text }
+                if (ks.isEmpty()) continue
+                val hit = ks.count { coverage(it, ps) >= 0.72 }
+                val ratio = hit.toDouble() / ks.size
+                if (ratio >= minOverlap) rows += Triple(p.title, k.title, ratio)
+            }
+        }
+        if (rows.isEmpty()) {
+            return "没有发现父子内容重叠（阈值 $minOverlap）。" +
+                "但注意：这只说明字面不像，粒度是否失衡还要看两边的抽象层级。"
+        }
+        rows.sortByDescending { it.third }
+        val sb = StringBuilder("父子内容重叠 ${rows.size} 处（子的陈述有多少比例能在这条父里找到）：\n")
+        rows.take(10).forEach { (p, k, r) ->
+            sb.append("- %.0f%%  「%s」→「%s」\n".format(r * 100, p, k))
+        }
+        sb.append("收法：清单留在子节点，父节点只留一句概括，然后用 stmt.absorb 把父里那几条并成一句。")
+        return sb.toString()
+    }
+
+    private fun lint(nodes: List<CondenseNode>): String {
+        val known = nodes.mapTo(HashSet()) { it.title }
+        val isolated = nodes.filter { n ->
+            n.edges.none { it.to in known } && nodes.none { m -> m.edges.any { it.to == n.title } }
+        }
+        val dangling = nodes.flatMap { n -> n.edges.filter { it.to !in known }.map { n.title to it.to } }
+        val candidates = nodes.filter { it.status.wire == "候选" }
+        val longTitles = nodes.filter { it.title.length > 24 }
+        val noStmt = nodes.filter { it.statements.isEmpty() }
+        val sb = StringBuilder("结构体检：\n")
+        sb.append("- 孤立节点 ${isolated.size}")
+        if (isolated.isNotEmpty()) sb.append("：" + isolated.take(6).joinToString("、") { it.title })
+        sb.append('\n')
+        sb.append("- 悬空边 ${dangling.size}")
+        if (dangling.isNotEmpty()) sb.append("：" + dangling.take(4).joinToString("、") { "${it.first}→${it.second}" })
+        sb.append('\n')
+        sb.append("- 候选积压 ${candidates.size}（还没认可）\n")
+        sb.append("- 空节点 ${noStmt.size}")
+        if (noStmt.isNotEmpty()) sb.append("：" + noStmt.take(5).joinToString("、") { it.title })
+        sb.append('\n')
+        sb.append("- 超长标题 ${longTitles.size}")
+        if (longTitles.isNotEmpty()) sb.append("（>24 字，图上会被截断）")
+        sb.append('\n')
+        val big = nodes.maxByOrNull { it.statements.size }
+        if (big != null && big.statements.size >= 8) {
+            sb.append("- 陈述最多：「${big.title}」${big.statements.size} 条——可能是粒度太粗，值得拆\n")
+        }
+        return sb.toString().trimEnd()
+    }
+
+    /* ────────────────── 写提案 ────────────────── */
+
+    /** 提案构造结果。失败要带原因，模型据此改参数重试，而不是整轮作废。 */
+    sealed interface ProposalResult {
+        data class Ok(val proposal: AgentProposal) : ProposalResult
+        data class Bad(val reason: String) : ProposalResult
+    }
+
+    /**
+     * 把一个写工具调用变成**可展示、可校验**的提案。
+     *
+     * 校验放在这里而不是执行时：用户在点确认之前就该知道"这个节点不存在"，
+     * 而不是点完看到一个失败。
+     */
+    fun proposal(
+        name: String,
+        args: Map<String, String>,
+        why: String,
+        nodes: List<CondenseNode>,
+        /** 当前记忆全文（`agent/memory.md`）。只用于去重，不参与其它判断。 */
+        knownMemory: String = "",
+    ): ProposalResult {
+        val byTitle = nodes.associateBy { it.title }
+        fun node(t: String?) = t?.let { byTitle[it] }
+        return when (name) {
+            "stmt.absorb" -> {
+                val t = args["title"].orEmpty()
+                val n = node(t) ?: return ProposalResult.Bad("没有节点「$t」")
+                val text = args["text"].orEmpty().trim()
+                if (text.isEmpty()) return ProposalResult.Bad("text 为空：融合后的那句话是什么？")
+                val ids = args["absorbs"].orEmpty().split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                if (ids.isEmpty()) return ProposalResult.Bad("absorbs 为空：要融合哪几条？给脚注 id")
+                val unknown = ids.filter { id -> n.statements.none { it.footnoteId == id } }
+                if (unknown.isNotEmpty()) return ProposalResult.Bad("这些脚注 id 不在「$t」里：${unknown.joinToString("、")}")
+                val detail = buildString {
+                    append("融合成一条：$text\n")
+                    append("被融合（进历史，不丢内容）：\n")
+                    ids.forEach { id ->
+                        val s = n.statements.first { it.footnoteId == id }
+                        append("· [$id] ${s.text.take(70)}${if (s.text.length > 70) "…" else ""}\n")
+                    }
+                    append("影响：「$t」陈述 ${n.statements.size} → ${n.statements.size - ids.size + 1} 条")
+                }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name,
+                        title = t,
+                        headline = "融合「$t」的 ${ids.size} 条陈述",
+                        detail = detail.trimEnd(),
+                        args = args + ("absorbs" to ids.joinToString("\n")),
+                        why = why,
+                    ),
+                )
+            }
+            "node.rename" -> {
+                val old = args["old"].orEmpty()
+                val new = args["new"].orEmpty().trim()
+                if (node(old) == null) return ProposalResult.Bad("没有节点「$old」")
+                if (new.isEmpty()) return ProposalResult.Bad("new 为空")
+                if (byTitle.containsKey(new)) return ProposalResult.Bad("已经有「$new」了")
+                val refs = nodes.sumOf { m -> m.edges.count { it.to == old } }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name, title = old,
+                        headline = "改名：「$old」→「$new」",
+                        detail = "影响：$refs 条指向它的关系会一起改；文件名与历史跟着走。",
+                        args = args, why = why,
+                    ),
+                )
+            }
+            "edge.add" -> {
+                val from = args["from"].orEmpty()
+                val to = args["to"].orEmpty()
+                val type = args["type"].orEmpty().trim()
+                if (node(from) == null) return ProposalResult.Bad("没有节点「$from」")
+                if (node(to) == null) return ProposalResult.Bad("没有节点「$to」")
+                if (type.isEmpty()) return ProposalResult.Bad("type 为空（Base / Mention / Use / Contradicts…）")
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name, title = from,
+                        headline = "加关系：$from —$type→ $to",
+                        detail = args["note"]?.takeIf { it.isNotBlank() }?.let { "说明：$it" } ?: "无说明",
+                        args = args, why = why,
+                    ),
+                )
+            }
+            "edge.remove" -> {
+                val from = args["from"].orEmpty()
+                val noteId = args["noteId"].orEmpty()
+                val n = node(from) ?: return ProposalResult.Bad("没有节点「$from」")
+                val e = n.edges.firstOrNull { it.noteId == noteId }
+                    ?: return ProposalResult.Bad("「$from」里没有 noteId=$noteId 的关系")
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name, title = from,
+                        headline = "删关系：$from —${e.type}→ ${e.to}",
+                        detail = if (e.noteText.isNotBlank()) "这条关系的说明：${e.noteText}" else "无说明",
+                        args = args, why = why,
+                    ),
+                )
+            }
+            "edge.edit" -> {
+                val from = args["from"].orEmpty()
+                val noteId = args["noteId"].orEmpty()
+                val n = node(from) ?: return ProposalResult.Bad("没有节点「$from」")
+                val e = n.edges.firstOrNull { it.noteId == noteId }
+                    ?: return ProposalResult.Bad("「$from」里没有 noteId=$noteId 的关系")
+                if (args["type"].isNullOrBlank() && args["note"].isNullOrBlank()) {
+                    return ProposalResult.Bad("type 和 note 至少要改一个")
+                }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name, title = from,
+                        headline = "改关系：$from —${e.type}→ ${e.to}",
+                        detail = buildString {
+                            args["type"]?.takeIf { it.isNotBlank() }?.let { append("类型：${e.type} → $it\n") }
+                            args["note"]?.let { append("说明：${e.noteText.ifBlank { "（空）" }} → $it") }
+                        }.trimEnd(),
+                        args = args, why = why,
+                    ),
+                )
+            }
+            "memory.remember" -> {
+                val text = args["text"].orEmpty().trim()
+                if (text.isEmpty()) return ProposalResult.Bad("text 为空：要记住什么？")
+                if (text.length > 240) return ProposalResult.Bad("一条记忆别超过 240 字，拆成几条")
+                // 已经记过就不给卡片：用户点开看到一张和记忆里一模一样的卡，
+                // 只会怀疑"到底记没记住"。用 contains 而不是全等——模型每次的措辞会略有出入。
+                if (knownMemory.isNotBlank() && knownMemory.contains(text)) {
+                    return ProposalResult.Bad("这条已经在记忆里了，不用重复记")
+                }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name,
+                        title = "记忆",
+                        headline = "记住一条约定",
+                        detail = buildString {
+                            append("节：").append(args["section"]?.takeIf { it.isNotBlank() } ?: "这个库的约定")
+                            append('\n').append("内容：").append(text)
+                            append('\n').append("影响：写进 agent/memory.md，以后每次对话都会带上")
+                        },
+                        args = args,
+                        why = why,
+                    ),
+                )
+            }
+            else -> ProposalResult.Bad("未知工具「$name」。可用写工具：${WRITE.joinToString(" / ")}")
+        }
+    }
+
+    /** 一句摘要，给步骤条用（不展开全文）。 */
+    fun summarize(name: String, args: Map<String, String>): String = when (name) {
+        "graph.search" -> "搜「${args["q"].orEmpty()}」"
+        "node.read" -> "读「${args["title"].orEmpty()}」"
+        "graph.neighbors" -> "看「${args["title"].orEmpty()}」的邻居"
+        "graph.redundancy" -> "扫重复（≥${args["minScore"] ?: "0.45"}）"
+        "graph.parentChildOverlap" -> "查父子重叠（≥${args["minOverlap"] ?: "0.5"}）"
+        "graph.lint" -> "结构体检"
+        "stmt.absorb" -> "融合「${args["title"].orEmpty()}」的陈述"
+        "node.rename" -> "改名「${args["old"].orEmpty()}」"
+        "edge.add" -> "加关系"
+        "edge.remove" -> "删关系"
+        "edge.edit" -> "改关系"
+        "memory.remember" -> "记一条约定"
+        else -> name
+    }
+
+    /** 观察截断：单个工具结果最多这么多字符，防止一次 search 把上下文吃光。 */
+    const val OBSERVE_MAX = 1600
+
+    fun clip(s: String): String =
+        if (s.length <= OBSERVE_MAX) s else s.take(OBSERVE_MAX) + "\n…（结果已截断，共 ${s.length} 字）"
+
+    /** 两段文本的覆盖率，给 UI 的"为什么"用。 */
+    fun similarity(a: String, b: String): Double = min(1.0, dice(a, b))
+}

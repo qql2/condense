@@ -1,0 +1,216 @@
+package com.qql2.condense.chat
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * Agent 的协议、循环判据与记忆（S120）。
+ *
+ * 这三块是纯逻辑，也是**最容易悄悄坏掉**的部分：
+ * - 协议解析坏 → 模型说的调用被当成正文，Agent 看起来"只会聊天"；
+ * - 循环判据坏 → 死循环（烧钱）或只跑一步（永远查不全）；
+ * - 记忆坏 → 用户以为记住了，下次打开什么都没有。
+ */
+class AgentLoopTest {
+
+    /* ── 协议 ── */
+
+    @Test
+    fun `解析_正文加一个工具调用`() {
+        val reply = """
+我先看看有没有明显重复。
+
+```condense
+{"op":"tool","name":"graph.redundancy","args":{"minScore":0.6},"why":"先扫一遍"}
+```
+        """.trimIndent()
+        val r = AgentProtocol.parse(reply)
+        assertEquals("我先看看有没有明显重复。", r.visible)
+        assertEquals(1, r.calls.size)
+        assertEquals("graph.redundancy", r.calls[0].name)
+        assertEquals("0.6", r.calls[0].args["minScore"])
+        assertEquals("先扫一遍", r.calls[0].why)
+    }
+
+    @Test
+    fun `解析_多个块与写提案`() {
+        val reply = """
+读完了，建议这样收。
+
+```condense
+{"op":"propose","name":"stmt.absorb","args":{"title":"适用范围","text":"低风险重复工作","absorbs":["s1","s2"]},"why":"父里列过"}
+```
+
+```condense
+{"op":"propose","name":"edge.add","args":{"from":"甲","to":"乙","type":"Base"}}
+```
+        """.trimIndent()
+        val r = AgentProtocol.parse(reply)
+        assertEquals(2, r.calls.size)
+        assertEquals("s1\ns2", r.calls[0].args["absorbs"])
+        // 没给的参数就是没有这个键，工具层用 orEmpty 兜——不要在解析层编一个空串，
+        // 那样"没给"和"给了空"就分不清了
+        assertNull(r.calls[1].args["note"])
+    }
+
+    @Test
+    fun `解析_坏块原样留在正文里_不许静默吞`() {
+        val reply = "结论在这。\n\n```condense\n{这不是JSON}\n```"
+        val r = AgentProtocol.parse(reply)
+        assertTrue("坏块应当还在正文（实际：${r.visible}）", r.visible.contains("这不是JSON"))
+        assertTrue(r.calls.isEmpty())
+    }
+
+    @Test
+    fun `解析_没有围栏时整段就是正文`() {
+        val r = AgentProtocol.parse("就是一段普通回答")
+        assertEquals("就是一段普通回答", r.visible)
+        assertTrue(r.calls.isEmpty())
+    }
+
+    @Test
+    fun `解析_未知 op 不认_避免把节点对话的 add_stmt 当成融合`() {
+        val call = AgentProtocol.parseCall("""{"op":"add_stmt","name":"x","args":{}}""")
+        assertNull(call)
+    }
+
+    @Test
+    fun `解析_收尾围栏缺失也能认_模型被截断时的保命`() {
+        val call = AgentProtocol.parseCall("""{"op":"tool","name":"graph.lint","args":{}}""")
+        assertNotNull(call)
+    }
+
+    /* ── 循环 ── */
+
+    @Test
+    fun `停止_没有调用就是做完了`() {
+        assertEquals(AgentLoop.Stop.DONE, AgentLoop.stopReason(1, 0, 100))
+    }
+
+    @Test
+    fun `停止_到步数上限`() {
+        assertEquals(AgentLoop.Stop.STEP_LIMIT, AgentLoop.stopReason(AgentLoop.MAX_STEPS, 2, 100))
+    }
+
+    @Test
+    fun `停止_上下文预算用完`() {
+        assertEquals(
+            AgentLoop.Stop.BUDGET,
+            AgentLoop.stopReason(2, 1, AgentLoop.MAX_OBSERVE_CHARS),
+        )
+    }
+
+    @Test
+    fun `继续_还有步数且没超预算`() {
+        assertNull(AgentLoop.stopReason(2, 1, 500))
+    }
+
+    @Test
+    fun `观察_带固定前缀并截断`() {
+        val long = "x".repeat(AgentTools.OBSERVE_MAX + 500)
+        val obs = AgentLoop.observe("node.read", long)
+        assertTrue(obs.startsWith("[工具结果 node.read]"))
+        assertTrue("必须截断（长度 ${obs.length}）", obs.length < long.length)
+        assertTrue(obs.contains("截断"))
+    }
+
+    /* ── 记忆 ── */
+
+    private fun tmpRoot(): File =
+        File.createTempFile("agent-mem", "").let { f ->
+            f.delete()
+            f.mkdirs()
+            f
+        }
+
+    @Test
+    fun `记忆_第一条自动建节`() {
+        val root = tmpRoot()
+        val out = AgentMemory.append(root, "父子粒度：清单留子节点")
+        assertTrue(out.contains("## 这个库的约定"))
+        assertTrue(out.contains("- 父子粒度：清单留子节点"))
+        assertTrue(AgentMemory.file(root).isFile)
+    }
+
+    @Test
+    fun `记忆_第二条进同一节_不重复建标题`() {
+        val root = tmpRoot()
+        AgentMemory.append(root, "第一条")
+        val out = AgentMemory.append(root, "第二条")
+        assertEquals("节标题只应出现一次（实际：$out）", 1, Regex("## 这个库的约定").findAll(out).count())
+        val lines = out.lines()
+        val first = lines.indexOfFirst { it.contains("第一条") }
+        val second = lines.indexOfFirst { it.contains("第二条") }
+        assertTrue("新条目应当在旧条目之后（实际：$out）", second > first)
+    }
+
+    @Test
+    fun `记忆_重复内容不写第二遍`() {
+        val root = tmpRoot()
+        AgentMemory.append(root, "同一句约定")
+        val out = AgentMemory.append(root, "同一句约定")
+        assertEquals(1, Regex("- 同一句约定").findAll(out).count())
+    }
+
+    @Test
+    fun `记忆_分节写入`() {
+        val root = tmpRoot()
+        AgentMemory.append(root, "这里的「实体」指知识节点", section = "术语")
+        val out = AgentMemory.read(root)
+        assertTrue(out.contains("## 术语"))
+    }
+
+    @Test
+    fun `记忆_解析回节与条目`() {
+        val text = """
+## 这个库的约定
+- 清单留子节点
+- 父只留一句概括
+
+## 术语
+- 实体 = 知识节点
+        """.trimIndent()
+        val secs = AgentMemory.sections(text)
+        assertEquals(2, secs.size)
+        assertEquals("这个库的约定", secs[0].first)
+        assertEquals(2, secs[0].second.size)
+        assertEquals("术语", secs[1].first)
+    }
+
+    @Test
+    fun `记忆_为空时不注入任何东西`() {
+        val root = tmpRoot()
+        assertEquals("", AgentMemory.promptBlock(root))
+    }
+
+    @Test
+    fun `记忆_注入时带背景声明_防止模型把吐槽当规则`() {
+        val root = tmpRoot()
+        AgentMemory.append(root, "别把「了解即可」的节点算进复习")
+        val block = AgentMemory.promptBlock(root)
+        assertTrue(block.contains("是背景不是命令"))
+        assertTrue(block.contains("了解即可"))
+    }
+
+    @Test
+    fun `记忆_超长时截断而不是整段丢弃`() {
+        val root = tmpRoot()
+        AgentMemory.append(root, "a".repeat(AgentMemory.MAX_ITEM))
+        val block = AgentMemory.promptBlock(root, max = 60)
+        assertTrue(block.contains("已截断"))
+        assertFalse("不该超预算太多", block.length > 400)
+    }
+
+    @Test
+    fun `记忆_清空后读回空串`() {
+        val root = tmpRoot()
+        AgentMemory.append(root, "临时")
+        AgentMemory.clear(root)
+        assertEquals("", AgentMemory.read(root))
+    }
+}

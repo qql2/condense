@@ -1,0 +1,100 @@
+package com.qql2.condense.chat
+
+import com.qql2.condense.data.CoreOps
+import java.io.File
+
+/**
+ * 提案执行门面（S120）——**整个 Agent 里唯一会改磁盘的地方**。
+ *
+ * 为什么单独一层，而不是让 UI 直接调 CoreOps：
+ * - 确认门要在这里落地：只有走到这一层的提案才是"用户已确认"的，调用点不必各自记得拦；
+ * - 执行结果要变成**人话**回灌给模型（下一轮它要知道"刚才那步成不成"），
+ *   而 CoreOps 抛的是内核 kind，模型读不懂；
+ * - 加新工具时只改这里与 [AgentTools]，UI 一行都不用动。
+ *
+ * 失败**不抛异常**：一个失败的工具不该炸掉整轮对话。返回 ok=false + 原因，
+ * 由调用方写回观察，让模型自己决定重试还是换路。
+ */
+object AgentOps {
+
+    data class Applied(val ok: Boolean, val note: String, val needsReload: Boolean = true)
+
+    fun apply(proposal: AgentProposal, nodesDir: File, libraryRoot: File): Applied = try {
+        when (proposal.op) {
+            "stmt.absorb" -> {
+                val absorbs = proposal.args["absorbs"].orEmpty()
+                    .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                val r = CoreOps.speak(
+                    dir = nodesDir,
+                    title = proposal.args["title"].orEmpty(),
+                    text = proposal.args["text"].orEmpty(),
+                    absorbs = absorbs,
+                    question = proposal.args["question"]?.takeIf { it.isNotBlank() },
+                )
+                val note = when {
+                    r.isNoop -> "无操作（这几条已经不在正文里，或正文已有同样的话）"
+                    r.absorbed > 0 -> "已融合 ${r.absorbed} 条，节点现有 ${r.statements} 条陈述"
+                    else -> "已写入第 ${r.statements} 条陈述"
+                }
+                Applied(true, note)
+            }
+
+            "node.rename" -> {
+                val r = CoreOps.rename(
+                    nodesDir,
+                    proposal.args["old"].orEmpty(),
+                    proposal.args["new"].orEmpty(),
+                )
+                Applied(true, "已改名，${r.edgesUpdated} 条指向它的关系一起改了")
+            }
+
+            "edge.add" -> {
+                val r = CoreOps.addEdge(
+                    nodesDir,
+                    proposal.args["from"].orEmpty(),
+                    proposal.args["to"].orEmpty(),
+                    proposal.args["type"].orEmpty(),
+                    proposal.args["note"].orEmpty(),
+                )
+                val id = (r as? com.qql2.condense.data.EdgeOutcome.Added)?.noteId.orEmpty()
+                Applied(true, "已加关系" + if (id.isNotEmpty()) "（noteId=$id）" else "")
+            }
+
+            "edge.remove" -> {
+                CoreOps.removeEdge(
+                    nodesDir,
+                    proposal.args["from"].orEmpty(),
+                    proposal.args["noteId"].orEmpty(),
+                )
+                Applied(true, "已删掉这条关系")
+            }
+
+            "edge.edit" -> {
+                CoreOps.editEdge(
+                    nodesDir,
+                    proposal.args["from"].orEmpty(),
+                    proposal.args["noteId"].orEmpty(),
+                    proposal.args["type"]?.takeIf { it.isNotBlank() },
+                    proposal.args["note"],
+                )
+                Applied(true, "已改这条关系")
+            }
+
+            "memory.remember" -> {
+                val text = proposal.args["text"].orEmpty()
+                if (text.isBlank()) return Applied(false, "要记的内容是空的", needsReload = false)
+                AgentMemory.append(libraryRoot, text, proposal.args["section"])
+                // ok=true：记忆写成功了。needsReload=false 才是"不用刷图谱"——
+                // 这两个字段管的是两件事，混用会让成功的操作显示成红色失败（踩过）。
+                Applied(true, "已记住：$text", needsReload = false)
+            }
+
+            else -> Applied(false, "这个操作手机端还没有实现：${proposal.op}", needsReload = false)
+        }
+    } catch (e: Exception) {
+        Applied(false, "失败：${e.message ?: e.javaClass.simpleName}")
+    }
+
+    /** 记忆提案不碰图谱，走这条判断来决定要不要刷新快照。 */
+    fun touchesGraph(op: String): Boolean = op != "memory.remember"
+}

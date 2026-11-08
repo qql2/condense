@@ -103,6 +103,7 @@ import com.qql2.condense.data.FsUtil
 import com.qql2.condense.data.ReviewItem
 import com.qql2.condense.data.migratePrivateToPublic
 import com.qql2.condense.ui.BrainScreen
+import com.qql2.condense.ui.AgentScreen
 import com.qql2.condense.ui.CondenseTheme
 import com.qql2.condense.ui.Handedness
 import com.qql2.condense.ui.LocalHandedness
@@ -244,6 +245,16 @@ private fun TabGlyph(s: Screen, tint: Color, glyphSize: Dp = 22.dp) {
                 drawLine(tint, Offset(w * 0.16f, h * 0.52f), Offset(w * 0.42f, h * 0.78f), sw)
                 drawLine(tint, Offset(w * 0.42f, h * 0.78f), Offset(w * 0.86f, h * 0.22f), sw)
             }
+            // Agent（S120）：四角星 + 中心点——"它在替你动手"，不是又一张清单。
+            // 画法用两条对角线交叉出星形，比写实机器人图标更贴这套手绘线条。
+            Screen.AGENT -> {
+                val c = Offset(w * 0.5f, h * 0.5f)
+                drawLine(tint, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.5f, h * 0.88f), sw)
+                drawLine(tint, Offset(w * 0.12f, h * 0.5f), Offset(w * 0.88f, h * 0.5f), sw)
+                drawLine(tint, Offset(w * 0.24f, h * 0.24f), Offset(w * 0.76f, h * 0.76f), sw * 0.75f)
+                drawLine(tint, Offset(w * 0.76f, h * 0.24f), Offset(w * 0.24f, h * 0.76f), sw * 0.75f)
+                drawCircle(tint, w * 0.13f, c)
+            }
             // 知识库：三条清单
             Screen.DATA -> {
                 listOf(0.26f, 0.5f, 0.74f).forEach { y ->
@@ -269,6 +280,13 @@ private enum class Screen(val label: String) {
     REVIEW("复习"),
     QUALITY("质检"),
     DATA("知识库"),
+
+    /**
+     * Agent 工作台（S120）。放在知识库与手感之间：
+     * 左边三个是"看/背/审"，Agent 是"让它替我做"，和它们属于同一条主链路；
+     * 手感是开发者页，永远在最后。
+     */
+    AGENT("Agent"),
     HAPTICS("手感"),
 }
 
@@ -416,9 +434,10 @@ private fun AppRoot(
     var animSpeed by remember { mutableStateOf(AppPrefs.animSpeed(context)) }
     val visibleScreens = remember(debug) {
         // 质检台不是开发者页：AI 给的裁决建议，普通用户也该看得到。
+        // Agent（S120）同理：它是"让它替我做"的主入口，不进调试开关。
         Screen.entries.filter {
             it == Screen.BRAIN || it == Screen.REVIEW || it == Screen.QUALITY ||
-                it == Screen.DATA || debug
+                it == Screen.DATA || it == Screen.AGENT || debug
         }
     }
     // 左右滑动切 Tab：和顶部胶囊是**同一份状态**的两个入口。
@@ -987,6 +1006,17 @@ private fun AppRoot(
                         brainFocus = title
                         screen = Screen.BRAIN
                     },
+                )
+                // Agent 工作台（S120）。它拿的是**同一份内存快照**：
+                // 让 Agent 自己重扫一遍库既慢，又会出现"它看到的和屏幕上的不是一份"。
+                // 写完之后 reload()，两边一起更新。
+                Screen.AGENT -> AgentScreen(
+                    nodes = snapshot?.nodes.orEmpty(),
+                    libraryRoot = LibraryRoot.root(context),
+                    nodesDir = KnowledgeStore.nodesDir(context),
+                    libraryLabel = LibraryRoot.libraries(context)
+                        .firstOrNull { it.root == LibraryRoot.root(context) }?.label ?: "默认",
+                    onReload = { reload() },
                 )
                 Screen.HAPTICS -> HapticsLab(onReload = { reload() })
                 }
