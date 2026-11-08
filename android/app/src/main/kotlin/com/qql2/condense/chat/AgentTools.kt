@@ -38,7 +38,10 @@ object AgentTools {
     /** 写工具名。每一个都只产提案，不执行。 */
     val WRITE = listOf(
         "stmt.absorb",
+        "stmt.delete",
+        "stmt.move",
         "node.rename",
+        "node.delete",
         "edge.add",
         "edge.remove",
         "edge.edit",
@@ -61,7 +64,10 @@ object AgentTools {
 
 可以提出写操作（**不会立即执行**，要用户逐条确认）：${WRITE.joinToString(" / ")}
 - stmt.absorb(title, text, absorbs=脚注id换行分隔, question?) 把几条陈述融合成一条（旧陈述进历史，不丢内容）
+- stmt.delete(title, footnoteId) 删掉一条陈述（不可撤销；节点至少留一条）
+- stmt.move(from, footnoteId, to) 把一条陈述挪到另一个节点（文本与依据一起走）
 - node.rename(old, new)
+- node.delete(title) 删整个节点并清理指向它的边（含 user 陈述的节点会被拒）
 - edge.add(from, to, type, note?) / edge.remove(from, noteId) / edge.edit(from, noteId, type?, note?)
 - memory.remember(text, section?) 记一条**跨会话仍然成立**的约定或术语（用户确认后写入 agent/memory.md）
 """.trim()
@@ -427,6 +433,98 @@ object AgentTools {
                     ),
                 )
             }
+            "stmt.delete" -> {
+                val t = args["title"].orEmpty()
+                val n = node(t) ?: return ProposalResult.Bad("没有节点「$t」")
+                val fid = args["footnoteId"].orEmpty()
+                val s = n.statements.firstOrNull { it.footnoteId == fid }
+                    ?: return ProposalResult.Bad("「$t」里没有脚注 id=$fid 的陈述")
+                if (n.statements.size <= 1) {
+                    return ProposalResult.Bad("「$t」只剩这一条陈述，删了节点就空了（内核会拒绝）")
+                }
+                val wire = n.statementFootnotes[fid]?.kind?.wire.orEmpty()
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name, title = t,
+                        headline = "删掉「$t」的一条陈述",
+                        detail = buildString {
+                            append("将删除：").append(s.text).append('\n')
+                            append("来源：").append(kindText(wire))
+                            // 用户的话被删是不可逆的，必须在确认前说清楚——
+                            // 内核对 user 陈述有额外保护，而这里走的是"用户授权"通道，拦不住
+                            if (wire == "user") {
+                                append("（**这是你自己的原话**。AI 默认不能删，你确认后才会删）")
+                            }
+                            append('\n')
+                            append("影响：陈述 ${n.statements.size} → ${n.statements.size - 1}；")
+                            append("这条的复习计划一并消失，内容只能从 git 历史里找")
+                        },
+                        args = args, why = why,
+                    ),
+                )
+            }
+
+            "stmt.move" -> {
+                val from = args["from"].orEmpty()
+                val to = args["to"].orEmpty()
+                if (from == to) return ProposalResult.Bad("源节点和目标节点是同一个")
+                val nf = node(from) ?: return ProposalResult.Bad("没有节点「$from」")
+                val nt = node(to) ?: return ProposalResult.Bad("没有节点「$to」")
+                val fid = args["footnoteId"].orEmpty()
+                val s = nf.statements.firstOrNull { it.footnoteId == fid }
+                    ?: return ProposalResult.Bad("「$from」里没有脚注 id=$fid 的陈述")
+                if (nf.statements.size <= 1) {
+                    return ProposalResult.Bad("「$from」只剩这一条，挪走就成了空节点")
+                }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name, title = from,
+                        headline = "把一条陈述从「$from」挪到「$to」",
+                        detail = buildString {
+                            append("将挪走：").append(s.text).append('\n')
+                            append("来源：").append(kindText(nf.statementFootnotes[fid]?.kind?.wire.orEmpty())).append('\n')
+                            append("影响：「$from」陈述 ${nf.statements.size} → ${nf.statements.size - 1}；")
+                            append("「$to」${nt.statements.size} → ${nt.statements.size + 1}；")
+                            append("脚注 id 与依据原样带走（可核对链不断）")
+                        },
+                        args = args, why = why,
+                    ),
+                )
+            }
+
+            "node.delete" -> {
+                val t = args["title"].orEmpty()
+                val n = node(t) ?: return ProposalResult.Bad("没有节点「$t」")
+                val mine = n.statements.count {
+                    n.statementFootnotes[it.footnoteId]?.kind?.wire == "user"
+                }
+                if (mine > 0) {
+                    // 这条不是"我们做不到"，是产品底线：AI 不能删用户自己写的东西。
+                    // 提前拒绝，好过让用户点完确认再看到失败。
+                    return ProposalResult.Bad(
+                        "「$t」里有 $mine 条你自己的原话，内核不允许删除含你原话的节点。" +
+                            "想合并的话可以先用 stmt.move 把它们挪到别的节点。",
+                    )
+                }
+                val incoming = nodes.filter { m -> m.edges.any { it.to == t } }
+                val edgeCount = incoming.sumOf { m -> m.edges.count { it.to == t } }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name, title = t,
+                        headline = "删掉节点「$t」",
+                        detail = buildString {
+                            append("影响：\n")
+                            append("· 「$t」的 ${n.statements.size} 条陈述全部删除\n")
+                            if (edgeCount > 0) {
+                                append("· ${incoming.size} 个节点指向它的 $edgeCount 条关系会被清理（含说明脚注）\n")
+                            }
+                            append("· 不可撤销：App 里没有回收站，只能从 git 历史找回")
+                        },
+                        args = args, why = why,
+                    ),
+                )
+            }
+
             "node.rename" -> {
                 val old = args["old"].orEmpty()
                 val new = args["new"].orEmpty().trim()
@@ -523,6 +621,15 @@ object AgentTools {
         }
     }
 
+    /** 来源的人话。确认卡上「这是你的原话」和「AI 写的」后果完全不同。 */
+    private fun kindText(wire: String): String = when (wire) {
+        "user" -> "你的原话"
+        "ai_written" -> "AI 撰写"
+        "ai_inferred" -> "AI 推断"
+        "fused" -> "融合陈述"
+        else -> "未知来源"
+    }
+
     /** 一句摘要，给步骤条用（不展开全文）。 */
     fun summarize(name: String, args: Map<String, String>): String = when (name) {
         "graph.search" -> "搜「${args["q"].orEmpty()}」"
@@ -532,7 +639,10 @@ object AgentTools {
         "graph.parentChildOverlap" -> "查父子重叠（≥${args["minOverlap"] ?: "0.5"}）"
         "graph.lint" -> "结构体检"
         "stmt.absorb" -> "融合「${args["title"].orEmpty()}」的陈述"
+        "stmt.delete" -> "删「${args["title"].orEmpty()}」的一条陈述"
+        "stmt.move" -> "挪陈述到「${args["to"].orEmpty()}」"
         "node.rename" -> "改名「${args["old"].orEmpty()}」"
+        "node.delete" -> "删节点「${args["title"].orEmpty()}」"
         "edge.add" -> "加关系"
         "edge.remove" -> "删关系"
         "edge.edit" -> "改关系"

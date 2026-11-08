@@ -59,18 +59,53 @@ class AgentLoopTest {
     }
 
     @Test
-    fun `解析_坏块原样留在正文里_不许静默吞`() {
-        val reply = "结论在这。\n\n```condense\n{这不是JSON}\n```"
-        val r = AgentProtocol.parse(reply)
-        assertTrue("坏块应当还在正文（实际：${r.visible}）", r.visible.contains("这不是JSON"))
-        assertTrue(r.calls.isEmpty())
-    }
-
-    @Test
     fun `解析_没有围栏时整段就是正文`() {
         val r = AgentProtocol.parse("就是一段普通回答")
         assertEquals("就是一段普通回答", r.visible)
         assertTrue(r.calls.isEmpty())
+    }
+
+    @Test
+    fun `解析_坏块折成一行提示_不把 JSON 糊给用户`() {
+        val reply = "结论在这。\n\n```condense\n{这不是JSON}\n```"
+        val r = AgentProtocol.parse(reply)
+        assertFalse("正文里不该出现原始 JSON（实际：${r.visible}）", r.visible.contains("这不是JSON"))
+        assertTrue("要留一行提示", r.visible.contains("格式有误"))
+        assertTrue(r.calls.isEmpty())
+        assertEquals("原文要留给步骤条", 1, r.broken.size)
+    }
+
+    @Test
+    fun `解析_多一个右括号也能救回来_模型最常犯的格式错`() {
+        // 线上真实样本：结尾多敲了一个 }
+        val raw = """{"op":"tool","name":"node.read","args":{"title":"贮存于个体外的知识"},"why":"补齐另一侧"}}"""
+        val call = AgentProtocol.parseCall(raw)
+        assertNotNull("应当修复并解析成功（实际 null）", call)
+        assertEquals("node.read", call!!.name)
+        assertEquals("贮存于个体外的知识", call.args["title"])
+    }
+
+    @Test
+    fun `解析_少一个右括号也能补齐`() {
+        val raw = """{"op":"tool","name":"graph.lint","args":{"""
+        val call = AgentProtocol.parseCall(raw)
+        assertNotNull(call)
+        assertEquals("graph.lint", call!!.name)
+    }
+
+    @Test
+    fun `括号配平_字符串里的括号不动`() {
+        val raw = """{"op":"tool","name":"node.read","args":{"title":"含 } 和 ] 的标题"}"""
+        val fixed = AgentProtocol.balanceJson(raw)
+        assertNotNull(fixed)
+        assertTrue("标题里的括号必须原样保留（实际：$fixed）", fixed!!.contains("含 } 和 ] 的标题"))
+        assertNotNull("修复后应当能解析", AgentProtocol.parseCall(raw))
+    }
+
+    @Test
+    fun `括号配平_引号没闭合时不硬修`() {
+        // 这种再怎么补都是猜，宁可跳过也不要造一个错误的调用
+        assertNull(AgentProtocol.balanceJson("""{"op":"tool","name":"x,"""))
     }
 
     @Test
@@ -108,6 +143,14 @@ class AgentLoopTest {
     @Test
     fun `继续_还有步数且没超预算`() {
         assertNull(AgentLoop.stopReason(2, 1, 500))
+    }
+
+    @Test
+    fun `只输出思考时重试_普通失败不重试`() {
+        assertTrue(AgentLoop.shouldRetryWithoutThinking("模型只输出了思考过程，没有正式回答"))
+        assertTrue(AgentLoop.shouldRetryWithoutThinking("reasoning only / thinking budget exhausted"))
+        assertFalse("网络错重试也没用", AgentLoop.shouldRetryWithoutThinking("连接超时"))
+        assertFalse("4xx 重发只会再错一次", AgentLoop.shouldRetryWithoutThinking("401 Unauthorized"))
     }
 
     @Test

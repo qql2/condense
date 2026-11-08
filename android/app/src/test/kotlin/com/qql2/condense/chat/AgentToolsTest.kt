@@ -27,12 +27,13 @@ class AgentToolsTest {
         stmts: List<Pair<String, String>> = emptyList(),
         edges: List<Edge> = emptyList(),
         status: NodeStatus = NodeStatus.FORMAL,
+        kind: SourceKind = SourceKind.AI_WRITTEN,
     ) = CondenseNode(
         title = title,
         status = status,
         statements = stmts.map { Statement(it.second, it.first) },
         footnotes = stmts.map {
-            Footnote(id = it.first, kind = SourceKind.AI_WRITTEN, text = it.second)
+            Footnote(id = it.first, kind = kind, text = it.second)
         },
         edges = edges,
     )
@@ -169,7 +170,8 @@ class AgentToolsTest {
 
     @Test
     fun `未知工具给出可用清单_而不是静默失败`() {
-        val r = AgentTools.proposal("node.delete", mapOf("title" to "甲"), "", listOf(node("甲")))
+        // 用一个真的还没实现的（node.create 要等"计划模式 + 二次确认"那批才开）
+        val r = AgentTools.proposal("node.create", mapOf("title" to "甲"), "", listOf(node("甲")))
         assertTrue(r is AgentTools.ProposalResult.Bad)
         assertTrue((r as AgentTools.ProposalResult.Bad).reason.contains("stmt.absorb"))
     }
@@ -221,6 +223,85 @@ class AgentToolsTest {
             knownMemory = known,
         )
         assertTrue("重复记忆应当拒绝（实际：$r）", r is AgentTools.ProposalResult.Bad)
+    }
+
+    /* ── 删除 / 移动（S122 补 JNI 之后才有） ── */
+
+    @Test
+    fun `删陈述_自己的原话要在确认卡上说清楚`() {
+        val n = node("适用范围", listOf("s1" to "归类和打标", "s2" to "格式转换"), kind = SourceKind.USER)
+        val r = AgentTools.proposal(
+            "stmt.delete", mapOf("title" to "适用范围", "footnoteId" to "s1"), "", listOf(n),
+        )
+        assertTrue(r is AgentTools.ProposalResult.Ok)
+        val p = (r as AgentTools.ProposalResult.Ok).proposal
+        assertTrue("必须标明这是用户的话（实际：${p.detail}）", p.detail.contains("你自己的原话"))
+        assertTrue("要说清陈述数变化", p.detail.contains("2 → 1"))
+    }
+
+    @Test
+    fun `删陈述_只剩一条时拒绝_内核也会拒`() {
+        val n = node("甲", listOf("s1" to "唯一一条"))
+        val r = AgentTools.proposal("stmt.delete", mapOf("title" to "甲", "footnoteId" to "s1"), "", listOf(n))
+        assertTrue(r is AgentTools.ProposalResult.Bad)
+        assertTrue((r as AgentTools.ProposalResult.Bad).reason.contains("空"))
+    }
+
+    @Test
+    fun `删陈述_脚注 id 不对时拒绝`() {
+        val n = node("甲", listOf("s1" to "一", "s2" to "二"))
+        val r = AgentTools.proposal("stmt.delete", mapOf("title" to "甲", "footnoteId" to "s9"), "", listOf(n))
+        assertTrue(r is AgentTools.ProposalResult.Bad)
+        assertTrue((r as AgentTools.ProposalResult.Bad).reason.contains("s9"))
+    }
+
+    @Test
+    fun `挪陈述_两边陈述数都要写进影响面`() {
+        val a = node("甲", listOf("s1" to "一", "s2" to "二"))
+        val b = node("乙", listOf("t1" to "别的"))
+        val r = AgentTools.proposal(
+            "stmt.move", mapOf("from" to "甲", "footnoteId" to "s1", "to" to "乙"), "", listOf(a, b),
+        )
+        assertTrue(r is AgentTools.ProposalResult.Ok)
+        val p = (r as AgentTools.ProposalResult.Ok).proposal
+        assertTrue("源节点变化（实际：${p.detail}）", p.detail.contains("2 → 1"))
+        assertTrue("目标节点变化", p.detail.contains("1 → 2"))
+    }
+
+    @Test
+    fun `挪陈述_同节点或源只剩一条都拒绝`() {
+        val a = node("甲", listOf("s1" to "一"))
+        val r1 = AgentTools.proposal(
+            "stmt.move", mapOf("from" to "甲", "footnoteId" to "s1", "to" to "甲"), "", listOf(a),
+        )
+        assertTrue(r1 is AgentTools.ProposalResult.Bad)
+        val b = node("乙", listOf("t1" to "别的"))
+        val r2 = AgentTools.proposal(
+            "stmt.move", mapOf("from" to "甲", "footnoteId" to "s1", "to" to "乙"), "", listOf(a, b),
+        )
+        assertTrue(r2 is AgentTools.ProposalResult.Bad)
+    }
+
+    @Test
+    fun `删节点_含用户原话时提前拒绝_并给出替代路径`() {
+        val n = node("适用范围", listOf("s1" to "我自己的话", "s2" to "另一条"), kind = SourceKind.USER)
+        val r = AgentTools.proposal("node.delete", mapOf("title" to "适用范围"), "", listOf(n))
+        assertTrue(r is AgentTools.ProposalResult.Bad)
+        val msg = (r as AgentTools.ProposalResult.Bad).reason
+        assertTrue("要说清为什么（实际：$msg）", msg.contains("你自己的原话"))
+        assertTrue("要给替代做法", msg.contains("stmt.move"))
+    }
+
+    @Test
+    fun `删节点_正常时把入边数量写进影响面`() {
+        val target = node("适用范围", listOf("s1" to "一", "s2" to "二"))
+        val p1 = node("父", edges = listOf(Edge("Base", "适用范围", noteId = "n1")))
+        val p2 = node("另一个", edges = listOf(Edge("Mention", "适用范围", noteId = "n2")))
+        val r = AgentTools.proposal("node.delete", mapOf("title" to "适用范围"), "", listOf(target, p1, p2))
+        assertTrue(r is AgentTools.ProposalResult.Ok)
+        val detail = (r as AgentTools.ProposalResult.Ok).proposal.detail
+        assertTrue("要说明会清理 2 条关系（实际：$detail）", detail.contains("2 条关系"))
+        assertTrue("要说明不可撤销", detail.contains("不可撤销"))
     }
 
     @Test

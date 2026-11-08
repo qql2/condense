@@ -411,6 +411,41 @@ object CoreOps {
         return EdgeOutcome.Removed
     }
 
+    /* ────────────────── 删 / 挪（S122，Agent 用）────────────────── */
+
+    @Serializable
+    private data class KindReply(val ok: Boolean = false, val kind: String = "", val edges: Int = 0)
+
+    /**
+     * 删一条陈述。**不可撤销**（内容还在 git 里，但没有 App 内回收站）。
+     *
+     * 内核会拒绝"删到节点一条不剩"，也会拒绝删 user 陈述——除非调用方说明是用户授权。
+     * 手机端只在 Agent 提案被确认后调它，所以走的是用户授权那条路（`via_ai=false`，
+     * 见 platform/android/src/lib.rs 的注释）。
+     */
+    fun deleteStatement(dir: File, title: String, footnoteId: String): String {
+        val args = "{\"title\":\"${esc(title)}\",\"footnoteId\":\"${esc(footnoteId)}\"}"
+        val r = decode<KindReply>(call(dir, "delete_stmt", args, "删陈述"), "删陈述")
+        if (!r.ok) throw IllegalStateException("删陈述失败")
+        return r.kind
+    }
+
+    /** 挪一条陈述到另一个节点：文本、脚注 id、依据一起走。返回被挪那条的来源。 */
+    fun moveStatement(dir: File, from: String, footnoteId: String, to: String): String {
+        val args = "{\"from\":\"${esc(from)}\",\"footnoteId\":\"${esc(footnoteId)}\",\"to\":\"${esc(to)}\"}"
+        val r = decode<KindReply>(call(dir, "move_stmt", args, "挪陈述"), "挪陈述")
+        if (!r.ok) throw IllegalStateException("挪陈述失败")
+        return r.kind
+    }
+
+    /** 删整个节点（连带清理指向它的边）。返回被清掉的边数。含 user 陈述时内核会拒绝。 */
+    fun deleteNode(dir: File, title: String): Int {
+        val args = "{\"title\":\"${esc(title)}\"}"
+        val r = decode<KindReply>(call(dir, "delete_node", args, "删节点"), "删节点")
+        if (!r.ok) throw IllegalStateException("删节点失败")
+        return r.edges
+    }
+
     fun editEdge(
         dir: File,
         from: String,

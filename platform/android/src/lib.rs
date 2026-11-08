@@ -576,6 +576,45 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             condense::materials::archive(std::path::Path::new(dir), &name)
                 .map(|_| "{\"ok\":true}".to_string())
         }
+        "delete_stmt" => {
+            // S122：Agent 要能"真的删掉一条陈述"。内核早就实现了，安卓一直没接。
+            //
+            // via_ai 传 false，这是个需要解释的决定：
+            // 内核里 via_ai=true 表示「AI 自己提的、自动执行的」，那种情况拒绝删 user 陈述
+            // （学生的话 AI 不碰）。而这里每一张卡都要用户点「确认执行」——
+            // **动作的主体是用户，AI 只是提议**。要是传 true，用户会看到"删除失败：
+            // 这是你自己的话"，而他刚刚亲手点了确认，莫名其妙。
+            // 提案卡上已经把"这是你的原话"写出来了，判断权在用户手里。
+            let title = str_arg("title")?;
+            let fid = str_arg("footnoteId")?;
+            let by = opt_str_arg("by").unwrap_or_else(|| "你".to_string());
+            match writeback::delete_stmt(d, &title, &fid, &by, false) {
+                Ok(kind) => Ok(format!(r#"{{"ok":true,"kind":"{}"}}"#, kind.as_str())),
+                Err(e) => Err(e.0),
+            }
+        }
+        "move_stmt" => {
+            // 挪陈述：源节点摘出、挂到另一个已存在的节点，脚注 id 与依据原样带走。
+            // 这是"合并两个节点"唯一安全的做法——不新建、不删除，只搬家。
+            let from = str_arg("from")?;
+            let fid = str_arg("footnoteId")?;
+            let to = str_arg("to")?;
+            let by = opt_str_arg("by").unwrap_or_else(|| "你".to_string());
+            match writeback::move_stmt(d, &from, &fid, &to, &by) {
+                Ok(kind) => Ok(format!(r#"{{"ok":true,"kind":"{}"}}"#, kind.as_str())),
+                Err(e) => Err(e.0),
+            }
+        }
+        "delete_node" => {
+            // 删整个节点：文件删掉 + 全图指向它的边一起清（内核做）。
+            // 内核会拒绝含 user 陈述的节点——这条不放宽，那是产品底线。
+            let title = str_arg("title")?;
+            let by = opt_str_arg("by").unwrap_or_else(|| "你".to_string());
+            match writeback::delete_node(d, &title, &by) {
+                Ok(n) => Ok(format!(r#"{{"ok":true,"kind":"node_deleted","edges":{n}}}"#)),
+                Err(e) => Err(e.0),
+            }
+        }
         "speak" => {
             // 口述入正文。Web 端在对话里「整理成陈述」后调 /api/speak，手机端直接用同一份实现。
             // absorbs 为空 = 纯追加（不动任何旧陈述）；非空 = 覆盖（旧陈述离场，历史挂到新陈述下）。
@@ -1157,5 +1196,38 @@ mod tests {
     fn 崩溃被拦住() {
         let s = guarded(|| panic!("故意炸"));
         assert_eq!(s, "ERR:panic");
+    }
+
+    /// S122：删 / 挪 / 删节点三个 op 必须真的接进 JNI 分发。
+    ///
+    /// 判据不是"返回成功"（那得造一套节点文件），而是**错误来自 writeback**：
+    /// 喂一个不存在的节点，能走到「找不到节点文件」就说明分支注册了、
+    /// 参数名对得上、内核函数也调到了。未知 op 的错误必须明显不同。
+    #[test]
+    fn 删与挪的_op_都接进分发了() {
+        let d = std::env::temp_dir().to_string_lossy().into_owned();
+        let cases = [
+            (
+                "delete_stmt",
+                r#"{"title":"__s122_missing__","footnoteId":"x"}"#,
+            ),
+            (
+                "move_stmt",
+                r#"{"from":"__s122_missing__","footnoteId":"x","to":"__other__"}"#,
+            ),
+            ("delete_node", r#"{"title":"__s122_missing__"}"#),
+        ];
+        for (name, args) in cases {
+            let e = op(&d, name, args).expect_err("节点不存在时应当报错");
+            assert!(
+                e.contains("找不到节点"),
+                "{name} 没走到 writeback（可能是 op 没注册或参数名不对）：{e}"
+            );
+        }
+        let unknown = op(&d, "__no_such_op__", "{}").expect_err("未知 op 应当报错");
+        assert!(
+            !unknown.contains("找不到节点"),
+            "未知 op 不该走到写回分支：{unknown}"
+        );
     }
 }

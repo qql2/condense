@@ -48,6 +48,12 @@ data class AgentTurn(
     val text: String = "",
     val steps: List<AgentStep> = emptyList(),
     val pendings: List<AgentPending> = emptyList(),
+    /**
+     * 这一轮是**计划模式**（S122）：只出方案，不落任何改动。
+     * 存下来是为了两件事：界面上给「按这个计划执行」的入口；以及下次打开还能看出
+     * "这段是方案，不是做过的动作"。
+     */
+    val plan: Boolean = false,
 )
 
 /** 一次工具调用（或一次中间思考）在步骤条里的一行。 */

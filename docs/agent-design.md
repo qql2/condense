@@ -179,10 +179,26 @@ data/AgentOps.kt             写操作门面：提案 → CoreOps → 结果（�
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | S120a | 工具面（7 读 + 6 写提案）+ ReAct 循环 + 记忆 + Agent Tab | 已完成 |
-| S121 | 会话落盘与多会话、上下文压缩（摘要 + 保留最近十条） | **已完成** |
-| S120b | 计划模式（先出方案再执行）、轨迹回放 | 待做 |
-| S120c | 删除/移动（补 JNI 分支 `delete_stmt`/`move_stmt`）、批量重构、诊断报告导出 | 待做 |
+| S121 | 会话落盘与多会话、上下文压缩（摘要 + 保留最近十条） | 已完成 |
+| S122a | 计划模式（先出方案再执行）、删除 / 移动 / 删节点（补 JNI） | **已完成** |
+| S120b | 轨迹回放、会话命名 | 待做 |
+| S120c | 批量重构（合并两个节点、拆分类目）、诊断报告导出 | 待做 |
 | S120d | 与节点内对话统一（节点对话 = 预置了 `node.read` 上下文的 Agent 会话） | 待做 |
+
+### S122a 补的三个写操作
+
+安卓 JNI 此前只暴露 9 个写 op，S120 用 `speak(absorbs)` 绕过了删除。
+现在补上 `delete_stmt` / `move_stmt` / `delete_node` 三个分支，Kotlin 门面
+`CoreOps.deleteStatement` / `moveStatement` / `deleteNode`，工具面三个写提案。
+
+`delete_stmt` 的 `via_ai` 传 **false**：内核里 `via_ai=true` 拦的是"AI 自动删用户原话"，
+而这里的每张卡都要用户点确认，动作主体是用户；提案卡上会把"这是你的原话"标出来。
+`node.delete` 则**提前拒绝**含用户原话的节点，并给出 `stmt.move` 作为替代路径。
+
+确定性验证（不靠模型配合）：`platform/android` 的 `op()` 是纯 Rust 函数，
+单测喂不存在的节点，断言错误来自 writeback 的「找不到节点」而不是「未知 op」——
+即分支注册、参数名、内核调用三段同时成立。另 `cargo test -p condense-core --test writeback`
+62 条全绿（含三个写操作本体）。
 
 ## 九、实测记录（模拟器 condense36 + DeepSeek 网关）
 

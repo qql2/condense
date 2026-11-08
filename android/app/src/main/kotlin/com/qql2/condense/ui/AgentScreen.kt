@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -116,6 +117,14 @@ fun AgentScreen(
     var sessions by remember { mutableStateOf(listOf<AgentSessionFile>()) }
     var showHistory by remember { mutableStateOf(false) }
     var saveErr by remember { mutableStateOf<String?>(null) }
+    /**
+     * 计划模式（S122）：先出方案，不动手。
+     *
+     * 默认关。理由：日常小改动已经有"提案逐条确认"这道门，再叠一层"先做计划"
+     * 就是两次确认——用户会开始盲点。它真正有用的场景是**批量重构前**：
+     * 那时候需要先看全貌，而不是边查边改。
+     */
+    var planFirst by remember { mutableStateOf(false) }
 
     /** 把界面状态打包成一个可落盘的会话。 */
     fun snapshot(): AgentSessionFile = AgentSessionFile(
@@ -264,7 +273,7 @@ fun AgentScreen(
      * 循环为什么写在这里而不是 `AgentLoop`：它需要协程与网络。判据在
      * [AgentLoop.stopReason] 里（纯函数、有单测），这里只负责"按判据停下来"。
      */
-    fun run(task: String) {
+    fun run(task: String, planOnly: Boolean = planFirst) {
         if (task.isBlank() || busy) return
         if (!cfg.configured) {
             err = "还没配置模型 Key。设置 → 模型，填一次；Agent 和对话共用同一个。"
@@ -285,7 +294,8 @@ fun AgentScreen(
                 val memBlock = withContext(Dispatchers.IO) { AgentMemory.promptBlock(libraryRoot) }
                 // 记忆全文另读一份（promptBlock 可能被截断），给提案校验做去重用
                 val knownMemory = withContext(Dispatchers.IO) { AgentMemory.read(libraryRoot) }
-                val system = AgentPrompt.system(memBlock, libraryLabel)
+                val system = AgentPrompt.system(memBlock, libraryLabel) +
+                    if (planOnly) "\n\n" + AgentPrompt.PLAN_ONLY else ""
                 val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
 
                 // ── 上下文压缩（S121）──
@@ -327,23 +337,43 @@ fun AgentScreen(
                 val seenProposals = HashSet<String>()
                 var finalText = ""
 
-                while (true) {
-                    step++
-                    val r = withContext(Dispatchers.IO) {
-                        api.chat(system, history.toList(), pendingInput)
-                    }
+                /** 成功失败都记账（S34）：失败的请求在网关那侧通常也计费了。 */
+                fun logResult(res: ChatResult) {
                     UsageLog.append(
                         ctx,
                         UsageEntry(
                             ts = System.currentTimeMillis(),
                             tag = "Agent·步骤$step",
                             model = cfg.model,
-                            inTok = (r as? ChatResult.Ok)?.inTokens ?: 0,
-                            outTok = (r as? ChatResult.Ok)?.outTokens ?: 0,
-                            ok = r is ChatResult.Ok,
+                            inTok = (res as? ChatResult.Ok)?.inTokens ?: 0,
+                            outTok = (res as? ChatResult.Ok)?.outTokens ?: 0,
+                            ok = res is ChatResult.Ok,
                             note = task.take(24),
                         ),
                     )
+                }
+
+                while (true) {
+                    step++
+                    var r = withContext(Dispatchers.IO) {
+                        api.chat(system, history.toList(), pendingInput)
+                    }
+                    logResult(r)
+                    // 有些推理模型会把整轮预算用在"思考"上，正文一个字都没有。
+                    // 对工具循环来说那是死信：不能直接当作整轮失败丢掉（用户会看到
+                    // 一条错误然后什么都没发生）。关掉思考重试一次，并在输入里说清要什么。
+                    if (r is ChatResult.Fail && AgentLoop.shouldRetryWithoutThinking(r.reason)) {
+                        r = withContext(Dispatchers.IO) {
+                            api.chat(
+                                system = system,
+                                history = history.toList(),
+                                user = pendingInput +
+                                    "\n\n（上一轮只输出了思考过程、没有正文。这一轮直接给正文或工具块，不要只思考。）",
+                                thinking = false,
+                            )
+                        }
+                        logResult(r)
+                    }
                     when (r) {
                         is ChatResult.Fail -> {
                             err = r.reason
@@ -351,6 +381,15 @@ fun AgentScreen(
                         }
                         is ChatResult.Ok -> {
                             val reply = AgentProtocol.parse(r.reply)
+                            // 格式坏掉的工具块进步骤条，不糊进正文：人看不懂 JSON，
+                            // 但"它想调一个工具却没调成"这件事必须留痕
+                            if (reply.broken.isNotEmpty()) {
+                                steps += AgentStep(
+                                    name = "格式",
+                                    summary = "有 ${reply.broken.size} 个工具块格式不对（已跳过）",
+                                    result = reply.broken.joinToString("\n\n"),
+                                )
+                            }
                             if (reply.visible.isNotBlank()) {
                                 if (reply.calls.isEmpty()) {
                                     // 最后一轮：这是答案
@@ -388,15 +427,27 @@ fun AgentScreen(
                                     ) {
                                         is AgentTools.ProposalResult.Ok -> {
                                             val p = pr.proposal
-                                            // key 用排序后的参数：JSON 里键序变了也算同一条
-                                            val key = p.op + "\u0000" + p.title + "\u0000" +
-                                                p.args.entries.sortedBy { it.key }
-                                                    .joinToString { "${it.key}=${it.value}" }
-                                            if (seenProposals.add(key)) {
-                                                pendings += AgentPending(p)
-                                                obs.append("[已记下提案，等待用户确认] ${p.headline}\n\n")
+                                            if (planOnly) {
+                                                // 计划模式：**不生成确认卡**。模型偶尔仍会输出 propose 块
+                                                // （提示词说"不要输"，但它更习惯动词），这时把它当计划的一步
+                                                // 记进步骤条——既没丢信息，也不会让用户误以为自己点过确认。
+                                                steps += AgentStep(
+                                                    name = call.name,
+                                                    summary = "计划：" + p.headline,
+                                                    result = p.detail + if (p.why.isNotBlank()) "\n为什么：" + p.why else "",
+                                                )
+                                                obs.append("[计划模式] 这一步已记为计划（未执行）：${p.headline}\n\n")
                                             } else {
-                                                obs.append("[这条提案已经提过了，用户那边已有卡片，不要重复提]\n\n")
+                                                // key 用排序后的参数：JSON 里键序变了也算同一条
+                                                val key = p.op + "\u0000" + p.title + "\u0000" +
+                                                    p.args.entries.sortedBy { it.key }
+                                                        .joinToString { "${it.key}=${it.value}" }
+                                                if (seenProposals.add(key)) {
+                                                    pendings += AgentPending(p)
+                                                    obs.append("[已记下提案，等待用户确认] ${p.headline}\n\n")
+                                                } else {
+                                                    obs.append("[这条提案已经提过了，用户那边已有卡片，不要重复提]\n\n")
+                                                }
                                             }
                                         }
                                         is AgentTools.ProposalResult.Bad -> {
@@ -436,6 +487,7 @@ fun AgentScreen(
                     text = finalText.ifBlank { "（这一轮没有结论，可以再问一次或换个说法）" },
                     steps = steps,
                     pendings = pendings,
+                    plan = planOnly,
                 )
             } catch (e: Exception) {
                 err = "Agent 出错：${e.message ?: e.javaClass.simpleName}"
@@ -508,14 +560,47 @@ fun AgentScreen(
                     items(turns, key = { it.id }) { t ->
                         AgentBubble(
                             turn = t,
-                            onConfirm = { i -> confirm(t.id, i) },
-                            onSkip = { i -> skip(t.id, i) },
+                            onConfirm = { idx -> confirm(t.id, idx) },
+                            onSkip = { idx -> skip(t.id, idx) },
                         )
                     }
                     if (busy) {
                         item { ThinkingLine() }
                     }
                 }
+            }
+        }
+
+        // ── 计划模式收尾条 ──
+        // 放在输入区上方而不是气泡里：方案往往很长，按钮排在正文末尾时
+        // 它就落在屏幕外，用户以为"没有执行入口"。
+        val planTurn = turns.lastOrNull()?.takeIf { it.role == "agent" && it.plan }
+        if (planTurn != null && !busy) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "以上是方案，还没动任何东西",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                ActionPill(
+                    text = "按这个计划执行",
+                    tone = PillTone.PRIMARY,
+                    onClick = {
+                        planFirst = false
+                        run(
+                            "按上面的计划执行。动手前先用一句话复述要做什么，" +
+                                "然后逐步执行；有提案仍然逐条给我确认。",
+                            planOnly = false,
+                        )
+                    },
+                )
             }
         }
 
@@ -527,11 +612,24 @@ fun AgentScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            // 计划模式（S122）：常驻可见而不是收进菜单。它的价值就在"临时想起来用一次"，
+            // 藏起来的开关等于没有。
+            ActionPill(
+                text = if (planFirst) "方案模式" else "先出方案",
+                tone = if (planFirst) PillTone.PRIMARY else PillTone.NORMAL,
+                onClick = { planFirst = !planFirst },
+            )
+            Spacer(Modifier.width(8.dp))
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("让 Agent 查、整理或改这张图…", style = Ty.caption()) },
+                placeholder = {
+                    Text(
+                        if (planFirst) "先让它给方案，不动手…" else "让 Agent 查、整理或改这张图…",
+                        style = Ty.caption(),
+                    )
+                },
                 maxLines = 4,
                 textStyle = Ty.row(),
             )
@@ -587,6 +685,8 @@ private fun AgentBubble(
         turn.pendings.forEachIndexed { i, p ->
             PendingCard(p, onConfirm = { onConfirm(i) }, onSkip = { onSkip(i) })
         }
+        // 计划轮的「执行」入口不在这里：方案往往很长，按钮排在正文末尾就落到屏幕外了。
+        // 它固定在输入区上方那条，见 AgentScreen 里的 planTurn。
     }
 }
 

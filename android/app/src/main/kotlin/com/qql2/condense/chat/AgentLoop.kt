@@ -22,7 +22,15 @@ import kotlinx.serialization.json.jsonObject
 data class ToolCall(val name: String, val args: Map<String, String>, val why: String = "")
 
 /** 模型一条回复拆出来的两半：给人看的正文 + 要执行的调用。 */
-data class AgentReply(val visible: String, val calls: List<ToolCall>)
+data class AgentReply(
+    val visible: String,
+    val calls: List<ToolCall>,
+    /**
+     * 解析失败的工具块原文。**不往正文里糊**：那是给程序看的 JSON，人读它只是噪音。
+     * 调用方把它塞进步骤条——想复盘的人展开能看到，不想看的人不会被干扰。
+     */
+    val broken: List<String> = emptyList(),
+)
 
 /**
  * Agent 的文本协议（S120）。
@@ -56,38 +64,103 @@ object AgentProtocol {
         setOf(RegexOption.DOT_MATCHES_ALL),
     )
 
-    /** 把回复拆成「正文」与「调用」。坏块原样留在正文里——不许静默吞。 */
+    /** 把回复拆成「正文」与「调用」。坏块折成一行提示——**不许把 JSON 糊给用户**。 */
     fun parse(reply: String): AgentReply {
         if (!reply.contains("```condense") && !reply.contains("```json")) {
             return AgentReply(reply.trim(), emptyList())
         }
         val calls = mutableListOf<ToolCall>()
+        val broken = mutableListOf<String>()
         val visible = FENCE.replace(reply) { m ->
-            val call = parseCall(m.groupValues[1].trim())
+            val raw = m.groupValues[1].trim()
+            val call = parseCall(raw)
             if (call == null) {
-                m.value
+                broken += raw
+                "（有一次工具调用格式有误，已跳过）"
             } else {
                 calls += call
                 ""
             }
         }
-        return AgentReply(visible.replace(Regex("\n{3,}"), "\n\n").trim(), calls)
+        return AgentReply(
+            visible.replace(Regex("\n{3,}"), "\n\n").trim(),
+            calls,
+            broken,
+        )
     }
 
     /** 单块解析。认 `op=tool`（只读）与 `op=propose`（写）。 */
-    fun parseCall(raw: String): ToolCall? = runCatching {
+    fun parseCall(raw: String): ToolCall? {
+        // 先原样解析；模型最容易犯的格式错误是括号不配对，修一次再试。
+        // 修的是标点，不改任何字段——所以不会把"删 A"读成"删 B"。
+        parseOne(raw)?.let { return it }
+        val fixed = balanceJson(raw) ?: return null
+        return parseOne(fixed)
+    }
+
+    private fun parseOne(raw: String): ToolCall? = runCatching {
         val o = json.parseToJsonElement(raw).jsonObject
         val op = str(o["op"]).trim()
         val name = str(o["name"]).trim()
         if (name.isEmpty()) return null
-        val kind = when (op) {
-            "tool", "propose" -> op
+        when (op) {
+            "tool", "propose" -> {}
             // 未知 op（例如节点对话的 add_stmt）不认：静默转成别的操作比不做更糟
             else -> return null
         }
-        val args = flatMap(o["args"] as? JsonObject)
-        ToolCall(name = if (kind == "propose") name else name, args = args, why = str(o["why"]).trim())
+        ToolCall(name = name, args = flatMap(o["args"] as? JsonObject), why = str(o["why"]).trim())
     }.getOrNull()
+
+    /**
+     * 括号配平（纯函数，可单测）。
+     *
+     * 只做两件事：丢掉多余的右括号、补齐缺的右括号。字符串字面量里的括号不动——
+     * 那是内容，改了就等于改数据。
+     *
+     * @return 修复后的文本；引号本身不闭合时返回 null（那种情况再怎么修都是猜）
+     */
+    internal fun balanceJson(raw: String): String? {
+        val stack = ArrayDeque<Char>()
+        val out = StringBuilder(raw.length + 4)
+        var inStr = false
+        var esc = false
+        for (c in raw) {
+            if (esc) {
+                out.append(c)
+                esc = false
+                continue
+            }
+            when {
+                c == '\\' && inStr -> {
+                    out.append(c)
+                    esc = true
+                }
+                c == '"' -> {
+                    inStr = !inStr
+                    out.append(c)
+                }
+                inStr -> out.append(c)
+                c == '{' || c == '[' -> {
+                    stack.addLast(c)
+                    out.append(c)
+                }
+                c == '}' || c == ']' -> {
+                    val want = if (c == '}') '{' else '['
+                    if (stack.isNotEmpty() && stack.last() == want) {
+                        stack.removeLast()
+                        out.append(c)
+                    }
+                    // 多余的右括号直接丢：它几乎总是模型多敲了一下
+                }
+                else -> out.append(c)
+            }
+        }
+        if (inStr) return null
+        while (stack.isNotEmpty()) {
+            out.append(if (stack.removeLast() == '{') '}' else ']')
+        }
+        return out.toString()
+    }
 
     /**
      * 参数拍平：值一律成字符串，数组用换行连接。
@@ -155,6 +228,15 @@ object AgentLoop {
     /** 观察的包装。前缀要固定，模型才知道这是工具结果而不是用户又说了一句。 */
     fun observe(name: String, result: String): String =
         "[工具结果 $name]\n" + AgentTools.clip(result)
+
+    /**
+     * 这一轮是不是"模型只输出思考、正文一个字没有"。
+     *
+     * 判断放在纯函数里而不是 UI 里：这个失败模式会换说法（"只返回了思考过程"、
+     * "reasoning only"），改判据时要能一条测试锁住，不是靠改 UI 里的一行 contains。
+     */
+    fun shouldRetryWithoutThinking(reason: String): Boolean =
+        reason.contains("思考") || reason.contains("thinking", ignoreCase = true)
 
     /** 步数上限的收尾话术：让模型知道为什么停，它才会把已有结论收好而不是硬编。 */
     fun stopNote(reason: Stop): String = when (reason) {

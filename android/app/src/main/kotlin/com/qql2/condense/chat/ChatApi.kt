@@ -69,7 +69,17 @@ class ChatApi(
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    fun chat(system: String, history: List<ChatMsg>, user: String): ChatResult {
+    /**
+     * @param thinking 是否允许模型输出思考过程。`null` = 不表态（旧调用点行为完全不变）；
+     *   `false` 显式发 `thinking:{"type":"disabled"}`。Agent 在"模型整轮只输出了思考、
+     *   正文一个字没有"时用它重试一次——那种回复对工具循环等于死信。
+     */
+    fun chat(
+        system: String,
+        history: List<ChatMsg>,
+        user: String,
+        thinking: Boolean? = null,
+    ): ChatResult {
         if (apiKey.isBlank()) return ChatResult.Fail("还没有填 API Key")
         if (endpoint.isBlank()) return ChatResult.Fail("还没有填接口地址")
 
@@ -82,7 +92,11 @@ class ChatApi(
                 append(",\"content\":").append(quote(m.text)).append('}')
             }
             append(",{\"role\":\"user\",\"content\":").append(quote(user)).append('}')
-            append("],\"temperature\":0.3,\"max_tokens\":4000}")
+            append("],\"temperature\":0.3,\"max_tokens\":4000")
+            if (thinking != null) {
+                append(",\"thinking\":{\"type\":\"").append(if (thinking) "enabled" else "disabled").append("\"}")
+            }
+            append("}")
         }
 
         return post(body, readTimeoutMs)

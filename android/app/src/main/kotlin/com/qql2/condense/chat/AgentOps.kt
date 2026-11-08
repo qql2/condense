@@ -39,6 +39,30 @@ object AgentOps {
                 Applied(true, note)
             }
 
+            "stmt.delete" -> {
+                val kind = CoreOps.deleteStatement(
+                    nodesDir,
+                    proposal.args["title"].orEmpty(),
+                    proposal.args["footnoteId"].orEmpty(),
+                )
+                Applied(true, "已删除一条陈述（来源：${sourceText(kind)}）")
+            }
+
+            "stmt.move" -> {
+                val kind = CoreOps.moveStatement(
+                    nodesDir,
+                    proposal.args["from"].orEmpty(),
+                    proposal.args["footnoteId"].orEmpty(),
+                    proposal.args["to"].orEmpty(),
+                )
+                Applied(true, "已挪走一条陈述（来源：${sourceText(kind)}），依据与脚注 id 一起过去")
+            }
+
+            "node.delete" -> {
+                val edges = CoreOps.deleteNode(nodesDir, proposal.args["title"].orEmpty())
+                Applied(true, "已删节点，并清理了 $edges 条指向它的关系")
+            }
+
             "node.rename" -> {
                 val r = CoreOps.rename(
                     nodesDir,
@@ -97,4 +121,12 @@ object AgentOps {
 
     /** 记忆提案不碰图谱，走这条判断来决定要不要刷新快照。 */
     fun touchesGraph(op: String): Boolean = op != "memory.remember"
+
+    private fun sourceText(wire: String): String = when (wire) {
+        "user" -> "你的原话"
+        "ai_written" -> "AI 撰写"
+        "ai_inferred" -> "AI 推断"
+        "fused" -> "融合陈述"
+        else -> wire.ifBlank { "未知" }
+    }
 }
