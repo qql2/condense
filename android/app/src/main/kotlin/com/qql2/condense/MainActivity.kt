@@ -440,6 +440,13 @@ private fun AppRoot(
                 it == Screen.DATA || it == Screen.AGENT || debug
         }
     }
+    /**
+     * 节点对话 → Agent 的交接（S125）。只传**一句预填任务**，不传整份节点快照：
+     * 上下文该由 Agent 自己用 node.read 取（纪律：先看再说），
+     * 而且快照会过期，塞进来反而是份会骗人的旧数据。
+     */
+    var agentPrefill by remember { mutableStateOf<String?>(null) }
+    var agentPrefillSeq by remember { mutableStateOf(0) }
     // 左右滑动切 Tab：和顶部胶囊是**同一份状态**的两个入口。
     // 用 Pager 而不是自己写手势：跟手位移、边缘阻尼、快速滑动翻页这些都是它替我们做的。
     //
@@ -781,6 +788,16 @@ private fun AppRoot(
                                 AppPrefs.setAnimSpeed(context, v)
                             },
                             active = pager.currentPage == brainIndex,
+                            onHandoffToAgent = { title ->
+                                agentPrefill = "帮我管理节点「$title」：先用 node.read 读它，" +
+                                    "再看有没有结构问题或和别的节点重复。"
+                                agentPrefillSeq++
+                                scope.launch {
+                                    pager.animateScrollToPage(
+                                        visibleScreens.indexOf(Screen.AGENT).coerceAtLeast(0),
+                                    )
+                                }
+                            },
                             // 写盘一律切到 IO：主线程做文件 IO 会卡帧，而抽屉正开着动画。
                             // actions 每次重组都重建，代价是几个 lambda 对象——可以忽略。
                             actions = NodeSheetActions(
@@ -1017,6 +1034,8 @@ private fun AppRoot(
                     libraryLabel = LibraryRoot.libraries(context)
                         .firstOrNull { it.root == LibraryRoot.root(context) }?.label ?: "默认",
                     onReload = { reload() },
+                    prefill = agentPrefill,
+                    prefillSeq = agentPrefillSeq,
                 )
                 Screen.HAPTICS -> HapticsLab(onReload = { reload() })
                 }

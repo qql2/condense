@@ -145,6 +145,30 @@ object AgentSessionStore {
         if (f.exists()) f.delete() else true
     }.getOrDefault(false)
 
+    /** 改名（S125）。只改标题，正文一个字不动。 */
+    fun rename(root: File, id: String, title: String): Boolean {
+        val s = load(root, id) ?: return false
+        return save(root, s.copy(title = title.trim().take(60)))
+    }
+
+    /**
+     * 跨会话检索的文本（S125）：标题 + 每轮正文 + **工具结果摘要**。
+     *
+     * 把步骤结果拼进来是关键——用户往往只记得"那次它扫出了 0.71 的重复"，
+     * 不记得会话标题叫什么。只搜标题等于没搜。
+     */
+    fun searchText(s: AgentSessionFile): String = buildString {
+        append(s.title).append('\n')
+        append(s.summary).append('\n')
+        for (t in s.turns) {
+            append(t.text).append('\n')
+            for (st in t.steps) {
+                append(st.name).append(' ').append(st.summary).append(' ')
+                append(st.result.take(200)).append('\n')
+            }
+        }
+    }
+
     /** 标题取首条用户消息（去换行、截断）。空会话给个默认名。 */
     fun titleOf(turns: List<AgentTurn>): String {
         val first = turns.firstOrNull { it.role == "user" && it.text.isNotBlank() }?.text ?: return "新会话"

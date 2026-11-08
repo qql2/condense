@@ -165,6 +165,46 @@ class AgentSessionTest {
         assertEquals(0, p.count { it.state == PendingState.WAITING })
     }
 
+    /* ── 命名与检索（S125） ── */
+
+    @Test
+    fun `改名只动标题_正文与轮数不变`() {
+        val r = root()
+        val s = session("a", turns = listOf(AgentTurn(1, "user", "原来的第一句")))
+        AgentSessionStore.save(r, s)
+        assertTrue(AgentSessionStore.rename(r, "a", "冗余体检 2026"))
+        val back = AgentSessionStore.load(r, "a")!!
+        assertEquals("冗余体检 2026", back.title)
+        assertEquals("原来的第一句", back.turns[0].text)
+        assertEquals(1, back.turns.size)
+        // UI 的兜底逻辑：标题非空就不再用首条消息覆盖
+        assertEquals("冗余体检 2026", back.title.ifBlank { AgentSessionStore.titleOf(back.turns) })
+    }
+
+    @Test
+    fun `改不存在的会话返回 false`() {
+        val r = root()
+        assertFalse(AgentSessionStore.rename(r, "missing", "x"))
+    }
+
+    @Test
+    fun `跨会话检索_能命中正文与工具结果_不只搜标题`() {
+        val s = session("a", turns = listOf(AgentTurn(1, "user", "帮我看看"))).copy(
+            turns = listOf(
+                AgentTurn(1, "user", "帮我看看"),
+                AgentTurn(
+                    2, "agent", "有重复",
+                    steps = listOf(AgentStep("graph.redundancy", "扫重复", "0.71 贮存于个体内")),
+                ),
+            ),
+        )
+        val text = AgentSessionStore.searchText(s)
+        assertTrue("标题应当可搜", text.contains("帮我看看"))
+        assertTrue("正文应当可搜", text.contains("有重复"))
+        assertTrue("工具结果应当可搜（实际：$text）", text.contains("0.71"))
+        assertTrue(text.contains("graph.redundancy"))
+    }
+
     @Test
     fun `短会话不压_压了反而丢细节`() {
         assertFalse(AgentCompact.needed(longSession(6)))

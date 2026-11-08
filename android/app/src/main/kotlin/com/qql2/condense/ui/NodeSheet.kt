@@ -233,6 +233,8 @@ fun NodeSheet(
      * 动画从当前这个值接着往 1 或 0 走，不会先跳回 0 再弹。
      */
     openProgress: Float? = null,
+    /** 交给 Agent（S125）：从节点对话那一屏带上下文跳到 Agent Tab。 */
+    onHandoffToAgent: (String) -> Unit = {},
 ) {
     val density = LocalDensity.current.density
     val view = LocalView.current
@@ -676,6 +678,7 @@ fun NodeSheet(
                     goalId = goalId,
                     goalItemIds = goalItemIds,
                     onToggleItem = { itemId, next -> actions.setGoalItem(node, itemId, next) },
+                    onHandoffToAgent = onHandoffToAgent,
                 )
             }
         }
@@ -1090,6 +1093,7 @@ private fun DetailBody(
     goalId: String? = null,
     goalItemIds: Set<String> = emptySet(),
     onToggleItem: (suspend (String, Boolean) -> String)? = null,
+    onHandoffToAgent: (String) -> Unit = {},
 ) {
     // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
@@ -1139,6 +1143,7 @@ private fun DetailBody(
                     onSpeak = { text, absorbs, question ->
                         actions.speak(node, text, absorbs, question)
                     },
+                    onHandoff = { onHandoffToAgent(node.title) },
                 )
             }
         }

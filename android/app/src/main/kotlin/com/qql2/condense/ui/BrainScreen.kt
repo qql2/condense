@@ -179,6 +179,8 @@ fun BrainScreen(
     /** 动画速度（S97）：慢 / 标准 / 快，由外层持久化 */
     animSpeed: AnimSpeed = AnimSpeed.DEFAULT,
     onAnimSpeedChange: (AnimSpeed) -> Unit = {},
+    /** 交给 Agent（S125）：节点抽屉的对话屏带上下文跳到 Agent Tab。 */
+    onHandoffToAgent: (String) -> Unit = {},
 ) {
     // 当前目标对象与**派生节点档**（S75：节点档 = 该节点条目里的最高档）。
     // 以前这两个是外部传进来的参数，现在从 goals + goalId 自己算：少一个可能对不上的来源。
@@ -1643,6 +1645,7 @@ fun BrainScreen(
                             },
                         ),
                         allNodes = nodes,
+                        onHandoffToAgent = onHandoffToAgent,
                         onJumpToNode = { title ->
                             // 只有全库里真有这个节点才跳：关系可能指向一个还没生成的占位名。
                             if (nodes.any { it.title == title }) {

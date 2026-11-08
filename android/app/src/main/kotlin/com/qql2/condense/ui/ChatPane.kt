@@ -89,6 +89,14 @@ fun ChatPane(
      */
     onSpeak: suspend (String, List<String>, String?) -> com.qql2.condense.data.SpeakResult =
         { _, _, _ -> com.qql2.condense.data.SpeakResult("noop", 0, 0) },
+    /**
+     * 交给 Agent（S125）：节点对话与 Agent 的**单向交接**。
+     *
+     * 不替换 ChatPane，也不合并两套引擎：这里是费曼教练（要逼你自己说），
+     * 那边是工具循环（要替你动手）。合并会丢掉前者。
+     * 只把"从某个节点出发"这件事带过去，过去之后由 Agent 自己 node.read 取数。
+     */
+    onHandoff: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -245,6 +253,12 @@ fun ChatPane(
     }
 
     Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            ActionPill(text = "交给 Agent", onClick = onHandoff)
+        }
         if (!online) {
             NoticeBar("没有网络，对话不可用。对话本身需要联网，本地只保证读和复习。")
         } else if (!cfg.configured) {

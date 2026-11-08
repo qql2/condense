@@ -97,6 +97,10 @@ fun AgentScreen(
     nodesDir: File,
     libraryLabel: String = "默认",
     onReload: () -> Unit = {},
+    /** 从节点对话交接过来的预填任务（S125）。只填输入框，不自动发送。 */
+    prefill: String? = null,
+    /** 每次交接自增：同一个节点连点两次也能触发（值没变就不会重组）。 */
+    prefillSeq: Int = 0,
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -112,6 +116,11 @@ fun AgentScreen(
     // ── 会话（S121）──
     var sessionId by remember { mutableStateOf("") }
     var createdAt by remember { mutableStateOf(0L) }
+    /**
+     * 会话标题（S125）。用户改过就一直用改过的；
+     * 否则自动保存时 `titleOf(turns)` 会在下一次写入把名字覆盖回去。
+     */
+    var sessionTitle by remember { mutableStateOf("") }
     /** 已摘要覆盖的轮数 + 摘要正文。跟着会话落盘，决定了发给模型的 history 有多长。 */
     var summarized by remember { mutableStateOf(0) }
     var summary by remember { mutableStateOf("") }
@@ -130,7 +139,7 @@ fun AgentScreen(
     /** 把界面状态打包成一个可落盘的会话。 */
     fun snapshot(): AgentSessionFile = AgentSessionFile(
         id = sessionId,
-        title = AgentSessionStore.titleOf(turns),
+        title = sessionTitle.ifBlank { AgentSessionStore.titleOf(turns) },
         createdAt = if (createdAt > 0) createdAt else System.currentTimeMillis(),
         updatedAt = System.currentTimeMillis(),
         summarized = summarized,
@@ -147,6 +156,7 @@ fun AgentScreen(
         val s = withContext(Dispatchers.IO) { AgentSessionStore.load(libraryRoot, latest.id) } ?: latest
         sessionId = s.id
         createdAt = s.createdAt
+        sessionTitle = s.title
         summarized = s.summarized
         summary = s.summary
         turns = s.turns.map { t -> t.copy(id = nextTurnId.incrementAndGet()) }
@@ -154,7 +164,7 @@ fun AgentScreen(
 
     // 自动保存：turns / 提案状态变化后落盘。防抖 400ms——一轮循环里 turns 只变两次，
     // 但提案状态可能连续变（确认三张卡），没必要每次都写文件。
-    LaunchedEffect(turns, sessionId, summarized, summary) {
+    LaunchedEffect(turns, sessionId, summarized, summary, sessionTitle) {
         if (sessionId.isEmpty() || turns.isEmpty()) return@LaunchedEffect
         delay(400)
         val s = snapshot()
@@ -170,6 +180,7 @@ fun AgentScreen(
         }
         sessionId = AgentSessionStore.newId()
         createdAt = System.currentTimeMillis()
+        sessionTitle = ""
         summarized = 0
         summary = ""
         turns = emptyList()
@@ -180,6 +191,7 @@ fun AgentScreen(
     fun openSession(s: AgentSessionFile) {
         sessionId = s.id
         createdAt = s.createdAt
+        sessionTitle = s.title
         summarized = s.summarized
         summary = s.summary
         turns = s.turns.map { t -> t.copy(id = nextTurnId.incrementAndGet()) }
@@ -194,6 +206,7 @@ fun AgentScreen(
         if (id == sessionId) {
             sessionId = ""
             createdAt = 0
+            sessionTitle = ""
             summarized = 0
             summary = ""
             turns = emptyList()
@@ -205,6 +218,17 @@ fun AgentScreen(
         }
     }
 
+    /** 改名（S125）。同步更新内存标题，否则下一次自动保存会用首条消息把它覆盖回去。 */
+    fun renameSession(id: String, title: String) {
+        val t = title.trim()
+        if (t.isEmpty()) return
+        AiJobs.scope.launch {
+            withContext(Dispatchers.IO) { AgentSessionStore.rename(libraryRoot, id, t) }
+            if (id == sessionId) sessionTitle = t
+            sessions = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
+        }
+    }
+
     if (showHistory) {
         AgentHistorySheet(
             sessions = sessions,
@@ -212,6 +236,7 @@ fun AgentScreen(
             onNew = { newSession() },
             onOpen = ::openSession,
             onDelete = ::deleteSession,
+            onRename = ::renameSession,
             onDismiss = { showHistory = false },
         )
     }
@@ -222,6 +247,10 @@ fun AgentScreen(
             onDismiss = { showMemory = false },
             onChanged = { memoryText = it },
         )
+    }
+
+    LaunchedEffect(prefillSeq) {
+        if (prefillSeq > 0 && !prefill.isNullOrBlank()) draft = prefill
     }
 
     LaunchedEffect(turns.size, busy) {
@@ -950,8 +979,20 @@ private fun AgentHistorySheet(
     onNew: () -> Unit,
     onOpen: (AgentSessionFile) -> Unit,
     onDelete: (String) -> Unit,
+    onRename: (String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    // 跨会话检索（S125）：搜的是标题 + 正文 + 工具结果，不是只搜标题。
+    // 用户往往只记得"那次它扫出了重复"，不记得给会话起了什么名。
+    var query by remember { mutableStateOf("") }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editText by remember { mutableStateOf("") }
+    val shown = remember(sessions, query) {
+        val q = query.trim()
+        if (q.isEmpty()) sessions
+        else sessions.filter { AgentSessionStore.searchText(it).contains(q, ignoreCase = true) }
+    }
+
     CondenseSheet(
         title = "会话",
         subtitle = "跟着这个库走；换库就换一批（存在 agent/sessions/）",
@@ -967,16 +1008,52 @@ private fun AgentHistorySheet(
             verticalArrangement = Arrangement.spacedBy(Sp.sm),
         ) {
             ActionPill(text = "＋ 新对话", tone = PillTone.PRIMARY, onClick = onNew)
-            if (sessions.isEmpty()) {
+            if (sessions.isNotEmpty()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("搜标题 / 正文 / 工具轨迹", style = Ty.caption()) },
+                    singleLine = true,
+                    textStyle = Ty.row(),
+                )
+            }
+            if (shown.isEmpty()) {
                 Text(
-                    "还没有存下来的会话。直接问它一件事，这一轮结束就会存下来。",
+                    if (sessions.isEmpty()) "还没有存下来的会话。直接问它一件事，这一轮结束就会存下来。"
+                    else "没有命中「$query」的会话。",
                     style = Ty.caption(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 return@Column
             }
-            sessions.forEach { s ->
+            shown.forEach { s ->
                 val current = s.id == currentId
+                if (editingId == s.id) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant, Rd.inner)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(Sp.sm),
+                    ) {
+                        OutlinedTextField(
+                            value = editText,
+                            onValueChange = { editText = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            textStyle = Ty.row(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(Sp.sm)) {
+                            ActionPill("保存", tone = PillTone.PRIMARY, onClick = {
+                                onRename(s.id, editText)
+                                editingId = null
+                            })
+                            ActionPill("取消", onClick = { editingId = null })
+                        }
+                    }
+                    return@forEach
+                }
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1011,8 +1088,19 @@ private fun AgentHistorySheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Text(
+                        "改名",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable {
+                                editingId = s.id
+                                editText = s.title
+                            }
+                            .padding(4.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
                     // 删除用两下确认：会话是用户和 Agent 的对话记录，删了没有回收站
-                    Spacer(Modifier.width(8.dp))
                     ConfirmAction(
                         label = "删除",
                         confirmLabel = "确认删",
