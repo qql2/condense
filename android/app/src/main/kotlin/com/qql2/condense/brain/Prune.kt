@@ -119,6 +119,14 @@ fun pruneCrossings(
     center: String,
     cx: Float,
     cy: Float,
+    /**
+     * 是否也裁「线与线交叉」（S114）。
+     *
+     * 调试模式的「全部」档传 false：那一档要的是「一眼看全」，线交叉还能读，
+     * 所以放过。但**穿框永远照裁**——线从框里穿过去，那条边就读不出连给谁了，
+     * 与「看全」的目的正好相反。
+     */
+    checkCrossings: Boolean = true,
 ): Set<String> {
     val alive = LinkedHashSet(positions.keys)
     val centerPt = Pt(cx, cy)
@@ -177,7 +185,7 @@ fun pruneCrossings(
                 val c = positions[t] ?: return@any false
                 segHitsBox(a, b, c, r.w / 2f, r.h / 2f)
             }
-            val crosses = !hitsBox && visible.any { (o, c, d) ->
+            val crosses = checkCrossings && !hitsBox && visible.any { (o, c, d) ->
                 (depths[o.to] ?: 1) >= 2 &&
                     o !== e && !sharesEndpoint(e, o) && segCross(a, b, c, d)
             }

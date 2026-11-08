@@ -222,10 +222,14 @@ fun layoutVertical(
     labelW: Float = 0f,
     labelH: Float = 0f,
     /**
-     * 严格模式（S106）：默认开。关掉 = **不裁交叉**，把整张图原样摆出来。
+     * 严格模式（S106 / S114）：默认开。
      *
-     * 只给调试模式的「全部」档用：那一档的用途是「看一眼全展开是什么形状」，
-     * 为了这个目的，线穿过框、线交叉都是可接受的代价；日常档位一律保持严格。
+     * 关掉只放宽**线与线交叉**这一条，**穿框永远不放宽**。
+     *
+     * S106 当初关的是整个 `conflicts()`（穿框 + 交叉一起放），理由是「全部」档
+     * 只为看一眼全展开的形状。结果用户在那一档里看到第二层的线照旧穿过第一层的框，
+     * 又报了一次——规矩是规矩，不该因为档位不同就失效。
+     * 现在「全部」档仍比日常档宽松（允许线交叉），但**不会**再画一条穿过节点框的线。
      */
     strictCrossings: Boolean = true,
 ): VerticalLayout {
@@ -794,19 +798,17 @@ fun layoutVertical(
         placeSides()
     }
 
-    fun conflicts() = if (!strictCrossings) {
-        emptySet()
-    } else {
-        pruneCrossings(
+    fun conflicts() = pruneCrossings(
         positions = positions,
         sizes = boxes.mapValues { NodeRect(it.value.w, it.value.h) },
         edges = edges,
         depths = depths,
-            center = layered.center,
-            cx = cx,
-            cy = cy,
-        )
-    }
+        center = layered.center,
+        cx = cx,
+        cy = cy,
+        // 「全部」档只放宽线交叉；穿框一律照裁（S114）
+        checkCrossings = strictCrossings,
+    )
 
     var fed = false
     for (round in 0 until 5) {

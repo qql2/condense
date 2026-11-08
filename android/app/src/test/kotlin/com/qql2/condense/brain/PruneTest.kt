@@ -26,7 +26,8 @@ class PruneTest {
         center: String = "C",
         cx: Float = 0f,
         cy: Float = 0f,
-    ) = pruneCrossings(pos, sizes, edges, depths, center, cx, cy)
+        checkCrossings: Boolean = true,
+    ) = pruneCrossings(pos, sizes, edges, depths, center, cx, cy, checkCrossings)
 
     @Test
     fun `第一层的线穿过节点_不裁`() {
@@ -168,6 +169,47 @@ class PruneTest {
             prune(pos, listOf(edge("C", "P1"), edge("C", "P2")), mapOf("P1" to 1, "P2" to 1)).isEmpty(),
         )
     }
+
+    /**
+     * 「全部」档只放宽**线与线交叉**，**穿框照裁**（S114）。
+     *
+     * S106 当初在这一档把整个 `conflicts()` 关掉了，用户于是又在那一档里看到
+     * 第二层的线穿过第一层的框。规矩不该因为档位不同就失效：
+     * 线交叉还能读（还能看出谁连谁），线穿过框就读不出那条边连给谁了。
+     */
+    @Test
+    fun `不裁交叉时穿框仍然要裁`() {
+        val pos = mapOf(
+            "P1" to Pt(0f, -100f),
+            "B1" to Pt(0f, -160f),     // 第一层折行行，挡在中间
+            "C1" to Pt(0f, -300f),     // P1 的第二层孩子
+        )
+        val edges = listOf(edge("C", "P1"), edge("C", "B1"), edge("P1", "C1"))
+        val depths = mapOf("P1" to 1, "B1" to 1, "C1" to 2)
+        assertTrue(
+            "穿框必须照裁：${prune(pos, edges, depths, checkCrossings = false)}",
+            "C1" in prune(pos, edges, depths, checkCrossings = false),
+        )
+        // 两条深层边交叉、但不穿框：放宽后都留下
+        val cross = mapOf(
+            "P1" to Pt(-100f, -100f),
+            "P2" to Pt(100f, -100f),
+            "C1" to Pt(100f, -260f),
+            "C2" to Pt(-100f, -260f),
+        )
+        val crossEdges = listOf(
+            edge("C", "P1"), edge("C", "P2"), edge("P1", "C1"), edge("P2", "C2"),
+        )
+        val crossDepths = mapOf("P1" to 1, "P2" to 1, "C1" to 2, "C2" to 2)
+        assertTrue(
+            "放宽档不该再为交叉裁人：${prune(cross, crossEdges, crossDepths, checkCrossings = false)}",
+            prune(cross, crossEdges, crossDepths, checkCrossings = false).isEmpty(),
+        )
+        assertTrue(
+            "严格档仍然要裁：${prune(cross, crossEdges, crossDepths)}",
+            prune(cross, crossEdges, crossDepths).isNotEmpty(),
+        )
+    }
 }
 
 class AnimSpeedTest {
@@ -199,4 +241,5 @@ class AnimSpeedTest {
         assertEquals(AnimSpeed.NORMAL, AnimSpeed.parse("???"))
         assertEquals(AnimSpeed.FAST, AnimSpeed.parse("FAST"))
     }
+
 }
