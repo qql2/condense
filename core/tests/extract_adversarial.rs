@@ -263,3 +263,38 @@ fn 改后重提_旧版本的边也要撤掉() {
     let n = a.edges.iter().filter(|e| e.r#type == "Use").count();
     assert_eq!(1, n, "关系只该有一条，实际 {n}");
 }
+
+/// 10) 材料名净化：以点开头的名字必须落地成**看得见**的文件。
+///
+/// `list()` 会跳过 `.` 开头的名字（排除 `.DS_Store` 这类系统文件），
+/// 所以材料名一旦以点开头，它就永远不出现在列表里——用户以为没导进去。
+#[test]
+fn 材料名以点开头要落地成可见文件() {
+    for raw in [".md", "..md", ".hidden.md", "...", " .md"] {
+        let safe = materials::safe_name(raw);
+        assert!(
+            !safe.starts_with('.'),
+            "「{raw}」净化后是「{safe}」，会变成隐藏文件、从列表里消失",
+        );
+    }
+    // 正常名字不受影响
+    assert_eq!("读书笔记.md", materials::safe_name("读书笔记.md"));
+    // 路径前缀照旧被剥掉
+    assert_eq!("a.md", materials::safe_name("dir/sub/a.md"));
+}
+
+/// 11) 空材料在入口就该被拒：收进来之后只会白跑一次提取。
+#[test]
+fn 空材料不该被收进来() {
+    let dir = tmp("emptyput");
+    let raw = dir.join("raw");
+    fs::create_dir_all(&raw).unwrap();
+    for text in ["", "   ", "\n\n\t "] {
+        let r = materials::put(&raw, "空.md", text);
+        assert!(r.is_err(), "空白正文 {text:?} 不该被收进来");
+    }
+    // 正常内容仍然可以收
+    assert!(materials::put(&raw, "正常.md", "有内容").is_ok());
+    // 只有图片占位的材料（有正文）也要收——它不是空的
+    assert!(materials::put(&raw, "图.md", "〔图：架构图〕").is_ok());
+}

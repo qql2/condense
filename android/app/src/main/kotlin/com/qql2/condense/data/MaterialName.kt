@@ -17,12 +17,33 @@ object MaterialName {
     /** 行首的 markdown 记号。粘来的文章第一行常常是「## 标题」，带着井号存成文件名很脏。 */
     private val LEAD = charArrayOf('#', '>', '-', '*', '·', '　')
 
-    fun clean(s: String): String =
-        s.replace(ILLEGAL, " ")
+    /**
+     * 净化。**顺序有讲究**（S110）：
+     *
+     * 1. 非法字符换空格 → 合并空白；
+     * 2. **去掉开头的点**：以点开头的文件名是隐藏文件，而材料列表按
+     *    `startsWith(".")` 过滤系统文件——于是「用户/AI 起名 .xxx」的材料
+     *    会从列表里彻底消失，看起来像「没导进去」；
+     * 3. 按字符截断但要**避开代理对**：emoji 占两个 char，按 char 硬截会切出
+     *    孤立代理，文件名落盘时变成乱码或直接失败；
+     * 4. 去掉结尾的点和空格：Windows 会吃掉它们，同步到 PC 后名字就变了。
+     */
+    fun clean(s: String): String {
+        val t = s.replace(ILLEGAL, " ")
             .replace(SPACES, " ")
             .trim()
-            .take(40)
+            .trimStart('.')
             .trim()
+        return takeChars(t, 40).trim().trimEnd('.', ' ').trimStart('.').trim()
+    }
+
+    /** 按 char 截断，但不切断代理对（切了会得到非法 UTF-16）。 */
+    private fun takeChars(s: String, max: Int): String {
+        if (s.length <= max) return s
+        var end = max
+        if (s[end - 1].isHighSurrogate()) end -= 1
+        return s.substring(0, end)
+    }
 
     /**
      * 从正文首行推一个默认名。
@@ -46,9 +67,14 @@ object MaterialName {
     /** 名字过一遍：非法字符换空格、补扩展名（默认 .md）。用户/AI 给的结果都走这里。 */
     fun finish(raw: String, stamp: String): String {
         val clean = clean(raw)
-        // 用户自己写了 .md/.txt 就照他的，不给他加一层 `.md.md`
-        if (clean.endsWith(".md") || clean.endsWith(".txt")) return clean
-        val stem = clean.ifBlank { "粘贴-$stamp" }
+        // 用户自己写了 .md/.txt 就照他的，不给他加一层 `.md.md`。
+        // **大小写不敏感**：`.MD` 在 Windows/macOS 上和 `.md` 是同一个扩展名，
+        // 按大小写敏感去判会得到「读书笔记.MD.md」。
+        val lower = clean.lowercase()
+        if (lower.endsWith(".md") || lower.endsWith(".txt")) return clean
+        // 只剩扩展名的输入（`.md` / `md`）不算名字，退回带时间戳的兜底
+        val bare = lower.removePrefix(".").trim()
+        val stem = if (clean.isBlank() || bare == "md" || bare == "txt") "粘贴-$stamp" else clean
         return "$stem.md"
     }
 }

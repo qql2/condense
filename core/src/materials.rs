@@ -28,7 +28,9 @@ pub fn safe_name(name: &str) -> String {
         .chars()
         .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
         .collect();
-    let trimmed = cleaned.trim().to_string();
+    // 开头的点 = 隐藏文件，而 `list()` 明确跳过 `.` 开头的名字（排除 .DS_Store 之类）。
+    // 于是「材料名以点开头」会变成一份永远显示不出来的材料——用户以为没导进去（S110）。
+    let trimmed = cleaned.trim().trim_start_matches('.').trim().to_string();
     if trimmed.is_empty() { "material.md".to_string() } else { trimmed }
 }
 
@@ -202,6 +204,11 @@ pub fn put(raw_dir: &Path, name: &str, text: &str) -> Result<String, String> {
     let safe = safe_name(name);
     if !(safe.ends_with(".md") || safe.ends_with(".txt")) {
         return Err(format!("{safe} 不是 .md/.txt"));
+    }
+    if text.trim().is_empty() {
+        // 空材料收进来只有一个后果：用户点提取、模型对着空正文硬想、最后报
+        // 「这篇没切出任何节点」，还白付一次调用。在入口就拒掉（S110）。
+        return Err("内容是空的".to_string());
     }
     if text.len() > MAX_BYTES {
         return Err("超过 2MB".to_string());
