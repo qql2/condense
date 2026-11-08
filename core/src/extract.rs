@@ -1266,7 +1266,15 @@ pub fn apply_extraction(
         Some(o) => crate::materials::read_cache_edges(o, name),
         None => Vec::new(),
     };
-    let revoked = if stale {
+    // **动手之前先看清模型这次给了什么**（S112）。
+    //
+    // 旧顺序是「先撤旧贡献 → 再解析」，于是模型答废的时候（回空数组、
+    // title 写成 name 被整节点跳过、非 JSON）流程变成「旧的删了、新的没有」：
+    // 用户点重提，内容比提之前更空，界面只报一句「这篇没切出任何节点」。
+    // 撤销是一次**有代价**的写操作，必须先确认有东西来替换它。
+    let peek = parse_extraction(llm_content, name)?;
+    let usable = !peek.0.is_empty();
+    let revoked = if stale && usable {
         if !old_edges.is_empty() {
             store.revoke_edges(&old_edges);
         }
@@ -1274,7 +1282,7 @@ pub fn apply_extraction(
     } else {
         Vec::new()
     };
-    let force = force || stale;
+    let force = force || (stale && usable);
     let processed = process_content(&mut store, name, llm_content, model, &at, force)?;
     let nodes = processed.nodes;
     let new_nodes = store.nodes.len().saturating_sub(before);
@@ -1292,7 +1300,11 @@ pub fn apply_extraction(
 
     // 落提取缓存：**这就是「已提取」的物证**（不再另立标记文件）。
     // 写失败不算提取失败——节点已经写进库里了，缓存缺一份的代价是多花一次模型调用。
-    if let Some(out) = out_dir {
+    //
+    // 但「一个节点都没切出来」时**坚决不落**（S112）：缓存一落，材料就成了「已提取」，
+    // 从此不进「提取未提取的」队列。用户刚看到「这篇没切出任何节点」，转头发现这篇
+    // 材料标着已提取、再也提不了——同一屏上两个互相矛盾的事实。
+    if let Some(out) = out_dir.filter(|_| nodes > 0) {
         // 正文指纹（S107）：材料内容改过 → 缓存作废，界面才会把它重新列进「未提取」。
         let src_hash = crate::materials::src_hash_of(raw_dir, name)
             .unwrap_or_else(|| "missing".to_string());

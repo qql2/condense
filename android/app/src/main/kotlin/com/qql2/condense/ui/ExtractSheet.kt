@@ -81,7 +81,7 @@ data class PromptFacts(
 
 data class ExtractRun(
     val total: Int = 0,
-    /** 当前第几篇（0 起）：完成后 == total */
+    /** 当前正在处理第几篇（0 起）。跑完之后停在最后一篇——「完成到第几篇」看 [done]。 */
     val index: Int = 0,
     val name: String = "",
     val stage: ExtractStage = ExtractStage.PREPARE,
@@ -96,6 +96,14 @@ data class ExtractRun(
     val log: List<String> = emptyList(),
     val doneNames: List<String> = emptyList(),
     val failed: List<String> = emptyList(),
+    /**
+     * 失败的是第几篇（0 起）。
+     *
+     * 进度条原来按 `i < done` 涂色，隐含假设「成功的是前 done 篇」。一旦中间某篇失败，
+     * 这个假设就塌了：失败那篇被画成「还没开始」，而后一篇成功了的被画成「还没到」——
+     * 一条进度条上同时有两处假话（S112）。
+     */
+    val failedIdx: List<Int> = emptyList(),
     val finished: Boolean = false,
     val cancelled: Boolean = false,
     /** 流式已收到的正文字数（0 = 还没收到第一帧）。 */
@@ -105,8 +113,11 @@ data class ExtractRun(
 ) {
     val done: Int get() = doneNames.size
 
+    /** 已有结论的篇数（成功 + 失败）。循环是顺序跑的，所以它们一定是 0..settled-1。 */
+    val settled: Int get() = doneNames.size + failed.size
+
     /** 整批的进度（只按篇算，不含篇内的小数——不假装精确）。 */
-    val overall: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
+    val overall: Float get() = if (total <= 0) 0f else (settled.toFloat() / total).coerceIn(0f, 1f)
 }
 
 private fun secs(ms: Long): String {
@@ -213,20 +224,22 @@ fun ExtractSheet(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    val steps = stepStates(run)
                     repeat(run.total) { i ->
-                        val filled = i < run.done
-                        val current = i == run.index && !run.finished
                         Box(
                             Modifier
                                 .weight(1f)
                                 .height(6.dp)
                                 .background(
-                                    when {
-                                        filled -> MaterialTheme.colorScheme.primary
-                                        current -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                    when (steps.getOrElse(i) { StepState.TODO }) {
+                                        StepState.DONE -> MaterialTheme.colorScheme.primary
+                                        StepState.FAILED -> MaterialTheme.colorScheme.error
+                                        StepState.CURRENT ->
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                                         // 未开始的格子必须在深色主题下也看得见：
                                         // 用 surfaceVariant 时它和背景几乎同色，整条进度看着像只有一格
-                                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                                        StepState.TODO ->
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
                                     },
                                     RoundedCornerShape(3.dp),
                                 ),
@@ -370,11 +383,16 @@ fun ExtractSheet(
     }
 }
 
-/** 剩余篇数的说法：有样本才给时间，否则只给篇数。 */
+/**
+ * 剩余篇数的说法：有样本才给时间，否则只给篇数。
+ *
+ * 用 [ExtractRun.settled] 而不是 `done`：失败的那篇也占掉了一篇的时间。
+ * 按 `done` 算的话，10 篇里失败 3 篇会让「还剩」多报 3 篇、每篇耗时被高估一半（S112）。
+ */
 private fun restHint(run: ExtractRun): String {
-    val left = run.total - run.done - 1
+    val left = run.total - run.settled - 1
     if (left <= 0) return ""
-    val spent = run.done
+    val spent = run.settled
     if (spent <= 0) return " · 还剩 $left 篇"
     val per = ((System.currentTimeMillis() - run.startedAt).coerceAtLeast(0)) / spent
     return " · 还剩 $left 篇，约 ${secs(per * left)}"

@@ -1,0 +1,211 @@
+package com.qql2.condense.ui
+
+import com.qql2.condense.data.CoreOps
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 提取结束语与账本的回归（S112）。
+ *
+ * 这些断言盯的不是「数字对不对」，而是**界面有没有说错话**——
+ * 提取面板是用户唯一能知道「这一篇到底发生了什么」的地方，
+ * 一句话说错，他就会去做一件白费力气的事（比如重提一次还是 0 条关系）。
+ */
+class ExtractReportTest {
+
+    private fun st(
+        nodes: Int = 2,
+        newNodes: Int = 2,
+        statements: Int = 3,
+        edges: Int = 1,
+        dangling: List<String> = emptyList(),
+        dup: Int = 0,
+        skipped: List<String> = emptyList(),
+        cite: List<String> = emptyList(),
+        inferred: Int = 0,
+    ) = CoreOps.ExtractResult(
+        nodes = nodes,
+        newNodes = newNodes,
+        statements = statements,
+        inferred = inferred,
+        citationErrors = cite,
+        edges = edges,
+        danglingEdges = dangling,
+        dupEdges = dup,
+        skipped = skipped,
+    )
+
+    @Test
+    fun `多篇的账本要逐项累加`() {
+        val t = ExtractTally()
+            .plus("a.md", st(nodes = 2, newNodes = 2, statements = 3, edges = 1))
+            .plus("b.md", st(nodes = 3, newNodes = 1, statements = 5, edges = 2, inferred = 2))
+            .fail("c.md", "超时")
+        assertEquals(3, t.nodesNew)
+        assertEquals(2, t.nodesMerged)   // (2-2) + (3-1)
+        assertEquals(8, t.statements)
+        assertEquals(3, t.edgesNew)
+        assertEquals(2, t.inferred)
+        assertEquals(2, t.doneNames.size)
+        assertEquals(1, t.failed.size)
+        assertEquals(3, t.settled)
+    }
+
+    @Test
+    fun `一篇失败不影响后面的篇数`() {
+        val t = ExtractTally().fail("a.md", "网络断了")
+            .plus("b.md", st(newNodes = 4, statements = 6))
+            .fail("c.md", "这篇没切出任何节点")
+        assertEquals(1, t.doneNames.size)
+        assertEquals(2, t.failed.size)
+        assertEquals(4, t.nodesNew)
+        assertTrue(extractSummary(t, cancelled = false).contains("失败 2 篇"))
+    }
+
+    /**
+     * 全部重复的边不能报成「模型没给关系」。
+     *
+     * 用户看到的后果很具体：提示说「可以重提一次试试」，他去重提，还是 0 条，
+     * 又白花一次调用。而真相是上一版已经挂过这些边了。
+     */
+    @Test
+    fun `边全被去重时不能说模型没给关系`() {
+        val t = ExtractTally().plus("a.md", st(edges = 0, dup = 3))
+        val s = extractSummary(t, cancelled = false)
+        assertTrue("要说清是去重：$s", s.contains("已存在"))
+        assertFalse("不许说模型没给：$s", s.contains("没给出关系"))
+    }
+
+    @Test
+    fun `模型真的没给关系时才建议重提`() {
+        val t = ExtractTally().plus("a.md", st(edges = 0))
+        val s = extractSummary(t, cancelled = false)
+        assertTrue("这时候才该建议重提：$s", s.contains("可以重提一次试试"))
+    }
+
+    @Test
+    fun `字段名不对优先于源节点不存在`() {
+        // 两种都在时先说「字段名不对」：那是模型的问题，用户能改的是换模型/重提
+        val t = ExtractTally().plus("a.md", st(edges = 0, skipped = listOf("x"), dangling = listOf("y")))
+        val s = extractSummary(t, cancelled = false)
+        assertTrue(s, s.contains("字段名不对"))
+        assertFalse(s, s.contains("源节点不存在"))
+    }
+
+    @Test
+    fun `全部失败先说失败_不要用新增0个节点开头`() {
+        val t = ExtractTally().fail("a.md", "超时").fail("b.md", "证书错误")
+        val s = extractSummary(t, cancelled = false)
+        assertTrue("原因要在最前面：$s", s.startsWith("全部失败（2 篇）"))
+        assertFalse("不要拿 0 当开场白：$s", s.startsWith("新增 0"))
+        assertTrue(s, s.contains("a.md：超时"))
+    }
+
+    @Test
+    fun `单篇失败直接说失败`() {
+        val t = ExtractTally().fail("a.md", "证书错误")
+        assertEquals("提取失败：a.md：证书错误", extractSummary(t, cancelled = false))
+    }
+
+    @Test
+    fun `停止与跑完是两种事实`() {
+        val t = ExtractTally().plus("a.md", st()).fail("b.md", "用户停止")
+        assertEquals("已停止：完成 1 篇，失败 1 篇", extractSummary(t, cancelled = true))
+        // 同一个账本，不算停止时说完整摘要
+        assertTrue(extractSummary(t, cancelled = false).contains("新增 2 个节点"))
+    }
+
+    @Test
+    fun `没有失败就不该出现失败字样`() {
+        val s = extractSummary(ExtractTally().plus("a.md", st()), cancelled = false)
+        assertFalse(s, s.contains("失败"))
+        assertTrue(s, s.contains("1 条关系"))
+    }
+
+    @Test
+    fun `无引文的陈述要单独说_因为它进待审`() {
+        val t = ExtractTally().plus("a.md", st(inferred = 2, cite = listOf("x")))
+        val s = extractSummary(t, cancelled = false)
+        assertTrue(s, s.contains("2 条无引文"))
+        assertTrue(s, s.contains("1 条引文对不上"))
+    }
+
+    @Test
+    fun `有边但有悬空时也要报丢了多少`() {
+        val t = ExtractTally().plus("a.md", st(edges = 2, dangling = listOf("a", "b")))
+        val s = extractSummary(t, cancelled = false)
+        assertTrue(s, s.contains("另有 2 条因找不到源节点被丢弃"))
+    }
+
+    // ────────────────── 总进度条（S112） ──────────────────
+
+    /**
+     * 中间一篇失败，后面不能再错位。
+     *
+     * 旧实现是 `filled = i < done`，等价于「成功的一定是最前面那几篇」。
+     * 5 篇里第 1 篇失败、第 2 篇成功时，done=2，于是第 0、1 格都画成已完成，
+     * 第 2 格（真成功的那篇）画成未开始——一格错位，整条都是假话。
+     */
+    @Test
+    fun `中间一篇失败_后面每一格都不能错位`() {
+        val run = ExtractRun(
+            total = 5,
+            index = 3,
+            doneNames = listOf("a.md", "c.md"),
+            failed = listOf("b.md：超时"),
+            failedIdx = listOf(1),
+            finished = false,
+        )
+        assertEquals(
+            listOf(StepState.DONE, StepState.FAILED, StepState.DONE, StepState.CURRENT, StepState.TODO),
+            stepStates(run),
+        )
+    }
+
+    @Test
+    fun `跑完之后不该还剩一格在跑`() {
+        val run = ExtractRun(
+            total = 3,
+            index = 2,
+            doneNames = listOf("a.md", "c.md"),
+            failed = listOf("b.md：证书错误"),
+            failedIdx = listOf(1),
+            finished = true,
+        )
+        assertEquals(
+            listOf(StepState.DONE, StepState.FAILED, StepState.DONE),
+            stepStates(run),
+        )
+    }
+
+    @Test
+    fun `全部失败时每一格都是红的_进度也到顶`() {
+        val run = ExtractRun(
+            total = 2,
+            index = 1,
+            failed = listOf("a.md：x", "b.md：y"),
+            failedIdx = listOf(0, 1),
+            finished = true,
+        )
+        assertEquals(listOf(StepState.FAILED, StepState.FAILED), stepStates(run))
+        assertEquals(1f, run.overall, 0.001f)
+    }
+
+    @Test
+    fun `正常跑完时进度到顶`() {
+        val run = ExtractRun(total = 2, index = 1, doneNames = listOf("a.md", "b.md"), finished = true)
+        assertEquals(listOf(StepState.DONE, StepState.DONE), stepStates(run))
+        assertEquals(1f, run.overall, 0.001f)
+    }
+
+    @Test
+    fun `刚开跑时第一格是当前`() {
+        val run = ExtractRun(total = 3, index = 0, name = "a.md")
+        assertEquals(
+            listOf(StepState.CURRENT, StepState.TODO, StepState.TODO),
+            stepStates(run),
+        )
+    }
+}

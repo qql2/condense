@@ -1,0 +1,138 @@
+package com.qql2.condense.ui
+
+import com.qql2.condense.data.CoreOps
+
+/**
+ * 一炉提取的累计账本（S112）。
+ *
+ * 为什么把它从 `runExtract` 里搬出来：这段累加与摘要原来写在 250 行协程里，
+ * 一层层 `if` 嵌在 `finally` 中间，**没法测**。于是「0 条关系时该怎么解释」
+ * 这类最容易说错话的地方，只能靠读代码。
+ *
+ * 现在它是纯数据 + 纯函数：给一串结局，出同一条摘要。三条用例守着
+ * （见 `ExtractReportTest`）——尤其是「全部重复的边不能报成模型没给」。
+ */
+data class ExtractTally(
+    val nodesNew: Int = 0,
+    val nodesMerged: Int = 0,
+    val edgesNew: Int = 0,
+    val statements: Int = 0,
+    /** 无引文的陈述数（进待审）。 */
+    val inferred: Int = 0,
+    /** 引文对不上原文的条数。 */
+    val citeWarn: Int = 0,
+    /** 源节点不存在被丢掉的边。 */
+    val dangling: Int = 0,
+    /** 字段名不对被跳过的条目。 */
+    val skipped: Int = 0,
+    /** 已经存在、被去重掉的边。 */
+    val dupEdges: Int = 0,
+    val doneNames: List<String> = emptyList(),
+    val failed: List<String> = emptyList(),
+) {
+    /** 这一炉动过的节点数（新增 + 合并进已有）。 */
+    val touched: Int get() = nodesNew + nodesMerged
+
+    /** 有结论的篇数（成功 + 失败）。 */
+    val settled: Int get() = doneNames.size + failed.size
+
+    fun plus(name: String, st: CoreOps.ExtractResult): ExtractTally = copy(
+        nodesNew = nodesNew + st.newNodes,
+        nodesMerged = nodesMerged + st.mergedNodes,
+        edgesNew = edgesNew + st.edges,
+        statements = statements + st.statements,
+        inferred = inferred + st.inferred,
+        citeWarn = citeWarn + st.citationErrors.size,
+        dangling = dangling + st.danglingEdges.size,
+        skipped = skipped + st.skipped.size,
+        dupEdges = dupEdges + st.dupEdges,
+        doneNames = doneNames + name,
+    )
+
+    fun fail(name: String, why: String): ExtractTally =
+        copy(failed = failed + "$name：$why")
+}
+
+/**
+ * 「模型给了关系，但一条都没挂上」的原因。
+ *
+ * 四种可能，**顺序有讲究**：字段名不对（最可能是模型的问题）→ 源节点不存在
+ * （本次没切出那个节点）→ 已存在被去重（不是失败，是重复劳动）→ 没给。
+ *
+ * 漏掉第三种会直接误导用户：界面说「这次模型没给关系——可以重提一次试试」，
+ * 而他重提一次还会是 0 条，再白花一次调用（S112）。
+ */
+fun noEdgeReason(skipped: Int, dangling: Int, dup: Int): String? = when {
+    skipped > 0 -> "$skipped 个条目字段名不对被跳过"
+    dangling > 0 -> "$dangling 条因源节点不存在被丢弃"
+    dup > 0 -> "$dup 条关系已存在，去重了"
+    else -> null
+}
+
+/**
+ * 一炉提取结束后卡片上那句话。
+ *
+ * 三条规矩：
+ * 1. 0 条关系必须解释，且要解释对（见 [noEdgeReason]）；
+ * 2. 全部失败时先说失败——旧版开头永远是「新增 0 个节点，0 条关系」，
+ *    真正的原因被推到句末，用户读到的第一眼是「好像成功了」；
+ * 3. 停止（用户点停）与跑完是两种事实，不许混成一句。
+ */
+fun extractSummary(t: ExtractTally, cancelled: Boolean): String {
+    val done = t.doneNames.size
+    if (cancelled) return "已停止：完成 $done 篇，失败 ${t.failed.size} 篇"
+    if (done == 0 && t.failed.isNotEmpty()) {
+        return if (t.failed.size == 1) {
+            "提取失败：${t.failed.first()}"
+        } else {
+            "全部失败（${t.failed.size} 篇）：${t.failed.first()}"
+        }
+    }
+    return buildString {
+        append("新增 ${t.nodesNew} 个节点")
+        if (t.nodesMerged > 0) append("、合并进已有 ${t.nodesMerged} 个")
+        append("，${t.edgesNew} 条关系")
+        // 0 条关系必须解释：不说清，用户只能以为系统坏了
+        if (t.edgesNew == 0 && t.touched > 0) {
+            val why = noEdgeReason(t.skipped, t.dangling, t.dupEdges)
+            append(if (why != null) "（$why，见诊断日志）" else "（这次模型没给出关系——可以重提一次试试）")
+        } else if (t.dangling > 0) {
+            append("（另有 ${t.dangling} 条因找不到源节点被丢弃）")
+        }
+        append("，涉及 ${t.statements} 条陈述")
+        if (t.inferred > 0) append("；其中 ${t.inferred} 条无引文（进待审）")
+        if (t.citeWarn > 0) append("；${t.citeWarn} 条引文对不上原文（请核对）")
+        if (t.failed.isNotEmpty()) append("。失败 ${t.failed.size} 篇：${t.failed.first()}")
+    }
+}
+
+/** 总进度条上的一格。 */
+enum class StepState {
+    /** 这篇成功进图了。 */
+    DONE,
+
+    /** 这篇失败了（失败原因见面板下方那行字）。 */
+    FAILED,
+
+    /** 正在跑这一篇。 */
+    CURRENT,
+
+    /** 还没轮到。 */
+    TODO,
+}
+
+/**
+ * 总进度条的每一格。
+ *
+ * `i < done` 那种写法隐含「成功的是前 done 篇」。中间有一篇失败时，这个假设就塌了：
+ * 失败那篇被画成「还没开始」、后一篇已成功的被画成「还没到」——一格错位，后面全错。
+ * 循环是顺序跑的，所以「已有结论的」一定是 0..settled-1 这一段，再单独把失败的挑出来。
+ */
+fun stepStates(run: ExtractRun): List<StepState> = List(run.total) { i ->
+    when {
+        i in run.failedIdx -> StepState.FAILED
+        i < run.settled -> StepState.DONE
+        i == run.index && !run.finished -> StepState.CURRENT
+        else -> StepState.TODO
+    }
+}

@@ -1586,20 +1586,11 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
             // S53：把 api 暴露给「停止」按钮和超时看门狗，好让它们能真正断开连接。
             activeApi = api
-            var nodesNew = 0
-            var nodesMerged = 0
-            var statements = 0
-            var inferred = 0
-            var citeWarn = 0
-            // S51：边也要计数。以前只报节点/陈述，用户看到「一条关系都没有」时，
-            // 界面一个字都不解释——分不清是模型没给，还是匹配失败被丢了。
-            var edgesNew = 0
-            var dangling = 0
-            // S52：模型给了、但字段名/取值不对被解析跳过的条目数
-            var skippedItems = 0
+            // 累计账本从 runExtract 里搬进 ExtractTally（S112）：纯数据 + 纯函数才测得了。
+            // 以前这九个计数器加一段 buildString 嵌在 finally 里，没有任何自动化保护。
+            var tally = ExtractTally()
             val nodesDir = KnowledgeStore.nodesDir(ctx)
             val rawDir = Materials.rawDir(ctx)
-            val failed = mutableListOf<String>()
             try {
                 for ((i, m) in targets.withIndex()) {
                     ensureActive() // 上一轮点了停止就不再开始下一篇
@@ -1627,8 +1618,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     }
                     val (srcText, prompt, noise) = prep.getOrElse { e ->
                         val why = e.message ?: e.javaClass.simpleName
-                        extract = failOne(extract, m.name, why)
-                        failed += "${m.name}：$why"
+                        extract = failOne(extract, i, m.name, why)
+                        tally = tally.fail(m.name, why)
                         continue
                     }
                     // 用户消息里的「已知概念」段：数一下有几个，让摘要说得出话
@@ -1713,8 +1704,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     )
                     val reply = when (res) {
                         is ChatResult.Fail -> {
-                            extract = failOne(extract, m.name, res.reason)
-                            failed += "${m.name}：${res.reason}"
+                            extract = failOne(extract, i, m.name, res.reason)
+                            tally = tally.fail(m.name, res.reason)
                             continue
                         }
                         is ChatResult.Ok -> res.reply
@@ -1735,17 +1726,13 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     }
                     applied.onSuccess { st ->
                         if (st.nodes == 0) {
-                            extract = failOne(extract, m.name, "这篇没切出任何节点")
-                            failed += "${m.name}：这篇没切出任何节点"
+                            // 内核现在**不写缓存**（S112），所以这篇材料仍是「未提取」，
+                            // 真的可以直接再提一次。把这句话说出来，用户才知道下一步做什么。
+                            val why = "这篇没切出任何节点（材料仍算未提取，可以直接重提）"
+                            extract = failOne(extract, i, m.name, why)
+                            tally = tally.fail(m.name, why)
                         } else {
-                            nodesNew += st.newNodes
-                            nodesMerged += st.mergedNodes
-                            statements += st.statements
-                            inferred += st.inferred
-                            citeWarn += st.citationErrors.size
-                            edgesNew += st.edges
-                            dangling += st.danglingEdges.size
-                            skippedItems += st.skipped.size
+                            tally = tally.plus(m.name, st)
                             extract = extract?.copy(
                                 stage = ExtractStage.DONE,
                                 doneNames = (extract?.doneNames ?: emptyList()) + m.name,
@@ -1756,15 +1743,12 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                     // 只报节点和陈述，用户就没法判断「0 条关系」是模型没给还是被丢了。
                                     append(st.edges).append(" 条关系")
                                     if (st.edges == 0) {
-                                        append(
-                                            when {
-                                                st.skipped.isNotEmpty() ->
-                                                    "（${st.skipped.size} 个条目字段名不对被跳过）"
-                                                st.danglingEdges.isNotEmpty() ->
-                                                    "（${st.danglingEdges.size} 条因源节点不存在被丢弃）"
-                                                else -> "（模型这次没给关系）"
-                                            },
+                                        // 四种可能都要说：字段名不对 / 源节点不存在 /
+                                        // 已存在被去重 / 模型没给。漏掉「去重」会让人白重提一次（S112）。
+                                        val why = noEdgeReason(
+                                            st.skipped.size, st.danglingEdges.size, st.dupEdges,
                                         )
+                                        append(if (why != null) "（$why）" else "（模型这次没给关系）")
                                     }
                                     append("、").append(st.statements).append(" 条陈述")
                                     if (st.citationErrors.isNotEmpty()) {
@@ -1775,8 +1759,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         }
                     }.onFailure { e ->
                         val why = e.message ?: e.javaClass.simpleName
-                        extract = failOne(extract, m.name, why)
-                        failed += "${m.name}：$why"
+                        extract = failOne(extract, i, m.name, why)
+                        tally = tally.fail(m.name, why)
                     }
                     refresh()
                 }
@@ -1791,40 +1775,16 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 // 「这次为什么一条关系都没有」的地方——vivo 屏蔽第三方 logcat。
                 runCatching {
                     Diagnostics.append(
-                        "extract 完成：节点+$nodesNew 合并$nodesMerged 关系+$edgesNew 悬空$dangling 跳过$skippedItems 失败${failed.size}",
+                        "extract 完成：节点+${tally.nodesNew} 合并${tally.nodesMerged} 关系+${tally.edgesNew} " +
+                            "去重${tally.dupEdges} 悬空${tally.dangling} 跳过${tally.skipped} " +
+                            "失败${tally.failed.size}",
                     )
                 }
                 onChanged()
-                if (!(extract?.cancelled ?: false)) {
-                    extract = extract?.copy(finished = true)
-                    isErr = failed.isNotEmpty()
-                    msg = buildString {
-                        append("新增 $nodesNew 个节点")
-                        if (nodesMerged > 0) append("、合并进已有 $nodesMerged 个")
-                        append("，$edgesNew 条关系")
-                        // 0 条关系必须解释：不说清，用户只能以为系统坏了
-                        if (edgesNew == 0 && nodesNew + nodesMerged > 0) {
-                            append(
-                                when {
-                                    skippedItems > 0 ->
-                                        "（$skippedItems 个条目字段名不对被跳过，见诊断日志）"
-                                    dangling > 0 ->
-                                        "（另有 $dangling 条因找不到源节点被丢弃，见诊断日志）"
-                                    else ->
-                                        "（这次模型没给出关系——可以重提一次试试）"
-                                },
-                            )
-                        } else if (dangling > 0) {
-                            append("（另有 $dangling 条因找不到源节点被丢弃）")
-                        }
-                        append("，涉及 $statements 条陈述")
-                        if (inferred > 0) append("；其中 $inferred 条无引文（进待审）")
-                        if (citeWarn > 0) append("；$citeWarn 条引文对不上原文（请核对）")
-                        if (failed.isNotEmpty()) append("。失败 ${failed.size} 篇：${failed.first()}")
-                    }
-                } else {
-                    msg = "已停止：完成 ${extract?.done ?: 0} 篇，失败 ${failed.size} 篇"
-                }
+                val wasCancelled = extract?.cancelled ?: false
+                if (!wasCancelled) extract = extract?.copy(finished = true)
+                isErr = tally.failed.isNotEmpty()
+                msg = extractSummary(tally, wasCancelled)
             }
         }
     }
@@ -2627,9 +2587,12 @@ private fun clock(ts: Long): String =
     java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date(ts))
 
 /** 记一篇失败：账面上留痕，但整批不停。 */
-private fun failOne(run: ExtractRun?, name: String, why: String): ExtractRun? =
+private fun failOne(run: ExtractRun?, idx: Int, name: String, why: String): ExtractRun? =
     run?.copy(
         stage = ExtractStage.DONE,
         failed = run.failed + "$name：$why",
+        // 记下是第几篇：进度条靠它把这一格涂成红的。不记就只能按「成功的篇数」
+        // 往后数，中间一篇失败会让后面每一格都错位（S112）。
+        failedIdx = run.failedIdx + idx,
         log = run.log + "${clock(System.currentTimeMillis())} 失败：$name · $why",
     )

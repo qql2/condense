@@ -298,3 +298,104 @@ fn 空材料不该被收进来() {
     // 只有图片占位的材料（有正文）也要收——它不是空的
     assert!(materials::put(&raw, "图.md", "〔图：架构图〕").is_ok());
 }
+
+/// 12) **模型这次答废了，不能把上一版的贡献也一起毁掉**（S112）。
+///
+/// 这是撤销机制（S108）引入的破坏面：`apply_extraction` 是「先撤旧贡献，再灌新结果」。
+/// 如果新结果是 0 个节点（模型给了空数组 / 全被字段名判跳过），流程变成
+/// 「旧的删了、新的没有」——用户点了重提，结果比提之前更空。
+/// 上层只会报一句「这篇没切出任何节点」，用户根本无法把内容找回来。
+#[test]
+fn 模型这次给零个节点时不能把旧贡献撤掉() {
+    let dir = tmp("emptyreplace");
+    let raw = dir.join("raw");
+    let nodes = dir.join("nodes");
+    let out = dir.join("out");
+    fs::create_dir_all(&raw).unwrap();
+    fs::write(raw.join("m.md"), "第一版正文").unwrap();
+
+    let v1 = r#"{"nodes":[{"title":"A","statements":[{"content":"重要的那句","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", v1, "m", false).unwrap();
+
+    // 正文改了（触发撤销），但模型这次回了空数组
+    fs::write(raw.join("m.md"), "第二版正文，改了").unwrap();
+    let empty = r#"{"nodes":[],"edges":[]}"#;
+    let st = apply_extraction(&raw, &nodes, Some(&out), "m.md", empty, "m", false).unwrap();
+    assert_eq!(0, st.nodes, "这一次确实没切出节点");
+
+    let mut s = NodeStore::new();
+    s.load_dir(&nodes).unwrap();
+    let a = s
+        .nodes
+        .get(&normalize_name("A"))
+        .expect("模型答废了，旧节点不该跟着消失");
+    assert_eq!(
+        vec!["重要的那句".to_string()],
+        a.statements.iter().map(|x| x.text.clone()).collect::<Vec<_>>(),
+        "模型这次没给东西，就不该把上一版的内容撤掉",
+    );
+    // 也不能把它标成「已提取」：缓存一落，这篇材料就再也不进提取队列了，
+    // 而用户刚刚才看到「这篇没切出任何节点」——两个互相矛盾的事实（S112）。
+    assert!(
+        !materials::list(&raw, &out)[0].extracted,
+        "没切出节点就不能标已提取，否则用户没有入口重试",
+    );
+}
+
+/// 13) 同上，但这次是「节点全被字段名判跳过」——也就是 S52 那个现场。
+///
+/// 模型把 `title` 写成 `name`，整节点被跳过。这时 `nodes` 解析出来是 0，
+/// 内容全在 `skipped` 里。旧贡献同样不能被撤掉。
+#[test]
+fn 节点字段名不对时不能把旧贡献撤掉() {
+    let dir = tmp("skippedreplace");
+    let raw = dir.join("raw");
+    let nodes = dir.join("nodes");
+    let out = dir.join("out");
+    fs::create_dir_all(&raw).unwrap();
+    fs::write(raw.join("m.md"), "第一版").unwrap();
+
+    let v1 = r#"{"nodes":[{"title":"A","statements":[{"content":"重要的那句","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", v1, "m", false).unwrap();
+
+    fs::write(raw.join("m.md"), "第二版").unwrap();
+    let broken = r#"{"nodes":[{"name":"A","statements":[{"content":"新句子","kind":"ai_written","citations":[]}]}],"edges":[]}"#;
+    let st = apply_extraction(&raw, &nodes, Some(&out), "m.md", broken, "m", false).unwrap();
+    assert_eq!(0, st.nodes);
+    assert!(!st.skipped.is_empty(), "跳过的条目要如实回报");
+
+    let mut s = NodeStore::new();
+    s.load_dir(&nodes).unwrap();
+    let a = s.nodes.get(&normalize_name("A")).expect("旧节点该还在");
+    assert_eq!(
+        vec!["重要的那句".to_string()],
+        a.statements.iter().map(|x| x.text.clone()).collect::<Vec<_>>(),
+        "这次全被跳过，等于没给出新内容，旧内容必须留着",
+    );
+}
+
+/// 14) 重复边要能被解释成「已存在」，不能报成「模型这次没给关系」（S112）。
+///
+/// 界面在「0 条关系」时会给一句解释，旧的三选一是：条目被跳过 / 源节点不存在 /
+/// 「模型这次没给关系——可以重提一次试试」。但还有第四种：模型给了，全都已存在、
+/// 被去重了。这时提示用户「再提一次」是让他白花一次调用。
+#[test]
+fn 全部重复的边要报成去重而不是没给() {
+    let dir = tmp("dupedge");
+    let raw = dir.join("raw");
+    let nodes = dir.join("nodes");
+    let out = dir.join("out");
+    fs::create_dir_all(&raw).unwrap();
+    fs::write(raw.join("m.md"), "甲用乙").unwrap();
+
+    let v1 = r#"{"nodes":[
+        {"title":"A","statements":[{"content":"甲","kind":"ai_written","citations":[]}]},
+        {"title":"B","statements":[{"content":"乙","kind":"ai_written","citations":[]}]}
+    ],"edges":[{"from":"A","to":"B","type":"Use"}]}"#;
+    apply_extraction(&raw, &nodes, Some(&out), "m.md", v1, "m", false).unwrap();
+
+    // 再提一次（同一份材料，内容没变，force 走重新贡献）：边已存在
+    let st = apply_extraction(&raw, &nodes, Some(&out), "m.md", v1, "m", true).unwrap();
+    assert_eq!(0, st.edges, "边已经存在，这次没有新挂上的");
+    assert_eq!(1, st.dup_edges, "要去重 1 条——界面靠这个数解释「0 条关系」");
+}
