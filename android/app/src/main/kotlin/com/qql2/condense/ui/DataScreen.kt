@@ -97,6 +97,7 @@ import com.qql2.condense.chat.Naming
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.Diagnostics
 import com.qql2.condense.data.ImageCaption
+import com.qql2.condense.data.ImportSize
 import com.qql2.condense.data.Materials
 import com.qql2.condense.data.SafName
 import com.qql2.condense.data.UsageLog
@@ -223,8 +224,15 @@ fun DataScreen(
                 var bad = 0
                 for (u in uris) {
                     val name = SafName.displayName(ctx, u) ?: "(未命名)"
+                    val size = runCatching {
+                        ctx.contentResolver.openFileDescriptor(u, "r")?.use { it.statSize }
+                    }.getOrNull() ?: -1L
+                    if (size > ImportSize.MAX_BYTES) {
+                        bad++
+                        continue
+                    }
                     val text = runCatching {
-                        ctx.contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                        ctx.contentResolver.openInputStream(u)?.use { ImportSize.readText(it) }
                     }.getOrNull()
                     if (text == null) bad++ else ok += name to text
                 }
@@ -1478,11 +1486,21 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         problems += "「${picked ?: "未命名"}」不是 .md / .txt"
                         continue
                     }
+                    // 体积闸（S111）：先看大小，超限就不读——读进来才判超限的话，
+                    // 用户点错一个大文件就是一次 OOM 崩溃，而且崩在导入回调里。
+                    val size = runCatching {
+                        ctx.contentResolver.openFileDescriptor(u, "r")?.use { it.statSize }
+                    }.getOrNull() ?: -1L
+                    ImportSize.rejectIfTooBig(size)?.let {
+                        problems += "$name：$it"
+                        return@let
+                    }
+                    if (size > ImportSize.MAX_BYTES) continue
                     val text = runCatching {
-                        ctx.contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                        ctx.contentResolver.openInputStream(u)?.use { ImportSize.readText(it) }
                     }.getOrNull()
                     if (text == null) {
-                        problems += "$name 读不出来"
+                        problems += "$name 超过 2MB 或读不出来"
                         continue
                     }
                     val err = Materials.put(ctx, name, text)
@@ -1531,6 +1549,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
 
     fun runExtract(targets: List<CoreOps.Material>) {
         if (targets.isEmpty()) return
+        // 防重入（S111）：按钮虽然写了 enabled = !busy，但那个 `busy` 是**组合期**的值，
+        // 同一帧里连点两下，第二次拿到的还是 false —— 两炉提取会同时跑、同一篇提两遍、
+        // 还互相覆盖 extract 状态。状态本身是唯一的判据，就在入口再判一次。
+        if (busy) return
         val cfg = ChatSettings.load(ctx)
         if (!cfg.configured) {
             isErr = true

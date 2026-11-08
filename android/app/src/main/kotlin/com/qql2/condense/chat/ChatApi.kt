@@ -468,7 +468,7 @@ class ChatApi(
      */
     private fun parsePayload(raw: String): Parsed {
         val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-            ?: return Parsed.Text(raw.take(500), null)
+            ?: return notJson(raw)
         root["error"]?.let { return Parsed.NoText("模型报错：${it.toString().take(200)}") }
         val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
         val finish = choice?.get("finish_reason")
@@ -488,6 +488,28 @@ class ChatApi(
                 "模型只输出了思考过程，没有正式回答"
             finish == "length" -> "回复被 max_tokens 截断，正文为空"
             else -> "模型返回了空回复"
+        }
+        return Parsed.NoText(why)
+    }
+
+    /**
+     * 响应不是 JSON 时怎么判（S111）。
+     *
+     * 旧版把整段原文当正文交回去（`Parsed.Text(raw.take(500), null)`）。后果是：
+     * 证书错误页、代理 502 页、限流提示页——**这些页面本身就是 200 + HTML**——
+     * 被当成「模型的回答」一路送进提取，用户看到的失败信息变成
+     * 「解析失败：期望 { 得到 <」，完全指不到真正的原因（网络/证书/网关）。
+     *
+     * 空 body 同理：以前会得到 `Ok("")`，调用方以为模型答了但什么都没说。
+     * 现在这两种都算失败，并且把「回来的到底是什么」写进原因里。
+     */
+    private fun notJson(raw: String): Parsed {
+        val head = raw.trimStart().removePrefix("\uFEFF").take(120)
+        val why = when {
+            head.isBlank() -> "模型返回了空回复（响应体是空的）"
+            head.startsWith("<") ->
+                "返回的不是 JSON，更像网关/证书的错误页：$head"
+            else -> "返回的不是 JSON（模型或网关没有按协议回话）：$head"
         }
         return Parsed.NoText(why)
     }
