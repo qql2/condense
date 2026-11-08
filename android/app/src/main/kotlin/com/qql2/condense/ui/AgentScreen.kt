@@ -365,6 +365,8 @@ fun AgentScreen(
                 var pendingInput = task
                 var step = 0
                 var seenChars = 0
+                /** 计划模式里"只说了一句、什么都没给"的轮数。最多催两次，防死循环。 */
+                var planNudge = 0
                 val steps = mutableListOf<AgentStep>()
                 val pendings = mutableListOf<AgentPending>()
                 // 去重表：模型会在连续几轮里反复提同一条（"上一轮没真的出块，现在补上"），
@@ -391,6 +393,7 @@ fun AgentScreen(
 
                 while (true) {
                     step++
+                    var planReady = false
                     var r = withContext(Dispatchers.IO) {
                         api.chat(system, history.toList(), pendingInput)
                     }
@@ -442,9 +445,27 @@ fun AgentScreen(
                                 }
                             }
                             history += ChatMsg("assistant", reply.visible)
-                            if (reply.calls.isEmpty()) break
+                            if (reply.calls.isEmpty()) {
+                                // 计划模式里模型常先回一句"我先跑诊断"，然后什么工具都没调。
+                                // 直接收尾会给出一份空方案；催它继续，但最多两次。
+                                if (planOnly && !planReady && planNudge < 2) {
+                                    planNudge++
+                                    finalText = ""
+                                    steps += AgentStep(
+                                        name = "思考",
+                                        summary = "第 $step 轮只给了说明",
+                                        result = reply.visible,
+                                    )
+                                    pendingInput =
+                                        "（计划模式）继续：把诊断工具跑完，然后给出方案正文，" +
+                                            "并为每条改动配一个 propose 块。不要只回一句话。"
+                                    continue
+                                }
+                                break
+                            }
 
                             val obs = StringBuilder()
+                            // 计划模式：一旦它把方案（正文 + propose 块）交出来了就收尾。
                             for (call in reply.calls) {
                                 val read = AgentTools.runRead(call.name, call.args, nodes)
                                 if (read != null) {
@@ -463,27 +484,24 @@ fun AgentScreen(
                                     ) {
                                         is AgentTools.ProposalResult.Ok -> {
                                             val p = pr.proposal
-                                            if (planOnly) {
-                                                // 计划模式：**不生成确认卡**。模型偶尔仍会输出 propose 块
-                                                // （提示词说"不要输"，但它更习惯动词），这时把它当计划的一步
-                                                // 记进步骤条——既没丢信息，也不会让用户误以为自己点过确认。
-                                                steps += AgentStep(
-                                                    name = call.name,
-                                                    summary = "计划：" + p.headline,
-                                                    result = p.detail + if (p.why.isNotBlank()) "\n为什么：" + p.why else "",
-                                                )
-                                                obs.append("[计划模式] 这一步已记为计划（未执行）：${p.headline}\n\n")
+                                            // 去重 key 用排序后的参数：JSON 里键序变了也算同一条。
+                                            // 计划模式和正常模式共用一张表，避免一轮里同一改动出两张卡。
+                                            val key = p.op + "\u0000" + p.title + "\u0000" +
+                                                p.args.entries.sortedBy { it.key }
+                                                    .joinToString { "${it.key}=${it.value}" }
+                                            if (!seenProposals.add(key)) {
+                                                obs.append("[这条已经记过了，不要重复提]\n\n")
+                                            } else if (planOnly) {
+                                                // S124：计划里的每一步都是一张**已校验**的卡，
+                                                // 只是状态为 PLANNED（不可确认、不写盘）。
+                                                // 之前把它塞进步骤条，用户点"执行计划"后还得等 Agent
+                                                // 重新跑一轮把文字方案再翻成提案——既慢又可能翻走样。
+                                                pendings += AgentPending(p, state = PendingState.PLANNED)
+                                                obs.append("[计划模式] 已记为计划卡（未执行）：${p.headline}\n\n")
+                                                planReady = true
                                             } else {
-                                                // key 用排序后的参数：JSON 里键序变了也算同一条
-                                                val key = p.op + "\u0000" + p.title + "\u0000" +
-                                                    p.args.entries.sortedBy { it.key }
-                                                        .joinToString { "${it.key}=${it.value}" }
-                                                if (seenProposals.add(key)) {
-                                                    pendings += AgentPending(p)
-                                                    obs.append("[已记下提案，等待用户确认] ${p.headline}\n\n")
-                                                } else {
-                                                    obs.append("[这条提案已经提过了，用户那边已有卡片，不要重复提]\n\n")
-                                                }
+                                                pendings += AgentPending(p)
+                                                obs.append("[已记下提案，等待用户确认] ${p.headline}\n\n")
                                             }
                                         }
                                         is AgentTools.ProposalResult.Bad -> {
@@ -496,6 +514,14 @@ fun AgentScreen(
                                         }
                                     }
                                 }
+                            }
+                            if (planOnly && planReady) {
+                                // 这一轮的正文就是方案本身，不该被当成"中间思考"塞进步条
+                                finalText = reply.visible
+                                if (steps.lastOrNull()?.name == "思考") {
+                                    steps.removeAt(steps.lastIndex)
+                                }
+                                break
                             }
                             val stop = AgentLoop.stopReason(step, reply.calls.size, seenChars)
                             if (stop != null) {
@@ -613,6 +639,7 @@ fun AgentScreen(
         // 它就落在屏幕外，用户以为"没有执行入口"。
         val planTurn = turns.lastOrNull()?.takeIf { it.role == "agent" && it.plan }
         if (planTurn != null && !busy) {
+            val planned = AgentBatch.countPlanned(planTurn.pendings)
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -621,21 +648,31 @@ fun AgentScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "以上是方案，还没动任何东西",
+                    if (planned > 0) "方案含 $planned 项改动 · 确认后才写盘"
+                    else "以上是方案，还没动任何东西",
                     style = Ty.caption(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
                 ActionPill(
-                    text = "按这个计划执行",
+                    text = if (planned > 0) "解冻方案（$planned 项）" else "按这个计划执行",
                     tone = PillTone.PRIMARY,
                     onClick = {
                         planFirst = false
-                        run(
-                            "按上面的计划执行。动手前先用一句话复述要做什么，" +
-                                "然后逐步执行；有提案仍然逐条给我确认。",
-                            planOnly = false,
-                        )
+                        if (planned > 0) {
+                            // S124：方案里的每一步在生成时就已经校验过参数、算过影响面。
+                            // 直接解冻成可确认的卡——不必再花一轮模型调用把文字翻回提案（会翻走样）。
+                            updateTurn(planTurn.id) { t ->
+                                t.copy(pendings = AgentBatch.unfreeze(t.pendings), plan = false)
+                            }
+                        } else {
+                            // 模型没给 propose 块的旧路径：让它重新跑一轮把方案落成提案
+                            run(
+                                "按上面的计划执行。动手前先用一句话复述要做什么，" +
+                                    "然后逐步执行；有提案仍然逐条给我确认。",
+                                planOnly = false,
+                            )
+                        }
                     },
                 )
             }
@@ -811,14 +848,18 @@ private fun PendingCard(p: AgentPending, onConfirm: () -> Unit, onSkip: () -> Un
         if (done) {
             Text(
                 when (p.state) {
+                    PendingState.PLANNED -> "计划中 · 解冻方案后可确认"
                     PendingState.DONE -> "✓ ${p.result}"
                     PendingState.SKIPPED -> "已跳过"
                     PendingState.FAILED -> "✗ ${p.result}"
                     else -> ""
                 },
                 style = Ty.caption(),
-                color = if (p.state == PendingState.FAILED) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.primary,
+                color = when (p.state) {
+                    PendingState.FAILED -> MaterialTheme.colorScheme.error
+                    PendingState.PLANNED -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.primary
+                },
             )
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

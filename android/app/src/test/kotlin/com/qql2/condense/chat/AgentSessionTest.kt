@@ -135,6 +135,36 @@ class AgentSessionTest {
         assertEquals(-1, AgentBatch.nextWaiting(all))
     }
 
+    /* ── 计划卡解冻（S124） ── */
+
+    @Test
+    fun `解冻只把计划卡变成待确认_已执行已跳过的不复活`() {
+        val p = listOf(
+            AgentPending(state = PendingState.PLANNED),
+            AgentPending(state = PendingState.DONE),
+            AgentPending(state = PendingState.SKIPPED),
+            AgentPending(state = PendingState.PLANNED),
+        )
+        val out = AgentBatch.unfreeze(p)
+        assertEquals(
+            listOf(
+                PendingState.WAITING, PendingState.DONE,
+                PendingState.SKIPPED, PendingState.WAITING,
+            ),
+            out.map { it.state },
+        )
+        assertEquals("原列表不该被改", 2, AgentBatch.countPlanned(p))
+        assertEquals(0, AgentBatch.countPlanned(out))
+        assertEquals(0, AgentBatch.nextWaiting(out))
+    }
+
+    @Test
+    fun `计划卡不算待确认_批量执行不会误冻`() {
+        val p = listOf(AgentPending(state = PendingState.PLANNED))
+        assertEquals(-1, AgentBatch.nextWaiting(p))
+        assertEquals(0, p.count { it.state == PendingState.WAITING })
+    }
+
     @Test
     fun `短会话不压_压了反而丢细节`() {
         assertFalse(AgentCompact.needed(longSession(6)))

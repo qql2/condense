@@ -78,6 +78,8 @@ data class AgentPending(
  */
 object PendingState {
     const val WAITING = "waiting"
+    /** 计划模式产出的卡：已校验、可展示，但还没解冻成"能确认执行"。 */
+    const val PLANNED = "planned"
     const val DONE = "done"
     const val SKIPPED = "skipped"
     const val FAILED = "failed"
@@ -174,6 +176,20 @@ object AgentSessionStore {
 object AgentBatch {
     fun nextWaiting(pendings: List<AgentPending>): Int =
         pendings.indexOfFirst { it.state == PendingState.WAITING }
+
+    /**
+     * 解冻计划卡（S124）：`PLANNED → WAITING`，其余状态原样。
+     *
+     * 纯函数是为了能测"解冻不会把已执行/已跳过的卡也复活"——
+     * 那种 bug 会让用户点一次执行，之前删过的东西又冒出一张确认卡。
+     */
+    fun unfreeze(pendings: List<AgentPending>): List<AgentPending> =
+        pendings.map {
+            if (it.state == PendingState.PLANNED) it.copy(state = PendingState.WAITING) else it
+        }
+
+    fun countPlanned(pendings: List<AgentPending>): Int =
+        pendings.count { it.state == PendingState.PLANNED }
 }
 
 /**
