@@ -40,13 +40,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qql2.condense.chat.AgentCompact
 import com.qql2.condense.chat.AgentLoop
 import com.qql2.condense.chat.AgentMemory
 import com.qql2.condense.chat.AgentOps
+import com.qql2.condense.chat.AgentPending
 import com.qql2.condense.chat.AgentPrompt
 import com.qql2.condense.chat.AgentProposal
 import com.qql2.condense.chat.AgentProtocol
+import com.qql2.condense.chat.AgentSessionFile
+import com.qql2.condense.chat.AgentSessionStore
+import com.qql2.condense.chat.AgentStep
 import com.qql2.condense.chat.AgentTools
+import com.qql2.condense.chat.AgentTurn
+import com.qql2.condense.chat.PendingState
 import com.qql2.condense.chat.AiJobs
 import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatMsg
@@ -58,6 +65,7 @@ import com.qql2.condense.data.UsageEntry
 import com.qql2.condense.data.UsageLog
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -98,6 +106,105 @@ fun AgentScreen(
     var memoryText by remember { mutableStateOf("") }
     var cfg by remember { mutableStateOf(ChatSettings.load(ctx)) }
     val listState = rememberLazyListState()
+
+    // ── 会话（S121）──
+    var sessionId by remember { mutableStateOf("") }
+    var createdAt by remember { mutableStateOf(0L) }
+    /** 已摘要覆盖的轮数 + 摘要正文。跟着会话落盘，决定了发给模型的 history 有多长。 */
+    var summarized by remember { mutableStateOf(0) }
+    var summary by remember { mutableStateOf("") }
+    var sessions by remember { mutableStateOf(listOf<AgentSessionFile>()) }
+    var showHistory by remember { mutableStateOf(false) }
+    var saveErr by remember { mutableStateOf<String?>(null) }
+
+    /** 把界面状态打包成一个可落盘的会话。 */
+    fun snapshot(): AgentSessionFile = AgentSessionFile(
+        id = sessionId,
+        title = AgentSessionStore.titleOf(turns),
+        createdAt = if (createdAt > 0) createdAt else System.currentTimeMillis(),
+        updatedAt = System.currentTimeMillis(),
+        summarized = summarized,
+        summary = summary,
+        turns = turns,
+    )
+
+    // 进入这一页：恢复最近一个会话。**恢复的是会话，不是"上一次的界面"**——
+    // 用户关掉 App 再打开，要接着上次那件事说下去。
+    LaunchedEffect(libraryRoot) {
+        val list = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
+        sessions = list
+        val latest = list.firstOrNull() ?: return@LaunchedEffect
+        val s = withContext(Dispatchers.IO) { AgentSessionStore.load(libraryRoot, latest.id) } ?: latest
+        sessionId = s.id
+        createdAt = s.createdAt
+        summarized = s.summarized
+        summary = s.summary
+        turns = s.turns.map { t -> t.copy(id = nextTurnId.incrementAndGet()) }
+    }
+
+    // 自动保存：turns / 提案状态变化后落盘。防抖 400ms——一轮循环里 turns 只变两次，
+    // 但提案状态可能连续变（确认三张卡），没必要每次都写文件。
+    LaunchedEffect(turns, sessionId, summarized, summary) {
+        if (sessionId.isEmpty() || turns.isEmpty()) return@LaunchedEffect
+        delay(400)
+        val s = snapshot()
+        val ok = withContext(Dispatchers.IO) { AgentSessionStore.save(libraryRoot, s) }
+        saveErr = if (ok) null else "会话没存下来（库目录不可写？）"
+    }
+
+    fun newSession() {
+        // 先把当前会话存一次：用户点「新对话」不代表要丢掉刚才那段
+        if (sessionId.isNotEmpty() && turns.isNotEmpty()) {
+            val s = snapshot()
+            AiJobs.scope.launch { withContext(Dispatchers.IO) { AgentSessionStore.save(libraryRoot, s) } }
+        }
+        sessionId = AgentSessionStore.newId()
+        createdAt = System.currentTimeMillis()
+        summarized = 0
+        summary = ""
+        turns = emptyList()
+        err = null
+        showHistory = false
+    }
+
+    fun openSession(s: AgentSessionFile) {
+        sessionId = s.id
+        createdAt = s.createdAt
+        summarized = s.summarized
+        summary = s.summary
+        turns = s.turns.map { t -> t.copy(id = nextTurnId.incrementAndGet()) }
+        err = null
+        showHistory = false
+    }
+
+    fun deleteSession(id: String) {
+        // 删的正好是当前会话：**先把界面从它上面摘下来再删**。
+        // 否则 newSession() 里那句"顺手把当前会话存一次"会在文件删掉之后把它重建出来
+        // ——用户看到列表里少了、重启又回来了（实测踩到）。
+        if (id == sessionId) {
+            sessionId = ""
+            createdAt = 0
+            summarized = 0
+            summary = ""
+            turns = emptyList()
+            err = null
+        }
+        AiJobs.scope.launch {
+            withContext(Dispatchers.IO) { AgentSessionStore.delete(libraryRoot, id) }
+            sessions = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
+        }
+    }
+
+    if (showHistory) {
+        AgentHistorySheet(
+            sessions = sessions,
+            currentId = sessionId,
+            onNew = { newSession() },
+            onOpen = ::openSession,
+            onDelete = ::deleteSession,
+            onDismiss = { showHistory = false },
+        )
+    }
 
     if (showMemory) {
         AgentMemorySheet(
@@ -166,13 +273,12 @@ fun AgentScreen(
         err = null
         busy = true
         Haptics.tick(ctx)
+        if (sessionId.isEmpty()) {
+            sessionId = AgentSessionStore.newId()
+            createdAt = System.currentTimeMillis()
+        }
         val id = nextTurnId.incrementAndGet()
         turns = turns + AgentTurn(id, "user", task)
-        val history = turns
-            .filter { it.text.isNotBlank() }
-            .takeLast(10)
-            .map { ChatMsg(if (it.role == "user") "user" else "assistant", it.text) }
-            .toMutableList()
 
         AiJobs.scope.launch {
             try {
@@ -181,6 +287,35 @@ fun AgentScreen(
                 val knownMemory = withContext(Dispatchers.IO) { AgentMemory.read(libraryRoot) }
                 val system = AgentPrompt.system(memBlock, libraryLabel)
                 val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+
+                // ── 上下文压缩（S121）──
+                // 会话长了先压成摘要再拼 history。不压的后果不是"慢"，是用户最早说的
+                // 那条约束悄悄从上下文里掉出去，后面全在错误前提下推理。
+                var working = snapshot()
+                if (AgentCompact.needed(working)) {
+                    val input = AgentCompact.toDigest(working)
+                    val dr = withContext(Dispatchers.IO) {
+                        api.complete(
+                            system = AgentCompact.digestSystem(),
+                            user = input,
+                            maxTokens = 700,
+                            timeoutMs = 60_000,
+                            thinking = false,
+                        )
+                    }
+                    if (dr is ChatResult.Ok && dr.reply.isNotBlank()) {
+                        val applied = AgentCompact.applyDigest(working, dr.reply)
+                        summary = applied.summary
+                        summarized = applied.summarized
+                        working = applied
+                    }
+                    // 摘要失败不拦路：大不了这一轮上下文长一点，对话照常
+                }
+                // 最新的那句用户输入由 chat(user = …) 单独传，history 里不能再有一份
+                val history = AgentCompact
+                    .historyFor(working.copy(turns = working.turns.dropLast(1)))
+                    .toMutableList()
+
                 var pendingInput = task
                 var step = 0
                 var seenChars = 0
@@ -329,13 +464,15 @@ fun AgentScreen(
                 memoryText = AgentMemory.read(libraryRoot)
                 showMemory = true
             })
-            if (turns.isNotEmpty()) {
-                Spacer(Modifier.width(6.dp))
-                ActionPill(text = "新对话", onClick = {
-                    turns = emptyList()
-                    err = null
-                })
-            }
+            Spacer(Modifier.width(6.dp))
+            // 历史里带「新对话」：会话管理是一件事，不该在顶栏占两个位置。
+            // 顶栏三个 pill 会把标题挤成一截，而标题是这一页唯一的方向感。
+            ActionPill(text = "历史", onClick = {
+                AiJobs.scope.launch {
+                    sessions = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
+                }
+                showHistory = true
+            })
         }
 
         if (!isOnline(ctx)) {
@@ -344,6 +481,8 @@ fun AgentScreen(
             NoticeLine("还没配置模型 Key（设置 → 模型）。配一次，Agent 和对话共用。")
         }
         err?.let { NoticeLine(it, error = true) }
+        // 存档失败必须说出来：对话还在屏幕上，用户以为存住了，重开却是空的
+        saveErr?.let { NoticeLine(it, error = true) }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
@@ -413,25 +552,11 @@ fun AgentScreen(
 
 /* ────────────────── 状态模型 ────────────────── */
 
+/**
+ * 只在这一个进程里用来给 LazyColumn 排 key。消息本体（[AgentTurn]）在 chat/AgentSession.kt，
+ * 因为要落盘——它是"两个会话文件之间"的差别，不是界面状态。
+ */
 private val nextTurnId = AtomicLong(1)
-
-private data class AgentTurn(
-    val id: Long,
-    val role: String,
-    val text: String,
-    val steps: List<AgentStep> = emptyList(),
-    val pendings: List<AgentPending> = emptyList(),
-)
-
-private data class AgentStep(val name: String, val summary: String, val result: String)
-
-private data class AgentPending(
-    val proposal: AgentProposal,
-    val state: PendingState = PendingState.WAITING,
-    val result: String = "",
-)
-
-private enum class PendingState { WAITING, DONE, SKIPPED, FAILED }
 
 /* ────────────────── 组件 ────────────────── */
 
@@ -530,7 +655,7 @@ private fun PendingCard(p: AgentPending, onConfirm: () -> Unit, onSkip: () -> Un
                     PendingState.DONE -> "✓ ${p.result}"
                     PendingState.SKIPPED -> "已跳过"
                     PendingState.FAILED -> "✗ ${p.result}"
-                    PendingState.WAITING -> ""
+                    else -> ""
                 },
                 style = Ty.caption(),
                 color = if (p.state == PendingState.FAILED) MaterialTheme.colorScheme.error
@@ -610,6 +735,85 @@ private fun NoticeLine(text: String, error: Boolean = false) {
             )
             .padding(horizontal = 16.dp, vertical = 8.dp),
     )
+}
+
+/**
+ * 会话历史（S121）。
+ *
+ * 只有一个动作是新的：**打开**。其余（新建、删除）都是这个列表的附属动作。
+ * 不做重命名：标题取首条用户消息，改标题的收益远低于"多一步、还要想叫啥"。
+ */
+@Composable
+private fun AgentHistorySheet(
+    sessions: List<AgentSessionFile>,
+    currentId: String,
+    onNew: () -> Unit,
+    onOpen: (AgentSessionFile) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    CondenseSheet(
+        title = "会话",
+        subtitle = "跟着这个库走；换库就换一批（存在 agent/sessions/）",
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(Sp.sm),
+        ) {
+            ActionPill(text = "＋ 新对话", tone = PillTone.PRIMARY, onClick = onNew)
+            if (sessions.isEmpty()) {
+                Text(
+                    "还没有存下来的会话。直接问它一件事，这一轮结束就会存下来。",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                return@Column
+            }
+            sessions.forEach { s ->
+                val current = s.id == currentId
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (current) MaterialTheme.colorScheme.surfaceVariant
+                            else MaterialTheme.colorScheme.surface,
+                            Rd.inner,
+                        )
+                        .clickable { onOpen(s) }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            (if (current) "· " else "") + s.title,
+                            style = Ty.row(),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
+                                if (s.summary.isNotBlank()) " · 已压缩" else "",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    // 删除用两下确认：会话是用户和 Agent 的对话记录，删了没有回收站
+                    Spacer(Modifier.width(8.dp))
+                    ConfirmAction(
+                        label = "删除",
+                        confirmLabel = "确认删",
+                        onConfirm = { onDelete(s.id) },
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** 记忆抽屉：能看、能改、能清空。记忆是用户的资产，不是模型的私有状态。 */

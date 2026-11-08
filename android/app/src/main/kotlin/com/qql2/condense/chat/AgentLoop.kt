@@ -9,27 +9,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 /**
- * 一条待确认的写提案。
+ * 一条待确认的写提案的数据定义在 [AgentSession.kt]（会话要落盘，它得可序列化）；
+ * 这里只放协议与循环判据。
  *
  * 与 [WriteProposal]（节点对话里的 add_stmt/absorb）是同一个思路的两代：
  * 那个只会写陈述，这个带**完整的影响面描述**和**可校验的参数**。
  * 不合并成一个：节点对话的确认框只勾选陈述，Agent 的确认卡要显示关系变更、改名……
  * 两者 UI 完全不同，硬合并会逼出一堆 if。
  */
-data class AgentProposal(
-    /** 工具名，例如 stmt.absorb / edge.add */
-    val op: String,
-    /** 主要作用的节点 */
-    val title: String,
-    /** 一行标题：「融合「适用范围」的 3 条陈述」 */
-    val headline: String,
-    /** 具体改什么、影响什么（多行） */
-    val detail: String,
-    /** 原样参数，执行时用 */
-    val args: Map<String, String>,
-    /** 模型给的理由 */
-    val why: String,
-)
 
 /** 一次工具调用。`why` 是模型自己的说明，展示在步骤条里。 */
 data class ToolCall(val name: String, val args: Map<String, String>, val why: String = "")

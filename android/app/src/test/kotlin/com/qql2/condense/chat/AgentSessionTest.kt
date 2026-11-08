@@ -1,0 +1,190 @@
+package com.qql2.condense.chat
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * Agent 会话落盘与压缩（S121）。
+ *
+ * 锁三件会**静默丢失用户资产**的事：
+ * 1. 存了读不回来（格式/字段不一致）——用户以为记下了，重开是空的；
+ * 2. 压缩把最近的对话也吃掉——它就不记得"刚才那句"了；
+ * 3. 压缩后摘要没落盘，每轮重复摘要一次——每轮多花一次钱还更慢。
+ */
+class AgentSessionTest {
+
+    private fun root(): File = File.createTempFile("agent-sess", "").let {
+        it.delete()
+        it.mkdirs()
+        it
+    }
+
+    private fun session(id: String = "s1", at: Long = 1000, turns: List<AgentTurn> = listOf(AgentTurn(1, "user", "帮我看看"))) =
+        AgentSessionFile(
+            id = id,
+            title = AgentSessionStore.titleOf(turns),
+            createdAt = at,
+            updatedAt = at,
+            turns = turns,
+        )
+
+    @Test
+    fun `存了能原样读回来`() {
+        val r = root()
+        val s = session(
+            turns = listOf(
+                AgentTurn(1, "user", "帮我看看重复"),
+                AgentTurn(2, "agent", "有两组候选", steps = listOf(AgentStep("graph.redundancy", "扫重复", "2 组"))),
+                AgentTurn(
+                    3, "agent", "要改吗",
+                    pendings = listOf(
+                        AgentPending(
+                            AgentProposal("stmt.absorb", "适用范围", "融合 2 条", "影响：3→2", mapOf("a" to "b"), "重复"),
+                            PendingState.DONE, "已融合",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(AgentSessionStore.save(r, s))
+        val back = AgentSessionStore.load(r, s.id)
+        assertNotNull(back)
+        back!!
+        assertEquals(3, back.turns.size)
+        assertEquals("有两组候选", back.turns[1].text)
+        assertEquals("graph.redundancy", back.turns[1].steps[0].name)
+        assertEquals(PendingState.DONE, back.turns[2].pendings[0].state)
+        assertEquals("适用范围", back.turns[2].pendings[0].proposal.title)
+        assertEquals("b", back.turns[2].pendings[0].proposal.args["a"])
+    }
+
+    @Test
+    fun `列表按更新时间倒序_并且能删`() {
+        val r = root()
+        AgentSessionStore.save(r, session("a", at = 100))
+        AgentSessionStore.save(r, session("b", at = 300))
+        AgentSessionStore.save(r, session("c", at = 200))
+        val list = AgentSessionStore.list(r)
+        assertEquals(listOf("b", "c", "a"), list.map { it.id })
+        assertTrue(AgentSessionStore.delete(r, "c"))
+        assertNull(AgentSessionStore.load(r, "c"))
+        assertEquals(listOf("b", "a"), AgentSessionStore.list(r).map { it.id })
+    }
+
+    @Test
+    fun `坏文件不拖垮整个列表`() {
+        val r = root()
+        AgentSessionStore.save(r, session("good", at = 100))
+        File(AgentSessionStore.dir(r), "broken.json").writeText("{不是 JSON")
+        val list = AgentSessionStore.list(r)
+        assertEquals(1, list.size)
+        assertEquals("good", list[0].id)
+    }
+
+    @Test
+    fun `标题取首条用户消息_过长截断_空会话有默认名`() {
+        assertEquals("帮我看看重复", AgentSessionStore.titleOf(
+            listOf(AgentTurn(1, "agent", "先说"), AgentTurn(2, "user", "帮我看看重复")),
+        ))
+        val long = "一".repeat(40)
+        val t = AgentSessionStore.titleOf(listOf(AgentTurn(1, "user", long)))
+        assertTrue("应当截断（实际 $t）", t.length <= 25)
+        assertEquals("新会话", AgentSessionStore.titleOf(emptyList()))
+    }
+
+    @Test
+    fun `会话 id 不会撞`() {
+        val a = AgentSessionStore.newId(1_700_000_000_000)
+        val b = AgentSessionStore.newId(1_700_000_001_999)
+        assertTrue("id 应当不同（$a / $b）", a != b)
+        assertTrue("id 只含字母数字与横线，避免路径问题", a.matches(Regex("[0-9a-zA-Z-]+")))
+    }
+
+    /* ── 压缩 ── */
+
+    private fun longSession(n: Int): AgentSessionFile {
+        val turns = (1..n).map { i ->
+            if (i % 2 == 1) AgentTurn(i.toLong(), "user", "第 $i 句：别急着改，先说结论")
+            else AgentTurn(i.toLong(), "agent", "第 $i 句：我看了 $i 个节点")
+        }
+        return AgentSessionFile(id = "s", title = "t", createdAt = 1, updatedAt = 1, turns = turns)
+    }
+
+    @Test
+    fun `短会话不压_压了反而丢细节`() {
+        assertFalse(AgentCompact.needed(longSession(6)))
+    }
+
+    @Test
+    fun `长会话该压`() {
+        assertTrue(AgentCompact.needed(longSession(20)))
+    }
+
+    @Test
+    fun `摘要落盘后覆盖到最近十条之前_且不重复压`() {
+        val s = longSession(20)
+        val applied = AgentCompact.applyDigest(s, "· 用户要求别急着改\n· 已看过 20 个节点")
+        assertEquals(10, applied.summarized)
+        assertEquals(20, applied.turns.size)
+        // 刚压完不该再压：turns.size - summarized = 10，未超过 KEEP_RECENT + 2
+        assertFalse(AgentCompact.needed(applied))
+        // 再聊三轮才值得压第二次
+        val grown = applied.copy(
+            turns = applied.turns + (21..23).map {
+                AgentTurn(it.toLong(), if (it % 2 == 1) "user" else "agent", "第 $it 句")
+            },
+        )
+        assertTrue(AgentCompact.needed(grown))
+    }
+
+    @Test
+    fun `待摘要的输入包含旧摘要_但绝不包含最近十条原文`() {
+        val s = longSession(20).copy(summary = "旧的结论：两组候选", summarized = 4)
+        val input = AgentCompact.toDigest(s)
+        assertTrue("要把已有摘要带上，否则摘要会断代", input.contains("旧的结论"))
+        assertTrue("要包含未覆盖的旧轮次", input.contains("第 5 句") || input.contains("第 6 句"))
+        assertFalse("最近十条不该再进摘要（那是要保留原文的）", input.contains("第 20 句"))
+    }
+
+    @Test
+    fun `发给模型的 history_有摘要时第一条是摘要_并且只带最近十条`() {
+        val s = longSession(18).copy(summary = "· 用户要求先看再改", summarized = 8)
+        val h = AgentCompact.historyFor(s)
+        assertEquals("摘要 + 最近 10 条", 11, h.size)
+        assertEquals("assistant", h[0].role)
+        assertTrue(h[0].text.contains("早前对话摘要"))
+        assertTrue(h[0].text.contains("先看再改"))
+        assertTrue("最后一条应当是最近一轮", h.last().text.contains("第 18 句"))
+    }
+
+    @Test
+    fun `没有摘要时 history 就是最近十条_不塞空摘要`() {
+        val h = AgentCompact.historyFor(longSession(18))
+        assertEquals(10, h.size)
+        assertFalse(h[0].text.contains("摘要"))
+    }
+
+    @Test
+    fun `空正文的轮次也要占位_否则模型看不到它做过一轮工具`() {
+        val s = AgentSessionFile(
+            id = "s", title = "t", createdAt = 1, updatedAt = 1,
+            turns = listOf(AgentTurn(1, "user", "查一下"), AgentTurn(2, "agent", "")),
+        )
+        val h = AgentCompact.historyFor(s)
+        assertEquals(2, h.size)
+        assertTrue(h[1].text.contains("执行了工具"))
+    }
+
+    @Test
+    fun `摘要输入超长时截断_不让摘要请求自己撑爆`() {
+        val turns = (1..40).map { AgentTurn(it.toLong(), "user", "很长的内容".repeat(200)) }
+        val s = AgentSessionFile(id = "s", title = "t", createdAt = 1, updatedAt = 1, turns = turns)
+        val input = AgentCompact.toDigest(s)
+        assertTrue("应当截断（长度 ${input.length}）", input.length <= AgentCompact.DIGEST_INPUT_MAX + 20)
+    }
+}

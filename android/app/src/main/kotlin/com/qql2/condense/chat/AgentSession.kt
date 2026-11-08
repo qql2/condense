@@ -1,0 +1,249 @@
+package com.qql2.condense.chat
+
+import com.qql2.condense.data.FsUtil
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * Agent 会话的落盘与压缩（S121）。
+ *
+ * ## 为什么自己存，不复用 ChatStore
+ *
+ * `ChatStore` 走内核的 `session_save`，格式与 Web 端逐字一致——那是**节点对话**的约定。
+ * Agent 会话没有 Web 端对应物（PC 上没有 Agent 工作台），硬套那套格式等于给内核加一个
+ * 只有手机用的协议；而且 Agent 的消息带步骤、提案、状态，塞不进 `{role, content}`。
+ *
+ * 所以：`<库根>/agent/sessions/<id>.json`，一个会话一个文件，跟着库走。
+ * 换库就换会话列表——这是对的，会话内容全是关于那个库的。
+ *
+ * ## 压缩为什么必须有
+ *
+ * 一轮工具循环动辄上万字观察，会话攒到十几轮就再也放不进上下文。不压缩的后果不是
+ * "变慢"，是**它开始忘掉开头**：用户说的第一条约束悄悄丢了，后面全在错误前提下推理。
+ * 压缩策略见 [AgentCompact]。
+ */
+@Serializable
+data class AgentSessionFile(
+    val id: String = "",
+    val title: String = "",
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+    /** 已摘要覆盖的轮数（turns 的前 N 条由 [summary] 代表）。 */
+    val summarized: Int = 0,
+    /** 早前对话的摘要。空 = 还没压过。 */
+    val summary: String = "",
+    val turns: List<AgentTurn> = emptyList(),
+)
+
+/** 一条消息。`role` = user / agent。 */
+@Serializable
+data class AgentTurn(
+    /** 仅内存用（列表 key）。落盘时无意义，读回来重新编号。 */
+    val id: Long = 0,
+    val role: String = "user",
+    val text: String = "",
+    val steps: List<AgentStep> = emptyList(),
+    val pendings: List<AgentPending> = emptyList(),
+)
+
+/** 一次工具调用（或一次中间思考）在步骤条里的一行。 */
+@Serializable
+data class AgentStep(
+    val name: String = "",
+    val summary: String = "",
+    val result: String = "",
+)
+
+/** 一条待确认的提案 + 它当前的状态。 */
+@Serializable
+data class AgentPending(
+    val proposal: AgentProposal = AgentProposal(),
+    val state: String = PendingState.WAITING,
+    val result: String = "",
+)
+
+/**
+ * 提案状态用字符串而不是枚举：文件可能被新版本写过（多一个状态），
+ * 老版本读到不认识的枚举值会整条反序列化失败——那是"会话打不开"，代价太大。
+ */
+object PendingState {
+    const val WAITING = "waiting"
+    const val DONE = "done"
+    const val SKIPPED = "skipped"
+    const val FAILED = "failed"
+}
+
+/** 提案本身也要能落盘（它是会话的一部分）。 */
+@Serializable
+data class AgentProposal(
+    val op: String = "",
+    val title: String = "",
+    val headline: String = "",
+    val detail: String = "",
+    val args: Map<String, String> = emptyMap(),
+    val why: String = "",
+)
+
+object AgentSessionStore {
+
+    /** 最多保留多少个会话文件。超了按更新时间删最旧的。 */
+    const val MAX_KEPT = 30
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true; prettyPrint = false }
+
+    private val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+
+    fun dir(root: File): File = File(File(root, "agent"), "sessions")
+
+    fun file(root: File, id: String): File = File(dir(root), "$id.json")
+
+    fun newId(now: Long = System.currentTimeMillis()): String =
+        stamp.format(Date(now)) + "-" + (now % 1000).toString().padStart(3, '0')
+
+    /**
+     * 会话列表（不含正文，只有元信息）。
+     *
+     * 会话数上限只有 30，直接解析全部文件；不做索引文件——索引和正文两份真相
+     * 迟早不一致（删了文件没删索引 = 点进去空白）。
+     */
+    fun list(root: File): List<AgentSessionFile> {
+        val files = dir(root).listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return emptyList()
+        return files
+            .mapNotNull { f -> runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull() }
+            .sortedByDescending { it.updatedAt }
+            .take(MAX_KEPT)
+    }
+
+    fun load(root: File, id: String): AgentSessionFile? {
+        val f = file(root, id)
+        if (!f.isFile) return null
+        return runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull()
+    }
+
+    /** 全量覆盖写。失败返回 false（调用方要显示出来，不能静默丢）。 */
+    fun save(root: File, s: AgentSessionFile): Boolean = runCatching {
+        val f = file(root, s.id)
+        f.parentFile?.mkdirs()
+        FsUtil.atomicWrite(f, json.encodeToString(s), "agent-session")
+        true
+    }.getOrDefault(false)
+
+    fun delete(root: File, id: String): Boolean = runCatching {
+        val f = file(root, id)
+        if (f.exists()) f.delete() else true
+    }.getOrDefault(false)
+
+    /** 标题取首条用户消息（去换行、截断）。空会话给个默认名。 */
+    fun titleOf(turns: List<AgentTurn>): String {
+        val first = turns.firstOrNull { it.role == "user" && it.text.isNotBlank() }?.text ?: return "新会话"
+        return first.replace('\n', ' ').trim().let { if (it.length > 24) it.take(24) + "…" else it }
+    }
+
+    /** 时间给人看：今天只显示时分，其它显示月日。 */
+    fun humanTime(ms: Long): String {
+        if (ms <= 0) return ""
+        val now = Date()
+        val f = if (SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(ms)) ==
+            SimpleDateFormat("yyyyMMdd", Locale.US).format(now)
+        ) {
+            SimpleDateFormat("HH:mm", Locale.US)
+        } else {
+            SimpleDateFormat("MM-dd HH:mm", Locale.US)
+        }
+        return f.format(Date(ms))
+    }
+}
+
+/**
+ * 上下文压缩（纯函数，可单测）。
+ *
+ * 策略：**保留最近 N 轮原文，更早的压成一段摘要**。
+ * 摘要只覆盖到 `summarized`，下次只摘要"新增的旧内容"，不重复花钱。
+ *
+ * 为什么不是"全量重摘"：每轮重摘一次，成本随会话长度线性增长，
+ * 而增量摘要是 O(新增)，且摘要越滚越短（模型天然会压缩）。
+ */
+object AgentCompact {
+
+    /** 发送时带多少条原文。10 条足够让它接上"刚才说的那件事"。 */
+    const val KEEP_RECENT = 10
+
+    /** 触发阈值：轮数或总字数超了才压。短会话压了反而丢细节。 */
+    const val TRIGGER_TURNS = 16
+    const val TRIGGER_CHARS = 9_000
+
+    /** 摘要时喂给模型的旧内容上限（字符），防止摘要请求本身超长。 */
+    const val DIGEST_INPUT_MAX = 6_000
+
+    fun needed(s: AgentSessionFile): Boolean {
+        val chars = s.turns.sumOf { it.text.length + it.steps.sumOf { st -> st.result.length } }
+        val enoughTurns = s.turns.size > TRIGGER_TURNS
+        val enoughChars = chars > TRIGGER_CHARS
+        if (!enoughTurns && !enoughChars) return false
+        // 要有"新的旧内容"值得压：最近 KEEP_RECENT 条不动，其余若已被摘要覆盖就不重复压
+        return s.turns.size - s.summarized > KEEP_RECENT + 2
+    }
+
+    /** 待摘要的增量文本：已有摘要 + 未覆盖的旧轮次。 */
+    fun toDigest(s: AgentSessionFile): String {
+        val end = (s.turns.size - KEEP_RECENT).coerceAtLeast(0)
+        val old = s.turns.subList(s.summarized.coerceIn(0, end), end)
+        val sb = StringBuilder()
+        if (s.summary.isNotBlank()) {
+            sb.append("已摘要到现在的结论：\n").append(s.summary).append("\n\n")
+        }
+        sb.append("新的对话片段：\n")
+        for (t in old) {
+            val who = if (t.role == "user") "用户" else "Agent"
+            if (t.text.isNotBlank()) sb.append(who).append("：").append(t.text).append('\n')
+            // 步骤只留"做了什么"，不留结果全文——结果里常有大段节点内容，摘进去等于没压
+            if (t.steps.isNotEmpty()) {
+                sb.append("（工具：").append(t.steps.joinToString("、") { it.summary }).append("）\n")
+            }
+        }
+        return if (sb.length <= DIGEST_INPUT_MAX) sb.toString()
+        else sb.take(DIGEST_INPUT_MAX).toString() + "\n…（截断）"
+    }
+
+    /** 摘要落盘：覆盖到"最近 KEEP_RECENT 条之前"。 */
+    fun applyDigest(s: AgentSessionFile, digest: String): AgentSessionFile = s.copy(
+        summary = digest.trim(),
+        summarized = (s.turns.size - KEEP_RECENT).coerceAtLeast(0),
+    )
+
+    /**
+     * 拼出发给模型的 history。
+     *
+     * 摘要放在最前面、用 assistant 身份：它确实是"Agent 自己说过的话"，
+     * 用 user 身份会让模型以为用户又强调了一遍，容易过度遵守。
+     */
+    fun historyFor(s: AgentSessionFile, limit: Int = KEEP_RECENT): List<ChatMsg> {
+        val out = mutableListOf<ChatMsg>()
+        if (s.summary.isNotBlank()) {
+            out += ChatMsg("assistant", "（早前对话摘要）\n${s.summary}")
+        }
+        s.turns.takeLast(limit).forEach { t ->
+            val who = if (t.role == "user") "user" else "assistant"
+            // 空正文的轮次也要占位：完全跳过会让模型看不到"它做过一轮工具"
+            out += ChatMsg(who, t.text.ifBlank { "（执行了工具，没有文字结论）" })
+        }
+        return out
+    }
+
+    /** 摘要用的提示词。要求"只留约束、结论、未完成事项"，因为这三样丢了最贵。 */
+    fun digestSystem(): String = """
+你在压缩一段「知识图谱 Agent」的对话历史。只输出摘要正文，不要解释、不要标题。
+
+必须保留：
+1. 用户说过的**约束与偏好**（"别急着改""清单留子节点""先看再动"）；
+2. 已经得出的**结论与裁决**（哪个节点有重复、哪组不能合、为什么）；
+3. **未完成的事**（提了但没确认的改动、说好要复查的地方）。
+
+可以丢：工具调用的细节数字、被推翻的中间判断、寒暄。
+摘要控制在 300 字内，用「· 」分隔的几条，不要分段。
+""".trim()
+}
