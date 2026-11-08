@@ -505,13 +505,15 @@ class ChatApi(
      */
     private fun notJson(raw: String): Parsed {
         val head = raw.trimStart().removePrefix("\uFEFF").take(120)
-        val why = when {
-            head.isBlank() -> "模型返回了空回复（响应体是空的）"
+        return when {
+            head.isBlank() -> Parsed.NoText("模型返回了空回复（响应体是空的）")
             head.startsWith("<") ->
-                "返回的不是 JSON，更像网关/证书的错误页：$head"
-            else -> "返回的不是 JSON（模型或网关没有按协议回话）：$head"
+                Parsed.NoText("返回的不是 JSON，更像网关/证书的错误页：$head")
+            // 既不是 JSON、也不像网页：可能是某种「纯文本直出」的兼容层。
+            // 这条退路保留——真机上确实有网关这么回，把它判死会让原本能用的
+            // 对话/起名整条断掉。提取那条路本来就需要 JSON，会自己报解析失败。
+            else -> Parsed.Text(raw.take(500), null)
         }
-        return Parsed.NoText(why)
     }
 
     /** 从一帧里取 `finish_reason`（流式收尾那一帧才有）。 */
