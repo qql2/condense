@@ -85,7 +85,9 @@ import com.qql2.condense.brain.Bucket
 import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.ViewLevel
 import com.qql2.condense.brain.TextWidth
+import com.qql2.condense.brain.NextCandidate
 import com.qql2.condense.brain.buildNeighbors
+import com.qql2.condense.brain.pickNextCandidate
 import com.qql2.condense.brain.CloudSlot
 import com.qql2.condense.brain.cloudAnchors
 import com.qql2.condense.brain.cloudHit
@@ -1281,6 +1283,147 @@ fun BrainScreen(
             // 第一版是浮在左上角的一枚胶囊：那里是脑图布局里"最空的一块"——这个假设只在
             // 邻居少的时候成立。邻居一多，换行带从画布顶端铺下来，左上角立刻被填满，
             // 胶囊就和节点叠在一起了。入口从这个 Box 里搬出去之后，这条约束彻底消失。
+
+    // ── 下一个候选（S115）的派生数据 ──
+    //
+    // 放在这里而不是最上面：它要用 `layout`（视野里到底画了哪些节点），
+    // 而 layout 是管线后面才算出来的。
+    val centerStatus = nodes.firstOrNull { it.title == center }?.status
+    /** 已认可 = 不是候选。中心还在审的时候不催人跳走。 */
+    val centerApproved = centerStatus != null && centerStatus != NodeStatus.CANDIDATE
+    val componentOf = remember(parts) {
+        HashMap<String, Int>().also { m ->
+            parts.forEachIndexed { i, pt -> pt.titles.forEach { m[it] = i } }
+        }
+    }
+    val componentSizes = remember(parts) { parts.mapIndexed { i, pt -> i to pt.titles.size }.toMap() }
+    /** 距中心的跳数：三层里同层之间靠它定「先看哪个」，标题只是最后的兜底。 */
+    val distFromCenter = remember(center, adjacency) {
+        val d = HashMap<String, Int>()
+        d[center] = 0
+        val q = ArrayDeque(listOf(center))
+        while (q.isNotEmpty()) {
+            val t = q.removeFirst()
+            val step = d.getValue(t) + 1
+            for (n in adjacency[t].orEmpty()) {
+                val to = n.first
+                if (to !in d) { d[to] = step; q.add(to) }
+            }
+        }
+        d
+    }
+    val candidatesAll = remember(nodes) {
+        nodes.filter { it.status == NodeStatus.CANDIDATE }.mapTo(HashSet()) { it.title }
+    }
+    val candidatesInGoal = remember(nodes, scope) { scope.filter { it in candidatesAll }.toHashSet() }
+    var confirmPick by remember { mutableStateOf<NextCandidate?>(null) }
+    val nextPick = remember(center, candidatesAll, candidatesInGoal, layout, componentOf, distFromCenter) {
+        pickNextCandidate(
+            center = center,
+            candidatesInGoal = candidatesInGoal,
+            candidatesAll = candidatesAll,
+            visible = layout?.positions?.keys.orEmpty() - center,
+            component = componentOf,
+            dist = distFromCenter,
+            componentSize = componentSizes,
+        )
+    }
+
+            // ── 下一个候选（S115）────────────────────────────────────────────
+            //
+            // 提取会产出一堆「候选」节点，而审它们的方式是一个个点开看图。
+            // 原来的入口是「搜索」——可用户恰恰不知道还有哪些没审。这个按钮就是
+            // 「不用想、不用找，点一下到下一个」。
+            //
+            // 三条设计约束：
+            // 1. **只在当前中心已认可时出现**：认可是「这张图我读完了」的动作，
+            //    还没认可就催你走，只会打断；
+            // 2. 三层优先（视野内 → 同一连通团 → 别的团），跳得越远代价越大，
+            //    见 brain/NextCandidate.kt；
+            // 3. **只有第三层要确认**：前两层还在同一片知识里，换一次中心而已。
+            if (centerApproved) {
+                val pool = if (candidatesInGoal.isNotEmpty()) candidatesInGoal else candidatesAll
+                if (nextPick != null && pool.isNotEmpty()) {
+                    Column(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            // 抬到右下那排胶囊之上：它是独立动作，不和「全图/搜索/显示」混
+                            .navigationBarsPadding()
+                            .padding(end = 12.dp, bottom = 54.dp),
+                        horizontalAlignment = Alignment.End,
+                    ) {
+                        // 换连通团 / 出目标：先说清「要去哪、为什么」，再让用户决定。
+                        // 不用遮罩弹窗——图还看得见，才好判断要不要离开它。
+                        confirmPick?.let { c ->
+                            Column(
+                                Modifier
+                                    .padding(bottom = 8.dp)
+                                    .widthIn(max = 268.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant, Rd.card)
+                                    .padding(12.dp),
+                            ) {
+                                Text(
+                                    if (c.outsideGoal) "目标内已经没有待审候选了"
+                                    else "这个候选在另一片知识里",
+                                    style = Ty.caption(),
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    "「${c.title}」" +
+                                        if (c.outsideGoal) "（不在当前目标内）" else "（与这张图不相连）",
+                                    style = Ty.caption(),
+                                    maxLines = 2,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        "跳过去",
+                                        style = Ty.caption(),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clickable {
+                                                Haptics.tick(hapticCtx)
+                                                confirmPick = null
+                                                from = center
+                                                prevCenter = center
+                                                center = c.title
+                                            }
+                                            .padding(vertical = 4.dp, horizontal = 2.dp),
+                                    )
+                                    Text(
+                                        "留在这",
+                                        style = Ty.caption(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .clickable { confirmPick = null }
+                                            .padding(vertical = 4.dp, horizontal = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        ActionPill(
+                            // 带上「还剩几个」：一个只写「下一个」的按钮，点完不知道还有多远
+                            text = "下一个候选 · ${pool.size}",
+                            tone = PillTone.PRIMARY,
+                            onClick = {
+                                val t = nextPick ?: return@ActionPill
+                                if (t.needsConfirm) {
+                                    Haptics.tick(hapticCtx)
+                                    confirmPick = t
+                                } else {
+                                    Haptics.confirm(hapticView)
+                                    confirmPick = null
+                                    from = center
+                                    prevCenter = center
+                                    center = t.title
+                                }
+                            },
+                        )
+                    }
+                }
+            }
 
             // 底部信息区：图例 + 「还有 N 个未展开」，**竖着排**。
             // 第一版图例在 BottomStart、未展开文字在 BottomCenter，两者在同一行上撞成一团。
