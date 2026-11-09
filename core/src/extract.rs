@@ -134,14 +134,26 @@ fn bigrams(s: &str) -> HashSet<String> {
 }
 
 /// 短名整词边界命中检查（在原文里找 `name` 的独立词出现）。
+///
+/// 两条实测修正（S126）：
+/// - **大小写不敏感**：`name` 是归一化过的（小写），原文却是原样大小写。
+///   拿 `vue` 去 `Vue 的响应式…` 里 find 永远找不到，规范名进不了 known_concepts。
+/// - **汉字不算 word char**：中文正文没有空格，「响应式」后面紧跟「系」是正常句子。
+///   用 `is_alphanumeric()` 判边界时汉字也算词内字符，中文短名几乎永远命中不了。
+///   边界只对 ASCII 词（ref / preference 这类）有意义，那才是要防的子串污染。
 fn word_boundary_hit(doc: &str, name: &str) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if name.is_empty() {
+        return false;
+    }
+    let hay = doc.to_lowercase();
+    let needle = name.to_lowercase();
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut from = 0;
-    while let Some(pos) = doc[from..].find(name) {
+    while let Some(pos) = hay[from..].find(&needle) {
         let a = from + pos;
-        let b = a + name.len();
-        let before = doc[..a].chars().next_back();
-        let after = doc[b..].chars().next();
+        let b = a + needle.len();
+        let before = hay[..a].chars().next_back();
+        let after = hay[b..].chars().next();
         let ok = before.map_or(true, |c| !is_word(c)) && after.map_or(true, |c| !is_word(c));
         if ok {
             return true;
