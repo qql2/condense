@@ -399,3 +399,80 @@ fn 全部重复的边要报成去重而不是没给() {
     assert_eq!(0, st.edges, "边已经存在，这次没有新挂上的");
     assert_eq!(1, st.dup_edges, "要去重 1 条——界面靠这个数解释「0 条关系」");
 }
+
+/* ─────────────── 测试师探针（S126）：优先找「静默丢东西」 ───────────────
+ *
+ * 出发点：提取最贵的不是崩，是**看起来成功、其实什么都没进来**。
+ * 下面每条都对应一种真实网关/模型输出形态，先只加断言，不改实现。
+ */
+
+/// 15) 网关在结果外面包一层（{"result": …}）——loose_object 的注释声称已修，
+/// 但外壳本身也含 `"nodes"` 子串，会被当成结果直接返回 → 解析出 0 个节点且不报错。
+#[test]
+fn 网关外壳包住结果时不能静默零节点() {
+    let wrapped = r#"{"status":"ok","result":{"nodes":[{"title":"A","statements":[{"content":"重要的那句","kind":"ai_written","citations":[]}]}],"edges":[]}}"#;
+    let (nodes, _, skipped) = parse_extraction(wrapped, "m.md").expect("应当能解析出外壳里的结果");
+    assert_eq!(1, nodes.len(), "外壳不能把里面的节点吞掉");
+    assert_eq!("重要的那句", nodes[0].statements[0].content);
+    assert!(skipped.is_empty(), "{skipped:?}");
+}
+
+/// 16) 模型先写一句带「摘要对象」的说明，再给真结果。
+/// 摘要对象形如 {"nodes":2,"edges":1}，同样含 `"nodes"`，旧实现会把它当结果返回。
+#[test]
+fn 说明里的计数对象不能抢走真结果() {
+    let out = "我先统计了一下：{\"nodes\":2,\"edges\":1}\n结果：{\"nodes\":[{\"title\":\"A\",\"statements\":[{\"content\":\"甲\",\"kind\":\"ai_written\",\"citations\":[]}]}],\"edges\":[]}";
+    let (nodes, _, _) = parse_extraction(out, "m.md").expect("应解析");
+    assert_eq!(1, nodes.len(), "取到的应是后面那个真结果，不是前面的计数对象");
+}
+
+/// 17) 短名（<4 字符）在原文里大小写不同：规范名 Vue / SSR / DOM 很常见，
+/// 归一化后是小写，却拿去和**原样大小写**的原文做 find → 永远命中不了。
+#[test]
+fn 短名大小写不同也要命中() {
+    let doc = "Vue 的 SSR 会把 DOM 变成视图。";
+    let titles: Vec<String> = ["Vue", "SSR", "DOM"].iter().map(|s| s.to_string()).collect();
+    let (known, _) = select_known_concepts(doc, &titles);
+    for t in &titles {
+        assert!(known.contains(t), "{t} 明明在原文里，却没进已知概念：{known:?}");
+    }
+}
+
+/// 18) 中文短名：中文正文没有空格，「响应式」后面紧跟「系」也是正常句子。
+/// 旧实现把汉字当成 word char，要求整词边界 → 中文短名几乎永远命中不了。
+#[test]
+fn 中文短名在无空格正文里也要命中() {
+    let doc = "响应式系统会追踪依赖并触发更新。";
+    let (known, _) = select_known_concepts(doc, &["响应式".into(), "不存在的概念".into()]);
+    assert!(known.contains(&"响应式".to_string()), "响应式该进已知概念：{known:?}");
+    assert!(!known.contains(&"不存在的概念".to_string()));
+}
+
+/// 19) 模型把行号写成字符串 `"line":"3"`（非结构化输出里极常见）。
+/// 旧实现 as_i64() 拿不到 → 落成 0 → 引文逐字校验必然报「对不上原文」。
+#[test]
+fn 行号写成字符串时引文不能失效() {
+    let raw = r#"{"nodes":[{"title":"A","statements":[{"content":"甲","kind":"ai_written","citations":[{"file":"m.md","line":"3","quote":"第三行原文"}]}]}],"edges":[]}"#;
+    let (nodes, _, _) = parse_extraction(raw, "m.md").expect("解析");
+    assert_eq!(3, nodes[0].statements[0].citations[0].line, "字符串行号要认");
+}
+
+/// 20) 说明里有个完整的假对象，真正的 JSON 却被 max_tokens 截断：
+/// 旧实现在遇到截断对象时 break，而 fallback 已经被假对象占了 → 救不回任何节点。
+#[test]
+fn 假对象加截断结果时不能把假对象当结果() {
+    let out = "说明 {\"假\":1} 一下：\n{\"nodes\":[{\"title\":\"A\",\"statements\":[{\"content\":\"已经写完的句子\",\"kind\":\"ai_written\",\"citations\":[]}]},{\"title\":\"B\",\"statements\":[{\"content\":\"写到一半被掐";
+    let obj = loose_object(out).expect("截断也该救回一段");
+    let (nodes, _, _) = parse_extraction(&obj, "m.md").expect("救回来的必须合法：{obj}");
+    assert!(nodes.iter().any(|n| n.title == "A"), "已写完的节点该保住：{obj}");
+}
+
+/// 21) 说明文字里有个**没闭合**的花括号（模型写「结构如 { 节点…」很常见），
+/// 后面跟着完整结果。旧实现一碰到配不平就 break，把整段说明+结果当截断来补，
+/// 补出来的不是合法 JSON → 整篇提取失败，白花一次调用。
+#[test]
+fn 说明里有未闭合花括号时不能整篇失败() {
+    let out = "结构如 { 节点、边 两类，结果如下：\n{\"nodes\":[{\"title\":\"A\",\"statements\":[{\"content\":\"甲\",\"kind\":\"ai_written\",\"citations\":[]}]}],\"edges\":[]}";
+    let (nodes, _, _) = parse_extraction(out, "m.md").expect("后面明明有完整结果：{obj}");
+    assert_eq!(1, nodes.len(), "完整结果不能被前面那个没闭合的括号带偏");
+}

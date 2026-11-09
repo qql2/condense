@@ -444,6 +444,16 @@ pub struct RawEdge {
     pub note: String,
 }
 
+/// 引文行号：schema 要求整数，但宽松输出里模型常写成 `"line":"3"`（字符串），
+/// 偶尔带空格或负数。以前只认 JSON number → 落成 0 → 引文逐字校验必然报
+/// 「对不上原文」，而原文其实一个字都没错——用户会以为材料被篡改了（S126）。
+fn citation_line(v: &crate::json_mini::JsonValue) -> Option<i64> {
+    if let Some(n) = v.as_i64() {
+        return Some(n.max(0));
+    }
+    v.as_str()?.trim().parse::<i64>().ok().map(|n| n.max(0))
+}
+
 /// 解析模型输出（宽松）→ 节点与边。
 /// 单条目缺字段/非法值：跳过并记账进第三个返回值，不整体失败（P0-1 宽松哲学）。
 pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, Vec<RawEdge>, Vec<String>), String> {
@@ -497,7 +507,7 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
                             };
                             citations.push(Citation {
                                 file: file.to_string(),
-                                line: c.get("line").and_then(|x| x.as_i64()).unwrap_or(0) as usize,
+                                line: c.get("line").and_then(citation_line).unwrap_or(0) as usize,
                                 quote: quote.to_string(),
                             });
                         }
