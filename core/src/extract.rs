@@ -254,8 +254,8 @@ pub fn json_escape(s: &str) -> String {
 ///
 /// 现在的做法：
 /// - **括号配平扫描**（跳过字符串字面量与转义）切出每一个候选对象，而不是按首尾下标硬截；
-/// - **挑带 `nodes`/`edges` 的那个**：提取结果的形状认得出，说明里的假对象、
-///   网关多包的一层外壳都让位；
+/// - **挑顶层 `nodes`/`edges` 是数组的那个**：提取结果的形状认得出，说明里的假对象、
+///   计数摘要、网关多包的一层外壳都让位；
 /// - 有代码围栏时**先在第一个围栏里找**，那通常就是模型放 JSON 的地方；
 /// - 全都配不平说明被截断，退一步修补——切到最后一个字符串之外的 `}`，补齐没闭合的括号。
 ///   修补能救回"前面已经写好的那些节点"，比整篇丢光好得多。
@@ -263,6 +263,9 @@ pub fn json_escape(s: &str) -> String {
 /// S80 补测又逼出两种形状，一并记在这里：正文先写一句带花括号的说明（首个 `{` 根本不是
 /// 结果对象）、以及网关把结果包在 `{"result": ...}` 里（旧代码取到外壳，解析出 0 个节点
 /// 却一声不吭）。静默拿到 0 个节点，比直接报错更难查。
+///
+/// S126 又补一条：光看「有没有 `"nodes"` 这个子串」**修不好外壳**——外壳本身也含内层
+/// 的 `"nodes"`。必须真的把对象解析开，看顶层 `nodes`/`edges` 是不是数组（[looks_like_extraction]）。
 pub fn loose_object(content: &str) -> Result<String, String> {
     let text = content.trim();
     // 候选区域：先只看第一个代码围栏，再整篇。围栏优先不是优化，是正确性——
@@ -276,31 +279,49 @@ pub fn loose_object(content: &str) -> Result<String, String> {
     }
     regions.push(text);
 
-    let mut fallback: Option<String> = None;
+    // 两种兜底分开记：截断修补出来的（真结果）优先于「完整但形状不对」的假对象。
+    // 合成一个 fallback 时，说明里的假对象先占坑，截断修补就永远没机会（S126 实测）。
+    let mut plain: Option<String> = None;
+    let mut repaired: Option<String> = None;
     for region in regions {
         let mut from = 0usize;
         while let Some(rel) = region.get(from..).and_then(|s| s.find('{')) {
             let start = from + rel;
             let body = &region[start..];
             if let Some(obj) = balanced_prefix(body) {
-                if obj.contains("\"nodes\"") || obj.contains("\"edges\"") {
+                if looks_like_extraction(&obj) {
                     return Ok(obj);
                 }
-                // 认不出就先留着当兜底，继续往后找——别急着把假对象当结果交出去。
-                if fallback.is_none() {
-                    fallback = Some(obj);
+                // 认不出就先留着当最低兜底，继续往后找——别急着把假对象当结果交出去。
+                if plain.is_none() {
+                    plain = Some(obj);
                 }
-                from = start + 1;
             } else {
-                // 配不平 = 截断。修补结果只作兜底，后面若还有完整对象仍以完整对象为准。
-                if fallback.is_none() {
-                    fallback = repair_truncated(body);
+                // 配不平 = 截断，或者说明里有个没闭合的括号。修补只作兜底；
+                // **不 break** —— 后面可能还跟着一个完整的结果对象，它比修补结果可靠。
+                if repaired.is_none() {
+                    let r = repair_truncated(body);
+                    if r.as_deref().is_some_and(looks_like_extraction) {
+                        return Ok(r.unwrap());
+                    }
+                    repaired = r;
                 }
-                break;
             }
+            from = start + 1;
         }
     }
-    fallback.ok_or_else(|| "响应里没有完整 JSON 对象".into())
+    repaired.or(plain).ok_or_else(|| "响应里没有完整 JSON 对象".into())
+}
+
+/// 提取结果的形状：顶层 `nodes` 或 `edges` 得是**数组**。
+///
+/// 只看「字符串里有没有 `"nodes"`」不够：网关外壳 `{"result":{…}}`、说明里的
+/// `{"nodes":2,"edges":1}` 都含这个子串，却都不是结果——把它们交出去就是
+/// 「解析成功、0 个节点」这种最难查的静默失败（S126）。
+fn looks_like_extraction(obj: &str) -> bool {
+    let Ok(v) = parse_json(obj) else { return false };
+    v.get("nodes").and_then(|x| x.as_arr()).is_some()
+        || v.get("edges").and_then(|x| x.as_arr()).is_some()
 }
 
 /// 从 `{` 起做括号配平，配平到 0 就切出这个对象。字符串里的括号与转义引号都不算结构。
