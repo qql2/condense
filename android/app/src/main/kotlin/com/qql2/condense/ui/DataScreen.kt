@@ -839,11 +839,11 @@ fun DataScreen(
     // 换库与设置上抬、缩小、压淡。不再按手别贴边：贴边是角，角是拇指要伸直才够到的地方，
     // 主操作不该待在那儿；左右手共用同一条弧。
     ThumbDock(Modifier.align(Alignment.BottomCenter)) {
-        val libLabel = libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认"
         val libPill: @Composable () -> Unit = {
             ActionPill(
-                // 带上当前库名：切库这件事最怕"不知道自己现在在哪个库"
-                text = "库 · $libLabel",
+                // S134：固定 3 个字。当前库名已经显示在页面里（libraryLabel），
+                // 底栏再带一遍长库名会把按钮挤到换行——信息重复，代价是排版。
+                text = "切换库",
                 onClick = { pick = true },
             )
         }

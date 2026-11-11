@@ -164,7 +164,16 @@ fun ActionPill(
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
-        Text(text, style = MaterialTheme.typography.labelMedium, color = fg)
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            // S134：药丸按钮内部**永不换行**。底栏变窄时换行会把整条栏顶高一截，
+            // 主次位置全乱；宁可用省略号。所有 ActionPill 共用这一道兜底。
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -198,6 +207,10 @@ fun ConfirmAction(
         if (armed) confirmLabel else label,
         style = MaterialTheme.typography.labelSmall,
         color = if (!enabled) color.copy(alpha = 0.4f) else color,
+        // S134：两下确认的文案也是按钮内部，同一道不换行兜底。
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .clickable(enabled = enabled) {
                 if (armed) {

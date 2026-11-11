@@ -564,6 +564,10 @@ private fun GoalChip(label: String, selected: Boolean, onClick: () -> Unit) {
                 MaterialTheme.colorScheme.onPrimary,
                 sel,
             ),
+            // S134：目标胶囊在窄屏上也可能被压，同样不换行。
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -901,14 +905,15 @@ private fun CardPage(
             ) {
                 // S133：三段式——主推进严格居中（左右等宽），「结束本轮」靠内不贴边。
                 // 横平竖直：不上抬、不缩放，只降对比度；右侧留等宽空位保证真的居中。
+                // S134：侧格从 0.8 提到 1.0——「结束本轮」四个字在窄屏上会被压到换行。
                 Box(
-                    Modifier.weight(0.8f).thumbSide(),
+                    Modifier.weight(1f).thumbSide(),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     ActionPill(text = "结束本轮", onClick = onEndSession)
                 }
-                CardNextButton(ready, onNext, Modifier.weight(2.4f))
-                Box(Modifier.weight(0.8f))
+                CardNextButton(ready, onNext, Modifier.weight(2.2f))
+                Box(Modifier.weight(1f))
             }
         }
         err?.let { m ->
@@ -937,7 +942,7 @@ private fun CardPage(
  * 复制两遍，以后改文案或圆角必然只改一处。
  *
  * 文案本身就是状态：不能走的时候写清**为什么**不能走
- * （"把这一卡的条目过完再走"），而不是把「下一张」变灰了事。
+ * （"过完这一卡再走"），而不是把「下一张」变灰了事。
  */
 @Composable
 private fun CardNextButton(ready: Boolean, onNext: () -> Unit, modifier: Modifier = Modifier) {
@@ -952,11 +957,15 @@ private fun CardNextButton(ready: Boolean, onNext: () -> Unit, modifier: Modifie
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            if (ready) "下一张" else "把这一卡的条目过完再走",
+            // S134：控制在 7 个字，窄屏也不换行——换行会把底栏顶高、主按钮位置跳动。
+            if (ready) "下一张" else "过完这一卡再走",
             style = Ty.row(),
             fontWeight = FontWeight.SemiBold,
             color = if (ready) MaterialTheme.colorScheme.onPrimary
             else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
