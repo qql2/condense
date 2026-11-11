@@ -12,13 +12,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use condense::extract::{process_content, NodeStore};
+use condense::extract::{process_content, run_export, NodeStore};
 use condense::node_file::{
-    read_node, title_to_filename, write_node, Actor, BuiltEntry, CondenseNode, Edge, Footnote,
-    HistoryEntry, SourceKind, Statement, Srs,
+    read_node, title_to_filename, write_node, Actor, BuiltEntry, Citation, CondenseNode, Edge,
+    Footnote, HistoryEntry, SourceKind, Statement, Srs,
 };
+use condense::snapshot::{built_json, footnote_json};
 use condense::writeback::{
-    self, add_edge, approve_node, delete_stmt, edit_edge, remove_edge, rename,
+    self, add_edge, approve_node, delete_stmt, edit_edge, import_node, remove_edge, rename, speak,
+    KNOWN_VIAS,
 };
 
 fn tmp(tag: &str) -> PathBuf {
@@ -334,5 +336,128 @@ fn 新增关系也记事件_导入路径之外无漏网() {
     assert_eq!(ev.actor, Some(Actor::User));
     assert_eq!(ev.targets, vec![new_id]);
     assert!(ev.after.as_deref().unwrap().contains("用到邻居乙"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/* ────────────── S130：该进内核的东西，以及「只有一份」的数据形状 ────────────── */
+
+#[test]
+fn built_json字段清单只有一份() {
+    let b = BuiltEntry {
+        by: "你".into(),
+        model: None,
+        at: "2026-11-11T20:00".into(),
+        via: "edit_edge".into(),
+        src: None,
+        targets: vec!["e-1".into(), "e-2".into()],
+        actor: Some(Actor::User),
+        before: Some("旧".into()),
+        after: Some("新".into()),
+    };
+    assert_eq!(
+        built_json(&b),
+        r#"{"by":"你","model":null,"at":"2026-11-11T20:00","via":"edit_edge","src":null,"targets":["e-1","e-2"],"actor":"user","before":"旧","after":"新"}"#
+    );
+}
+
+#[test]
+fn footnote_json与快照同构() {
+    let f = Footnote {
+        id: "s1".into(),
+        kind: Some(SourceKind::User),
+        at: Some("2026-11-11T20:00".into()),
+        by: Some("me".into()),
+        text: "原话".into(),
+        citations: vec![Citation { file: "m.md".into(), line: 2, quote: "引文".into() }],
+        history: vec![HistoryEntry {
+            kind: SourceKind::AiWritten,
+            at: "2026-11-10T10:00".into(),
+            content: "旧".into(),
+            citation: None,
+            depth: 1,
+        }],
+    };
+    assert_eq!(
+        footnote_json(&f),
+        r#"{"id":"s1","kind":"user","at":"2026-11-11T20:00","by":"me","text":"原话","citations":[{"file":"m.md","line":2,"quote":"引文"}],"history":[{"kind":"ai_written","at":"2026-11-10T10:00","content":"旧","citation":null,"depth":1}]}"#
+    );
+}
+
+#[test]
+fn 导入走内核_留痕且拒绝同名() {
+    let dir = tmp("import");
+    let md = write_node(&legacy_node()).unwrap();
+    let title = import_node(&dir, &md, "你").unwrap();
+    assert_eq!(title, "老节点");
+    let n = load(&dir, "老节点");
+    let b = n.built.last().unwrap();
+    assert_eq!(b.via, "import_node");
+    assert_eq!(b.actor, Some(Actor::User));
+    assert_eq!(b.after.as_deref(), Some("老节点"));
+    // 规范化写回后仍然幂等
+    assert_eq!(
+        fs::read_to_string(dir.join(format!("{}.md", title_to_filename("老节点")))).unwrap(),
+        write_node(&n).unwrap()
+    );
+    assert!(import_node(&dir, &md, "你").is_err(), "同名必须拒绝");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 口述落款用调用方的by_不再硬编码user() {
+    let dir = seed("speak-by", "口述落款");
+    let _u = writeback::actor_scope(Actor::User);
+    speak(&dir, "口述落款", "我自己的话。", "qql1").unwrap();
+    let n = load(&dir, "口述落款");
+    let b = n
+        .built
+        .iter()
+        .rev()
+        .find(|b| b.via == "speak")
+        .expect("口述必须留事件");
+    assert_eq!(b.by, "qql1", "落款应是调用方给的，不是硬编码的 user");
+    assert_eq!(b.actor, Some(Actor::User));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn via受控清单无重复且覆盖已知动作() {
+    let mut seen = std::collections::HashSet::new();
+    for v in KNOWN_VIAS {
+        assert!(seen.insert(*v), "via 重复登记：{v}");
+    }
+    for v in [
+        "extract",
+        "extract_edge",
+        "speak",
+        "absorb",
+        "replace",
+        "merge",
+        "delete_stmt",
+        "add_edge",
+        "remove_edge",
+        "edit_edge",
+        "approve",
+        "rename",
+        "rename_cascade",
+        "import_node",
+        "sync_merge",
+        "revoke_source",
+        "revoke_edges",
+    ] {
+        assert!(KNOWN_VIAS.contains(&v), "via 漏登记：{v}");
+    }
+}
+
+#[test]
+fn 网页导出与手机快照共用同一份字段清单() {
+    let dir = seed("export", "导出节点");
+    let out = dir.join("graph.json");
+    run_export(&dir, &dir, &out).unwrap();
+    let json = fs::read_to_string(&out).unwrap();
+    // AI 建边的三个 S129 字段必须出现在 Web 导出里（它和快照调的是同一个函数）
+    assert!(json.contains(r#""via":"extract_edge""#));
+    assert!(json.contains(r#""actor":"ai""#));
+    assert!(json.contains(r#""before":"#) || json.contains(r#""after":"#));
     let _ = fs::remove_dir_all(&dir);
 }

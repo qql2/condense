@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use crate::node_file::{read_node, Citation, CondenseNode, Footnote, HistoryEntry, Srs};
+use crate::node_file::{read_node, BuiltEntry, Citation, CondenseNode, Footnote, HistoryEntry, Srs};
 
 pub struct SnapshotStats {
     pub files: usize,
@@ -205,55 +205,94 @@ fn num(v: f64) -> String {
     }
 }
 
-fn citation_json(out: &mut String, c: &Citation) {
+pub fn citation_json(c: &Citation) -> String {
+    let mut out = String::new();
     out.push_str("{\"file\":");
-    str_json(out, &c.file);
+    str_json(&mut out, &c.file);
     out.push_str(&format!(",\"line\":{},\"quote\":", c.line));
-    str_json(out, &c.quote);
+    str_json(&mut out, &c.quote);
     out.push('}');
+    out
 }
 
-fn history_json(out: &mut String, h: &HistoryEntry) {
+pub fn history_json(h: &HistoryEntry) -> String {
+    let mut out = String::new();
     out.push_str("{\"kind\":");
-    str_json(out, h.kind.as_str());
+    str_json(&mut out, h.kind.as_str());
     out.push_str(",\"at\":");
-    str_json(out, &h.at);
+    str_json(&mut out, &h.at);
     out.push_str(",\"content\":");
-    str_json(out, &h.content);
+    str_json(&mut out, &h.content);
     out.push_str(",\"citation\":");
     match &h.citation {
-        Some(c) => citation_json(out, c),
+        Some(c) => out.push_str(&citation_json(c)),
         None => out.push_str("null"),
     }
     out.push_str(&format!(",\"depth\":{}}}", h.depth));
+    out
 }
 
-fn footnote_json(out: &mut String, f: &Footnote) {
+/// 脚注 JSON。快照与 Web 导出共用——**字段清单只有这份**。
+pub fn footnote_json(f: &Footnote) -> String {
+    let mut out = String::new();
     out.push_str("{\"id\":");
-    str_json(out, &f.id);
+    str_json(&mut out, &f.id);
     out.push_str(",\"kind\":");
-    opt_json(out, &f.kind.map(|k| k.as_str().to_string()));
+    opt_json(&mut out, &f.kind.map(|k| k.as_str().to_string()));
     out.push_str(",\"at\":");
-    opt_json(out, &f.at);
+    opt_json(&mut out, &f.at);
     out.push_str(",\"by\":");
-    opt_json(out, &f.by);
+    opt_json(&mut out, &f.by);
     out.push_str(",\"text\":");
-    str_json(out, &f.text);
+    str_json(&mut out, &f.text);
     out.push_str(",\"citations\":[");
     for (i, c) in f.citations.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        citation_json(out, c);
+        out.push_str(&citation_json(c));
     }
     out.push_str("],\"history\":[");
     for (i, h) in f.history.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        history_json(out, h);
+        out.push_str(&history_json(h));
     }
     out.push_str("]}");
+    out
+}
+
+/// 一条构建事件的 JSON。**字段清单只有这一份**：Android 快照与 Web 的 graph.json
+/// 都调它。S129 加 `actor/before/after` 时改了两处，正是这份重复的代价——
+/// 下次再加字段，只改这里。
+pub fn built_json(b: &BuiltEntry) -> String {
+    let mut out = String::new();
+    out.push_str("{\"by\":");
+    str_json(&mut out, &b.by);
+    out.push_str(",\"model\":");
+    opt_json(&mut out, &b.model);
+    out.push_str(",\"at\":");
+    str_json(&mut out, &b.at);
+    out.push_str(",\"via\":");
+    str_json(&mut out, &b.via);
+    out.push_str(",\"src\":");
+    opt_json(&mut out, &b.src);
+    out.push_str(",\"targets\":[");
+    for (i, t) in b.targets.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        str_json(&mut out, t);
+    }
+    out.push_str("],\"actor\":");
+    opt_json(&mut out, &b.actor.map(|a| a.as_str().to_string()));
+    out.push_str(",\"before\":");
+    opt_json(&mut out, &b.before);
+    out.push_str(",\"after\":");
+    opt_json(&mut out, &b.after);
+    out.push('}');
+    out
 }
 
 /// 单个节点的 JSON 对象。快照与冲突合并共用——**字段列表只有一份**，
@@ -321,32 +360,8 @@ fn write_node(out: &mut String, n: &CondenseNode) {
         if i > 0 {
             out.push(',');
         }
-        out.push_str("{\"by\":");
-        str_json(out, &b.by);
-        out.push_str(",\"model\":");
-        opt_json(out, &b.model);
-        out.push_str(",\"at\":");
-        str_json(out, &b.at);
-        out.push_str(",\"via\":");
-        str_json(out, &b.via);
-        out.push_str(",\"src\":");
-        opt_json(out, &b.src);
-        out.push_str(",\"targets\":[");
-        for (j, t) in b.targets.iter().enumerate() {
-            if j > 0 {
-                out.push(',');
-            }
-            str_json(out, t);
-        }
-        // S129：把 actor / before / after 一并送进快照，手机端才能把
-        // 「谁改的、改前改后」查出来（快照是派生，不另存一份真相）。
-        out.push_str("],\"actor\":");
-        opt_json(out, &b.actor.map(|a| a.as_str().to_string()));
-        out.push_str(",\"before\":");
-        opt_json(out, &b.before);
-        out.push_str(",\"after\":");
-        opt_json(out, &b.after);
-        out.push('}');
+        // 字段清单在 built_json 里，Web 导出的 graph.json 用的是同一份。
+        out.push_str(&built_json(b));
     }
     out.push_str("],\"statements\":[");
     for (i, s) in n.statements.iter().enumerate() {
@@ -364,7 +379,7 @@ fn write_node(out: &mut String, n: &CondenseNode) {
         if i > 0 {
             out.push(',');
         }
-        footnote_json(out, f);
+        out.push_str(&footnote_json(f));
     }
     out.push_str("]}");
 }

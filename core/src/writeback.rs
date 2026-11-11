@@ -84,6 +84,37 @@ fn one_line(s: impl Into<String>) -> String {
     s.into().replace('\r', "").replace('\n', " ⏎ ")
 }
 
+/// 受控动作清单（S130）。所有 `built.via` 的取值都在这里登记。
+///
+/// 为什么需要：`via` 是自由字符串，新增动作时前端文案表、分析脚本、审计规则
+/// 都可能不知道它存在。`Event::new` 在 debug 构建里断言，忘登记会在 `cargo test`
+/// 当场炸——而不是等用户在界面上看到「未知动作」。
+pub const KNOWN_VIAS: &[&str] = &[
+    "extract",
+    "extract_edge",
+    "speak",
+    "absorb",
+    "reflow",
+    "replace",
+    "merge",
+    "delete_stmt",
+    "create_node",
+    "delete_node",
+    "delete_node_cascade",
+    "move_stmt",
+    "split_stmt",
+    "rename",
+    "rename_cascade",
+    "add_edge",
+    "remove_edge",
+    "edit_edge",
+    "approve",
+    "revoke_source",
+    "revoke_edges",
+    "import_node",
+    "sync_merge",
+];
+
 /// 一条构建事件。**所有**写盘动作只能经它记账。
 ///
 /// 以前每个函数各自 `built.push(BuiltEntry { … })`，于是 approve、改名级联、导入、
@@ -103,6 +134,10 @@ pub struct Event {
 
 impl Event {
     pub fn new(by: &str, via: &str) -> Self {
+        debug_assert!(
+            KNOWN_VIAS.contains(&via),
+            "未登记的 via「{via}」：先加进 KNOWN_VIAS，再补前端文案"
+        );
         Self {
             by: by.to_string(),
             via: via.to_string(),
@@ -261,6 +296,35 @@ pub fn approve_node(dir: &Path, title: &str) -> Result<ApproveOutcome, NodeFileE
     Ok(ApproveOutcome::Approved { edges })
 }
 
+/// 导入一份外部节点文件，返回写入后的 title（S130 从 JNI 层下沉）。
+///
+/// 为什么在内核：这是「读 md → 解析 → 追加导入事件 → 写盘」的完整业务。
+/// 放封装层会让 PC 端无法复用，core 测试也覆盖不到；JNI 只该做参数转换。
+///
+/// 代价：`write_node` 会把非 canonical 的外部 md 规范化（语义不变，空行/缩进可能重排）。
+/// 换来的是「谁在什么时候把这份东西带进来」在盘上可查。
+pub fn import_node(dir: &Path, text: &str, by: &str) -> Result<String, NodeFileError> {
+    let _write = write_guard();
+    let mut node = read_node(text)?;
+    if node.title.trim().is_empty() {
+        return Err(NodeFileError("没有 title".into()));
+    }
+    let target = node_path(dir, &node.title);
+    if target.exists() {
+        return Err(NodeFileError(format!("已有同名节点「{}」", node.title)));
+    }
+    let title = node.title.clone();
+    Event::new(by, "import_node")
+        .after(&title)
+        .src(format!("外部文件 · {title}"))
+        .actor(Actor::User)
+        .push(&mut node);
+    let out = write_node(&node)?;
+    atomic_write(&target, out)
+        .map_err(|e| NodeFileError(format!("写 {} 失败: {e}", target.display())))?;
+    Ok(title)
+}
+
 /// 口述写回的结果。
 #[derive(Debug, PartialEq, Eq)]
 pub struct SpeakOutcome {
@@ -395,7 +459,9 @@ pub fn speak_q(
         citations: Vec::new(),
         history: Vec::new(),
     });
-    Event::new("user", "speak").at(&at).target(&fid).push(&mut node);
+    // 落款用调用方给的 by（可能是 me / qql1 / 模型名）；S129 之前这里硬编码 "user"，
+    // 同一份数据两个落款，built 里查不到口述是谁说的。
+    Event::new(by, "speak").at(&at).target(&fid).push(&mut node);
     // 「你的」是终态（§3.3）：候选/正式口述过都转过来；已是你的就继续追加，不报错
     node.status = STATUS_YOURS.to_string();
 
@@ -621,7 +687,7 @@ pub fn absorb_q(
         history,
     });
     // via=absorb：构建链里一眼看出「这条是归并来的，并了谁」
-    Event::new("user", "absorb")
+    Event::new(by, "absorb")
         .at(&at)
         .target(&fid)
         .src(format!(
@@ -871,7 +937,7 @@ pub fn replace(
         }
         _ => ("replace".to_string(), None),
     };
-    Event::new("user", &via)
+    Event::new(by, &via)
         .at(&at)
         .target(footnote_id)
         .src_opt(src)

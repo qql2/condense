@@ -162,7 +162,8 @@ fn 口述_追加user陈述_节点转你的() {
     assert!(f.citations.is_empty(), "你的理解不用核对，不带引文");
 
     let b = n.built.last().unwrap();
-    assert_eq!((b.by.as_str(), b.via.as_str()), ("user", "speak"), "built 要记账");
+    // S130：`by` 回到落款语义（与脚注一致），动作主体由 `actor` 承担。
+    assert_eq!((b.by.as_str(), b.via.as_str()), ("qql2", "speak"), "built 要记账");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -450,7 +451,8 @@ fn 替换_原位换成你的话_旧段连旧引文进历史() {
     assert_eq!(c.quote, old_cit.quote, "逐字引文一个字节不动");
 
     let b = n.built.last().unwrap();
-    assert_eq!((b.by.as_str(), b.via.as_str()), ("user", "replace"), "built 要记账");
+    // S130：落款与脚注一致；是不是 AI 改的看 actor，不再混在 by 里。
+    assert_eq!((b.by.as_str(), b.via.as_str()), ("qql2", "replace"), "built 要记账");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -499,7 +501,7 @@ fn 替换_带融合来源_built记merge事件() {
         "多来源顿号连接；带原句快照（删了也列得出），『』[^] 模式可解析（B 方案升级用）"
     );
     assert_eq!(ev.targets, vec![fid.clone()], "目标仍是本条脚注");
-    assert_eq!(ev.by, "user");
+    assert_eq!(ev.by, "qql2", "落款跟调用方走（S130）");
 
     // 融合语义（qql2 拍板）：节点回候选待审 + kind=fused（徽章常驻）+ 旧文进历史
     assert_eq!(n.status, STATUS_CANDIDATE, "融合后回候选，等用户再认可");

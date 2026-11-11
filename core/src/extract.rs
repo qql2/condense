@@ -1588,13 +1588,6 @@ fn jstr(s: &str) -> String {
     format!("\"{}\"", json_escape(s))
 }
 
-fn jopt(s: &Option<String>) -> String {
-    match s {
-        Some(v) => jstr(v),
-        None => "null".into(),
-    }
-}
-
 /// D19：细颗粒调度摘要 json（陈述/边各一条）
 fn srs_json(s: &Srs) -> String {
     let due = s.due.as_ref().map(|d| jstr(d)).unwrap_or_else(|| "null".into());
@@ -1643,23 +1636,12 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
             .collect();
         statements_total += node.statements.len();
 
-        // 脚注
-        let fns: Vec<String> = node.footnotes.iter().map(|f| {
-            let kind = match &f.kind { Some(k) => jstr(k.as_str()), None => "null".into() };
-            let cits: Vec<String> = f.citations.iter()
-                .map(|c| format!("{{\"file\":{},\"line\":{},\"quote\":{}}}", jstr(&c.file), c.line, jstr(&c.quote)))
-                .collect();
-            let hist: Vec<String> = f.history.iter().map(|h| {
-                let cit = h.citation.as_ref().map(|c| {
-                    format!("{{\"file\":{},\"line\":{},\"quote\":{}}}", jstr(&c.file), c.line, jstr(&c.quote))
-                }).unwrap_or_else(|| "null".into());
-                format!("{{\"kind\":{},\"at\":{},\"content\":{},\"citation\":{},\"depth\":{}}}",
-                    jstr(h.kind.as_str()), jstr(&h.at), jstr(&h.content), cit, h.depth)
-            }).collect();
-            format!("{{\"id\":{},\"kind\":{},\"at\":{},\"by\":{},\"text\":{},\"citations\":[{}],\"history\":[{}]}}",
-                jstr(&f.id), kind, jopt(&f.at), jopt(&f.by), jstr(&f.text),
-                cits.join(","), hist.join(","))
-        }).collect();
+        // 脚注：字段清单在 snapshot::footnote_json，手机快照用的是同一份。
+        // 以前这里手拼一遍（还带 kind/citation 两套格式），S129 给脚注历史加字段时
+        // 得改两个地方——这正是「同一份数据形状只许一份实现」。
+        let fns: Vec<String> = node.footnotes.iter()
+            .map(crate::snapshot::footnote_json)
+            .collect();
         for f in &node.footnotes {
             if f.kind == Some(SourceKind::AiInferred) {
                 let st = node.statements.iter().find(|s| s.footnote_id == f.id)
@@ -1711,10 +1693,9 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
             .collect();
 
         // built 历史
+        // 构建事件：字段清单在 snapshot::built_json，手机快照用的是同一份。
         let bs: Vec<String> = node.built.iter()
-            .map(|b| format!("{{\"by\":{},\"model\":{},\"at\":{},\"via\":{},\"src\":{},\"targets\":[{}],\"actor\":{},\"before\":{},\"after\":{}}}",
-                jstr(&b.by), jopt(&b.model), jstr(&b.at), jstr(&b.via), jopt(&b.src), b.targets.iter().map(|x| jstr(x)).collect::<Vec<_>>().join(","),
-                jopt(&b.actor.map(|a| a.as_str().to_string())), jopt(&b.before), jopt(&b.after)))
+            .map(crate::snapshot::built_json)
             .collect();
 
         let srs_due = node.srs.due.as_ref().map(|d| jstr(d)).unwrap_or_else(|| "null".into());
