@@ -19,8 +19,12 @@ object AgentOps {
 
     data class Applied(val ok: Boolean, val note: String, val needsReload: Boolean = true)
 
-    fun apply(proposal: AgentProposal, nodesDir: File, libraryRoot: File): Applied = try {
-        when (proposal.op) {
+    // S129：走到这一层的提案都是「用户已确认的 AI 提案」。内核把这些改动记成 actor=ai，
+    // 与用户自己手改的 actor=user 区分开；`by` 仍是用户落款（执行权在人手里）。
+    fun apply(proposal: AgentProposal, nodesDir: File, libraryRoot: File): Applied =
+        CoreOps.asAi {
+            try {
+                when (proposal.op) {
             "stmt.absorb" -> {
                 val absorbs = proposal.args["absorbs"].orEmpty()
                     .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
@@ -106,18 +110,22 @@ object AgentOps {
 
             "memory.remember" -> {
                 val text = proposal.args["text"].orEmpty()
-                if (text.isBlank()) return Applied(false, "要记的内容是空的", needsReload = false)
-                AgentMemory.append(libraryRoot, text, proposal.args["section"])
-                // ok=true：记忆写成功了。needsReload=false 才是"不用刷图谱"——
-                // 这两个字段管的是两件事，混用会让成功的操作显示成红色失败（踩过）。
-                Applied(true, "已记住：$text", needsReload = false)
+                if (text.isBlank()) {
+                    Applied(false, "要记的内容是空的", needsReload = false)
+                } else {
+                    AgentMemory.append(libraryRoot, text, proposal.args["section"])
+                    // ok=true：记忆写成功了。needsReload=false 才是"不用刷图谱"——
+                    // 这两个字段管的是两件事，混用会让成功的操作显示成红色失败（踩过）。
+                    Applied(true, "已记住：$text", needsReload = false)
+                }
             }
 
-            else -> Applied(false, "这个操作手机端还没有实现：${proposal.op}", needsReload = false)
+                else -> Applied(false, "这个操作手机端还没有实现：${proposal.op}", needsReload = false)
+                }
+            } catch (e: Exception) {
+                Applied(false, "失败：${e.message ?: e.javaClass.simpleName}")
+            }
         }
-    } catch (e: Exception) {
-        Applied(false, "失败：${e.message ?: e.javaClass.simpleName}")
-    }
 
     /** 记忆提案不碰图谱，走这条判断来决定要不要刷新快照。 */
     fun touchesGraph(op: String): Boolean = op != "memory.remember"

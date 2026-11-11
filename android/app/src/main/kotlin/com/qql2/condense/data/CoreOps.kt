@@ -20,6 +20,32 @@ object CoreOps {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
+    /**
+     * S129：一次写操作的**发起方**，默认「用户手动」。
+     * 与内核的 `actor_scope` 对称：只在边界设置，20 多个写函数签名一概不动。
+     * Agent 确认执行 AI 提案时用 [asAi] 包一层，finally 恢复，嵌套也不会串味。
+     */
+    private val opActor = ThreadLocal.withInitial { "user" }
+
+    fun <T> asAi(block: () -> T): T {
+        val prev = opActor.get()
+        opActor.set("ai")
+        return try {
+            block()
+        } finally {
+            opActor.set(prev)
+        }
+    }
+
+    /** 把 actor 塞进内核参数；只读 op 带上也无害（内核只是设个作用域）。 */
+    private fun withActor(argsJson: String): String {
+        val s = argsJson.trim()
+        if (!s.endsWith("}")) return argsJson
+        val actor = opActor.get() ?: "user"
+        return if (s == "{}") "{\"actor\":\"$actor\"}"
+        else s.removeSuffix("}") + ",\"actor\":\"$actor\"}"
+    }
+
     @Serializable
     private data class ApproveReply(val ok: Boolean = false, val kind: String = "", val edges: Int = 0)
 
@@ -338,7 +364,7 @@ object CoreOps {
      */
     private fun call(dir: File, op: String, argsJson: String, what: String): String {
         CoreBridge.loadError?.let { throw IllegalStateException("$what：内核未加载（$it）") }
-        val raw = CoreBridge.op(dir.absolutePath, op, argsJson)
+        val raw = CoreBridge.op(dir.absolutePath, op, withActor(argsJson))
             ?: throw IllegalStateException("$what：内核没回应")
         if (raw.startsWith("ERR:")) {
             val msg = raw.removePrefix("ERR:")

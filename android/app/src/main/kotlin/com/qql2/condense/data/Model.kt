@@ -93,6 +93,37 @@ object NodeStatusSerializer : KSerializer<NodeStatus> {
     override fun deserialize(decoder: Decoder): NodeStatus = NodeStatus(decoder.decodeString())
 }
 
+/**
+ * S129：一次改动的**发起方**。与 [BuiltEntry.by]（落款）分开：AI 提取 / AI 提案执行 = `ai`，
+ * 用户在界面上亲手改 = `user`。老数据没有这个字段（null），界面显示「未知」而不是猜。
+ */
+@Serializable(with = ActorSerializer::class)
+@JvmInline
+value class Actor(val wire: String) {
+    val label: String
+        get() = when (wire) {
+            "ai" -> "AI 发起"
+            "user" -> "你手动"
+            else -> wire.ifEmpty { "未知" }
+        }
+
+    override fun toString(): String = label
+
+    companion object {
+        val AI = Actor("ai")
+        val USER = Actor("user")
+        fun parse(s: String): Actor = Actor(s)
+    }
+}
+
+object ActorSerializer : KSerializer<Actor> {
+    override val descriptor = PrimitiveSerialDescriptor("Actor", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: Actor) = encoder.encodeString(value.wire)
+
+    override fun deserialize(decoder: Decoder): Actor = Actor(decoder.decodeString())
+}
+
 @Serializable
 data class Citation(val file: String, val line: Int, val quote: String)
 
@@ -152,6 +183,12 @@ data class BuiltEntry(
     val via: String = "",
     val src: String? = null,
     val targets: List<String> = emptyList(),
+    /** S129：谁发起的；null = 老数据未标记 */
+    val actor: Actor? = null,
+    /** S129：改之前是什么（删掉的陈述、旧关系说明…），单行快照 */
+    val before: String? = null,
+    /** S129：改之后是什么 */
+    val after: String? = null,
 )
 
 @Serializable

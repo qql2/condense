@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.data.BuiltEntry
 import com.qql2.condense.data.Footnote
 import com.qql2.condense.data.SourceKind
 
@@ -37,10 +38,14 @@ import com.qql2.condense.data.SourceKind
 internal fun StatementHistorySheet(
     statement: String,
     footnote: Footnote?,
+    built: List<BuiltEntry> = emptyList(),
     onDismiss: () -> Unit,
 ) {
     // 由新到旧：depth 小的更靠近现在
     val entries = footnote?.history.orEmpty().sortedBy { it.depth }
+    // S129：版本树讲「内容变成什么样」，构建链讲「哪一次是谁发起的」。
+    // 两者是同一份 built 数据的两个视角，不是两套账本。
+    val events = footnote?.id?.let { id -> built.filter { id in it.targets }.asReversed() }.orEmpty()
 
     CondenseSheet(
         title = "构建历史",
@@ -75,21 +80,37 @@ internal fun StatementHistorySheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 22.dp, top = 6.dp),
                 )
-                return@Column
+            } else {
+                entries.forEach { h ->
+                    HistoryNode(
+                        label = when (h.depth) {
+                            0 -> "被这一次取代"
+                            else -> "更早"
+                        },
+                        kind = h.kind,
+                        at = h.at,
+                        text = h.content,
+                        quote = h.citation?.let { "《${it.file}:${it.line}》${it.quote}" },
+                        accent = false,
+                    )
+                }
             }
 
-            entries.forEach { h ->
-                HistoryNode(
-                    label = when (h.depth) {
-                        0 -> "被这一次取代"
-                        else -> "更早"
-                    },
-                    kind = h.kind,
-                    at = h.at,
-                    text = h.content,
-                    quote = h.citation?.let { "《${it.file}:${it.line}》${it.quote}" },
-                    accent = false,
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "改动链 · ${events.size} 次",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.height(6.dp))
+            if (events.isEmpty()) {
+                Text(
+                    "还没有构建事件。老数据没有标记动作主体，之后的每次改动都会记在这里。",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            } else {
+                BuildEventList(events)
             }
         }
     }
