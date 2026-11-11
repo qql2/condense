@@ -108,6 +108,23 @@ object Quotes {
             type = e.type,
         )
     }
+
+    /**
+     * 对话里已经发出的一条消息（S137）。
+     *
+     * 和上面三种的区别是**它没有库里那条命**：`id` 是本进程内的消息标识，只用来算去重键，
+     * 不会写进注入文本给模型当脚注 id 用（见 [QuoteText.block] 的消息段）。
+     *
+     * 为什么要能引用自己的话：长对话里「照上面那条」「按我刚才说的」是最高频的指代，
+     * 没有这枚引用，用户只能把整段再打一遍，而模型只能猜。
+     */
+    fun message(label: String, text: String, id: String): Quote = Quote(
+        kind = QuoteKind.TURN,
+        node = "",
+        id = id,
+        label = label,
+        text = clip(text),
+    )
 }
 
 /* ────────────────── UI 件 ────────────────── */
@@ -199,15 +216,22 @@ fun QuoteTray(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = 140.dp),
                             )
-                            if (q.kind != QuoteKind.NODE) {
+                            // 第二段说明：对象类引用放节点名，对话消息放一小截原文——
+                            // 消息没有节点，「第 3 条」单看认不出是哪句（S137）。
+                            val sub = when (q.kind) {
+                                QuoteKind.NODE -> ""
+                                QuoteKind.TURN -> q.text
+                                else -> q.node
+                            }
+                            if (sub.isNotBlank()) {
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    q.node,
+                                    sub,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 100.dp),
+                                    modifier = Modifier.widthIn(max = 120.dp),
                                 )
                             }
                         }

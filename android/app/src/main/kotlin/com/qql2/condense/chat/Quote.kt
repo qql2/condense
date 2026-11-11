@@ -25,16 +25,26 @@ import kotlinx.serialization.Serializable
  * 属于"协议与状态"，不是"画法"。ui 层可以依赖它，反过来不行。
  */
 
-/** 引用的三种对象。字符串常量而不是 enum：会话文件可能被新版本写过，多一个 kind 不该整条反序列化失败。 */
+/** 引用的对象。字符串常量而不是 enum：会话文件可能被新版本写过，多一个 kind 不该整条反序列化失败。 */
 object QuoteKind {
     const val NODE = "node"
     const val STMT = "stmt"
     const val EDGE = "edge"
 
+    /**
+     * 对话里已经发出的一条消息（S137）。
+     *
+     * 它和前三种**不是一类东西**：前三种是库里的对象（有 footnoteId / noteId，能直接改），
+     * 这一种只是上下文。混在同一段注入文本里，模型会把「把它改成…」读成「改这条消息」，
+     * 于是回一段改写文字却不出提案卡。所以 [QuoteText.block] 把它单独成段。
+     */
+    const val TURN = "turn"
+
     fun label(kind: String): String = when (kind) {
         NODE -> "节点"
         STMT -> "陈述"
         EDGE -> "关系"
+        TURN -> "消息"
         else -> kind
     }
 }
@@ -51,7 +61,10 @@ data class Quote(
     val kind: String,
     /** 所在节点标题（关系的"起点"节点） */
     val node: String,
-    /** 陈述脚注 id / 关系说明脚注 id；节点引用为空 */
+    /**
+     * 陈述脚注 id / 关系说明脚注 id；节点引用为空。
+     * [QuoteKind.TURN] 时这里放的是**本进程内的消息标识**，只用来算去重键，不会写给模型。
+     */
     val id: String = "",
     /** 展示用短标签：「适用范围」「第 3 条」「→ 个人助理」 */
     val label: String = "",
@@ -73,6 +86,7 @@ data class Quote(
         QuoteKind.NODE -> "节点《$node》"
         QuoteKind.STMT -> "《$node》里的陈述${if (id.isNotBlank()) " #$id" else ""}"
         QuoteKind.EDGE -> "《$node》→《$to》的关系"
+        QuoteKind.TURN -> "对话里的${label.ifBlank { "一条消息" }}${if (text.isNotBlank()) "：$text" else ""}"
         else -> node
     }
 }
@@ -155,42 +169,64 @@ object QuoteText {
 
     const val HEADER = "[用户引用的对象]"
 
+    /** 对话消息单独一段（S137）。它不是库里的对象，混进对象段会被当成可修改目标。 */
+    const val MSG_HEADER = "[用户引用的对话消息]"
+
     fun block(items: List<Quote>): String {
         if (items.isEmpty()) return ""
+        val objects = items.filter { it.kind != QuoteKind.TURN }
+        val messages = items.filter { it.kind == QuoteKind.TURN }
         val sb = StringBuilder()
-        sb.append(HEADER).append('\n')
-        // 这两句是**功能能不能用**的分界，不是客套：
-        //  - 第一句说明 id 的合法性，否则模型受"不许编 id"约束而不敢用对的 id；
-        //  - 第二句说明这些家伙是**本轮的操作对象**，否则它会把"改成…"当成一个泛泛的
-        //    结构整理请求，跑去搜索、诊断，最后回一句"这次不改"（真机实测踩到）。
-        sb.append("（下面这些是用户在界面上点选的，是**本轮要操作的对象**——")
-        sb.append("用户说「它 / 这条 / 这个」时指的就是它们，不必再去搜索或猜别的对象。\n")
-        sb.append("  id 由用户点选给出，原样可用：改它们直接用 propose 块；")
-        sb.append("要改内容仍应先 node.read 复核一次，避免基于旧文本改写）\n")
-        items.forEachIndexed { i, q ->
-            sb.append(i + 1).append(". ")
-            when (q.kind) {
-                QuoteKind.NODE ->
-                    sb.append("节点《").append(q.node).append("》")
-                        .append(if (q.text.isNotBlank()) "（${q.text}）" else "")
+        if (objects.isNotEmpty()) {
+            sb.append(HEADER).append('\n')
+            // 这两句是**功能能不能用**的分界，不是客套：
+            //  - 第一句说明 id 的合法性，否则模型受"不许编 id"约束而不敢用对的 id；
+            //  - 第二句说明这些家伙是**本轮的操作对象**，否则它会把"改成…"当成一个泛泛的
+            //    结构整理请求，跑去搜索、诊断，最后回一句"这次不改"（真机实测踩到）。
+            sb.append("（下面这些是用户在界面上点选的，是**本轮要操作的对象**——")
+            sb.append("用户说「它 / 这条 / 这个」时指的就是它们，不必再去搜索或猜别的对象。\n")
+            sb.append("  id 由用户点选给出，原样可用：改它们直接用 propose 块；")
+            sb.append("要改内容仍应先 node.read 复核一次，避免基于旧文本改写）\n")
+            objects.forEachIndexed { i, q ->
+                sb.append(i + 1).append(". ")
+                when (q.kind) {
+                    QuoteKind.NODE ->
+                        sb.append("节点《").append(q.node).append("》")
+                            .append(if (q.text.isNotBlank()) "（${q.text}）" else "")
 
-                QuoteKind.STMT ->
-                    sb.append("陈述 · 节点《").append(q.node).append("》")
-                        .append(" · footnoteId=").append(q.id)
-                        // 一句话把"改这一条"接到唯一能做这事的工具上。
-                        // 不写它，模型会回一段改写文字却不出提案卡（真机实测踩到）
-                        .append("　（要改它：propose stmt.absorb，absorbs 放这个 footnoteId）")
+                    QuoteKind.STMT ->
+                        sb.append("陈述 · 节点《").append(q.node).append("》")
+                            .append(" · footnoteId=").append(q.id)
+                            // 一句话把"改这一条"接到唯一能做这事的工具上。
+                            // 不写它，模型会回一段改写文字却不出提案卡（真机实测踩到）
+                            .append("　（要改它：propose stmt.absorb，absorbs 放这个 footnoteId）")
 
-                QuoteKind.EDGE ->
-                    sb.append("关系 · 《").append(q.node).append("》→《").append(q.to).append("》")
-                        .append(" · type=").append(q.type)
-                        .append(" · noteId=").append(q.id)
+                    QuoteKind.EDGE ->
+                        sb.append("关系 · 《").append(q.node).append("》→《").append(q.to).append("》")
+                            .append(" · type=").append(q.type)
+                            .append(" · noteId=").append(q.id)
 
-                else -> sb.append(q.node)
+                    else -> sb.append(q.node)
+                }
+                sb.append('\n')
+                if (q.kind != QuoteKind.NODE && q.text.isNotBlank()) {
+                    sb.append("   「").append(q.text).append("」\n")
+                }
             }
-            sb.append('\n')
-            if (q.kind != QuoteKind.NODE && q.text.isNotBlank()) {
-                sb.append("   「").append(q.text).append("」\n")
+        }
+        if (messages.isNotEmpty()) {
+            sb.append(MSG_HEADER).append('\n')
+            // 三件事必须说清，否则模型会试图"修改一条聊天记录"：
+            //  - 它们是**已经说过的原话**，是上下文，不是可改对象；
+            //  - 用户说「照上面那条」「按我刚才说的」时指的就是它们；
+            //  - 真要动库里的东西，先按内容找到节点再改。
+            sb.append("（这些是用户在本次对话里**已经发过的原话**，是上下文，不是库里的节点/陈述。")
+            sb.append("用户说「照上面那条」「按我刚才说的」时指的就是它们；\n")
+            sb.append("  这一批里没有可修改对象的 id——要动库里的东西，先按内容找到对应节点再改）\n")
+            messages.forEachIndexed { i, q ->
+                sb.append(i + 1).append(". 用户消息")
+                if (q.label.isNotBlank()) sb.append("（").append(q.label).append("）")
+                sb.append("：").append(q.text).append('\n')
             }
         }
         // 收尾划界：模型最容易犯的错是把"引用清单"和"用户的要求"读成同一段

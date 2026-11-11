@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -47,10 +49,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -71,6 +75,7 @@ import com.qql2.condense.chat.AgentTools
 import com.qql2.condense.chat.AgentTurn
 import com.qql2.condense.chat.AgentBatch
 import com.qql2.condense.chat.PendingState
+import com.qql2.condense.chat.Quote
 import com.qql2.condense.chat.QuoteBasket
 import com.qql2.condense.chat.QuoteKind
 import com.qql2.condense.chat.QuoteText
@@ -122,6 +127,7 @@ fun AgentScreen(
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
+    val clipboard = LocalClipboardManager.current
     var turns by remember { mutableStateOf(listOf<AgentTurn>()) }
     var draft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -657,6 +663,13 @@ fun AgentScreen(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
         // ── 消息 ──
+        // 「第几条用户消息」一次算好：引用标签要它，逐个 item 回扫列表是白花力气
+        val userOrdinal = remember(turns) {
+            val m = HashMap<Long, Int>()
+            var n = 0
+            turns.forEach { if (it.role == "user") m[it.id] = ++n }
+            m
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (turns.isEmpty()) {
                 AgentIntro(
@@ -675,12 +688,30 @@ fun AgentScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(turns, key = { it.id }) { t ->
+                    itemsIndexed(turns, key = { _, t -> t.id }) { slot, t ->
                         AgentBubble(
                             turn = t,
+                            // 引用标识用**回合序号**：它在一次会话里唯一，且在
+                            // 「存盘 → 重新读回」后仍然对应同一条（顺序不变）。
+                            // 不用内存 id（读回时会重编）；也不用文本哈希
+                            // （这段对话里三句一模一样的「删除这个节点。」会串成一条）。
+                            slot = slot,
+                            // 「第几条」按用户消息编号（不含 AI 回合）：引用标签要能对上
+                            // 人话里的「我第三条说的」，而不是数组下标。
+                            ordinal = userOrdinal[t.id] ?: 0,
                             onConfirm = { idx -> confirm(t.id, idx) },
                             onSkip = { idx -> skip(t.id, idx) },
                             onConfirmAll = { confirmAll(t.id) },
+                            onToggleQuote = { q ->
+                                QuoteBasket.toggle(q)
+                                Haptics.segmentTick(view)
+                                // 不额外弹提示：引用条就在输入框上方，
+                                // 它出现/消失本身就是回执，再说一句只会挡住输入。
+                            },
+                            onCopy = { text ->
+                                clipboard.setText(AnnotatedString(text))
+                                Haptics.confirm(view)
+                            },
                         )
                     }
                     if (busy) {
@@ -893,9 +924,15 @@ private val nextTurnId = AtomicLong(1)
 @Composable
 private fun AgentBubble(
     turn: AgentTurn,
+    /** 这一轮在会话里的序号：引用标识的一部分（见调用处注释） */
+    slot: Int,
+    /** 第几条用户消息（只对 role=user 有意义，给「引用」的标签用） */
+    ordinal: Int,
     onConfirm: (Int) -> Unit,
     onSkip: (Int) -> Unit,
     onConfirmAll: () -> Unit,
+    onToggleQuote: (Quote) -> Unit,
+    onCopy: (String) -> Unit,
 ) {
     if (turn.role == "user") {
         Column(
@@ -904,43 +941,31 @@ private fun AgentBubble(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             // 引用过的对象留在气泡上方（S128）：事后回看时，
-            // 「改好了」这一句必须能对上"改的是哪一条"，否则整段对话不可核对
+            // 「改好了」这一句必须能对上"改的是哪一条"，否则整段对话不可核对。
+            // S137：这些芯片本身就**可以再点一次**——同一句话要再问一遍时，
+            // 不必回原来的页面重新长按找那一条。
             if (turn.quotes.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    turn.quotes.take(3).forEach { q ->
-                        Box(
-                            Modifier
-                                .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                "${QuoteKind.label(q.kind)} · ${q.label.ifBlank { q.node }}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    if (turn.quotes.size > 3) {
-                        Text(
-                            "+${turn.quotes.size - 3}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                QuoteChips(
+                    quotes = turn.quotes,
+                    alignEnd = true,
+                    onToggle = onToggleQuote,
+                )
             }
-            Text(
-                turn.text,
-                style = Ty.row(),
-                color = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier
-                    .widthIn(max = 300.dp)
-                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            SelectionContainer {
+                Text(
+                    turn.text,
+                    style = Ty.row(),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .widthIn(max = 300.dp)
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+            BubbleActions(
+                quoted = QuoteBasket.has(Quotes.message("", turn.text, "t$slot").key),
+                onQuote = { onToggleQuote(Quotes.message("第 $ordinal 条", turn.text, "t$slot")) },
+                onCopy = { onCopy(turn.text) },
             )
         }
         return
@@ -948,7 +973,19 @@ private fun AgentBubble(
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (turn.steps.isNotEmpty()) StepStrip(turn.steps)
-        Text(turn.text, style = Ty.body())
+        // S137：AI 的回答必须能选中——要拿它去核对、去粘到别处、去当下一轮的引用原文。
+        // 单独包一层（而不是整列）：下面的提案卡里全是按钮，选中手势会和它们打架。
+        if (turn.text.isNotBlank()) {
+            SelectionContainer {
+                Text(turn.text, style = Ty.body())
+            }
+            BubbleActions(
+                // 「引用 AI 的回答」= 把这个回合的结论指给下一轮，比复述省事
+                quoted = QuoteBasket.has(Quotes.message("", turn.text, "a$slot").key),
+                onQuote = { onToggleQuote(Quotes.message("AI 的回答", turn.text, "a$slot")) },
+                onCopy = { onCopy(turn.text) },
+            )
+        }
         // 批量执行：一轮 3~4 条同类改动时，逐条点是纯粹的机械劳动。
         // 但它是"一次性放开 N 道确认门"，所以必须两下确认，且按钮上写清数量。
         val waiting = turn.pendings.count { it.state == PendingState.WAITING }
@@ -975,6 +1012,102 @@ private fun AgentBubble(
         }
         // 计划轮的「执行」入口不在这里：方案往往很长，按钮排在正文末尾就落到屏幕外了。
         // 它固定在输入区上方那条，见 AgentScreen 里的 planTurn。
+    }
+}
+
+/**
+ * 气泡下方那行细操作（S137）：引用 / 复制。
+ *
+ * 为什么**常驻**而不是「点一下气泡才出现」：`SelectionContainer` 要靠长按起手选字，
+ * 气泡上再挂一层 clickable 会和它抢手势——两件事最后会互相弄坏（选中不了，或误触）。
+ * 所以选择区只负责选中，引用/复制留在外面，各走各的手势。
+ *
+ * 视觉上压到 11sp / 55% 对比度：它是注脚，不是按钮。主色只在「已引用」时出现一次。
+ */
+@Composable
+private fun BubbleActions(
+    quoted: Boolean,
+    onQuote: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (quoted) "已引用" else "引用",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = if (quoted) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onQuote)
+                .padding(horizontal = 2.dp, vertical = 6.dp),
+        )
+        Text(
+            "复制",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onCopy)
+                .padding(horizontal = 2.dp, vertical = 6.dp),
+        )
+    }
+}
+
+/**
+ * 一条消息引用过的对象（S128 留下的展示，S137 打开「再点一次」）。
+ *
+ * 超过 3 条折起：引用一多，气泡上方的芯片会抢走正文的位置感；
+ * 但「+N」本身就是展开开关，不另设按钮。
+ */
+@Composable
+private fun QuoteChips(
+    quotes: List<Quote>,
+    alignEnd: Boolean,
+    onToggle: (Quote) -> Unit,
+) {
+    var expanded by remember(quotes) { mutableStateOf(false) }
+    val shown = if (expanded) quotes else quotes.take(3)
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        shown.forEach { q ->
+            val on = QuoteBasket.has(q.key)
+            Box(
+                Modifier
+                    .padding(end = 4.dp)
+                    .pillSurface(
+                        if (on) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    .clickable { onToggle(q) }
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    "${QuoteKind.label(q.kind)} · ${q.label.ifBlank { q.node }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (on) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 180.dp),
+                )
+            }
+        }
+        if (quotes.size > 3) {
+            Text(
+                if (expanded) "收起" else "+${quotes.size - 3}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
+            )
+        }
     }
 }
 

@@ -119,4 +119,55 @@ class QuoteTest {
         assertTrue(b.contains("节点《个人助理》"))
         assertFalse("节点引用不该造出一个空 footnoteId=", b.contains("footnoteId="))
     }
+
+    /* ── S137：引用自己发过的消息 ── */
+
+    private fun msg(id: String, text: String, label: String = "第 2 条") = Quote(
+        kind = QuoteKind.TURN, node = "", id = id, label = label, text = text,
+    )
+
+    @Test
+    fun `对话消息单独成段，不混进可修改对象`() {
+        val b = QuoteText.block(listOf(msg("t7", "把这两条合成一条")))
+        assertTrue("消息必须有自己那一段", b.contains(QuoteText.MSG_HEADER))
+        assertFalse(
+            "混进对象段，模型会以为这条聊天记录可以直接改",
+            b.contains(QuoteText.HEADER),
+        )
+        assertTrue(b.contains("把这两条合成一条"))
+        assertTrue(b.contains("第 2 条"))
+    }
+
+    @Test
+    fun `消息引用绝不带脚注 id 或关系 id`() {
+        val b = QuoteText.block(listOf(msg("t7", "原话")))
+        assertFalse("消息没有库里那条命，编出一个 id 会让模型去改不存在的东西", b.contains("footnoteId="))
+        assertFalse(b.contains("noteId="))
+    }
+
+    @Test
+    fun `对象和消息混在一起时对象在前，要求仍在最后`() {
+        val b = QuoteText.block(listOf(msg("t7", "我第二条说的"), stmt("f12", "原文")))
+        assertTrue(
+            "可操作的对象要先出现——它才是这轮真正要改的东西",
+            b.indexOf(QuoteText.HEADER) < b.indexOf(QuoteText.MSG_HEADER),
+        )
+        assertTrue(b.indexOf("以下是用户的要求") > b.indexOf("我第二条说的"))
+        assertTrue(b.contains("footnoteId=f12"))
+    }
+
+    @Test
+    fun `同一条消息引用两次只占一格`() {
+        val a = msg("t7", "刚才那句")
+        QuoteBasket.put(a)
+        QuoteBasket.put(a.copy(text = "刚才那句（被截断过）"))
+        assertEquals("身份是消息本身，不是它的文本", 1, QuoteBasket.count)
+    }
+
+    @Test
+    fun `不同消息是不同引用`() {
+        QuoteBasket.toggle(msg("t7", "第一句"))
+        QuoteBasket.toggle(msg("t9", "第二句"))
+        assertEquals(2, QuoteBasket.count)
+    }
 }
