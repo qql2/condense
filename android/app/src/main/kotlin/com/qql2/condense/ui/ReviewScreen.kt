@@ -3,6 +3,7 @@ package com.qql2.condense.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.qql2.condense.data.AppPrefs
@@ -56,6 +57,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.brain.edgeTypeName
 import com.qql2.condense.chat.ChatSettings
+import com.qql2.condense.chat.Quote
+import com.qql2.condense.chat.QuoteBasket
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.KnowledgeStore
@@ -1125,6 +1128,16 @@ private fun ReviewItemCard(
     //       等于把答案印在题目上，用户一眼就看到了（2026-10-31 反馈）。
     val stmt = if (item.isStatement) node.statements.firstOrNull { it.footnoteId == item.id } else null
     val edge = if (!item.isStatement) node.edges.firstOrNull { it.noteId == item.id } else null
+    // 引用给 AI（S128）。复习是「发现自己写错/看不顺眼」最高频的地方，
+    // 所以这里必须能长按直接指给 AI——而不是看完记在心里，回头再去抽屉里翻半天
+    val quote: Quote? = when {
+        stmt != null -> Quotes.statement(node, stmt, node.statements.indexOf(stmt))
+        edge != null -> Quotes.edge(node, edge)
+        else -> null
+    }
+    val quoted = quote != null && QuoteBasket.has(quote)
+    var askQuote by remember(item.id) { mutableStateOf(false) }
+    val view = LocalView.current
     val fn = node.statementFootnotes[item.id]
     val question = fn?.text?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() }
     val face = when {
@@ -1163,7 +1176,12 @@ private fun ReviewItemCard(
                 scaleX = 1f - 0.015f * doneP
                 scaleY = 1f - 0.015f * doneP
             }
-            .clickable { onToggle() }
+            .combinedClickable(
+                onClick = { onToggle() },
+                // 长按 = 引用给 AI（S128）。点还是在「展开核对」，两者不抢：
+                // 点的语义是"现在看"，长按的语义是"等下让它改"
+                onLongClick = { if (quote != null) askQuote = true },
+            )
             .padding(horizontal = 20.dp, vertical = 12.dp)
             .let { if (done) it.padding(vertical = 6.dp) else it },
     ) {
@@ -1186,6 +1204,10 @@ private fun ReviewItemCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (quoted) {
+                QuoteMark(quoted = true, onToggle = { quote?.let { QuoteBasket.remove(it.key) } })
+                Spacer(Modifier.width(6.dp))
+            }
             if (done && result != null) {
                 val (rating, srs) = result
                 Text(
@@ -1203,6 +1225,21 @@ private fun ReviewItemCard(
                 )
             }
         }
+        // 长按弹出的引用抽屉（S128）
+        if (askQuote && quote != null) {
+            val q = quote
+            QuoteSheet(
+                title = if (item.isStatement) "这条陈述" else "这条关系",
+                subtitle = "在《${node.title}》里",
+                quoted = QuoteBasket.has(q),
+                onToggleQuote = {
+                    QuoteBasket.toggle(q)
+                    Haptics.confirm(view)
+                },
+                onDismiss = { askQuote = false },
+            )
+        }
+
         // 展开态：完整内容 + 依据 + 评分
         //
         // S28：从硬出现改成展开。原来点「核对」是「啪」地多出一块，

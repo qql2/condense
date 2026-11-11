@@ -1,8 +1,10 @@
 package com.qql2.condense.ui
 
+import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.data.CoreOps
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -207,5 +209,33 @@ class ExtractReportTest {
             listOf(StepState.CURRENT, StepState.TODO, StepState.TODO),
             stepStates(run),
         )
+    }
+
+    // ────────────── 模型这一跳能不能进落盘（S126） ──────────────
+
+    /**
+     * 截断的回复必须被拦在落盘之前。
+     *
+     * ChatApi 已经把 `finish_reason=length` 标成 `truncated`，但提取这一跳以前
+     * 完全没消费这个标志：半截 JSON 照样交给内核 → 内核尽力救回前面写完的节点
+     * → 写缓存 → 材料标成「已提取」。后半篇知识静默丢失，用户连重提入口都没有。
+     * CLI 那边（run_extract）早就有这条判据，手机端漏了。
+     */
+    @Test
+    fun `模型输出被截断时不许落盘_要告诉用户能重提`() {
+        val half = """{"nodes":[{"title":"A","statements":[{"content":"写到一半"""
+        val why = extractRejectReason(ChatResult.Ok(half, truncated = true))
+        assertNotNull("截断必须被拦下", why)
+        assertTrue("要说清还有救、能重提：$why", why!!.contains("重提"))
+    }
+
+    @Test
+    fun `完整回复不该被拦`() {
+        assertEquals(null, extractRejectReason(ChatResult.Ok("""{"nodes":[]}""")))
+    }
+
+    @Test
+    fun `网关失败原因原样交给用户`() {
+        assertEquals("网络断了", extractRejectReason(ChatResult.Fail("网络断了")))
     }
 }

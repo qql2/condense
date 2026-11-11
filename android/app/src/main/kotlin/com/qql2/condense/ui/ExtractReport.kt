@@ -1,5 +1,6 @@
 package com.qql2.condense.ui
 
+import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.data.CoreOps
 
 /**
@@ -51,6 +52,26 @@ data class ExtractTally(
 
     fun fail(name: String, why: String): ExtractTally =
         copy(failed = failed + "$name：$why")
+}
+
+/**
+ * 模型这一跳的结果能不能进落盘（S126）。返回 null = 可用；否则是能直接给用户看的原因。
+ *
+ * `ChatApi` 已经把 `finish_reason=length` 标成 [ChatResult.Ok.truncated]，
+ * 但提取这一跳以前没消费它：半截 JSON 照样送进内核，内核会尽力救回前面写完的
+ * 节点并**写缓存**，材料从此标成「已提取」——后半篇静默丢失，用户连重提入口都没有。
+ * CLI 的 `run_extract` 早就有这条判据（截断不落缓存），手机端漏了这一跳。
+ *
+ * 判据放在这里而不是 250 行协程里：它是纯函数、能单测，且「什么样的回复算废」
+ * 只该有一份口径。
+ */
+fun extractRejectReason(res: ChatResult): String? = when (res) {
+    is ChatResult.Fail -> res.reason
+    is ChatResult.Ok -> if (res.truncated) {
+        "模型输出被截断（finish_reason=length），这篇没有落盘；材料仍算未提取，可以直接重提（或拆成更小的材料）"
+    } else {
+        null
+    }
 }
 
 /**

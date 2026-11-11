@@ -10,7 +10,7 @@ import org.junit.Test
  *
  * 锁的是三件会**静默出错**的事：
  * 1. 偏好里的坏值不能让界面落到一个既不是左也不是右的状态（必须兜回右手）；
- * 2. 镜像不能丢项、不能重复——底部导航少一项就等于少一个入口，而且很难发现；
+ * 2. 换手**不许**改变底部导航的顺序——位置本身就是语义，见 `navOrderFor`；
  * 3. 贴角对齐必须真的是右下的镜像，否则左手模式下主按钮还在右手边。
  */
 class HandednessTest {
@@ -40,19 +40,21 @@ class HandednessTest {
         assertSame(Handedness.RIGHT, Handedness.LEFT.next())
     }
 
+    /**
+     * S126b：这条以前断的是「左手整排反序」，那是个真实发生过的回归——
+     * 用户原话「切换左右手的时候，把导航栏的顺序也意外改变了，我希望是不要改变的」。
+     * 现在锁相反的事实：**两只手必须一模一样**。
+     */
     @Test
-    fun `右手不改顺序_左手整排反序但不丢项`() {
-        val tabs = listOf("脑图", "复习", "质检", "知识库")
-        assertEquals(tabs, tabs.mirroredFor(Handedness.RIGHT))
-        val left = tabs.mirroredFor(Handedness.LEFT)
-        assertEquals(listOf("知识库", "质检", "复习", "脑图"), left)
-        assertEquals("镜像不许丢项或重复", tabs.toSet(), left.toSet())
-        assertEquals(tabs.size, left.size)
+    fun `换手不改变导航顺序`() {
+        val tabs = listOf("脑图", "复习", "质检", "知识库", "Agent", "手感")
+        assertEquals(tabs, tabs.navOrderFor(Handedness.RIGHT))
+        assertEquals("左手也是同一排——位置本身就是语义", tabs, tabs.navOrderFor(Handedness.LEFT))
     }
 
     @Test
-    fun `空列表镜像不崩`() {
-        assertEquals(emptyList<String>(), emptyList<String>().mirroredFor(Handedness.LEFT))
+    fun `空列表取顺序不崩`() {
+        assertEquals(emptyList<String>(), emptyList<String>().navOrderFor(Handedness.LEFT))
     }
 
     @Test

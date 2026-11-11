@@ -120,12 +120,83 @@ fun ThumbDock(
 }
 
 /**
- * 底部导航的顺序镜像（S119 纯函数，可单测）。
+ * 底部导航的显示顺序（S126b 修正，用户报的 bug）。
  *
- * 左手：反序。理由是**拇指的物理距离**——右手时第一个 tab（脑图）在左侧、
- * 是右手拇指最难够到的一角；反序之后它落到左手最容易的那一角。
+ * **与手别无关。** 这里以前是 `if (hand.isLeft) asReversed() else this`——左手时整排反序，
+ * 理由是想让第一个 tab 落到拇指更容易够到的那一角。实测代价更大：换手之后**整排位置全变**，
+ * 而用户点的是「第二个」，不是「复习」；每次换手都得重学一遍。
  *
- * 语义不变：每个 tab 还是它自己，只是排队的顺序反了。
+ * 那恰好违反本文件开头第二条约束「镜像只换位置，不换语义」——
+ * **一排并列项里，位置本身就是语义**。所以顺序归零：右手左手同一排。
+ *
+ * 参数 [hand] 故意留着不用：删掉它，就等于把「顺序可以按手别变」这扇门重新打开。
+ * 要解决够不着，去用 [ThumbDock] 把高频动作下沉，不要翻导航——导航是地图，地图不跟着握法转。
  */
-fun <T> List<T>.mirroredFor(hand: Handedness): List<T> =
-    if (hand.isLeft) asReversed() else this
+@Suppress("UNUSED_PARAMETER")
+fun <T> List<T>.navOrderFor(hand: Handedness): List<T> = this
+
+/* ────────────────── S131 · 拇指弧带导航 ────────────────── */
+
+/**
+ * 拇指的舒适区不是「下半屏」，是**一条弧**：从屏幕底部中点出发，向两侧画半圆扫到边缘。
+ * 离中点太近要弯拇指，离边缘太远要伸直——两头都不舒服，只有这条弧上最省力。
+ *
+ * 所以底栏不再等分一排，而是**按重要性从中心向两端排**：
+ * 最重要的两个落在弧的最低点（拇指自然停留处），越往外越靠上、越窄、越淡。
+ * 这不是装饰：位置本身在说「这个常用，那个不常用」。
+ *
+ * 三条硬约束：
+ * 1. **顺序只按重要性，不跟手别变**（S126b）。左右手共用同一条弧——弧线本身左右对称，
+ *    中心区两只手都够得着，翻整排的代价远大于收益。
+ * 2. **不增加底栏高度**（S74 的结论：80dp 太浪费，52dp 够）。弧线在 52dp 里靠垂直偏移做，
+ *    不是把整条加高。
+ * 3. **中央热区更宽**（weight 更大），两端更窄：重要的不仅更近，还更容易点中；
+ *    不重要的不只更远，也更不容易误触。
+ */
+
+/** 离中心的层数：0 = 正中，1 = 次内，2 = 最外。6 个 tab 时是 2,1,1,0,0,1,1,2 里的两两成对。 */
+fun thumbLayer(index: Int, count: Int): Int {
+    if (count <= 1) return 0
+    val center = (count - 1) / 2.0
+    return kotlin.math.floor(kotlin.math.abs(index - center)).toInt()
+}
+
+/** 垂直偏移：正中下沉 3dp（拇指自然停留处），每往外一层上抬 3.5dp。 */
+fun thumbArcOffset(index: Int, count: Int): Dp =
+    3.dp - (thumbLayer(index, count) * 3.5f).dp
+
+/** 宽度权重：正中 1.12，每层 -0.12——中间更容易点中，两端更不容易误触。 */
+fun thumbWeight(index: Int, count: Int): Float =
+    1.12f - thumbLayer(index, count) * 0.12f
+
+/** 未选中时的对比度：正中 0.90，每层 -0.14。不是禁用，只是把视觉重量让给中间。 */
+fun thumbInk(index: Int, count: Int): Float =
+    0.90f - thumbLayer(index, count) * 0.14f
+
+/**
+ * 按重要性从中心向两端排（rank 越小越重要）。
+ *
+ * 纯函数，可单测。最稳妥的铺法不是「排序后取中间」，而是**从中心往两边长**：
+ * 先占正中（偶数个时占中间两格），再左右交替各放一个，保证同一层的左右两边重要性相邻，
+ * 不会出现「左边第 4 重要、右边第 6 重要」这种歪掉的排法。
+ */
+fun <T> List<T>.thumbArcOrder(rank: (T) -> Int): List<T> {
+    if (size <= 1) return this
+    val sorted = sortedBy(rank)
+    val out = arrayOfNulls<Any?>(size)
+    var left = (size - 1) / 2
+    var right = if (size % 2 == 0) left + 1 else left
+    var k = 0
+    if (size % 2 == 0) {
+        out[left] = sorted[k++]
+        out[right] = sorted[k++]
+    } else {
+        out[left] = sorted[k++]
+    }
+    while (k < size) {
+        if (left > 0) out[--left] = sorted[k++]
+        if (k < size && right < size - 1) out[++right] = sorted[k++]
+    }
+    @Suppress("UNCHECKED_CAST")
+    return out.map { it as T }
+}

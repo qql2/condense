@@ -56,6 +56,9 @@ import com.qql2.condense.chat.AgentTools
 import com.qql2.condense.chat.AgentTurn
 import com.qql2.condense.chat.AgentBatch
 import com.qql2.condense.chat.PendingState
+import com.qql2.condense.chat.QuoteBasket
+import com.qql2.condense.chat.QuoteKind
+import com.qql2.condense.chat.QuoteText
 import com.qql2.condense.chat.AiJobs
 import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatMsg
@@ -150,6 +153,9 @@ fun AgentScreen(
     // 进入这一页：恢复最近一个会话。**恢复的是会话，不是"上一次的界面"**——
     // 用户关掉 App 再打开，要接着上次那件事说下去。
     LaunchedEffect(libraryRoot) {
+        // 只在这个库跟篮子的主人不一样时才清（S128 修正）：进来就清会把
+        // 「在复习页引用完 → 切到 Agent 问」这条主路径毁掉（真机实测踩到）
+        QuoteBasket.bind(libraryRoot.absolutePath)
         val list = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
         sessions = list
         val latest = list.firstOrNull() ?: return@LaunchedEffect
@@ -352,7 +358,9 @@ fun AgentScreen(
             createdAt = System.currentTimeMillis()
         }
         val id = nextTurnId.incrementAndGet()
-        turns = turns + AgentTurn(id, "user", task)
+        // 引用在这一刻**定格**：之后用户再加/减引用，不该改这一轮发出去的内容。
+        val quoted = QuoteBasket.items.toList()
+        turns = turns + AgentTurn(id, "user", task, quotes = quoted)
 
         AiJobs.scope.launch {
             try {
@@ -391,7 +399,9 @@ fun AgentScreen(
                     .historyFor(working.copy(turns = working.turns.dropLast(1)))
                     .toMutableList()
 
-                var pendingInput = task
+                // 引用块拼在用户那句话**前面**（S128）：先给对象，再给指令。
+                // 反过来（先指令后附对象）实测模型更容易把"它"当成上文里的别的东西。
+                var pendingInput = QuoteText.withQuotes(quoted, task)
                 var step = 0
                 var seenChars = 0
                 /** 计划模式里"只说了一句、什么都没给"的轮数。最多催两次，防死循环。 */
@@ -707,6 +717,15 @@ fun AgentScreen(
             }
         }
 
+        // ── 引用条（S128）──
+        // 放在输入框**正上方**：它和"这句话指的是什么"是同一个动作的两半。
+        // 收到抽屉里就等于让人先把对象放进去、再回来输入——那一步必然被忘掉。
+        QuoteTray(
+            items = QuoteBasket.items,
+            onRemove = { q -> QuoteBasket.remove(q.key) },
+            onClear = { QuoteBasket.clear() },
+        )
+
         // ── 输入 ──
         Row(
             Modifier
@@ -769,7 +788,41 @@ private fun AgentBubble(
     onConfirmAll: () -> Unit,
 ) {
     if (turn.role == "user") {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            // 引用过的对象留在气泡上方（S128）：事后回看时，
+            // 「改好了」这一句必须能对上"改的是哪一条"，否则整段对话不可核对
+            if (turn.quotes.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    turn.quotes.take(3).forEach { q ->
+                        Box(
+                            Modifier
+                                .pillSurface(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                "${QuoteKind.label(q.kind)} · ${q.label.ifBlank { q.node }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (turn.quotes.size > 3) {
+                        Text(
+                            "+${turn.quotes.size - 3}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             Text(
                 turn.text,
                 style = Ty.row(),
@@ -936,6 +989,15 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
             "它记得这个库的约定（在右上角「记忆」里，你能改也能删）。",
             style = Ty.caption(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        // 引用给 AI 的发现入口（S128）。这句话必须在这里说一次：
+        // 功能长在别的页面的长按上，不主动讲，用户永远不知道「把它改成…」到底在改哪个它。
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "想让它改某一条？在复习页、脑图节点抽屉里长按那一条 →「引用给 AI」。" +
+                "引用过的会显示「已引用」，再点一下就能取消。",
+            style = Ty.caption(),
+            color = MaterialTheme.colorScheme.primary,
         )
     }
 }

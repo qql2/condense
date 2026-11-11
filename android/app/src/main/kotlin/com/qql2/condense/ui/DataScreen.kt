@@ -1755,14 +1755,17 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             ((System.currentTimeMillis() - sentAt) / 1000)
                         } 秒）",
                     )
-                    val reply = when (res) {
-                        is ChatResult.Fail -> {
-                            extract = failOne(extract, i, m.name, res.reason)
-                            tally = tally.fail(m.name, res.reason)
-                            continue
-                        }
-                        is ChatResult.Ok -> res.reply
+                    // S126：ChatApi 已经把 finish_reason=length 标成 truncated，
+                    // 提取这一跳必须消费它。以前半截 JSON 照样进内核：救回的节点
+                    // 会写缓存、材料标成「已提取」，后半篇知识静默丢失且没有重提入口。
+                    val rejected = extractRejectReason(res)
+                    if (rejected != null) {
+                        extract = failOne(extract, i, m.name, rejected)
+                        tally = tally.fail(m.name, rejected)
+                        continue
                     }
+                    // 上面放行 = 一定是完整回复（extractRejectReason 的口径，见单测）
+                    val reply = (res as ChatResult.Ok).reply
                     extract = extract?.copy(
                         replyChars = reply.length,
                         replyHead = reply.take(4000),

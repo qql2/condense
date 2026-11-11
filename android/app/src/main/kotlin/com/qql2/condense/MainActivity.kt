@@ -22,6 +22,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.qql2.condense.ui.Motion
+import com.qql2.condense.ui.thumbArcOffset
+import com.qql2.condense.ui.thumbArcOrder
+import com.qql2.condense.ui.thumbInk
+import com.qql2.condense.ui.thumbLayer
+import com.qql2.condense.ui.thumbWeight
 import kotlinx.coroutines.delay
 import android.os.Bundle
 import java.io.File
@@ -57,6 +62,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -107,7 +113,7 @@ import com.qql2.condense.ui.AgentScreen
 import com.qql2.condense.ui.CondenseTheme
 import com.qql2.condense.ui.Handedness
 import com.qql2.condense.ui.LocalHandedness
-import com.qql2.condense.ui.mirroredFor
+import com.qql2.condense.ui.navOrderFor
 import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.ExtractRunner
@@ -275,19 +281,22 @@ private fun TabGlyph(s: Screen, tint: Color, glyphSize: Dp = 22.dp) {
     }
 }
 
-private enum class Screen(val label: String) {
-    BRAIN("脑图"),
-    REVIEW("复习"),
-    QUALITY("质检"),
-    DATA("知识库"),
+private enum class Screen(val label: String, val thumbRank: Int) {
+    BRAIN("脑图", 0),
+    REVIEW("复习", 1),
+    QUALITY("质检", 3),
+    DATA("知识库", 4),
 
     /**
      * Agent 工作台（S120）。放在知识库与手感之间：
      * 左边三个是"看/背/审"，Agent 是"让它替我做"，和它们属于同一条主链路；
      * 手感是开发者页，永远在最后。
+     *
+     * thumbRank（S131）：越小越重要，底栏会把它铺到拇指弧的最低点。
+     * 枚举声明顺序仍是默认页/可读性用的旧顺序，真正显示位置看 rank。
      */
-    AGENT("Agent"),
-    HAPTICS("手感"),
+    AGENT("Agent", 2),
+    HAPTICS("手感", 5),
 }
 
 /**
@@ -327,14 +336,18 @@ private fun CondenseNavBar(
             Modifier.fillMaxWidth().height(NAV_HEIGHT),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 手别镜像（S119）：左手时整排反序——第一个 tab 从左手最难够到的左上外侧，
-            // 换到贴拇指的左侧。onSelect 传的还是 tab 本身，pager 用 indexOf 定位，
-            // 所以换的只是**显示顺序**，页面顺序和手势方向都不变。
-            tabs.mirroredFor(LocalHandedness.current).forEach { tab ->
+            // 顺序**不跟手别走**（S126b）：手别只影响贴边控件站哪一侧。
+            // 在这一条之上再按重要性从中心向两端铺（S131）：最重要的落在拇指弧最低点，
+            // 越往外越靠上、越窄、越淡。两条规则叠加，换手仍不重排。
+            val ordered = tabs.navOrderFor(LocalHandedness.current).thumbArcOrder { it.thumbRank }
+            ordered.forEachIndexed { i, tab ->
                 NavItem(
                     tab = tab,
                     selected = tab == current,
-                    modifier = Modifier.weight(1f),
+                    layer = thumbLayer(i, ordered.size),
+                    ink = thumbInk(i, ordered.size),
+                    arcOffset = thumbArcOffset(i, ordered.size),
+                    modifier = Modifier.weight(thumbWeight(i, ordered.size)),
                     onClick = { onSelect(tab) },
                 )
             }
@@ -346,11 +359,18 @@ private fun CondenseNavBar(
 private fun NavItem(
     tab: Screen,
     selected: Boolean,
+    /** 离拇指弧中心的层数：0 = 正中（图标更大、更低），越往外越轻。 */
+    layer: Int = 0,
+    /** 未选中时的对比度（正中 0.90，每层 -0.14）。 */
+    ink: Float = 0.9f,
+    /** 垂直偏移：正中下沉、两端上抬，在 52dp 内做出弧线。 */
+    arcOffset: Dp = 0.dp,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val tint by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        if (selected) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = ink),
         tween(Motion.FAST, easing = Motion.EASE),
         label = "navTint",
     )
@@ -376,20 +396,30 @@ private fun NavItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            Modifier
-                .width(40.dp)
-                .height(24.dp)
-                .background(pill, Rd.pill),
-            contentAlignment = Alignment.Center,
+        // 只挪内容不挪点击区：整格仍是热区，弧线只改视觉与手指落点的手感。
+        // 若把 offset 加在外层，点击区会跟着移出底栏，边缘 tab 反而更难按。
+        Column(
+            Modifier.offset(y = arcOffset),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            TabGlyph(tab, tint)
+            Box(
+                Modifier
+                    .width(40.dp)
+                    .height(24.dp)
+                    .background(pill, Rd.pill),
+                contentAlignment = Alignment.Center,
+            ) {
+                TabGlyph(tab, tint, glyphSize = if (layer == 0) 24.dp else 22.dp)
+            }
+            Text(
+                tab.label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = if (layer == 0) 11.sp else 10.5.sp,
+                    lineHeight = 13.sp,
+                ),
+                color = tint,
+            )
         }
-        Text(
-            tab.label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-            color = tint,
-        )
     }
 }
 

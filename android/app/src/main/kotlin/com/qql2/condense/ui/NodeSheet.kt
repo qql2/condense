@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.brain.Relation
 import com.qql2.condense.brain.edgeTypeName
+import com.qql2.condense.chat.QuoteBasket
 import com.qql2.condense.data.ApproveOutcome
 import com.qql2.condense.data.Backup
 import com.qql2.condense.data.CondenseNode
@@ -789,6 +790,25 @@ private fun ApproveBar(
             Spacer(Modifier.weight(1f))
             // 历史版本：只在真的动过这个节点（有备份）之后才有意义，
             // 但按钮常驻——第一次改之前点开是「还没有历史版本」，比按钮时隐时现好懂
+            // 引用整个节点（S128）。脑图上长按已经是「看内容」，不再抢那个手势；
+            // 节点级的引用口就在这里，一次点击。
+            // 引用节点传的是**身份**不是正文：8 条陈述全塞进上下文没必要，让 AI 自己 node.read 更省。
+            val nodeQuote = Quotes.node(node)
+            val nodeQuoted = QuoteBasket.has(nodeQuote)
+            Text(
+                if (nodeQuoted) "已引用" else "引用",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (nodeQuoted) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clickable(enabled = !busy) {
+                        val now = QuoteBasket.toggle(nodeQuote)
+                        Haptics.confirm(view)
+                        isError = false
+                        msg = if (now) "已引用整个节点 · 去 Agent 说「把它改成…」" else "已取消引用"
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            )
             Text(
                 "历史${backups?.let { if (it.isEmpty()) "" else " ${it.size}" } ?: ""}",
                 style = MaterialTheme.typography.labelMedium,
@@ -1179,6 +1199,9 @@ private fun StatementList(
     var replaced by remember(node.title) { mutableStateOf<Map<String, String>>(emptyMap()) }
     // 哪条陈述的历史面板开着（按脚注 id）
     var historyId by remember(node.title) { mutableStateOf<String?>(null) }
+    // 长按弹出的「引用给 AI / 复制」抽屉（S128）。按脚注 id 记，同 openId 的理由：
+    // 改完一条顺序会变，按下标记就会指到隔壁那条
+    var quoteId by remember(node.title) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(msg, isError) {
         if (msg != null && !isError) {
@@ -1226,11 +1249,15 @@ private fun StatementList(
             val shown = replaced[st.footnoteId] ?: st.text
             val open = openId == st.footnoteId
             val editing = editingId == st.footnoteId
+            // 这一条此刻在不在引用篮里（S128）。每帧算一次很便宜，比存一份状态更安全：
+            // 篮子在别的页面也会变（Agent 里点「移除」），存状态就会两边不一致
+            val selfQuote = Quotes.statement(node, st, i)
+            val quoted = QuoteBasket.has(selfQuote)
             Column(
                 Modifier
                     .fillMaxWidth()
-                    // 长按复制原文：手机上看知识库最常见的下一步就是「把这句话拿走」
-                    // （发给别人、贴到别处）。不给这个动作的话只能先进编辑态、全选手抄。
+                    // 长按：**开抽屉**（引用给 AI / 复制原文），不是直接复制（S128）。
+                    // 直接复制会把「引用」挤掉，而复制本来就是次要动作。
                     .combinedClickable(
                         enabled = !editing,
                         onClick = {
@@ -1238,10 +1265,8 @@ private fun StatementList(
                             msg = null
                         },
                         onLongClick = {
-                            clipboard.setText(AnnotatedString(shown))
-                            Haptics.confirm(view)
-                            msg = "已复制这句陈述"
-                            isError = false
+                            quoteId = st.footnoteId
+                            msg = null
                         },
                     )
                     .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -1281,6 +1306,15 @@ private fun StatementList(
                                 }
                             },
                         )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    // 已引用的常驻标记（S128）：不标出来，"引用过"这件事只存在于另一个 Tab
+                    if (quoted) {
+                        QuoteMark(quoted = true, onToggle = {
+                            QuoteBasket.remove(selfQuote.key)
+                            isError = false
+                            msg = "已取消引用"
+                        })
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(
@@ -1429,6 +1463,35 @@ private fun StatementList(
         }
     }
 
+    // 长按那句陈述弹出的抽屉（S128）。放在 LazyColumn 外面：它是 Dialog，
+    // 塞进 item 里会跟着列表滚出屏幕被回收——用户看到的就是"抽屉自己消失了"
+    quoteId?.let { qid ->
+        val idx = node.statements.indexOfFirst { it.footnoteId == qid }
+        if (idx >= 0) {
+            val st = node.statements[idx]
+            val q = Quotes.statement(node, st, idx)
+            val raw = replaced[qid] ?: st.text
+            QuoteSheet(
+                title = "第 ${idx + 1} 条陈述",
+                subtitle = "在《${node.title}》里",
+                quoted = QuoteBasket.has(q),
+                onToggleQuote = {
+                    val now = QuoteBasket.toggle(q)
+                    Haptics.confirm(view)
+                    isError = false
+                    msg = if (now) "已引用 · 去 Agent 说「把它改成…」" else "已取消引用"
+                },
+                onDismiss = { quoteId = null },
+                onCopy = {
+                    clipboard.setText(AnnotatedString(raw))
+                    Haptics.confirm(view)
+                    isError = false
+                    msg = "已复制这句陈述"
+                },
+            )
+        }
+    }
+
     // 构建历史（S69）：点「历史 N 条 · 查看」打开。放在 LazyColumn 外面——
     // 它是 Dialog，塞进 item 里会跟着列表一起被回收。
     historyId?.let { id ->
@@ -1437,6 +1500,7 @@ private fun StatementList(
             StatementHistorySheet(
                 statement = replaced[id] ?: st.text,
                 footnote = fn[id],
+                built = node.built,
                 onDismiss = { historyId = null },
             )
         }
@@ -1483,8 +1547,13 @@ private fun EdgeList(
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     var openKey by remember(node.title) { mutableStateOf<String?>(null) }
     var editingKey by remember(node.title) { mutableStateOf<String?>(null) }
+    // 长按那条关系弹出的引用抽屉（S128）
+    var quoteKey by remember(node.title) { mutableStateOf<String?>(null) }
+    // S129：哪条关系的改动链开着（按边 note_id）
+    var buildChainId by remember(node.title) { mutableStateOf<String?>(null) }
     var draft by remember(node.title) { mutableStateOf("") }
     var draftType by remember(node.title) { mutableStateOf<String?>(null) }
     var busy by remember(node.title) { mutableStateOf(false) }
@@ -1541,6 +1610,45 @@ private fun EdgeList(
         }
     }
 
+    // 长按那条关系弹出的抽屉（S128）。入边造不出引用（说明写在对面节点里），
+    // 所以这里只给「复制」，并把原因写在下拉文案里——不给取消，是因为它本来就没被引用。
+    quoteKey?.let { k ->
+        val r = relations.firstOrNull { "${it.dir}:${it.noteId ?: it.target}" == k }
+        if (r != null) {
+            val q = Quotes.edge(node, r)
+            QuoteSheet(
+                title = r.label,
+                subtitle = "${node.title} → ${r.target}",
+                quoted = q != null && QuoteBasket.has(q),
+                onToggleQuote = {
+                    if (q != null) {
+                        val now = QuoteBasket.toggle(q)
+                        Haptics.confirm(view)
+                        isError = false
+                        msg = if (now) "已引用这条关系 · 去 Agent 说「把它改成…」" else "已取消引用"
+                    }
+                },
+                onDismiss = { quoteKey = null },
+                onCopy = {
+                    clipboard.setText(AnnotatedString("${r.label} ${r.target}${if (r.note.isBlank()) "" else "：${r.note}"}"))
+                    Haptics.confirm(view)
+                    isError = false
+                    msg = "已复制这条关系"
+                },
+            )
+        }
+    }
+
+    // S129：关系的改动链。放在 LazyColumn 外面，和陈述历史同一个道理（Dialog 会被回收）。
+    buildChainId?.let { id ->
+        BuildChainSheet(
+            node = node,
+            targetId = id,
+            subtitle = "${node.title} · 关系 $id",
+            onDismiss = { buildChainId = null },
+        )
+    }
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
         if (relations.isEmpty()) {
@@ -1561,16 +1669,27 @@ private fun EdgeList(
                     val editable = r.dir == "out" && r.noteId != null
                     val open = openKey == key
                     val editing = editingKey == key
+                    // 入边没有本地 noteId → 造不出引用（Quotes.edge 返回 null），只保留复制
+                    val selfQuote = Quotes.edge(node, r)
+                    val quoted = selfQuote != null && QuoteBasket.has(selfQuote)
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            // 所有关系都能展开：入边也要能跳到对面那个节点。
-                            // **点这一下只展开，不跳转** —— 用户明确要「有个确认的过程」，
-                            // 一碰就飞走会把「想看看说明」变成「不知去哪了」。
-                            .clickable(enabled = !editing) {
-                                openKey = if (open) null else key
-                                msg = null
-                            }
+                    // 所有关系都能展开：入边也要能跳到对面那个节点。
+                    // **点这一下只展开，不跳转** —— 用户明确要「有个确认的过程」，
+                    // 一碰就飞走会把「想看看说明」变成「不知去哪了」。
+                    // 长按 = 引用给 AI（S128）；入边没有本地的 noteId，只能复制，见 QuoteSheet 分支。
+                    .combinedClickable(
+                        enabled = !editing,
+                        onClick = {
+                            openKey = if (open) null else key
+                            msg = null
+                        },
+                        onLongClick = {
+                            quoteKey = key
+                            msg = null
+                        },
+                    )
                             .padding(horizontal = 18.dp, vertical = 10.dp),
                     ) {
                         Row(verticalAlignment = Alignment.Top) {
@@ -1629,6 +1748,14 @@ private fun EdgeList(
                                 )
                                 Spacer(Modifier.width(6.dp))
                             }
+                            if (quoted && selfQuote != null) {
+                                QuoteMark(quoted = true, onToggle = {
+                                    QuoteBasket.remove(selfQuote.key)
+                                    isError = false
+                                    msg = "已取消引用"
+                                })
+                                Spacer(Modifier.width(6.dp))
+                            }
                             Text(
                                 r.status,
                                 style = Ty.caption(),
@@ -1682,6 +1809,14 @@ private fun EdgeList(
                                                 draftType = r.type
                                                 msg = null
                                             }
+                                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                                    )
+                                    Text(
+                                        "改动历史",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clickable { buildChainId = r.noteId }
                                             .padding(vertical = 6.dp, horizontal = 2.dp),
                                     )
                                     Spacer(Modifier.weight(1f))
