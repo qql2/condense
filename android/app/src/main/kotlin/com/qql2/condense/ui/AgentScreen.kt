@@ -1,7 +1,9 @@
 package com.qql2.condense.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,8 +23,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -36,12 +42,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qql2.condense.chat.AgentCompact
@@ -242,6 +254,8 @@ fun AgentScreen(
         AgentHistorySheet(
             sessions = sessions,
             currentId = sessionId,
+            planFirst = planFirst,
+            onTogglePlan = { planFirst = it },
             onNew = { newSession() },
             onOpen = ::openSession,
             onDelete = ::deleteSession,
@@ -729,106 +743,140 @@ fun AgentScreen(
             onClear = { QuoteBasket.clear() },
         )
 
-        // ── 输入（S135）──
+        // ── 输入（S136）──
         //
-        // 三件东西，一条基线：新对话 / 圆角输入框 / 发送。
-        // 方案模式从独立按钮折叠成输入框内的一个小开关——它低频，
-        // 不该和「新对话」抢常驻位（用户：新对话的使用频率更高）。
+        // 一条基线，三个圆角件：新对话（＋）/ 输入框 / 发送（↑）。
+        // 不放第四件：方案折叠到「长按发送」，开启时才在输入框上方出现一行提示。
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
             Hairline(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            if (planFirst) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "先出方案 · 只给计划，不动手",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "关闭",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clickable { planFirst = false }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                // 新对话：高频动作，占常驻位，但用**纯文字**而不是胶囊——
+                // 三个同色块并排会没有主次，而且文字胶囊比文字本身多占 20dp，
+                // 正好把输入框挤到占位文案被截断（真机验收时看到的）。
+                // 不用「＋」图标：聊天输入区里的 ＋ 惯例是附件，误触代价是清空当前会话。
                 Box(
                     Modifier
                         .height(48.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { newSession() }
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 8.dp)
+                        .semantics { contentDescription = "新对话" },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "＋ 新对话",
-                        style = Ty.row(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "新对话",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         maxLines = 1,
                         softWrap = false,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                ) {
+                    if (draft.isEmpty()) {
                         Text(
-                            if (planFirst) "先让它给方案，不动手…" else "让 Agent 查、整理或改这张图…",
+                            "问它一件事，或让它改图…",
                             style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    },
-                    maxLines = 4,
-                    textStyle = Ty.row(),
-                    shape = RoundedCornerShape(24.dp),
-                    // 方案模式折叠成输入框里的一个小开关：低频动作降级到工具位，
-                    // 但保留可发现性（开启时主色 + 淡底，占位文案也跟着变）。
-                    trailingIcon = {
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (planFirst) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                    else Color.Transparent
-                                )
-                                .clickable { planFirst = !planFirst }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                "方案",
-                                style = Ty.caption(),
-                                color = if (planFirst) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                            )
-                        }
-                    },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                )
+                    }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        textStyle = Ty.row().copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 val canSend = !busy && draft.isNotBlank()
                 Box(
                     Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .size(48.dp)
+                        .clip(CircleShape)
                         .background(
                             if (canSend) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.surfaceVariant
                         )
-                        .clickable(enabled = canSend) {
-                            val t = draft.trim()
-                            draft = ""
-                            run(t)
-                        }
-                        .padding(horizontal = 18.dp),
+                        .combinedClickable(
+                            // 长按始终可用：输入为空时也能切方案模式，不被禁用态挡住
+                            onClick = {
+                                if (canSend) {
+                                    val t = draft.trim()
+                                    draft = ""
+                                    run(t)
+                                }
+                            },
+                            onLongClick = { planFirst = !planFirst },
+                        )
+                        .semantics { contentDescription = "发送。长按切换先出方案" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        if (busy) "运行中…" else "发送",
-                        style = Ty.row(),
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (canSend) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                    )
+                    if (busy) {
+                        CircularProgressIndicator(
+                            Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        ArrowUpGlyph(
+                            color = if (canSend) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+/* 输入区图形（S136）：不引入图标库，线条图形与全系统的手绘风格一致。 */
+
+@Composable
+private fun ArrowUpGlyph(color: Color, size: Dp = 18.dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.9.dp.toPx()
+        drawLine(color, Offset(w * 0.5f, h * 0.92f), Offset(w * 0.5f, h * 0.12f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.2f, h * 0.42f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.8f, h * 0.42f), sw, StrokeCap.Round)
     }
 }
 
@@ -1100,6 +1148,8 @@ private fun NoticeLine(text: String, error: Boolean = false) {
 private fun AgentHistorySheet(
     sessions: List<AgentSessionFile>,
     currentId: String,
+    planFirst: Boolean,
+    onTogglePlan: (Boolean) -> Unit,
     onNew: () -> Unit,
     onOpen: (AgentSessionFile) -> Unit,
     onDelete: (String) -> Unit,
@@ -1132,6 +1182,21 @@ private fun AgentHistorySheet(
             verticalArrangement = Arrangement.spacedBy(Sp.sm),
         ) {
             ActionPill(text = "＋ 新对话", tone = PillTone.PRIMARY, onClick = onNew)
+            // 方案模式的可发现入口（S136）：输入区保持干净，开关放这里。
+            // 长按发送是快捷方式，但长按不可发现，得有这个明面入口。
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "输入模式",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                ActionPill(
+                    text = if (planFirst) "先出方案 · 已开启" else "先出方案",
+                    tone = if (planFirst) PillTone.PRIMARY else PillTone.NORMAL,
+                    onClick = { onTogglePlan(!planFirst) },
+                )
+            }
             if (sessions.isNotEmpty()) {
                 OutlinedTextField(
                     value = query,
