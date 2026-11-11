@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -707,7 +708,6 @@ private fun QueuePage(
         // 布局：第一行目标胶囊（可横滑），第二行「排序 + 开始」。
         // 不把开始单独占一整行：它和排序语义不同（一个改怎么看、一个开始做），
         // 但同排才看得出主次，而多一行会白白吃掉列表的可视高度。
-        val hand = LocalHandedness.current
         val ready = queue.isNotEmpty()
         // 交互源在**外层**建一次：StartButton 会被 if/else 两处调用（按手别换边），
         // 若 remember 写在里面，切手别时两侧的 slot 会各自重建，按压态就断开了。
@@ -782,23 +782,19 @@ private fun QueuePage(
                 // 文案固定写「＋ 新建」，不随状态变：只有一枚「＋」时，
                 // 用户得先猜它是「新建」还是「更多」——而这一枚恰恰是唯一的功能入口。
                 GoalChip("＋ 新建", selected = false) { showGoals = true }
+                // S132：排序口径比「开始」次要，沿弧线抬到上面这一行；
+                // 主行只留主操作，它才落得到拇指弧的最低点。
+                Spacer(Modifier.width(6.dp))
+                OrderChips()
             }
-            // 主按钮贴**手别那一侧**：右手在右、左手在左。排序留在另一侧，
-            // 让"开始"永远落在拇指最短的那段距离上。
+            // S132：主操作居中，不再贴手别那一侧——贴边=角，角是拇指最远的地方。
+            // 左右手共用同一条弧，换手不重排，肌肉记忆不丢。
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Sp.sm),
+                horizontalArrangement = Arrangement.Center,
             ) {
-                if (hand.isLeft) {
-                    StartButton()
-                    Spacer(Modifier.weight(1f))
-                }
-                OrderChips()
-                if (!hand.isLeft) {
-                    Spacer(Modifier.weight(1f))
-                    StartButton()
-                }
+                StartButton()
             }
         }
 
@@ -899,19 +895,21 @@ private fun CardPage(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
             val ready = allDone
-            val hand = LocalHandedness.current
             Row(
                 Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(Sp.sm),
             ) {
-                if (hand.isLeft) {
-                    CardNextButton(ready, onNext, Modifier.weight(1f))
+                // S132：主推进居中（弧线最低点）；「结束本轮」上抬缩小放左侧，
+                // 右侧留等宽占位，主按钮才真正落在屏幕正中。
+                Box(
+                    Modifier.weight(0.8f).thumbSide(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
                     ActionPill(text = "结束本轮", onClick = onEndSession)
-                } else {
-                    ActionPill(text = "结束本轮", onClick = onEndSession)
-                    CardNextButton(ready, onNext, Modifier.weight(1f))
                 }
+                CardNextButton(ready, onNext, Modifier.weight(2.4f))
+                Box(Modifier.weight(0.8f))
             }
         }
         err?.let { m ->
@@ -1327,6 +1325,9 @@ private fun ReviewItemCard(
                     val src = remember { MutableInteractionSource() }
                     Box(
                         Modifier
+                            // S132：两端上抬 3dp，中间两档留在弧线最低点——
+                            // 四档顺序不动（有序档位不能重排），只让最常用的两档离拇指更近。
+                            .offset(y = if (r == Rating.FORGOT || r == Rating.EASY) (-3).dp else 0.dp)
                             // 描边胶囊也要裁：不裁的话按下去是个方块的涟漪
                             .clip(RoundedCornerShape(999.dp))
                             .pressScale(src)

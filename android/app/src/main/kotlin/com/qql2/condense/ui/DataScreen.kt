@@ -835,9 +835,9 @@ fun DataScreen(
     // 换库换的是整页的数据来源，重新读取会改变所有卡片上的数字，
     // 设置则是这一页唯一的配置入口。三者都属于每天会用、但原来都在屏幕顶端的动作。
     //
-    // 主次：**设置与读取贴拇指那一侧，库在另一侧**。手别镜像时整组跟着换边，
-    // 而不是把每个按钮各自镜像——那样按顺序读起来会变成「设置、读取、库」，
-    // 与视觉重量相反的排法反而更难找。
+    // S132：三个动作按拇指弧排——「重新读取」居中（这一页每天用），
+    // 换库与设置上抬、缩小、压淡。不再按手别贴边：贴边是角，角是拇指要伸直才够到的地方，
+    // 主操作不该待在那儿；左右手共用同一条弧。
     ThumbDock(Modifier.align(Alignment.BottomCenter)) {
         val libLabel = libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认"
         val libPill: @Composable () -> Unit = {
@@ -859,20 +859,12 @@ fun DataScreen(
         }
         Row(
             Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Sp.sm),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-            if (handedness.isLeft) {
-                settingsPill()
-                reloadPill()
-                Spacer(Modifier.weight(1f))
-                libPill()
-            } else {
-                libPill()
-                Spacer(Modifier.weight(1f))
-                reloadPill()
-                settingsPill()
-            }
+            Box(Modifier.thumbSide()) { libPill() }
+            reloadPill()
+            Box(Modifier.thumbSide()) { settingsPill() }
         }
     }
     }

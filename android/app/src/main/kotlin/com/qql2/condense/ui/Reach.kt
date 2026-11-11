@@ -11,6 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -161,42 +163,27 @@ fun thumbLayer(index: Int, count: Int): Int {
     return kotlin.math.floor(kotlin.math.abs(index - center)).toInt()
 }
 
-/** 垂直偏移：正中下沉 3dp（拇指自然停留处），每往外一层上抬 3.5dp。 */
+/**
+ * 垂直偏移（S132）：给定一组横向排列的操作，返回它应该下沉/上抬多少。
+ * 正中（`layer = 0`）下沉 3dp，每往外一层上抬 3.5dp。
+ *
+ * **只用于页面内的操作条，不用于底部导航**——导航是地图，位置本身就是语义，
+ * 不跟着拇指弧重排（S126b 的教训）。
+ */
 fun thumbArcOffset(index: Int, count: Int): Dp =
     3.dp - (thumbLayer(index, count) * 3.5f).dp
 
-/** 宽度权重：正中 1.12，每层 -0.12——中间更容易点中，两端更不容易误触。 */
-fun thumbWeight(index: Int, count: Int): Float =
-    1.12f - thumbLayer(index, count) * 0.12f
-
-/** 未选中时的对比度：正中 0.90，每层 -0.14。不是禁用，只是把视觉重量让给中间。 */
-fun thumbInk(index: Int, count: Int): Float =
-    0.90f - thumbLayer(index, count) * 0.14f
-
 /**
- * 按重要性从中心向两端排（rank 越小越重要）。
+ * 次要操作的统一修饰（S132）。
  *
- * 纯函数，可单测。最稳妥的铺法不是「排序后取中间」，而是**从中心往两边长**：
- * 先占正中（偶数个时占中间两格），再左右交替各放一个，保证同一层的左右两边重要性相邻，
- * 不会出现「左边第 4 重要、右边第 6 重要」这种歪掉的排法。
+ * 页面底部的「主操作 + 次要操作」不再左右贴边：主操作留正中（拇指自然停留处），
+ * 次要操作上抬 10dp、缩到 94%、压到 88% 不透明度——
+ * **更远、更小、更轻**，但热区不缩（scale 只影响绘制，不影响点击）。
+ *
+ * 为什么不改尺寸/内边距：那会改变布局与换行，一处调参数全页都要重排；
+ * 视觉重量用绘制层解决，布局层保持原样。
  */
-fun <T> List<T>.thumbArcOrder(rank: (T) -> Int): List<T> {
-    if (size <= 1) return this
-    val sorted = sortedBy(rank)
-    val out = arrayOfNulls<Any?>(size)
-    var left = (size - 1) / 2
-    var right = if (size % 2 == 0) left + 1 else left
-    var k = 0
-    if (size % 2 == 0) {
-        out[left] = sorted[k++]
-        out[right] = sorted[k++]
-    } else {
-        out[left] = sorted[k++]
-    }
-    while (k < size) {
-        if (left > 0) out[--left] = sorted[k++]
-        if (k < size && right < size - 1) out[++right] = sorted[k++]
-    }
-    @Suppress("UNCHECKED_CAST")
-    return out.map { it as T }
-}
+fun Modifier.thumbSide(): Modifier = this
+    .padding(bottom = 10.dp)
+    .alpha(0.88f)
+    .scale(0.94f)

@@ -1352,17 +1352,16 @@ fun BrainScreen(
             if (centerApproved) {
                 val pool = if (candidatesInGoal.isNotEmpty()) candidatesInGoal else candidatesAll
                 if (nextPick != null && pool.isNotEmpty()) {
-                    // 手别（S119）：这颗按钮本来就是"贴角"的，贴哪一角由握持决定。
-                    // 左手时整块挪到左下，确认气泡的正文对齐也跟着翻，否则文字会顶着屏幕边。
-                    val hand = LocalHandedness.current
+                    // S132：主引导按钮落在拇指弧最低点（屏幕下方中间），不再贴角——
+                    // 贴角是拇指要伸直才够得到的地方，而这是脑图页唯一的「下一步」。
+                    // 确认气泡跟着居中，文字不会顶着屏幕边。
                     Column(
                         Modifier
-                            .align(hand.edge)
-                            // 抬到右下那排胶囊之上：它是独立动作，不和「全图/搜索/显示」混
+                            .align(Alignment.BottomCenter)
+                            // 抬到底部那排胶囊之上：它是独立动作，不和「全图/搜索/显示」混
                             .navigationBarsPadding()
-                            .edgePad(hand, 12.dp)
                             .padding(bottom = 54.dp),
-                        horizontalAlignment = if (hand.isLeft) Alignment.Start else Alignment.End,
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         // 换连通团 / 出目标：先说清「要去哪、为什么」，再让用户决定。
                         // 不用遮罩弹窗——图还看得见，才好判断要不要离开它。
