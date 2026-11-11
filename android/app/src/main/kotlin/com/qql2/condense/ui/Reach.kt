@@ -12,7 +12,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -156,34 +155,14 @@ fun <T> List<T>.navOrderFor(hand: Handedness): List<T> = this
  *    不重要的不只更远，也更不容易误触。
  */
 
-/** 离中心的层数：0 = 正中，1 = 次内，2 = 最外。6 个 tab 时是 2,1,1,0,0,1,1,2 里的两两成对。 */
-fun thumbLayer(index: Int, count: Int): Int {
-    if (count <= 1) return 0
-    val center = (count - 1) / 2.0
-    return kotlin.math.floor(kotlin.math.abs(index - center)).toInt()
-}
-
 /**
- * 垂直偏移（S132）：给定一组横向排列的操作，返回它应该下沉/上抬多少。
- * 正中（`layer = 0`）下沉 3dp，每往外一层上抬 3.5dp。
+ * 次要操作的统一修饰（S133）。
  *
- * **只用于页面内的操作条，不用于底部导航**——导航是地图，位置本身就是语义，
- * 不跟着拇指弧重排（S126b 的教训）。
+ * **只降对比度，不改高度、不改尺寸、不上抬。** 底栏是一条水平线：
+ * 主次靠水平位置（中 / 侧）和对比度区分，不靠垂直错位——
+ * 错位会让整条底栏看起来「歪了」，而且换页时基线跳动。
+ *
+ * 侧边位置本身就是「更远」：拇指停在中点，向两侧伸展才够得到。
+ * 不需要再用尺寸或高度重复表达一次。
  */
-fun thumbArcOffset(index: Int, count: Int): Dp =
-    3.dp - (thumbLayer(index, count) * 3.5f).dp
-
-/**
- * 次要操作的统一修饰（S132）。
- *
- * 页面底部的「主操作 + 次要操作」不再左右贴边：主操作留正中（拇指自然停留处），
- * 次要操作上抬 10dp、缩到 94%、压到 88% 不透明度——
- * **更远、更小、更轻**，但热区不缩（scale 只影响绘制，不影响点击）。
- *
- * 为什么不改尺寸/内边距：那会改变布局与换行，一处调参数全页都要重排；
- * 视觉重量用绘制层解决，布局层保持原样。
- */
-fun Modifier.thumbSide(): Modifier = this
-    .padding(bottom = 10.dp)
-    .alpha(0.88f)
-    .scale(0.94f)
+fun Modifier.thumbSide(): Modifier = this.alpha(0.82f)

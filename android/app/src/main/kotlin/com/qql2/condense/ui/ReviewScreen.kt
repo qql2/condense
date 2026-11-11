@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -897,14 +896,14 @@ private fun CardPage(
             val ready = allDone
             Row(
                 Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Sp.sm),
             ) {
-                // S132：主推进居中（弧线最低点）；「结束本轮」上抬缩小放左侧，
-                // 右侧留等宽占位，主按钮才真正落在屏幕正中。
+                // S133：三段式——主推进严格居中（左右等宽），「结束本轮」靠内不贴边。
+                // 横平竖直：不上抬、不缩放，只降对比度；右侧留等宽空位保证真的居中。
                 Box(
                     Modifier.weight(0.8f).thumbSide(),
-                    contentAlignment = Alignment.CenterStart,
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
                     ActionPill(text = "结束本轮", onClick = onEndSession)
                 }
@@ -1325,9 +1324,8 @@ private fun ReviewItemCard(
                     val src = remember { MutableInteractionSource() }
                     Box(
                         Modifier
-                            // S132：两端上抬 3dp，中间两档留在弧线最低点——
-                            // 四档顺序不动（有序档位不能重排），只让最常用的两档离拇指更近。
-                            .offset(y = if (r == Rating.FORGOT || r == Rating.EASY) (-3).dp else 0.dp)
+                            // S133：四档同一基线，不做垂直错位——有序档位的整齐比造型重要。
+                            // 主次不靠位置（四档都常用），靠颜色区分。
                             // 描边胶囊也要裁：不裁的话按下去是个方块的涟漪
                             .clip(RoundedCornerShape(999.dp))
                             .pressScale(src)

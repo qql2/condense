@@ -859,12 +859,20 @@ fun DataScreen(
         }
         Row(
             Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Sp.sm),
         ) {
-            Box(Modifier.thumbSide()) { libPill() }
-            reloadPill()
-            Box(Modifier.thumbSide()) { settingsPill() }
+            // S133：三段式——「重新读取」严格居中（左右等宽）；换库/设置靠内，
+            // 只降对比度，不上抬、不缩放。横平竖直，整条底栏一条基线。
+            Box(
+                Modifier.weight(1f).thumbSide(),
+                contentAlignment = Alignment.CenterEnd,
+            ) { libPill() }
+            Box(Modifier.weight(1.2f), contentAlignment = Alignment.Center) { reloadPill() }
+            Box(
+                Modifier.weight(1f).thumbSide(),
+                contentAlignment = Alignment.CenterStart,
+            ) { settingsPill() }
         }
     }
     }
