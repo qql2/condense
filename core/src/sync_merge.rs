@@ -168,7 +168,24 @@ pub fn apply(
         .and_then(|s| read_node(&s).ok())
         .unwrap_or_else(|| mine.clone());
 
-    let r = merge_with(&base, &mine, &theirs, &|c| decisions.get(&c.id()) == Some(&true));
+    let mut r = merge_with(&base, &mine, &theirs, &|c| decisions.get(&c.id()) == Some(&true));
+
+    // S129：冲突合并也是一次写盘。以前只把两边 built 取并集，合并这个动作本身零留痕，
+    // 「这份内容是本机改的还是同步合出来的」事后查不到。
+    crate::writeback::Event::new("你", "sync_merge")
+        .before(format!(
+            "本机 {} 陈述 / {} 关系",
+            mine.statements.len(),
+            mine.edges.len()
+        ))
+        .after(format!(
+            "合并后 {} 陈述 / {} 关系",
+            r.merged.statements.len(),
+            r.merged.edges.len()
+        ))
+        .src(conflict_name)
+        .actor(crate::node_file::Actor::User)
+        .push(&mut r.merged);
 
     // 先序列化：写坏了在落盘前抛，不留半截文件
     let out = write_node(&r.merged).map_err(|e| format!("序列化失败：{e}"))?;

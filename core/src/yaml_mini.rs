@@ -323,6 +323,9 @@ pub fn flow_value(v: &YamlValue) -> String {
                 })
                 || s.contains(": ")
                 || s.contains(", ")
+                // S129：before/after 是任意用户文本，" #" 在流式 YAML 里会被当行内注释
+                // 截断，必须加引号。其余字段不受影响（原来就靠 ends_with 兜尾部）。
+                || s.contains(" #")
                 || s.ends_with(" #")
                 || s != s.trim();
             if needs_quote {

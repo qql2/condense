@@ -56,6 +56,42 @@ impl fmt::Display for SourceKind {
     }
 }
 
+/// 一次改动的**发起方**（S129）。
+///
+/// 与 `BuiltEntry.by` 分开：`by` 是落款（AI 写的话署模型名、用户写的话署「你」），
+/// `actor` 只回答「这次写盘是谁发起的」——AI 提取 / AI 提案执行 = Ai，
+/// 用户在界面上亲手改 = User。以前二者混在 `by` 一个自由字符串里，JNI 又统一硬编码
+/// 「你」，于是 AI 改的和人改的在盘上完全同形，这是本次要修的第一条缺口。
+///
+/// 老文件的 built 没有这个字段（`None` = 未知），不猜、不回填。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    Ai,
+    User,
+}
+
+impl Actor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Actor::Ai => "ai",
+            Actor::User => "user",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Actor> {
+        match s {
+            "ai" => Some(Actor::Ai),
+            "user" => Some(Actor::User),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Actor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Citation {
     pub file: String,
@@ -131,6 +167,14 @@ pub struct BuiltEntry {
     pub src: Option<String>,
     /// 该次构建事件产生/修改的陈述脚注 id 或边的 note_id（可溯源：脚注展开/关系区据此显示构建链）
     pub targets: Vec<String>,
+    /// S129：谁发起的（缺省 = 老数据，未知）
+    pub actor: Option<Actor>,
+    /// S129：改之前的样子（被删的陈述原文、旧关系说明、旧标题…）。
+    /// 删除类动作尤其依赖它——「src 记脚注 id、删掉的内容 git 里有底」在手机端不成立，
+    /// 手机端并不逐次提交。
+    pub before: Option<String>,
+    /// S129：改之后的样子（新关系说明、新标题、导入的节点名…）
+    pub after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -379,6 +423,9 @@ fn fm_to_built(v: Option<&YamlValue>) -> Result<Vec<BuiltEntry>, NodeFileError> 
             via: via.to_string(),
             src: m.get("src").and_then(as_str).map(str::to_string),
             targets,
+            actor: m.get("actor").and_then(as_str).and_then(Actor::parse),
+            before: m.get("before").and_then(as_str).map(str::to_string),
+            after: m.get("after").and_then(as_str).map(str::to_string),
         });
     }
     Ok(out)
@@ -568,22 +615,87 @@ fn parse_statement_footnote(
     Ok(f)
 }
 
+/// 边说明脚注（首行是人话说明，没有 kind · at · by）。
+///
+/// S129 之前这里把 `kind/at/by/history` 一律置空——于是关系永远没有自己的历史，
+/// 改边说明的旧版本只能靠节点级 built 猜。现在边脚注和陈述脚注共用 `历史[...]`
+/// 锚点：首行仍是纯说明，续行里的历史锚点被解析进 `history`，其余行仍是说明正文。
+/// 老文件（无历史锚点）读出来的结果与以前逐字一致。
 fn parse_edge_footnote(id: &str, payload: &str, cont: &[String]) -> Footnote {
-    let mut parts = vec![payload.to_string()];
-    parts.extend(cont.iter().cloned());
-    Footnote {
+    let mut f = Footnote {
         id: id.to_string(),
         kind: None,
         at: None,
         by: None,
-        text: parts
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"),
+        text: payload.to_string(),
         citations: Vec::new(),
         history: Vec::new(),
+    };
+    let mut open_hist: Option<usize> = None;
+    let mut open_cit: Option<CitSlot> = None;
+    for line in cont {
+        if let Some((k, at2, content, d)) = parse_hist_anchor(line) {
+            let prev = f.history.last().map(|h| h.depth).unwrap_or(0);
+            let depth = d.min(prev + 1);
+            f.history.push(HistoryEntry {
+                kind: k,
+                at: at2,
+                content,
+                citation: None,
+                depth,
+            });
+            open_hist = Some(f.history.len() - 1);
+            open_cit = None;
+            continue;
+        }
+        if let Some((file, ln)) = parse_cit_anchor(line) {
+            let c = Citation { file, line: ln, quote: String::new() };
+            match open_hist {
+                Some(hi) => {
+                    f.history[hi].citation = Some(c);
+                    open_cit = Some(CitSlot::Hist(hi));
+                }
+                None => {
+                    f.citations.push(c);
+                    open_cit = Some(CitSlot::Own(f.citations.len() - 1));
+                }
+            }
+            continue;
+        }
+        // 只有刚出现过「依据《》」的 `>` 行才是引文；孤立 `>` 行是手写的说明正文，
+        // 不能吞掉（边说明是自由文本，老文件里可能出现）。
+        if line.starts_with('>') && open_cit.is_some() {
+            let after = &line[1..];
+            let q = after.strip_prefix(' ').unwrap_or(after).to_string();
+            match &open_cit {
+                Some(CitSlot::Own(i)) => {
+                    let i = *i;
+                    if f.citations[i].quote.is_empty() {
+                        f.citations[i].quote = q;
+                    } else {
+                        f.citations[i].quote = format!("{}\n{}", f.citations[i].quote, q);
+                    }
+                }
+                Some(CitSlot::Hist(i)) => {
+                    let i = *i;
+                    let new = {
+                        let old = f.history[i].citation.as_ref().unwrap();
+                        if old.quote.is_empty() { q.clone() } else { format!("{}\n{}", old.quote, q) }
+                    };
+                    f.history[i].citation.as_mut().unwrap().quote = new;
+                }
+                None => unreachable!(),
+            }
+            continue;
+        }
+        open_cit = None;
+        if f.text.is_empty() {
+            f.text = line.clone();
+        } else {
+            f.text = format!("{}\n{}", f.text, line);
+        }
     }
+    f
 }
 
 pub fn read_node(md: &str) -> Result<CondenseNode, NodeFileError> {
@@ -775,48 +887,48 @@ pub fn read_node(md: &str) -> Result<CondenseNode, NodeFileError> {
 
 fn footnote_block(f: &Footnote) -> String {
     let pad = " ".repeat(CONT_INDENT);
-    let Some(kind) = f.kind else {
-        // 边说明脚注（无 kind 首行）。多行时**必须**和陈述脚注一样缩进续行：
-        // 以前这里一行拼完，多出来的行顶格输出，而 collect_footnotes 见到顶格行
-        // 就当「下一个脚注」——于是写出来的文件自己读不回来（报「第 N 行不是脚注定义」）。
-        // 手改过或用外部工具生成的多行边说明会踩到。
-        if !f.text.contains('\n') {
-            return format!("[^{}]: {}", f.id, f.text);
-        }
-        let mut out: Vec<String> = Vec::new();
-        for (i, t) in f.text.split('\n').enumerate() {
-            if i == 0 {
-                out.push(format!("[^{}]: {}", f.id, t));
-            } else {
-                out.push(format!("{}{}", pad, t));
-            }
-        }
-        return out.join("\n");
-    };
-    let mut out: Vec<String> = vec![format!(
-        "[^{}]: {} · {} · {}",
-        f.id,
-        kind.as_str(),
-        f.at.as_deref().unwrap_or(""),
-        f.by.as_deref().unwrap_or("")
-    )];
-    let emit_cit = |c: &Citation, out: &mut Vec<String>, pad: &str| {
+    let emit_cit = |c: &Citation, out: &mut Vec<String>| {
         out.push(format!("{}依据《{}:{}》", pad, c.file, c.line));
         for q in c.quote.split('\n') {
             out.push(format!("{}> {}", pad, q));
         }
     };
-    if !f.text.is_empty() {
-        for t in f.text.split('\n') {
-            out.push(format!("{}{}", pad, t));
+    let mut out: Vec<String> = Vec::new();
+    match f.kind {
+        // 边说明脚注（无 kind 首行）。多行时**必须**和陈述脚注一样缩进续行：
+        // 以前这里一行拼完，多出来的行顶格输出，而 collect_footnotes 见到顶格行
+        // 就当「下一个脚注」——于是写出来的文件自己读不回来（报「第 N 行不是脚注定义」）。
+        None => {
+            for (i, t) in f.text.split('\n').enumerate() {
+                if i == 0 {
+                    out.push(format!("[^{}]: {}", f.id, t));
+                } else {
+                    out.push(format!("{}{}", pad, t));
+                }
+            }
+        }
+        Some(kind) => {
+            out.push(format!(
+                "[^{}]: {} · {} · {}",
+                f.id,
+                kind.as_str(),
+                f.at.as_deref().unwrap_or(""),
+                f.by.as_deref().unwrap_or("")
+            ));
+            if !f.text.is_empty() {
+                for t in f.text.split('\n') {
+                    out.push(format!("{}{}", pad, t));
+                }
+            }
         }
     }
     for c in &f.citations {
-        emit_cit(c, &mut out, &pad);
+        emit_cit(c, &mut out);
     }
     for h in &f.history {
         // `↳` 的个数 = 层级（v0.9.37 构建历史树）。缩进不动——CONT_INDENT 是续行
         // 收集的锚（collect_footnotes 按首条续行的缩进推断），改缩进会连带错位。
+        // S129：边脚注也走这里，关系于是和陈述共用同一份历史。
         out.push(format!(
             "{}{}历史[{} · {}]: {}",
             pad,
@@ -826,7 +938,7 @@ fn footnote_block(f: &Footnote) -> String {
             h.content
         ));
         if let Some(c) = &h.citation {
-            emit_cit(c, &mut out, &pad);
+            emit_cit(c, &mut out);
         }
     }
     out.join("\n")
@@ -952,6 +1064,21 @@ pub fn write_node(node: &CondenseNode) -> Result<String, NodeFileError> {
         // targets 只在非空时写——老文件的 built 没有这个字段，重写保持逐字节不变（roundtrip 幂等）
         if !b.targets.is_empty() {
             entries.push(("targets", str_val(&b.targets.join("|"))));
+        }
+        // S129 的新字段一律「有值才写」：老 built 条目重写后仍是原来的那一行，
+        // read→write 逐字节幂等不被破坏，也就不需要迁移 1037 个节点文件。
+        if let Some(a) = b.actor {
+            entries.push(("actor", str_val(a.as_str())));
+        }
+        if let Some(s) = &b.before {
+            if !s.is_empty() {
+                entries.push(("before", str_val(s)));
+            }
+        }
+        if let Some(s) = &b.after {
+            if !s.is_empty() {
+                entries.push(("after", str_val(s)));
+            }
         }
         l.push(format!("- {}", flow_map(&entries)));
     }

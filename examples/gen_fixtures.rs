@@ -127,6 +127,7 @@ fn f_basic() -> CondenseNode {
             "nrsdk的raycast交点检测-s1".into(),
             "nrsdk的raycast交点检测-s2".into(),
         ],
+        actor: None, before: None, after: None,
     }];
     n
 }

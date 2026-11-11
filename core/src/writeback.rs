@@ -21,7 +21,7 @@ use std::path::Path;
 use crate::extract::{now_shanghai, shanghai_in_hours, slug};
 use crate::fsutil::atomic_write;
 use crate::node_file::{
-    read_node, title_to_filename, write_node, BuiltEntry, CondenseNode, Edge, Footnote,
+    read_node, title_to_filename, write_node, Actor, BuiltEntry, CondenseNode, Edge, Footnote,
     HistoryEntry, NodeFileError, SourceKind, Srs, Statement,
 };
 
@@ -46,6 +46,143 @@ static NODE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// 取写锁。锁被污染（曾有线程持锁时 panic）时照样拿回来——理由同 repos::lock_recover。
 fn write_guard() -> std::sync::MutexGuard<'static, ()> {
     NODE_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/* ────────────── S129 · 溯源：actor 作用域 + 唯一记账入口 ────────────── */
+
+thread_local! {
+    /// 当前写操作的发起方。None = 老调用路径（CLI / 单测 / 桌面端）没声明，
+    /// 落盘时留空——不知道就写「不知道」，不猜。
+    static OP_ACTOR: std::cell::Cell<Option<Actor>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// RAII 作用域：内层 AI 写入结束后自动恢复外层 actor。
+/// 只在边界（JNI `op` / AI 内部写入 / CLI）设置，writeback 的函数签名一概不动。
+pub struct ActorGuard {
+    prev: Option<Actor>,
+}
+
+impl Drop for ActorGuard {
+    fn drop(&mut self) {
+        OP_ACTOR.with(|c| c.set(self.prev));
+    }
+}
+
+pub fn actor_scope(actor: Actor) -> ActorGuard {
+    let prev = OP_ACTOR.with(|c| {
+        let p = c.get();
+        c.set(Some(actor));
+        p
+    });
+    ActorGuard { prev }
+}
+
+/// frontmatter 是单行的流式 YAML：真换行会把文件写坏。
+/// 审计快照用可见的 ` ⏎ ` 代替换行，语义不丢。
+fn one_line(s: impl Into<String>) -> String {
+    s.into().replace('\r', "").replace('\n', " ⏎ ")
+}
+
+/// 一条构建事件。**所有**写盘动作只能经它记账。
+///
+/// 以前每个函数各自 `built.push(BuiltEntry { … })`，于是 approve、改名级联、导入、
+/// 冲突合并陆续漏记——本次自检八条缺口里六条是这个成因。收敛到一个入口后，
+/// 新增写路径想不留痕都难：不调 Event 就写不出 built。
+pub struct Event {
+    by: String,
+    via: String,
+    at: String,
+    src: Option<String>,
+    targets: Vec<String>,
+    model: Option<String>,
+    before: Option<String>,
+    after: Option<String>,
+    actor: Option<Actor>,
+}
+
+impl Event {
+    pub fn new(by: &str, via: &str) -> Self {
+        Self {
+            by: by.to_string(),
+            via: via.to_string(),
+            at: now_shanghai(),
+            src: None,
+            targets: Vec::new(),
+            model: None,
+            before: None,
+            after: None,
+            actor: OP_ACTOR.with(|c| c.get()),
+        }
+    }
+    /// 与陈述脚注共用一个时间戳，避免「脚注 10:01 / 事件 10:02」这类假差异。
+    pub fn at(mut self, at: &str) -> Self {
+        self.at = at.to_string();
+        self
+    }
+    pub fn src(mut self, s: impl Into<String>) -> Self {
+        self.src = Some(one_line(s));
+        self
+    }
+    pub fn src_opt(mut self, s: Option<String>) -> Self {
+        self.src = s.map(one_line);
+        self
+    }
+    pub fn targets(mut self, t: Vec<String>) -> Self {
+        self.targets = t;
+        self
+    }
+    pub fn target(mut self, id: &str) -> Self {
+        self.targets.push(id.to_string());
+        self
+    }
+    pub fn model(mut self, m: impl Into<String>) -> Self {
+        self.model = Some(m.into());
+        self
+    }
+    pub fn before(mut self, s: impl Into<String>) -> Self {
+        self.before = Some(one_line(s));
+        self
+    }
+    pub fn after(mut self, s: impl Into<String>) -> Self {
+        self.after = Some(one_line(s));
+        self
+    }
+    pub fn actor(mut self, a: Actor) -> Self {
+        self.actor = Some(a);
+        self
+    }
+    pub fn entry(self) -> BuiltEntry {
+        BuiltEntry {
+            by: self.by,
+            model: self.model,
+            at: self.at,
+            via: self.via,
+            src: self.src,
+            targets: self.targets,
+            actor: self.actor,
+            before: self.before,
+            after: self.after,
+        }
+    }
+    pub fn push(self, node: &mut CondenseNode) {
+        node.built.push(self.entry());
+    }
+}
+
+/// 边没有 `kind` 首行，历史项得知道「被换掉的旧说明是谁写的」：
+/// 从这条边最早一条 built 事件的 actor 推断；老数据没有 actor 时沿用以前融合分支的口径。
+fn edge_history_kind(node: &CondenseNode, note_id: &str) -> SourceKind {
+    match node
+        .built
+        .iter()
+        .find(|b| b.targets.iter().any(|t| t == note_id))
+        .and_then(|b| b.actor)
+    {
+        Some(Actor::Ai) => SourceKind::AiWritten,
+        Some(Actor::User) => SourceKind::User,
+        None => SourceKind::AiWritten,
+    }
 }
 
 pub const STATUS_CANDIDATE: &str = "候选";
@@ -102,12 +239,22 @@ pub fn approve_node(dir: &Path, title: &str) -> Result<ApproveOutcome, NodeFileE
 
     node.status = STATUS_FORMAL.to_string();
     let mut edges = 0;
+    let mut targets = Vec::new();
     for e in &mut node.edges {
         if e.status == STATUS_CANDIDATE {
             e.status = STATUS_FORMAL.to_string();
+            // S129：认可把节点与它连出去的关系一起转正。以前这一动作在盘上零留痕，
+            // 「谁在什么时候认可了这条关系」查不到；现在把边 note_id 写进 targets。
+            targets.push(e.note_id.clone());
             edges += 1;
         }
     }
+    Event::new("你", "approve")
+        .targets(targets)
+        .before(STATUS_CANDIDATE)
+        .after(STATUS_FORMAL)
+        .actor(Actor::User)
+        .push(&mut node);
 
     let out = write_node(&node)?;
     atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
@@ -248,14 +395,7 @@ pub fn speak_q(
         citations: Vec::new(),
         history: Vec::new(),
     });
-    node.built.push(BuiltEntry {
-        targets: vec![fid.clone()],
-        by: "user".into(),
-        model: None,
-        at,
-        via: "speak".into(),
-        src: None,
-    });
+    Event::new("user", "speak").at(&at).target(&fid).push(&mut node);
     // 「你的」是终态（§3.3）：候选/正式口述过都转过来；已是你的就继续追加，不报错
     node.status = STATUS_YOURS.to_string();
 
@@ -480,18 +620,15 @@ pub fn absorb_q(
         citations: Vec::new(),
         history,
     });
-    node.built.push(BuiltEntry {
-        targets: vec![fid.clone()],
-        by: "user".into(),
-        model: None,
-        at,
-        // via=absorb：构建链里一眼看出「这条是归并来的，并了谁」
-        via: "absorb".into(),
-        src: Some(format!(
+    // via=absorb：构建链里一眼看出「这条是归并来的，并了谁」
+    Event::new("user", "absorb")
+        .at(&at)
+        .target(&fid)
+        .src(format!(
             "并入{}",
             ids.iter().map(|i| format!("[^{i}]")).collect::<Vec<_>>().join("、")
-        )),
-    });
+        ))
+        .push(&mut node);
     node.status = STATUS_YOURS.to_string();
 
     let out = write_node(&node)?;
@@ -566,14 +703,11 @@ pub fn add_stmt_reflow(
         citations: Vec::new(),
         history: Vec::new(),
     });
-    node.built.push(BuiltEntry {
-        targets: vec![fid.clone()],
-        by: by.to_string(),
-        model: None,
-        at,
-        via: "reflow".into(),
-        src: Some(src_note.to_string()),
-    });
+    Event::new(by, "reflow")
+        .at(&at)
+        .target(&fid)
+        .src(src_note.to_string())
+        .push(&mut node);
 
     let out = write_node(&node)?;
     atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
@@ -737,14 +871,11 @@ pub fn replace(
         }
         _ => ("replace".to_string(), None),
     };
-    node.built.push(BuiltEntry {
-        targets: vec![footnote_id.to_string()],
-        by: "user".into(),
-        model: None,
-        at,
-        via,
-        src,
-    });
+    Event::new("user", &via)
+        .at(&at)
+        .target(footnote_id)
+        .src_opt(src)
+        .push(&mut node);
     // 状态：普通替换过就是终态「你的」（与 speak 一致）；融合是新材料归并——
     // 内容回候选待审（qql2 拍板：用户再次认可才转正），认可走 approve
     node.status = if is_merge { STATUS_CANDIDATE.to_string() } else { STATUS_YOURS.to_string() };
@@ -807,16 +938,20 @@ pub fn delete_stmt(
         ));
     }
 
+    // S129：删掉的内容必须留在盘上。以前只记脚注 id，靠「git 里有底」兜，
+    // 但手机端并不逐次提交——那条兜底在真机上不存在。
+    let removed_text = format!(
+        "{}｜脚注：{}",
+        node.statements[st_idx].text,
+        node.footnotes[f_idx].text
+    );
     node.statements.remove(st_idx);
     node.footnotes.remove(f_idx);
-    node.built.push(BuiltEntry {
-        targets: vec![footnote_id.to_string()],
-        by: by.to_string(),
-        model: None,
-        at: now_shanghai(),
-        via: "delete_stmt".into(),
-        src: Some(footnote_id.to_string()),
-    });
+    Event::new(by, "delete_stmt")
+        .target(footnote_id)
+        .src(footnote_id)
+        .before(removed_text)
+        .push(&mut node);
 
     let out = write_node(&node)?;
     atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
@@ -847,14 +982,7 @@ pub fn create_node(dir: &Path, title: &str, by: &str) -> Result<String, NodeFile
         srs_stmt: BTreeMap::new(),
         srs_edge: BTreeMap::new(),
         edges: vec![],
-        built: vec![BuiltEntry {
-            targets: Vec::new(),
-            by: by.to_string(),
-            model: None,
-            at: now_shanghai(),
-            via: "create_node".into(),
-            src: None,
-        }],
+        built: vec![Event::new(by, "create_node").entry()],
         statements: vec![],
         footnotes: vec![],
     };
@@ -912,14 +1040,10 @@ pub fn delete_node(dir: &Path, title: &str, by: &str) -> Result<usize, NodeFileE
         }
         other.edges.retain(|e| e.to != title);
         other.footnotes.retain(|f| !removed_notes.contains(&f.id));
-        other.built.push(BuiltEntry {
-            targets: removed_notes.clone(),
-            by: by.to_string(),
-            model: None,
-            at: now_shanghai(),
-            via: "delete_node_cascade".into(),
-            src: Some(title.to_string()),
-        });
+        Event::new(by, "delete_node_cascade")
+            .targets(removed_notes.clone())
+            .src(title)
+            .push(&mut other);
         let out = write_node(&other)?;
         atomic_write(&ep, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", ep.display())))?;
         cleaned += removed_notes.len();
@@ -982,14 +1106,10 @@ pub fn move_stmt(
     let kind = footnote.kind.clone().ok_or_else(|| {
         NodeFileError(format!("脚注 [^{footnote_id}] 没有 kind（不是陈述脚注）"))
     })?;
-    src.built.push(BuiltEntry {
-        targets: vec![footnote_id.to_string()],
-        by: by.to_string(),
-        model: None,
-        at: now_shanghai(),
-        via: "move_stmt".into(),
-        src: Some(format!("{to}#{footnote_id}")),
-    });
+    Event::new(by, "move_stmt")
+        .target(footnote_id)
+        .src(format!("{to}#{footnote_id}"))
+        .push(&mut src);
     let out = write_node(&src)?;
     atomic_write(&pf, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pf.display())))?;
 
@@ -998,14 +1118,10 @@ pub fn move_stmt(
     let mut dst = read_node(&mdt)?;
     dst.statements.push(st);
     dst.footnotes.push(footnote);
-    dst.built.push(BuiltEntry {
-        targets: vec![footnote_id.to_string()],
-        by: by.to_string(),
-        model: None,
-        at: now_shanghai(),
-        via: "move_stmt".into(),
-        src: Some(format!("{from}#{footnote_id}")),
-    });
+    Event::new(by, "move_stmt")
+        .target(footnote_id)
+        .src(format!("{from}#{footnote_id}"))
+        .push(&mut dst);
     let out = write_node(&dst)?;
     atomic_write(&pt, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pt.display())))?;
     Ok(kind)
@@ -1065,14 +1181,10 @@ pub fn split_stmt(
     }
     let st = src.statements.remove(st_idx);
     let footnote = src.footnotes.remove(f_idx);
-    src.built.push(BuiltEntry {
-        targets: vec![footnote_id.to_string()],
-        by: by.to_string(),
-        model: None,
-        at: now_shanghai(),
-        via: "split_stmt".into(),
-        src: Some(format!("{new_title}#{footnote_id}")),
-    });
+    Event::new(by, "split_stmt")
+        .target(footnote_id)
+        .src(format!("{new_title}#{footnote_id}"))
+        .push(&mut src);
     let out = write_node(&src)?;
     atomic_write(&pf, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", pf.display())))?;
 
@@ -1084,14 +1196,12 @@ pub fn split_stmt(
         srs_stmt: BTreeMap::new(),
         srs_edge: BTreeMap::new(),
         edges: vec![],
-        built: vec![BuiltEntry {
-            targets: vec![footnote_id.to_string()],
-            by: by.to_string(),
-            model: None,
-            at: now_shanghai(),
-            via: "split_stmt".into(),
-            src: Some(format!("{from}#{footnote_id}")),
-        }],
+        built: vec![
+            Event::new(by, "split_stmt")
+                .target(footnote_id)
+                .src(format!("{from}#{footnote_id}"))
+                .entry(),
+        ],
         statements: vec![st],
         footnotes: vec![footnote],
     };
@@ -1393,14 +1503,11 @@ pub fn rename(dir: &Path, old: &str, new: &str, by: &str) -> Result<RenameOutcom
     if !node.aliases.iter().any(|a| a == old) {
         node.aliases.push(old.to_string());
     }
-    node.built.push(BuiltEntry {
-        targets: Vec::new(),
-        by: by.to_string(),
-        model: None,
-        at: now_shanghai(),
-        via: "rename".into(),
-        src: Some(old.to_string()),
-    });
+    Event::new(by, "rename")
+        .before(old)
+        .after(new)
+        .src(old)
+        .push(&mut node);
     let out = write_node(&node)?;
     atomic_write(&new_p, out)
         .map_err(|e| NodeFileError(format!("写 {} 失败: {e}", new_p.display())))?;
@@ -1420,14 +1527,23 @@ pub fn rename(dir: &Path, old: &str, new: &str, by: &str) -> Result<RenameOutcom
             .map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
         let mut n = read_node(&raw)?;
         let mut changed = false;
+        let mut touched = Vec::new();
         for e in &mut n.edges {
             if e.to == old {
                 e.to = new.to_string();
+                // S129：级联改掉的 `e.to` 也是关系变更。以前只在被改名的那个节点记一笔，
+                // 持有这些边的节点里什么都看不到，关系的这次变更就断了线。
+                touched.push(e.note_id.clone());
                 changed = true;
                 edges_updated += 1;
             }
         }
         if changed {
+            Event::new(by, "rename_cascade")
+                .targets(touched)
+                .before(old)
+                .after(new)
+                .push(&mut n);
             let out = write_node(&n)?;
             atomic_write(&p, out)
                 .map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
@@ -1530,14 +1646,11 @@ pub fn add_edge(
         citations: vec![],
         history: vec![],
     });
-    node.built.push(BuiltEntry {
-        targets: vec![note_id.to_string()],
-        by: by.to_string(),
-        model: None,
-        at: now_shanghai(),
-        via: "add_edge".into(),
-        src: Some(to.to_string()),
-    });
+    Event::new(by, "add_edge")
+        .target(&note_id)
+        .src(to)
+        .after(note)
+        .push(&mut node);
     let out = write_node(&node)?;
     atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(EdgeOutcome::Added { note_id })
@@ -1552,6 +1665,13 @@ pub fn remove_edge(
 ) -> Result<EdgeOutcome, NodeFileError> {
     let _write = write_guard();
     let (p, mut node) = load_node(dir, from)?;
+    // S129：删关系要把被删的那条留下来，否则「这条关系曾经存在过」在盘上消失。
+    let removed = node
+        .edges
+        .iter()
+        .find(|e| e.note_id == note_id)
+        .map(|e| format!("{} → {}：{}", e.r#type, e.to, e.note_text))
+        .unwrap_or_default();
     let before = node.edges.len();
     node.edges.retain(|e| e.note_id != note_id);
     if node.edges.len() == before {
@@ -1560,14 +1680,11 @@ pub fn remove_edge(
         )));
     }
     node.footnotes.retain(|f| f.id != note_id);
-    node.built.push(BuiltEntry {
-        targets: vec![note_id.to_string()],
-        by: by.to_string(),
-        model: None,
-        at: now_shanghai(),
-        via: "remove_edge".into(),
-        src: Some(note_id.to_string()),
-    });
+    Event::new(by, "remove_edge")
+        .target(note_id)
+        .src(note_id)
+        .before(removed)
+        .push(&mut node);
     let out = write_node(&node)?;
     atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
     Ok(EdgeOutcome::Removed)
@@ -1619,55 +1736,66 @@ pub fn edit_edge(
         .iter_mut()
         .find(|e| e.note_id == note_id)
         .ok_or_else(|| NodeFileError(format!("这个节点没有脚注为 {note_id} 的边")))?;
-    // 融合时旧说明要留痕，先存一份
+    // S129：改关系也要留下「改前 / 改后」。以前普通改边只有一条事件，旧说明直接消失。
+    let edge_type_before = edge.r#type.clone();
+    let edge_to_before = edge.to.clone();
     let edge_note_before = edge.note_text.clone();
+    let is_merge = merged_from.map(|m| !m.is_empty()).unwrap_or(false);
     if let Some(t) = new_type {
         edge.r#type = t.to_string();
     }
     if let Some(n) = &note {
         edge.note_text = n.clone();
     }
+    // 融合时回候选待审（认可走 approve，边候选一起转正）
+    if is_merge {
+        edge.status = STATUS_CANDIDATE.to_string();
+    }
+    let after_text = format!("{} → {}：{}", edge.r#type, edge.to, edge.note_text);
     // 边说明实际存在脚注里，两边要一起改
     if let Some(n) = &note {
         if let Some(f) = node.footnotes.iter_mut().find(|f| f.id == note_id) {
             f.text = n.clone();
         }
     }
-    node.built.push(BuiltEntry {
-        targets: vec![note_id.to_string()],
-        by: by.to_string(),
-        model: None,
-        at: now_shanghai(),
-        // 融合语义与 replace 同款：via=merge + src 记来源；普通改边维持原样
-        via: if merged_from.map(|m| !m.is_empty()).unwrap_or(false) { "merge".into() } else { "edit_edge".into() },
-        src: match merged_from {
-            Some(refs) if !refs.is_empty() => {
-                let from = refs
-                    .iter()
-                    .map(|r| match &r.text {
-                        Some(t) => format!("『{}』[^{}]：{}", r.node, r.footnote_id, t),
-                        None => format!("『{}』[^{}]", r.node, r.footnote_id),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("、");
-                Some(format!("融合自{from}"))
-            }
-            _ => Some(note_id.to_string()),
-        },
-    });
-    // 边融合：回候选待审（认可走 approve——边候选一起转正）+ 旧说明降级进
-    // 脚注 history（qql2：融合历史要列出原来的句子——边说明旧版同样留痕）
-    if merged_from.map(|m| !m.is_empty()).unwrap_or(false) {
-        edge.status = STATUS_CANDIDATE.to_string();
-        if let Some(f) = node.footnotes.iter_mut().find(|f| f.id == note_id) {
-            f.history.push(HistoryEntry {
-                kind: SourceKind::AiWritten,
-                at: now_shanghai(),
-                content: format!("旧说明：{}", edge_note_before),
-                citation: None,
-                depth: 0,
-            });
+    let src_text = match merged_from {
+        Some(refs) if !refs.is_empty() => {
+            let from = refs
+                .iter()
+                .map(|r| match &r.text {
+                    Some(t) => format!("『{}』[^{}]：{}", r.node, r.footnote_id, t),
+                    None => format!("『{}』[^{}]", r.node, r.footnote_id),
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            format!("融合自{from}")
         }
+        // 融合语义与 replace 同款：via=merge + src 记来源；普通改边维持原样
+        _ => note_id.to_string(),
+    };
+    let at = now_shanghai();
+    Event::new(by, if is_merge { "merge" } else { "edit_edge" })
+        .at(&at)
+        .target(note_id)
+        .src(src_text)
+        .before(format!(
+            "{} → {}：{}",
+            edge_type_before, edge_to_before, edge_note_before
+        ))
+        .after(after_text)
+        .push(&mut node);
+
+    // 旧说明降级进边脚注 history。S129 之前只有「融合」分支写，普通改边不留；
+    // 现在关系与陈述共用同一套历史树，界面上能回看每一次改边的原话。
+    let hist_kind = edge_history_kind(&node, note_id);
+    if let Some(f) = node.footnotes.iter_mut().find(|f| f.id == note_id) {
+        f.history.push(HistoryEntry {
+            kind: hist_kind,
+            at,
+            content: format!("旧说明：{}", edge_note_before),
+            citation: None,
+            depth: 0,
+        });
     }
     let out = write_node(&node)?;
     atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;

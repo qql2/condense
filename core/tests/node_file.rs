@@ -146,6 +146,7 @@ fn real_ref_node() -> CondenseNode {
             at: at.to_string(),
             via: "extract".to_string(),
             src: Some(call.get("file").and_then(|v| v.as_str()).expect("file").to_string()),
+            actor: None, before: None, after: None,
         }],
         statements,
         footnotes,
@@ -464,6 +465,7 @@ fn built_targets_有值写入无值省略_往返一致() {
             via: "extract".into(),
             src: Some("材料.md".into()),
             targets,
+            actor: None, before: None, after: None,
         }],
         statements: vec![Statement { text: "一句。".into(), footnote_id: "t-s1".into() }],
         footnotes: vec![

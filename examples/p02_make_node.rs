@@ -123,6 +123,7 @@ fn main() {
             at: at.to_string(),
             via: "extract".to_string(),
             src: Some("04-官方-响应式基础.md".to_string()),
+            actor: None, before: None, after: None,
         }],
         statements,
         footnotes,

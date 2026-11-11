@@ -312,6 +312,14 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
         return Err(format!("目录不存在：{dir}"));
     }
     let a = parse_json(args).map_err(|e| format!("参数不是 JSON：{}", e.0))?;
+    // S129：动作主体由调用方声明，没给就按「用户手动」。Agent 确认执行 AI 提案时传 actor=ai。
+    // RAII 作用域包住整个 op：内核里嵌套的 AI 写入结束后会自动恢复这一层的 actor。
+    let actor = a
+        .get("actor")
+        .and_then(|v| v.as_str())
+        .and_then(condense::node_file::Actor::parse)
+        .unwrap_or(condense::node_file::Actor::User);
+    let _actor_scope = writeback::actor_scope(actor);
     let str_arg = |k: &str| -> Result<String, String> {
         a.get(k)
             .and_then(|v| v.as_str())
@@ -532,7 +540,7 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             // 只收「凝结认识的节点文件」：解析不了就不写。
             // 半信半疑地写进去，库里会多一条打不开的脏数据，比拒绝导入更糟。
             let text = str_arg("text")?;
-            let node = condense::node_file::read_node(&text).map_err(|e| e.0)?;
+            let mut node = condense::node_file::read_node(&text).map_err(|e| e.0)?;
             if node.title.trim().is_empty() {
                 return Err("没有 title".into());
             }
@@ -540,7 +548,17 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             if target.exists() {
                 return Err(format!("已有同名节点「{}」", node.title));
             }
-            condense::fsutil::atomic_write(&target, text.as_bytes())
+            // S129：导入 = 外部文件进入库的一次写盘，以前逐字落盘、零留痕。
+            // 代价是 write_node 会把非 canonical 的外部 md 规范化（语义不变），
+            // 换来「谁在什么时候把这份东西带进来」在盘上可查。
+            let title = node.title.clone();
+            writeback::Event::new("你", "import_node")
+                .after(&title)
+                .src(format!("外部文件 · {title}"))
+                .actor(condense::node_file::Actor::User)
+                .push(&mut node);
+            let out = condense::node_file::write_node(&node).map_err(|e| e.0)?;
+            condense::fsutil::atomic_write(&target, out.as_bytes())
                 .map_err(|e| format!("写 {} 失败：{e}", target.display()))?;
             Ok(format!(
                 "{{\"ok\":true,\"kind\":\"imported\",\"title\":\"{}\"}}",

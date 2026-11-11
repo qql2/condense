@@ -22,9 +22,9 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json_mini::parse_json;
-use crate::node_file::{plan_filenames, question_of, read_node, validate_citations, write_node, BuiltEntry,
+use crate::node_file::{plan_filenames, question_of, read_node, validate_citations, write_node, Actor,
     CondenseNode, Citation, Edge, Footnote, SourceKind, Statement, Srs, is_node_path};
-use crate::writeback::STATUS_CANDIDATE;
+use crate::writeback::{Event, STATUS_CANDIDATE};
 use crate::fsutil::atomic_write;
 
 pub const BASE_URL: &str = "https://www.packyapi.ai/v1/chat/completions";
@@ -442,6 +442,9 @@ pub struct RawEdge {
     pub to: String,
     pub etype: String,
     pub note: String,
+    /// S129：这条边来自哪份材料。以前 `apply_edges` 拿不到 src 上下文，
+    /// 于是 AI 建的边在节点里没有出处，改材料重提时也只能靠缓存 meta 猜。
+    pub src: String,
 }
 
 /// 引文行号：schema 要求整数，但宽松输出里模型常写成 `"line":"3"`（字符串），
@@ -565,6 +568,7 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
                 to: resolve(to),
                 etype: etype.to_string(),
                 note: e.get("note").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                src: src_file.to_string(),
             });
         }
     }
@@ -741,11 +745,13 @@ pub struct NodeStore {
     pub nodes: BTreeMap<String, CondenseNode>, // key = normalize_name(title)
     pub raw_edges: Vec<RawEdge>,
     pub notes: MergeNote,
+    /// S129：本轮提取用的模型，给 AI 建边事件当 model 用（老调用路径不设 = 不写该字段）。
+    pub edge_model: Option<String>,
 }
 
 impl NodeStore {
     pub fn new() -> Self {
-        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0, skipped_contrib: Vec::new(), edges_applied: 0, applied_edges: Vec::new() } }
+        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0, skipped_contrib: Vec::new(), edges_applied: 0, applied_edges: Vec::new() }, edge_model: None }
     }
 
     pub fn load_dir(&mut self, dir: &Path) -> Result<(), String> {
@@ -865,10 +871,13 @@ impl NodeStore {
             statements.push(Statement { text: st.content, footnote_id: id });
         }
         let new_ids: Vec<String> = new_footnotes.iter().map(|f| f.id.clone()).collect();
-        let built = BuiltEntry {
-            targets: new_ids,
-            by: "ai".into(), model: Some(model.into()), at: at.into(), via: "extract".into(), src: Some(via_src.into()),
-        };
+        let built = Event::new("ai", "extract")
+            .targets(new_ids)
+            .model(model)
+            .at(at)
+            .src(via_src)
+            .actor(Actor::Ai)
+            .entry();
         if let Some(existing) = self.nodes.get_mut(&key) {
             if new_title_is_alias
                 && !existing
@@ -923,17 +932,25 @@ impl NodeStore {
             let Some(key) = self.resolve_owner(from) else { continue };
             let Some(node) = self.nodes.get_mut(&key) else { continue };
             let mut note_ids = Vec::new();
+            let mut removed = Vec::new();
             let before = node.edges.len();
             node.edges.retain(|e| {
                 let hit = e.r#type == *etype && normalize_name(&e.to) == normalize_name(to);
                 if hit {
                     note_ids.push(e.note_id.clone());
+                    // S129：被撤掉的关系要在盘上留下原件，否则「这条边曾经存在」查不到。
+                    removed.push(format!("{} → {}：{}", e.r#type, e.to, e.note_text));
                 }
                 !hit
             });
             n += before - node.edges.len();
             if !note_ids.is_empty() {
                 node.footnotes.retain(|f| !note_ids.contains(&f.id));
+                Event::new("ai", "revoke_edges")
+                    .targets(note_ids)
+                    .before(removed.join("；"))
+                    .actor(Actor::Ai)
+                    .push(node);
             }
         }
         n
@@ -953,21 +970,43 @@ impl NodeStore {
         let mut emptied: Vec<String> = Vec::new();
         let mut deleted: Vec<String> = Vec::new();
         for (key, node) in self.nodes.iter_mut() {
+            // S129：历史只累加。老实现 `retain` 把该材料的 extract 事件整条删掉——
+            // 「撤销」这个动作反而抹掉了上一版的构建史。现在保留原事件，只追加一条撤销事件；
+            // 收集范围用「最后一次撤销之后的 extract 事件」界定，避免旧 targets 被反复撤，
+            // 也避开了脚注 id 复用时无法区分新旧的问题。
+            let since = node
+                .built
+                .iter()
+                .rposition(|b| b.via == "revoke_source" && b.src.as_deref() == Some(src))
+                .map(|i| i + 1)
+                .unwrap_or(0);
             let ids: HashSet<String> = node
                 .built
                 .iter()
+                .skip(since)
                 .filter(|b| b.via == "extract" && b.src.as_deref() == Some(src))
                 .flat_map(|b| b.targets.iter().cloned())
                 .collect();
             if ids.is_empty() {
                 continue;
             }
-            let before = node.statements.len();
+            let removed: Vec<String> = node
+                .statements
+                .iter()
+                .filter(|s| ids.contains(&s.footnote_id))
+                .map(|s| s.text.clone())
+                .collect();
             node.statements.retain(|s| !ids.contains(&s.footnote_id));
             node.footnotes.retain(|f| !ids.contains(&f.id));
-            node.built
-                .retain(|b| !(b.via == "extract" && b.src.as_deref() == Some(src)));
-            let _ = before;
+            let mut targets: Vec<String> = ids.into_iter().collect();
+            targets.sort();
+            Event::new("ai", "revoke_source")
+                .src(src)
+                .targets(targets)
+                .before(removed.join("；"))
+                .after(format!("撤掉 {} 条陈述", removed.len()))
+                .actor(Actor::Ai)
+                .push(node);
             if node.statements.is_empty() && node.edges.is_empty() {
                 emptied.push(key.clone());
             }
@@ -1009,6 +1048,7 @@ impl NodeStore {
     /// 去掉括号后撞名的宁可记悬空，也不能把关系挂到错的节点上。
     pub fn apply_edges(&mut self) {
         let edges = std::mem::take(&mut self.raw_edges);
+        let model = self.edge_model.clone();
         for e in edges {
             // 自环边（A → A）：写进去图上就是「节点连到自己」，读起来像渲染 bug。
             // 记进 dangling（= 这条边没落地）而不是静默丢，界面能看见。
@@ -1030,14 +1070,28 @@ impl NodeStore {
             let mut n = 1;
             while node.footnotes.iter().any(|f| f.id == format!("e-{n}")) { n += 1; }
             let id = format!("e-{n}");
+            let at = now_shanghai();
+            let note_text = e.note.clone();
             node.footnotes.push(Footnote {
-                id: id.clone(), kind: None, at: Some(now_shanghai()), by: None,
-                text: e.note.clone(), citations: Vec::new(), history: Vec::new(),
+                id: id.clone(), kind: None, at: Some(at.clone()), by: None,
+                text: note_text.clone(), citations: Vec::new(), history: Vec::new(),
             });
             node.edges.push(Edge {
                 r#type: e.etype.clone(), to: e.to, status: "候选".into(),
-                note_id: id, note_text: e.note,
+                note_id: id.clone(), note_text: note_text.clone(),
             });
+            // S129：AI 建的边以前只有一句人话说明，盘上没有来源、模型、也没有事件。
+            // 现在和陈述一样进 built：actor=ai + 材料 + 模型 + 边 note_id + 说明原文。
+            let mut ev = Event::new("ai", "extract_edge")
+                .at(&at)
+                .target(&id)
+                .src(&e.src)
+                .after(&note_text)
+                .actor(Actor::Ai);
+            if let Some(m) = &model {
+                ev = ev.model(m.clone());
+            }
+            ev.push(node);
             self.notes.edges_applied += 1;
             if let Some(last) = node.edges.last() {
                 self.notes
@@ -1102,6 +1156,7 @@ pub fn process_content(
     allow_recontrib: bool,
 ) -> Result<Processed, String> {
     let (nodes, edges, skipped) = parse_extraction(llm_content, src_name)?;
+    store.edge_model = Some(model.to_string());
     for s in &skipped { eprintln!("[skip] {s}"); }
     let mut titles = Vec::new();
     let mut count = 0;
@@ -1657,8 +1712,9 @@ pub fn run_export(nodes_dir: &Path, raw_dir: &Path, out_json: &Path) -> Result<E
 
         // built 历史
         let bs: Vec<String> = node.built.iter()
-            .map(|b| format!("{{\"by\":{},\"model\":{},\"at\":{},\"via\":{},\"src\":{},\"targets\":[{}]}}",
-                jstr(&b.by), jopt(&b.model), jstr(&b.at), jstr(&b.via), jopt(&b.src), b.targets.iter().map(|x| jstr(x)).collect::<Vec<_>>().join(",")))
+            .map(|b| format!("{{\"by\":{},\"model\":{},\"at\":{},\"via\":{},\"src\":{},\"targets\":[{}],\"actor\":{},\"before\":{},\"after\":{}}}",
+                jstr(&b.by), jopt(&b.model), jstr(&b.at), jstr(&b.via), jopt(&b.src), b.targets.iter().map(|x| jstr(x)).collect::<Vec<_>>().join(","),
+                jopt(&b.actor.map(|a| a.as_str().to_string())), jopt(&b.before), jopt(&b.after)))
             .collect();
 
         let srs_due = node.srs.due.as_ref().map(|d| jstr(d)).unwrap_or_else(|| "null".into());

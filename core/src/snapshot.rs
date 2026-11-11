@@ -338,7 +338,15 @@ fn write_node(out: &mut String, n: &CondenseNode) {
             }
             str_json(out, t);
         }
-        out.push_str("]}");
+        // S129：把 actor / before / after 一并送进快照，手机端才能把
+        // 「谁改的、改前改后」查出来（快照是派生，不另存一份真相）。
+        out.push_str("],\"actor\":");
+        opt_json(out, &b.actor.map(|a| a.as_str().to_string()));
+        out.push_str(",\"before\":");
+        opt_json(out, &b.before);
+        out.push_str(",\"after\":");
+        opt_json(out, &b.after);
+        out.push('}');
     }
     out.push_str("],\"statements\":[");
     for (i, s) in n.statements.iter().enumerate() {

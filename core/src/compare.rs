@@ -485,6 +485,9 @@ pub fn apply_merge(
     if draft.trim().is_empty() {
         return Err("融合稿起草为空（模型没说话）".into());
     }
+    // S129：融合稿由模型起草、系统当场自动执行，动作主体是 AI（用户没有逐条确认）。
+    // 以前走 replace(…, user) → built 全记成用户，盘上看不出这是 AI 改的。
+    let _ai = crate::writeback::actor_scope(crate::node_file::Actor::Ai);
     let from = match prop.old_footnote_id.clone() {
         Some(fid) => vec![crate::writeback::MergeRef {
             node: prop.old_title.clone(),

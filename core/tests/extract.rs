@@ -159,6 +159,7 @@ fn 边分配_去括号后撞名_不瞎挂() {
     process_content(&mut store, "b.md", &b, "m", "t", false).unwrap();
     store.raw_edges.push(RawEdge {
         from: "信息".into(), to: "知识".into(), etype: "Base".into(), note: "x".into(),
+        src: "a.md".into(),
     });
     store.apply_edges();
     assert_eq!(store.notes.edges_applied, 0, "撞名时不许瞎挂");
