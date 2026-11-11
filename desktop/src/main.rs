@@ -20,6 +20,9 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
 }
 
 fn main() {
+    // S129：CLI 的动作由人发起。AI 内部写入（提取、自动融合）各自用 actor_scope(Ai)
+    // 临时覆盖，RAII 在离开时恢复这一层。
+    let _actor = condense::writeback::actor_scope(condense::node_file::Actor::User);
     // 环境变量只在**封装层**读：内核拿到的是已经决定好的端点（见 docs/kernel-architecture.md）
     condense::extract::set_api_base(std::env::var("CONDENSE_API_BASE").ok());
 

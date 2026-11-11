@@ -1054,6 +1054,8 @@ fn read_line_capped(r: &mut impl BufRead, cap: usize) -> std::io::Result<String>
 }
 
 fn handle(mut stream: TcpStream, cfg: &Arc<ServeConfig>) {
+    // S129：HTTP 请求由人发起（ThreadLocal 不跨线程，每个请求都要自己声明）。
+    let _actor = condense::writeback::actor_scope(condense::node_file::Actor::User);
     // 读头阶段短超时：防「连上不发数据」永久占住一个线程
     let _ = stream.set_read_timeout(Some(HEADER_TIMEOUT));
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
