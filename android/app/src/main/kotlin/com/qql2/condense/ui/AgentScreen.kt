@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,6 +36,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -726,46 +729,105 @@ fun AgentScreen(
             onClear = { QuoteBasket.clear() },
         )
 
-        // ── 输入 ──
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            // 计划模式（S122）：常驻可见而不是收进菜单。它的价值就在"临时想起来用一次"，
-            // 藏起来的开关等于没有。
-            ActionPill(
-                text = if (planFirst) "方案模式" else "先出方案",
-                tone = if (planFirst) PillTone.PRIMARY else PillTone.NORMAL,
-                onClick = { planFirst = !planFirst },
-            )
-            Spacer(Modifier.width(8.dp))
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                modifier = Modifier.weight(1f),
-                placeholder = {
+        // ── 输入（S135）──
+        //
+        // 三件东西，一条基线：新对话 / 圆角输入框 / 发送。
+        // 方案模式从独立按钮折叠成输入框内的一个小开关——它低频，
+        // 不该和「新对话」抢常驻位（用户：新对话的使用频率更高）。
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+            Hairline(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Box(
+                    Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { newSession() }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
-                        if (planFirst) "先让它给方案，不动手…" else "让 Agent 查、整理或改这张图…",
-                        style = Ty.caption(),
+                        "＋ 新对话",
+                        style = Ty.row(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                     )
-                },
-                maxLines = 4,
-                textStyle = Ty.row(),
-            )
-            Spacer(Modifier.width(8.dp))
-            ActionPill(
-                text = if (busy) "运行中…" else "发送",
-                tone = PillTone.PRIMARY,
-                enabled = !busy && draft.isNotBlank(),
-                onClick = {
-                    val t = draft.trim()
-                    draft = ""
-                    run(t)
-                },
-            )
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = {
+                        Text(
+                            if (planFirst) "先让它给方案，不动手…" else "让 Agent 查、整理或改这张图…",
+                            style = Ty.caption(),
+                        )
+                    },
+                    maxLines = 4,
+                    textStyle = Ty.row(),
+                    shape = RoundedCornerShape(24.dp),
+                    // 方案模式折叠成输入框里的一个小开关：低频动作降级到工具位，
+                    // 但保留可发现性（开启时主色 + 淡底，占位文案也跟着变）。
+                    trailingIcon = {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (planFirst) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                                .clickable { planFirst = !planFirst }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                "方案",
+                                style = Ty.caption(),
+                                color = if (planFirst) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            )
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+                Spacer(Modifier.width(8.dp))
+                val canSend = !busy && draft.isNotBlank()
+                Box(
+                    Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            if (canSend) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        .clickable(enabled = canSend) {
+                            val t = draft.trim()
+                            draft = ""
+                            run(t)
+                        }
+                        .padding(horizontal = 18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (busy) "运行中…" else "发送",
+                        style = Ty.row(),
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (canSend) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    )
+                }
+            }
         }
     }
 }
