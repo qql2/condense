@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -151,6 +152,8 @@ fun AgentScreen(
     var sessions by remember { mutableStateOf(listOf<AgentSessionFile>()) }
     var showHistory by remember { mutableStateOf(false) }
     var saveErr by remember { mutableStateOf<String?>(null) }
+    /** S138：当前展开了操作条的那条消息；null = 全收起。同时只许开一条。 */
+    var actionsFor by remember { mutableStateOf<Long?>(null) }
     /**
      * 计划模式（S122）：先出方案，不动手。
      *
@@ -213,6 +216,7 @@ fun AgentScreen(
         turns = emptyList()
         err = null
         showHistory = false
+        actionsFor = null
     }
 
     fun openSession(s: AgentSessionFile) {
@@ -224,6 +228,7 @@ fun AgentScreen(
         turns = s.turns.map { t -> t.copy(id = nextTurnId.incrementAndGet()) }
         err = null
         showHistory = false
+        actionsFor = null
     }
 
     fun deleteSession(id: String) {
@@ -712,6 +717,11 @@ fun AgentScreen(
                                 clipboard.setText(AnnotatedString(text))
                                 Haptics.confirm(view)
                             },
+                            expanded = actionsFor == t.id,
+                            onToggleExpand = {
+                                actionsFor = if (actionsFor == t.id) null else t.id
+                            },
+                            onDone = { actionsFor = null },
                         )
                     }
                     if (busy) {
@@ -871,6 +881,7 @@ fun AgentScreen(
                                 if (canSend) {
                                     val t = draft.trim()
                                     draft = ""
+                                    actionsFor = null
                                     run(t)
                                 }
                             },
@@ -933,7 +944,18 @@ private fun AgentBubble(
     onConfirmAll: () -> Unit,
     onToggleQuote: (Quote) -> Unit,
     onCopy: (String) -> Unit,
+    /** S138：这一条的操作条是否展开。状态提到列表层，同时只许开一条。 */
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onDone: () -> Unit,
 ) {
+    // 单击展开、长按选字。用 **indication = null** 的纯 clickable：不带涟漪，
+    // 也不注册 onLongClick——长按要完整留给内层 SelectionContainer。
+    val tap = Modifier.clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onClick = onToggleExpand,
+    )
     if (turn.role == "user") {
         Column(
             Modifier.fillMaxWidth(),
@@ -951,22 +973,30 @@ private fun AgentBubble(
                     onToggle = onToggleQuote,
                 )
             }
-            SelectionContainer {
-                Text(
-                    turn.text,
-                    style = Ty.row(),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier
-                        .widthIn(max = 300.dp)
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+            Box(tap) {
+                SelectionContainer {
+                    Text(
+                        turn.text,
+                        style = Ty.row(),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier
+                            .widthIn(max = 300.dp)
+                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            if (expanded) {
+                BubbleActions(
+                    quoted = QuoteBasket.has(Quotes.message("", turn.text, "t$slot").key),
+                    onQuote = {
+                        onToggleQuote(Quotes.message("第 $ordinal 条", turn.text, "t$slot"))
+                        onDone()
+                    },
+                    onCopy = { onCopy(turn.text); onDone() },
+                    onDismiss = onDone,
                 )
             }
-            BubbleActions(
-                quoted = QuoteBasket.has(Quotes.message("", turn.text, "t$slot").key),
-                onQuote = { onToggleQuote(Quotes.message("第 $ordinal 条", turn.text, "t$slot")) },
-                onCopy = { onCopy(turn.text) },
-            )
         }
         return
     }
@@ -976,15 +1006,23 @@ private fun AgentBubble(
         // S137：AI 的回答必须能选中——要拿它去核对、去粘到别处、去当下一轮的引用原文。
         // 单独包一层（而不是整列）：下面的提案卡里全是按钮，选中手势会和它们打架。
         if (turn.text.isNotBlank()) {
-            SelectionContainer {
-                Text(turn.text, style = Ty.body())
+            Box(tap) {
+                SelectionContainer {
+                    Text(turn.text, style = Ty.body())
+                }
             }
-            BubbleActions(
-                // 「引用 AI 的回答」= 把这个回合的结论指给下一轮，比复述省事
-                quoted = QuoteBasket.has(Quotes.message("", turn.text, "a$slot").key),
-                onQuote = { onToggleQuote(Quotes.message("AI 的回答", turn.text, "a$slot")) },
-                onCopy = { onCopy(turn.text) },
-            )
+            if (expanded) {
+                BubbleActions(
+                    // 「引用 AI 的回答」= 把这个回合的结论指给下一轮，比复述省事
+                    quoted = QuoteBasket.has(Quotes.message("", turn.text, "a$slot").key),
+                    onQuote = {
+                        onToggleQuote(Quotes.message("AI 的回答", turn.text, "a$slot"))
+                        onDone()
+                    },
+                    onCopy = { onCopy(turn.text); onDone() },
+                    onDismiss = onDone,
+                )
+            }
         }
         // 批量执行：一轮 3~4 条同类改动时，逐条点是纯粹的机械劳动。
         // 但它是"一次性放开 N 道确认门"，所以必须两下确认，且按钮上写清数量。
@@ -1016,42 +1054,59 @@ private fun AgentBubble(
 }
 
 /**
- * 气泡下方那行细操作（S137）：引用 / 复制。
+ * 点气泡后**临时浮出**的一行操作（S138）。
  *
- * 为什么**常驻**而不是「点一下气泡才出现」：`SelectionContainer` 要靠长按起手选字，
- * 气泡上再挂一层 clickable 会和它抢手势——两件事最后会互相弄坏（选中不了，或误触）。
- * 所以选择区只负责选中，引用/复制留在外面，各走各的手势。
+ * S137 把「引用 / 复制」常驻在每条消息下面，九条消息就是九行重复注脚——
+ * 界面被低频动作占满了。现在静止时零操作行：单击气泡展开一条，用完即收。
  *
- * 视觉上压到 11sp / 55% 对比度：它是注脚，不是按钮。主色只在「已引用」时出现一次。
+ * 手势分工：父层 `clickable`（只有 onClick、无涟漪）接单击；内层
+ * `SelectionContainer` 接长按选字。长按不被父层消费，选字照常工作。
+ *
+ * 样式上和常驻注脚相反：既然只出现一次、且是主动呼出的，就给它一块浅底和一枚
+ * 明确的「收起」，让人知道这是临时菜单，不是消息的一部分。
  */
 @Composable
 private fun BubbleActions(
     quoted: Boolean,
     onQuote: () -> Unit,
     onCopy: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f))
+            .padding(horizontal = 10.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            if (quoted) "已引用" else "引用",
+            if (quoted) "取消引用" else "引用",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
             color = if (quoted) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(onClick = onQuote)
-                .padding(horizontal = 2.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 8.dp),
         )
         Text(
             "复制",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(onClick = onCopy)
-                .padding(horizontal = 2.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+        )
+        Text(
+            "收起",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onDismiss)
+                .padding(horizontal = 6.dp, vertical = 8.dp),
         )
     }
 }
