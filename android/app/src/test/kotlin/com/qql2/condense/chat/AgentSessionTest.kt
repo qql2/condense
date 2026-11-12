@@ -277,4 +277,47 @@ class AgentSessionTest {
         val input = AgentCompact.toDigest(s)
         assertTrue("应当截断（长度 ${input.length}）", input.length <= AgentCompact.DIGEST_INPUT_MAX + 20)
     }
+
+    /* ── S139：历史与摘要里必须留下「用户指过哪个对象」 ── */
+
+    private fun withNodeQuote(text: String) = AgentTurn(
+        id = 1, role = "user", text = text,
+        quotes = listOf(
+            Quote(
+                kind = QuoteKind.NODE,
+                node = "「能力是带宽、技能是程序」的类比",
+                label = "「能力是带宽、技能是程序」的类比",
+                text = "状态 正式".repeat(60),
+            ),
+        ),
+    )
+
+    @Test
+    fun `history 里带引用行_删这个节点不再是没对象的裸句子`() {
+        val s = AgentSessionFile(
+            id = "s", title = "t", createdAt = 1, updatedAt = 1,
+            turns = listOf(withNodeQuote("删除这个节点。")),
+        )
+        val h = AgentCompact.historyFor(s)
+        assertTrue(h[0].text.contains("删除这个节点。"))
+        assertTrue("必须写明指的是哪个节点", h[0].text.contains("节点《「能力是带宽、技能是程序」的类比》"))
+    }
+
+    @Test
+    fun `引用行只带身份_不把整段原文搬进历史`() {
+        val s = AgentSessionFile(
+            id = "s", title = "t", createdAt = 1, updatedAt = 1,
+            turns = listOf(withNodeQuote("删除这个节点。")),
+        )
+        assertFalse("塞原文会把历史撑爆", AgentCompact.historyFor(s)[0].text.contains("状态 正式"))
+    }
+
+    @Test
+    fun `待摘要的旧轮次也带引用行`() {
+        val s = longSession(20).copy(
+            turns = longSession(20).turns.toMutableList().also { it[4] = withNodeQuote("删掉这个节点") },
+        )
+        val input = AgentCompact.toDigest(s)
+        assertTrue("压缩后也得留下对象，否则摘要会把指代抹平", input.contains("节点《「能力是带宽、技能是程序」的类比》"))
+    }
 }

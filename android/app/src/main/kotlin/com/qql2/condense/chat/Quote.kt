@@ -190,9 +190,15 @@ object QuoteText {
             objects.forEachIndexed { i, q ->
                 sb.append(i + 1).append(". ")
                 when (q.kind) {
-                    QuoteKind.NODE ->
-                        sb.append("节点《").append(q.node).append("》")
-                            .append(if (q.text.isNotBlank()) "（${q.text}）" else "")
+                QuoteKind.NODE ->
+                    sb.append("节点《").append(q.node).append("》")
+                        .append(if (q.text.isNotBlank()) "（${q.text}）" else "")
+                        // S139：节点引用也要给工具指引。以前只有 STMT 分支有这一句，
+                        // 模型只认得「引用 = 陈述 + footnoteId」，遇到节点引用就回
+                        // 「说标题，或者把那条陈述引用给我」，然后一个 propose 块都不出。
+                        // 真机踩到：用户指着节点说「删除这个节点。」，AI 反复索要节点名。
+                        .append("　（要删它：propose node.delete，title 原样用《》里的节点名；")
+                        .append("要改名：propose node.rename，old 原样用《》里的节点名）")
 
                     QuoteKind.STMT ->
                         sb.append("陈述 · 节点《").append(q.node).append("》")

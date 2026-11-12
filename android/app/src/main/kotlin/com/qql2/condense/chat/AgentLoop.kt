@@ -230,6 +230,26 @@ object AgentLoop {
         "[工具结果 $name]\n" + AgentTools.clip(result)
 
     /**
+     * 一轮结束后把 [firstUser] 与 [assistant] 按正确顺序写进 history（S139）。
+     *
+     * `firstUser` 是**带引用块的完整用户输入**。以前它只作为 `ChatApi.chat` 的最后一个
+     * user 参数出现一次；循环一进第二轮，user 被工具观察覆盖，引用块和用户原话就一起
+     * 从上下文里消失——模型最终答复时什么都指不到，只会回「你没说要删哪个」。
+     *
+     * 只在第一轮插一次：重试、计划催办、步数收尾轮复用同一条，不重复。
+     * 抽成纯函数是为了「引用块在不在第二轮上下文里」这件事能被一条测试锁住。
+     */
+    fun pinTurn(
+        history: MutableList<ChatMsg>,
+        firstUser: String,
+        assistant: String,
+        step: Int,
+    ) {
+        if (step == 1) history += ChatMsg("user", firstUser)
+        history += ChatMsg("assistant", assistant)
+    }
+
+    /**
      * 这一轮是不是"模型只输出思考、正文一个字没有"。
      *
      * 判断放在纯函数里而不是 UI 里：这个失败模式会换说法（"只返回了思考过程"、

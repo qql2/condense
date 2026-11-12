@@ -256,4 +256,47 @@ class AgentLoopTest {
         AgentMemory.clear(root)
         assertEquals("", AgentMemory.read(root))
     }
+
+    /* ── S139：引用块必须活到工具循环的第二轮之后 ── */
+
+    @Test
+    fun `第一轮把带引用块的 user 放在 assistant 之前`() {
+        val h = mutableListOf<ChatMsg>()
+        val full = QuoteText.withQuotes(
+            listOf(Quote(kind = QuoteKind.NODE, node = "个人助理", label = "个人助理")),
+            "删除这个节点。",
+        )
+        AgentLoop.pinTurn(h, full, "我先查一下", step = 1)
+        assertEquals(2, h.size)
+        assertEquals("user", h[0].role)
+        assertEquals("assistant", h[1].role)
+        assertTrue(h[0].text.contains(QuoteText.HEADER))
+        assertTrue(h[0].text.contains("删除这个节点。"))
+    }
+
+    @Test
+    fun `第二轮不再重复插 user_但引用块仍在 history 里`() {
+        val h = mutableListOf<ChatMsg>()
+        val full = QuoteText.withQuotes(
+            listOf(Quote(kind = QuoteKind.NODE, node = "个人助理", label = "个人助理")),
+            "删除这个节点。",
+        )
+        AgentLoop.pinTurn(h, full, "我先查一下", step = 1)
+        AgentLoop.pinTurn(h, full, "再读一遍节点", step = 2)
+        AgentLoop.pinTurn(h, full, "这是最终答案", step = 3)
+        assertEquals("1 条 user + 3 条 assistant", 4, h.size)
+        assertEquals(1, h.count { it.role == "user" })
+        // 模拟最终轮：user 参数是工具观察，但 messages 里引用块没丢
+        val messages = h + ChatMsg("user", "[工具结果 graph.overview]\n2 条悬空边")
+        assertTrue("最终轮的上下文里必须还能看到引用块", messages[0].text.contains(QuoteText.HEADER))
+        assertTrue(messages[0].text.contains("节点《个人助理》"))
+    }
+
+    @Test
+    fun `没有引用时也照样把原话钉在 history 里`() {
+        val h = mutableListOf<ChatMsg>()
+        AgentLoop.pinTurn(h, "看看这张图", "好的", step = 1)
+        assertEquals("user", h[0].role)
+        assertEquals("看看这张图", h[0].text)
+    }
 }

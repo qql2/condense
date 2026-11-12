@@ -430,6 +430,10 @@ fun AgentScreen(
                 // 引用块拼在用户那句话**前面**（S128）：先给对象，再给指令。
                 // 反过来（先指令后附对象）实测模型更容易把"它"当成上文里的别的东西。
                 var pendingInput = QuoteText.withQuotes(quoted, task)
+                // S139：完整用户输入（含引用块）定格一份。循环里 pendingInput 会被
+                // 工具观察覆盖，但这条 user 必须常驻 history——否则模型调一次工具后，
+                // 「删哪个节点」和「删除这个节点」这句指令会一起从上下文里消失。
+                val firstUserInput = pendingInput
                 var step = 0
                 var seenChars = 0
                 /** 计划模式里"只说了一句、什么都没给"的轮数。最多催两次，防死循环。 */
@@ -511,7 +515,10 @@ fun AgentScreen(
                                     )
                                 }
                             }
-                            history += ChatMsg("assistant", reply.visible)
+                            // S139：第一轮把完整 user（含 [用户引用的对象] 块）放进 history，
+                            // 且必须在 assistant 之前。之后每轮的 user 参数仍是工具观察，
+                            // 但 messages 里永远留着「用户指了什么、要做什么」这一段。
+                            AgentLoop.pinTurn(history, firstUserInput, reply.visible, step)
                             if (reply.calls.isEmpty()) {
                                 // 计划模式里模型常先回一句"我先跑诊断"，然后什么工具都没调。
                                 // 直接收尾会给出一份空方案；催它继续，但最多两次。

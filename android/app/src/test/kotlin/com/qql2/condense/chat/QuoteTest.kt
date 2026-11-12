@@ -157,6 +157,20 @@ class QuoteTest {
     }
 
     @Test
+    fun `节点引用要告诉模型用哪个工具_否则它只会回头要节点名`() {
+        // S139 真机：用户指着节点说「删除这个节点。」，AI 反复回
+        // 「没有节点名或引用块我不敢猜」「说标题，或者把那条陈述引用给我」。
+        // 根因之一是 NODE 分支没有工具指引，而 STMT 分支有（注释写着真机踩到过）。
+        val b = QuoteText.block(
+            listOf(Quote(kind = QuoteKind.NODE, node = "个人助理", label = "个人助理", text = "状态 正式")),
+        )
+        assertTrue("必须点名 node.delete，模型才知道出哪个块", b.contains("node.delete"))
+        assertTrue("必须说清 title 从《》里取，否则它会去猜或索要节点名", b.contains("title"))
+        assertTrue(b.contains("节点《个人助理》"))
+        assertFalse("节点引用仍不该伪造 footnoteId", b.contains("footnoteId="))
+    }
+
+    @Test
     fun `同一条消息引用两次只占一格`() {
         val a = msg("t7", "刚才那句")
         QuoteBasket.put(a)

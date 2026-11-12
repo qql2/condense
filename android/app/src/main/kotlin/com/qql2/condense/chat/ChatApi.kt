@@ -83,6 +83,17 @@ class ChatApi(
         if (apiKey.isBlank()) return ChatResult.Fail("还没有填 API Key")
         if (endpoint.isBlank()) return ChatResult.Fail("还没有填接口地址")
 
+        // S139：以前 diag.log 只有 body 长度，出「模型说没收到引用块」这类问题根本无从查起。
+        // 记本轮 user 的结构标记 + 截断正文：一眼能看出引用块在第几轮从 messages 里消失。
+        // 只留前 200 字、换行压平：够定位，又不把整篇知识库写进日志。
+        Diagnostics.append(
+            "chat user ${user.length}字 history=${history.size}条 " +
+                "引用块=${if (QuoteText.HEADER in user) "本轮" else if (history.any { QuoteText.HEADER in it.text }) "在history" else "无"} " +
+                "消息块=${if (QuoteText.MSG_HEADER in user) "本轮" else "无"} " +
+                "工具结果=${if ("[工具结果 " in user) "是" else "否"} " +
+                "| ${user.replace('\n', '⏎').take(200)}"
+        )
+
         val body = buildString {
             append("{\"model\":").append(quote(model))
             append(",\"messages\":[")

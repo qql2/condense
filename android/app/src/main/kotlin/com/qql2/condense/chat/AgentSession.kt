@@ -254,6 +254,29 @@ object AgentCompact {
         return s.turns.size - s.summarized > KEEP_RECENT + 2
     }
 
+    /**
+     * 一句话列出这一轮用户指过的对象（S139）。
+     *
+     * `AgentTurn.quotes` 以前只喂 UI 芯片，history 和摘要里全是裸的 `t.text`。
+     * 于是长会话里「删除这个节点。」连着出现四次，模型看到的是四句没有对象的指令，
+     * 只会越来越确信「用户一直没说是哪一个」。
+     *
+     * 只列身份，不搬原文：引用是「指过去」，把 240 字原文塞进每条历史会挤掉正文。
+     */
+    private fun quoteLine(t: AgentTurn): String {
+        if (t.quotes.isEmpty()) return ""
+        val names = t.quotes.joinToString("、") { q ->
+            when (q.kind) {
+                QuoteKind.NODE -> "节点《${q.node}》"
+                QuoteKind.STMT -> "《${q.node}》里的 ${q.id}"
+                QuoteKind.EDGE -> "《${q.node}》→《${q.to}》"
+                QuoteKind.TURN -> "对话消息「${q.text.take(24)}」"
+                else -> q.node
+            }
+        }
+        return "（这一轮用户指着：$names）"
+    }
+
     /** 待摘要的增量文本：已有摘要 + 未覆盖的旧轮次。 */
     fun toDigest(s: AgentSessionFile): String {
         val end = (s.turns.size - KEEP_RECENT).coerceAtLeast(0)
@@ -266,6 +289,8 @@ object AgentCompact {
         for (t in old) {
             val who = if (t.role == "user") "用户" else "Agent"
             if (t.text.isNotBlank()) sb.append(who).append("：").append(t.text).append('\n')
+            val ql = quoteLine(t)
+            if (ql.isNotBlank()) sb.append(ql).append('\n')
             // 步骤只留"做了什么"，不留结果全文——结果里常有大段节点内容，摘进去等于没压
             if (t.steps.isNotEmpty()) {
                 sb.append("（工具：").append(t.steps.joinToString("、") { it.summary }).append("）\n")
@@ -295,7 +320,11 @@ object AgentCompact {
         s.turns.takeLast(limit).forEach { t ->
             val who = if (t.role == "user") "user" else "assistant"
             // 空正文的轮次也要占位：完全跳过会让模型看不到"它做过一轮工具"
-            out += ChatMsg(who, t.text.ifBlank { "（执行了工具，没有文字结论）" })
+            // S139：引用对象跟着这一轮走，别让「删除这个节点。」变成没头没尾的一句
+            val ql = quoteLine(t)
+            val body = t.text.ifBlank { "（执行了工具，没有文字结论）" } +
+                if (ql.isBlank()) "" else "\n" + ql
+            out += ChatMsg(who, body)
         }
         return out
     }
@@ -307,7 +336,8 @@ object AgentCompact {
 必须保留：
 1. 用户说过的**约束与偏好**（"别急着改""清单留子节点""先看再动"）；
 2. 已经得出的**结论与裁决**（哪个节点有重复、哪组不能合、为什么）；
-3. **未完成的事**（提了但没确认的改动、说好要复查的地方）。
+3. **未完成的事**（提了但没确认的改动、说好要复查的地方）；
+4. 用户**指过的对象**（节点名 / 脚注 id）与那句指令的对应关系，别把「删这个节点」压成没有对象的裸句子。
 
 可以丢：工具调用的细节数字、被推翻的中间判断、寒暄。
 摘要控制在 300 字内，用「· 」分隔的几条，不要分段。
