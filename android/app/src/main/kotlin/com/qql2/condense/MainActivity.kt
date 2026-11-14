@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.qql2.condense.ui.Motion
 import kotlinx.coroutines.delay
+import android.content.Intent
 import android.os.Bundle
 import java.io.File
 import androidx.activity.ComponentActivity
@@ -137,11 +138,28 @@ import kotlinx.coroutines.withContext
  * 又会出现「数据页说 537、脑图里只有 500」这种一眼看不出原因的分歧。
  */
 class MainActivity : ComponentActivity() {
+
+    /**
+     * S140：结果通知里写了「点开看过程」，就真的把提取面板展开。
+     * 状态在进程级 `ExtractRunner` 里，冷启动先设好，DataScreen 组合时读到的就是 true。
+     */
+    private fun handleOpenExtract(i: Intent?) {
+        if (i?.getBooleanExtra(ExtractService.EXTRA_OPEN_EXTRACT, false) == true) {
+            ExtractRunner.showState.value = true
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleOpenExtract(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 诊断流水账落在私有目录：vivo 那类 ROM 会把第三方应用的 logcat 全部吞掉，
         // 没有它就只能靠「感觉慢不慢」。放在 setContent 之前，越早开始记越好。
         Diagnostics.init(filesDir)
+        handleOpenExtract(intent)
         enableEdgeToEdge()
         // 全面屏（S69）：把窗口铺进挖孔/刘海区域。
         //

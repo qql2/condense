@@ -1621,7 +1621,11 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         // 用 applicationContext：提取能跑十几分钟，Activity 期间可能被回收，
         // 通知/服务调用不该攥着一个可能已销毁的 Activity。
         val appCtx = ctx.applicationContext
-        fun pushNotif(text: String) = ExtractService.update(appCtx, text)
+        // 通知标题也是状态：出现过失败就一直带「提取出现问题」，
+        // 直到整批结束——不能下一篇一开始又变回「正在提取」把错误盖掉。
+        var notifTitle = "正在提取"
+        fun pushNotif(text: String, title: String? = null) =
+            ExtractService.update(appCtx, text, title ?: notifTitle)
         // S57：S56 在 Realme 上 4/4 复现——点完提取只要切走（哪怕 30 秒），
         // 回来那一秒连接就被系统 abort。提取一开始就抬成前台服务，
         // 让这几分钟里进程一直保持前台优先级。
@@ -1649,6 +1653,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             // 以前 ChatApi/nodesDir/rawDir 抛异常时 finally 根本不执行——busy 不复位、
             // 通知不撤、错误不显示，按钮永远显示「提取中…」。
             var tally = ExtractTally()
+            var fatal: String? = null
             try {
                 val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
                 // S53：把 api 暴露给「停止」按钮和超时看门狗，好让它们能真正断开连接。
@@ -1697,6 +1702,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         val why = e.message ?: e.javaClass.simpleName
                         extract = failOne(extract, i, m.name, why)
                         tally = tally.fail(m.name, why)
+                        notifTitle = "提取出现问题"
                         pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$why")
                         continue
                     }
@@ -1819,6 +1825,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     if (rejected != null) {
                         extract = failOne(extract, i, m.name, rejected)
                         tally = tally.fail(m.name, rejected)
+                        notifTitle = "提取出现问题"
                         pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$rejected")
                         continue
                     }
@@ -1882,6 +1889,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         val why = e.message ?: e.javaClass.simpleName
                         extract = failOne(extract, i, m.name, why)
                         tally = tally.fail(m.name, why)
+                        notifTitle = "提取出现问题"
                         pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$why")
                     }
                     refresh()
@@ -1889,9 +1897,12 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             } catch (e: CancellationException) {
                 extract = extract?.copy(cancelled = true, finished = true)
                 throw e
+            } catch (e: Exception) {
+                // S140：初始化在 try 里了，抛异常也要留下一句人能看懂的话，
+                // 而不是让通知和按钮永远停在「提取中」。
+                fatal = e.message ?: e.javaClass.simpleName
+                runCatching { Diagnostics.append("extract 异常终止：$fatal") }
             } finally {
-                // S57：成功、失败、取消都走这里，通知不能留在栏里假装还在跑。
-                ExtractService.stop(appCtx)
                 busy = false
                 // S51：每次提取留一行账。diag.log 是唯一能事后回答
                 // 「这次为什么一条关系都没有」的地方——vivo 屏蔽第三方 logcat。
@@ -1904,12 +1915,23 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 }
                 onChanged()
                 val wasCancelled = extract?.cancelled ?: false
-                if (!wasCancelled) extract = extract?.copy(
+                extract = extract?.copy(
                     finished = true,
                     streamPhase = StreamPhase.DONE,
                 )
-                isErr = tally.failed.isNotEmpty()
-                msg = extractSummary(tally, wasCancelled)
+                // S140：成功 / 失败 / 停止 / 异常四种结局都贴一条明确终态通知，
+                // 再停服务放锁。文案来自纯函数，不让通知栏和面板说两样话。
+                val f = fatal
+                val (nTitle, nText) = if (f != null) {
+                    "提取异常" to "任务中断：${f.take(120)}（点开看过程）"
+                } else {
+                    extractFinishNotice(
+                        extract ?: ExtractRun(total = targets.size, finished = true),
+                    )
+                }
+                ExtractService.finish(appCtx, nTitle, nText)
+                isErr = tally.failed.isNotEmpty() || f != null
+                msg = if (f != null) "提取异常终止：$f" else extractSummary(tally, wasCancelled)
             }
         }
     }
@@ -2075,7 +2097,13 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 onCancel = {
                     activeApi?.cancel()
                     extractJob?.cancel()
-                    ExtractService.stop(ctx)
+                    // 这里只改通知文案，**不撤前台服务**：正在等模型的那一篇还要完整收尾
+                    // （S35 的口径，钱已经花了）。真正的停服务/终态通知在 finally。
+                    ExtractService.update(
+                        ctx.applicationContext,
+                        "正在停止：等这一篇收尾后结束",
+                        "正在停止",
+                    )
                 },
                 onDismiss = { showExtract = false },
             )
