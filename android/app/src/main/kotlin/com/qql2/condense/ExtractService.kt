@@ -39,7 +39,15 @@ import android.os.PowerManager
  * 旧版标题永远写死「正在提取」、`setOngoing(true)`，且失败分支既不推也不收尾，
  * 于是报错后通知栏仍显示「正在提取 · 等模型」，直到整批跑完才突然消失。
  * 现在进行中推送由**任务循环**（不是 Composable 的 LaunchedEffect）负责，
- * 结束统一走 [finish]：换成一条能滑走、能点开的结果通知，再停服务放锁。
+ * 结束统一走 [finish]：贴一条能滑走、能点开的结果通知，再停服务放锁。
+ *
+ * ## S140 真机修正：结果通知必须换一个 ID
+ *
+ * 第一版把结果通知也贴到前台服务用的 2001，靠 `STOP_FOREGROUND_DETACH` 保留。
+ * 真机（RMX3357 / ColorOS 13）实测：服务停止后系统仍把 2001 清掉了，
+ * 通知栏什么都不剩，用户还是分不清跑完还是报错。
+ * 现在进行中用 2001、结果用 2002：前台服务无论 REMOVE 还是 DETACH，
+ * 都碰不到那条结果通知。
  *
  * ## 不用 WorkManager
  *
@@ -51,6 +59,8 @@ class ExtractService : Service() {
     companion object {
         private const val CHANNEL_ID = "extract_progress"
         private const val NOTIF_ID = 2001
+        /** 结果通知独立 ID：别和前台服务通知共用一个，服务停止会被系统一起清掉。 */
+        private const val RESULT_NOTIF_ID = 2002
         private const val EXTRA_TEXT = "text"
         private const val EXTRA_TITLE = "title"
 
@@ -61,25 +71,13 @@ class ExtractService : Service() {
         @Volatile
         private var running = false
 
-        /**
-         * S140：终态通知要留在通知栏。服务 onDestroy 时就不能用
-         * `STOP_FOREGROUND_REMOVE`（那会把刚贴的结果一起删掉），得用 DETACH。
-         */
-        @Volatile
-        private var keepResult = false
-
-        /** 终态文案：给「finish 先于 onStartCommand」的竞态兑底用。 */
-        @Volatile
-        private var finalTitle: String? = null
-        @Volatile
-        private var finalText: String? = null
-
         fun start(ctx: Context, text: String, title: String = "正在提取") {
             ensureChannel(ctx)
             running = true
-            keepResult = false
-            finalTitle = null
-            finalText = null
+            // 新的一炉开始，上一炉的结果通知不该继续挂着误导人。
+            runCatching {
+                ctx.getSystemService(NotificationManager::class.java)?.cancel(RESULT_NOTIF_ID)
+            }
             val i = Intent(ctx, ExtractService::class.java)
                 .putExtra(EXTRA_TEXT, text)
                 .putExtra(EXTRA_TITLE, title)
@@ -115,22 +113,19 @@ class ExtractService : Service() {
         }
 
         /**
-         * 终态（S140）：把常驻通知换成一条明确写「完成 / 失败 / 已停止」的结果通知，
-         * 然后停掉服务释放 CPU/Wi-Fi 锁。
+         * 终态（S140）：贴一条明确写「完成 / 失败 / 已停止」的结果通知，撤掉进行中那条，
+         * 然后停服务释放 CPU/Wi-Fi 锁。
          *
-         * 为什么不再 `cancel(NOTIF_ID)`：用户回到手机时任务已经结束，
-         * 栏里什么都不剩，他分不清是跑完了、报错了还是被掐了。
-         * 结果通知 `setOngoing(false)`，能滑走、点开回面板。
+         * 结果通知用独立 ID 且 `setOngoing(false)`：能滑走、点开回面板，
+         * 也不会被前台服务的 stopForeground 连带清掉（真机实测过）。
          */
         fun finish(ctx: Context, title: String, text: String) {
             ensureChannel(ctx)
             running = false
-            keepResult = true
-            finalTitle = title
-            finalText = text
             runCatching {
-                ctx.getSystemService(NotificationManager::class.java)
-                    ?.notify(NOTIF_ID, build(ctx, title, text, ongoing = false))
+                val nm = ctx.getSystemService(NotificationManager::class.java)
+                nm?.notify(RESULT_NOTIF_ID, build(ctx, title, text, ongoing = false))
+                nm?.cancel(NOTIF_ID)
             }
             runCatching { ctx.stopService(Intent(ctx, ExtractService::class.java)) }
         }
@@ -227,9 +222,10 @@ class ExtractService : Service() {
         // 而 running=false 让后续 update 全部失效——通知永久残留。
         if (!running) {
             // 仍要满足「startForegroundService 后 5 秒内必须 startForeground」的硬要求，
-            // 否则系统会判前台服务没起来直接杀进程。贴终态内容 → DETACH 保留 → stopSelf。
+            // 否则系统会判前台服务没起来直接杀进程。贴一条中性通知再立刻移除；
+            // 结果通知在 2002，不参与前台服务生命周期。
             runCatching {
-                val n = build(this, finalTitle ?: "提取已结束", finalText ?: "点开看结果", ongoing = false)
+                val n = build(this, "提取已结束", "这炉已经收尾", ongoing = false)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                 } else {
@@ -237,10 +233,10 @@ class ExtractService : Service() {
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_DETACH)
+                stopForeground(STOP_FOREGROUND_REMOVE)
             } else {
                 @Suppress("DEPRECATION")
-                stopForeground(false)
+                stopForeground(true)
             }
             stopSelf()
             return START_NOT_STICKY
@@ -271,15 +267,13 @@ class ExtractService : Service() {
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
         wakeLock = null
         wifiLock = null
-        // 终态通知是直接 notify 出来的结果，不该被 stopForeground 顺手删掉。
+        // 只清进行中那条（2001）。结果通知在 2002，独立 ID，不受这里影响。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(if (keepResult) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
+            stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
-            // 旧 API 的布尔参数是「是否移除通知」，与新版语义正好相反。
             @Suppress("DEPRECATION")
-            stopForeground(!keepResult)
+            stopForeground(true)
         }
-        keepResult = false
         super.onDestroy()
     }
 }
