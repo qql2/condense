@@ -319,6 +319,21 @@ class ChatApiTest {
     }
 
     @Test
+    fun `chat 流式同时关思考时_两个开关都要在请求体里`() {
+        // Agent 的 S92 重试路径：关掉思考 + 流式，两个开关都不能被对方挤掉。
+        val url = startServer(200, sse("""{"choices":[{"delta":{"content":"答"}}]}"""))
+        val r = ChatApi(url, "k", "m").chat(
+            "s", emptyList(), "q", thinking = false, stream = true,
+        )
+        assertEquals("答", (r as ChatResult.Ok).reply)
+        assertTrue("流式开关丢了：${lastBody.get()}", lastBody.get().contains("\"stream\":true"))
+        assertTrue(
+            "关思考开关丢了：${lastBody.get()}",
+            lastBody.get().contains("\"thinking\":{\"type\":\"disabled\"}"),
+        )
+    }
+
+    @Test
     fun `网关忽略 stream 时_回退路径也把思考与正文推给 UI`() {
         val url = startServer(
             200,

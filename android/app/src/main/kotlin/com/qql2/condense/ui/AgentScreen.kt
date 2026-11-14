@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -82,6 +83,7 @@ import com.qql2.condense.chat.QuoteKind
 import com.qql2.condense.chat.QuoteText
 import com.qql2.condense.chat.AiJobs
 import com.qql2.condense.chat.ChatApi
+import com.qql2.condense.chat.ChatDelta
 import com.qql2.condense.chat.ChatMsg
 import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
@@ -132,6 +134,13 @@ fun AgentScreen(
     var turns by remember { mutableStateOf(listOf<AgentTurn>()) }
     var draft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    // S140：当前这一轮的实时数据流。只存尾部窗口 + 累计字数，不进会话文件、不落盘。
+    var liveThinking by remember { mutableStateOf("") }
+    var liveText by remember { mutableStateOf("") }
+    var liveThinkingChars by remember { mutableStateOf(0) }
+    var liveTextChars by remember { mutableStateOf(0) }
+    var livePhase by remember { mutableStateOf(StreamPhase.IDLE) }
+    var liveHasThinking by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     var showMemory by remember { mutableStateOf(false) }
     var memoryText by remember { mutableStateOf("") }
@@ -390,6 +399,68 @@ fun AgentScreen(
         val quoted = QuoteBasket.items.toList()
         turns = turns + AgentTurn(id, "user", task, quotes = quoted)
 
+        // S140：流式只换「怎么读」，整段收齐后仍由 AgentProtocol.parse 解析。
+        // 这里只把逐帧原文搬到主线程 state 给用户看：半截 ```condense 围栏
+        // 绝不能提前送进协议解析（task_plan.md:1635 的旧提醒）。
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val thinkBuf = StringBuilder()
+        val textBuf = StringBuilder()
+        var lastPush = 0L
+        var lastAttempt = 0
+        fun clearLive() {
+            thinkBuf.clear()
+            textBuf.clear()
+            lastAttempt = 0
+            lastPush = 0L
+            liveThinking = ""
+            liveText = ""
+            liveThinkingChars = 0
+            liveTextChars = 0
+            livePhase = StreamPhase.IDLE
+            liveHasThinking = false
+        }
+        fun onStream(d: ChatDelta) {
+            if (d.attempt != lastAttempt) {
+                lastAttempt = d.attempt
+                thinkBuf.clear()
+                textBuf.clear()
+                lastPush = 0L
+                // 重连后模型从头重发：UI 也要立刻清，不然会看到重复前缀。
+                mainHandler.post {
+                    liveThinking = ""
+                    liveText = ""
+                    liveThinkingChars = 0
+                    liveTextChars = 0
+                    liveHasThinking = false
+                    livePhase = StreamPhase.IDLE
+                }
+            }
+            val isThink = d.kind == ChatDelta.Kind.THINK
+            val buf = if (isThink) thinkBuf else textBuf
+            buf.append(d.chunk)
+            if (buf.length > AGENT_LIVE_TAIL_CHARS) {
+                buf.delete(0, buf.length - AGENT_LIVE_TAIL_CHARS)
+            }
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastPush >= 600) {
+                lastPush = nowMs
+                val th = thinkBuf.toString()
+                val tx = textBuf.toString()
+                val phase = if (isThink) StreamPhase.THINKING else StreamPhase.WRITING
+                val hChars = d.thinkingChars
+                val tChars = d.textChars
+                mainHandler.post {
+                    liveThinking = th
+                    liveText = tx
+                    liveThinkingChars = hChars
+                    liveTextChars = tChars
+                    livePhase = phase
+                    liveHasThinking = hChars > 0
+                }
+            }
+        }
+        clearLive()
+
         AiJobs.scope.launch {
             try {
                 val memBlock = withContext(Dispatchers.IO) { AgentMemory.promptBlock(libraryRoot) }
@@ -465,14 +536,20 @@ fun AgentScreen(
                 while (true) {
                     step++
                     var planReady = false
+                    // 每一轮重新起一条流：中间轮上一步的原文不能留到下一步。
+                    clearLive()
                     var r = withContext(Dispatchers.IO) {
-                        api.chat(system, history.toList(), pendingInput)
+                        api.chat(
+                            system, history.toList(), pendingInput,
+                            stream = true, onDelta = { d -> onStream(d) },
+                        )
                     }
                     logResult(r)
                     // 有些推理模型会把整轮预算用在"思考"上，正文一个字都没有。
                     // 对工具循环来说那是死信：不能直接当作整轮失败丢掉（用户会看到
                     // 一条错误然后什么都没发生）。关掉思考重试一次，并在输入里说清要什么。
                     if (r is ChatResult.Fail && AgentLoop.shouldRetryWithoutThinking(r.reason)) {
+                        clearLive()
                         r = withContext(Dispatchers.IO) {
                             api.chat(
                                 system = system,
@@ -480,6 +557,7 @@ fun AgentScreen(
                                 user = pendingInput +
                                     "\n\n（上一轮只输出了思考过程、没有正文。这一轮直接给正文或工具块，不要只思考。）",
                                 thinking = false,
+                                stream = true, onDelta = { d -> onStream(d) },
                             )
                         }
                         logResult(r)
@@ -602,8 +680,13 @@ fun AgentScreen(
                                 if (stop == AgentLoop.Stop.STEP_LIMIT || stop == AgentLoop.Stop.BUDGET) {
                                     obs.append(AgentPrompt.WRAP_UP)
                                     // 给模型最后一次说话的机会：不再执行它的工具，只要结论
+                                    clearLive()
                                     val wrap = withContext(Dispatchers.IO) {
-                                        api.chat(system, history.toList(), obs.toString() + "\n\n" + AgentPrompt.WRAP_UP)
+                                        api.chat(
+                                            system, history.toList(),
+                                            obs.toString() + "\n\n" + AgentPrompt.WRAP_UP,
+                                            stream = true, onDelta = { d -> onStream(d) },
+                                        )
                                     }
                                     if (wrap is ChatResult.Ok) {
                                         val w = AgentProtocol.parse(wrap.reply)
@@ -629,6 +712,7 @@ fun AgentScreen(
                 err = "Agent 出错：${e.message ?: e.javaClass.simpleName}"
             } finally {
                 busy = false
+                livePhase = StreamPhase.DONE
             }
         }
     }
@@ -732,7 +816,16 @@ fun AgentScreen(
                         )
                     }
                     if (busy) {
-                        item { ThinkingLine() }
+                        item {
+                            LiveStreamCard(
+                                thinking = liveThinking,
+                                text = liveText,
+                                thinkingChars = liveThinkingChars,
+                                textChars = liveTextChars,
+                                phase = livePhase,
+                                hasThinking = liveHasThinking,
+                            )
+                        }
                     }
                 }
             }
@@ -1307,14 +1400,83 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
     }
 }
 
+/** S140：只留最近一段原文。工具协议块本身可能很长，不把整轮输出搬进 Compose state。 */
+private const val AGENT_LIVE_TAIL_CHARS = 1_200
+
+/**
+ * 运行时的「模型实时数据流」（S140）：替代原来那句静态的「Agent 在想…」。
+ *
+ * 两块都是**已经收到的原文**：思考链路来自 reasoning 帧，输出文本来自 content 帧。
+ * 网关不给思考帧时明说没给，不拿正文冒充思考，也不编一句「正在分析」。
+ * 半截的工具协议在输出块里原样可见，但只有整段收齐才会被解析执行。
+ */
 @Composable
-private fun ThinkingLine() {
-    Text(
-        "Agent 在想…",
-        style = Ty.caption(),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(vertical = 4.dp),
-    )
+private fun LiveStreamCard(
+    thinking: String,
+    text: String,
+    thinkingChars: Int,
+    textChars: Int,
+    phase: StreamPhase,
+    hasThinking: Boolean,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .background(
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                RoundedCornerShape(10.dp),
+            )
+            .padding(12.dp),
+    ) {
+        Text("模型实时数据流 · ${phase.label}", style = Ty.body(), fontWeight = FontWeight.Medium)
+        Text(
+            "思考 $thinkingChars 字 / 输出 $textChars 字",
+            style = Ty.caption(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!hasThinking) {
+            Text(
+                "这个网关这次没返回思考帧；下面是模型的原始输出（含工具协议），收齐后才解析。",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        if (thinking.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text("思考链路（最近一段）", style = Ty.caption(), fontWeight = FontWeight.Medium)
+            LiveScroll(thinking)
+        }
+        if (text.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text("输出文本（最近一段）", style = Ty.caption(), fontWeight = FontWeight.Medium)
+            LiveScroll(text)
+        }
+    }
+}
+
+/** 流式文本贴底、可选中：与提取面板的 LiveBlock 同一套语义。 */
+@Composable
+private fun LiveScroll(text: String) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
+    SelectionContainer {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 150.dp)
+                .verticalScroll(scroll)
+                .padding(8.dp),
+        )
+    }
 }
 
 @Composable
