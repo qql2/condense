@@ -70,6 +70,19 @@ enum class ExtractStage(val label: String) {
     DONE("完成"),
 }
 
+/**
+ * 实时数据流当前停在哪一路（S140）。
+ *
+ * 这不是进度：它由「上一帧是什么」决定，模型先思考后输出就一定是 THINKING → WRITING。
+ * 网关不给思考帧时会直接从 IDLE 跳到 WRITING，那是事实，不需要补一段假思考。
+ */
+enum class StreamPhase(val label: String) {
+    IDLE("等第一帧"),
+    THINKING("思考中"),
+    WRITING("输出中"),
+    DONE("已结束"),
+}
+
 /** 一篇的「这次带去了什么」。全部是拼提示词时顺手量出来的事实。 */
 data class PromptFacts(
     val sourceLines: Int = 0,
@@ -110,6 +123,13 @@ data class ExtractRun(
     val streamChars: Int = 0,
     /** 最近一小段原文：让用户看见模型真的在写，而不是盯着不动的进度条。 */
     val streamTail: String = "",
+    // ── S140：思考链路 + 输出文本。都是尾部窗口，只给面板看，不落盘、不进账本。 ──
+    val thinkingChars: Int = 0,
+    val thinkingText: String = "",
+    val streamText: String = "",
+    val streamPhase: StreamPhase = StreamPhase.IDLE,
+    /** 这次请求有没有真的收到思考帧。没有就如实说，不拿正文冒充思考。 */
+    val hasThinking: Boolean = false,
 ) {
     val done: Int get() = doneNames.size
 
@@ -148,11 +168,8 @@ fun ExtractSheet(
         }
     }
 
-    val title = when {
-        run.cancelled -> "已停止"
-        run.finished -> "提取完成"
-        else -> "正在提取"
-    }
+    // S140：全批失败不能再叫「提取完成」，判定在 ExtractReport.kt（有单测）。
+    val title = extractTitle(run)
     val sub = when {
         run.total > 0 -> "第 ${(run.index + 1).coerceAtMost(run.total)} / ${run.total} 篇 · 已用 ${
             secs(if (run.startedAt > 0) now - run.startedAt else 0)
@@ -174,24 +191,46 @@ fun ExtractSheet(
         },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-            // 流式进度（S63）：这是「过程透明」的核心——
+            // 实时数据流（S140）：把大模型返回的两条流都摊开。
             // 非流式时这几个字永远不会出现，用户只能看到一个不动的进度条，
             // 22 分钟里没有任何证据说明模型到底在干活还是已经死了。
-            if (!run.finished && run.streamChars > 0) {
-                Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+            // 两段都是**已经收到的原文**，不是估算、不是动画；没给思考帧就明说没给。
+            if (run.thinkingChars > 0 || run.streamChars > 0) {
+                Section(
+                    head = if (run.finished || run.cancelled) "模型数据流" else "实时数据流",
+                    hint = "${run.streamPhase.label} · 思考 ${run.thinkingChars} 字 / 正文 ${run.streamChars} 字",
+                    defaultOpen = true,
+                ) {
                     Text(
-                        "模型正在回… 已收 ${run.streamChars} 字",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        "网关逐帧发回来的原文。正文是待解析的 JSON，没写完时就是不完整的。",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (run.streamTail.isNotBlank()) {
+                    if (!run.hasThinking) {
                         Text(
-                            run.streamTail,
-                            style = MaterialTheme.typography.labelSmall,
+                            "这个网关这次没有返回思考帧，只有下面的输出文本流。",
+                            style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 4.dp),
                         )
+                    }
+                    if (run.thinkingText.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "思考链路 · 最近 ${run.thinkingText.length} 字",
+                            style = Ty.caption(),
+                            fontWeight = FontWeight.Medium,
+                        )
+                        LiveBlock(run.thinkingText)
+                    }
+                    if (run.streamText.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "输出文本 · 最近 ${run.streamText.length} 字",
+                            style = Ty.caption(),
+                            fontWeight = FontWeight.Medium,
+                        )
+                        LiveBlock(run.streamText)
                     }
                 }
             }
@@ -487,6 +526,41 @@ private fun Section(
             )
         }
         if (open) body()
+    }
+}
+
+/**
+ * 流式文本块：自动贴到底部（模型在往下写），可选中复制。
+ *
+ * 为什么单独一块而不是复用 MonoBlock：提示词/最终回复是**静态**的，
+ * 用户会自己往上翻；流是**持续追加**的，不自动跟到底就永远停在最前面几行。
+ */
+@Composable
+private fun LiveBlock(text: String) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(text) {
+        scroll.scrollTo(scroll.maxValue)
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SelectionContainer {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .heightIn(max = 150.dp)
+                    .verticalScroll(scroll)
+                    .padding(10.dp),
+            )
+        }
     }
 }
 

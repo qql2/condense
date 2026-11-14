@@ -157,3 +157,50 @@ fun stepStates(run: ExtractRun): List<StepState> = List(run.total) { i ->
         else -> StepState.TODO
     }
 }
+
+// ── S140：面板标题 / 通知文案 ──────────────────────────────────────────
+// 全是纯函数：这些字要出现在通知栏，用户不在 App 里也能看见，说错比不显示更糟。
+
+/**
+ * 面板标题。旧版只看 `cancelled / finished`，于是**整批全失败**也写「提取完成」——
+ * 错误被挤到卡片底部一行小字里。判定放这里，配单测锁住。
+ */
+fun extractTitle(run: ExtractRun): String = when {
+    run.cancelled -> "已停止"
+    !run.finished -> "正在提取"
+    run.total > 0 && run.failed.size >= run.total -> "提取失败"
+    run.failed.isNotEmpty() -> "提取完成（${run.failed.size} 篇失败）"
+    else -> "提取完成"
+}
+
+/**
+ * 进行中通知的一行。只报已经发生的事实（第几篇、哪一段、真收到了多少字），
+ * 不按时间插值——S35 已经否掉过假进度条。
+ */
+fun extractNotifLine(
+    index: Int,
+    total: Int,
+    stage: ExtractStage,
+    thinkingChars: Int,
+    textChars: Int,
+): String = buildString {
+    append("第 ").append((index + 1).coerceAtMost(total.coerceAtLeast(1)))
+        .append(" / ").append(total).append(" 篇 · ").append(stage.label)
+    if (thinkingChars > 0 || textChars > 0) {
+        append(" · 已收 ")
+        if (thinkingChars > 0) append("思考 ").append(thinkingChars).append(" 字 / ")
+        append("正文 ").append(textChars).append(" 字")
+    }
+}
+
+/** 终态通知的标题 + 正文。返回 Pair 而不是两处各拼一次，免得标题和正文说反。 */
+fun extractFinishNotice(run: ExtractRun): Pair<String, String> = when {
+    run.cancelled ->
+        "已停止" to "完成 ${run.done} / ${run.total} 篇，失败 ${run.failed.size} 篇（点开看过程）"
+    run.total > 0 && run.failed.size >= run.total ->
+        "提取失败" to "全部 ${run.total} 篇失败：${run.failed.firstOrNull().orEmpty().take(90)}（点开看原因）"
+    run.failed.isNotEmpty() ->
+        "提取完成（${run.failed.size} 篇失败）" to
+            "完成 ${run.done} / ${run.total} 篇 · ${run.failed.first().take(90)}（点开看原因）"
+    else -> "提取完成" to "完成 ${run.done} / ${run.total} 篇（点开看过程）"
+}

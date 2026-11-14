@@ -238,4 +238,66 @@ class ExtractReportTest {
     fun `网关失败原因原样交给用户`() {
         assertEquals("网络断了", extractRejectReason(ChatResult.Fail("网络断了")))
     }
+
+    // ────────────── S140：标题与通知不许说错话 ──────────────
+
+    @Test
+    fun `整批全失败时标题必须是提取失败`() {
+        val run = ExtractRun(
+            total = 2, finished = true,
+            failed = listOf("A：证书错误", "B：超时"),
+        )
+        // 旧版只看 finished，一律显示「提取完成」——错误被挤到卡片底部一行小字。
+        assertEquals("提取失败", extractTitle(run))
+        val (title, text) = extractFinishNotice(run)
+        assertEquals("提取失败", title)
+        assertTrue("通知要带上失败：$text", text.contains("全部 2 篇失败"))
+        assertTrue("通知要带第一个原因：$text", text.contains("证书错误"))
+    }
+
+    @Test
+    fun `部分失败时标题要报出失败篇数`() {
+        val run = ExtractRun(
+            total = 3, finished = true,
+            doneNames = listOf("A", "B"),
+            failed = listOf("C：空回复"),
+        )
+        assertEquals("提取完成（1 篇失败）", extractTitle(run))
+        assertEquals("提取完成（1 篇失败）", extractFinishNotice(run).first)
+    }
+
+    @Test
+    fun `停止优先于失败_运行中只说正在提取`() {
+        assertEquals(
+            "已停止",
+            extractTitle(ExtractRun(total = 2, finished = true, cancelled = true, failed = listOf("A：x"))),
+        )
+        assertEquals("正在提取", extractTitle(ExtractRun(total = 2)))
+        assertEquals("提取完成", extractTitle(ExtractRun(total = 1, finished = true, doneNames = listOf("A"))))
+    }
+
+    @Test
+    fun `进行中通知只报已发生的事实`() {
+        assertEquals("第 2 / 5 篇 · 等模型", extractNotifLine(1, 5, ExtractStage.WAIT, 0, 0))
+        assertEquals(
+            "第 2 / 5 篇 · 等模型 · 已收 思考 30 字 / 正文 120 字",
+            extractNotifLine(1, 5, ExtractStage.WAIT, 30, 120),
+        )
+        assertEquals(
+            "第 2 / 5 篇 · 解析落盘 · 已收 正文 120 字",
+            extractNotifLine(1, 5, ExtractStage.APPLY, 0, 120),
+        )
+    }
+
+    @Test
+    fun `停止的终态通知要说清完成与失败篇数`() {
+        val run = ExtractRun(
+            total = 4, finished = true, cancelled = true,
+            doneNames = listOf("A"), failed = listOf("B：断网"),
+        )
+        val (title, text) = extractFinishNotice(run)
+        assertEquals("已停止", title)
+        assertTrue(text.contains("完成 1 / 4 篇"))
+        assertTrue(text.contains("失败 1 篇"))
+    }
 }

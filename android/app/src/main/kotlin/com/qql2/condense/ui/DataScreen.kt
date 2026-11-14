@@ -1408,6 +1408,9 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
  * 但远早于「让人等一小时」—— 实测出现过 5055 秒才抛超时的情形。 */
 private const val EXTRACT_HARD_TIMEOUT_MS = 20 * 60 * 1000L
 
+/** S140：面板只保留两路流最近这么多字。正文可能是几万字 JSON，不能全量塞进 Compose state。 */
+private const val LIVE_TAIL_CHARS = 1_200
+
 @Composable
 private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: () -> Unit) {
     val ctx = LocalContext.current
@@ -1588,18 +1591,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
      *     半途丢掉比多等十几秒更糟（那次调用已经付过钱了）；
      *  3. 每篇开始前先量一遍原文（行数、疑似噪声行），**发出去之前**就能看到。
      */
-    // S57：提取状态一变就更新**同一条**常驻通知，不重新弹一条。
-    // 用具体字段做 key，避免每次 copy 都刷一遍（那会持续唤醒通知栏）。
-    val notifRun = extract
-    LaunchedEffect(notifRun?.index, notifRun?.stage, notifRun?.total, busy, showExtract) {
-        val r = notifRun ?: return@LaunchedEffect
-        if (busy && showExtract && !r.finished && !r.cancelled) {
-            ExtractService.update(
-                ctx,
-                "第 ${(r.index + 1).coerceAtMost(r.total)} / ${r.total} 篇 · ${r.stage.label}",
-            )
-        }
-    }
+    // S140：通知推送从这里的 LaunchedEffect 搬进 runExtract 的任务循环。
+    // 旧版带 `showExtract` 条件：切 tab（组合被摘）或收起面板后就再也不 notify，
+    // 前台服务还在后台跑，通知却定格在最后一次文案——这正是「出错还显示提取中」的一半原因。
 
     fun runExtract(targets: List<CoreOps.Material>) {
         if (targets.isEmpty()) return
@@ -1624,10 +1618,14 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             log = listOf("${clock(t0)} 开始，共 ${targets.size} 篇"),
         )
         showExtract = true
+        // 用 applicationContext：提取能跑十几分钟，Activity 期间可能被回收，
+        // 通知/服务调用不该攥着一个可能已销毁的 Activity。
+        val appCtx = ctx.applicationContext
+        fun pushNotif(text: String) = ExtractService.update(appCtx, text)
         // S57：S56 在 Realme 上 4/4 复现——点完提取只要切走（哪怕 30 秒），
         // 回来那一秒连接就被系统 abort。提取一开始就抬成前台服务，
         // 让这几分钟里进程一直保持前台优先级。
-        ExtractService.start(ctx, "第 1 / ${targets.size} 篇 · 准备")
+        ExtractService.start(appCtx, extractNotifLine(0, targets.size, ExtractStage.PREPARE, 0, 0))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -1635,17 +1633,29 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         }
         // 流式节流：IO 线程算时间戳，主线程写 state
         var lastDeltaPush = 0L
+        var lastNotifPush = 0L
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        // S140：两路流的尾部窗口只在 IO 线程累加；主线程只接 600ms 一次的快照。
+        // 只保留最近 LIVE_TAIL_CHARS 字，长 JSON 不会把整块状态搬来搬去。
+        val thinkingBuf = StringBuilder()
+        val textBuf = StringBuilder()
+        var lastAttempt = 0
+        fun appendTail(sb: StringBuilder, chunk: String) {
+            sb.append(chunk)
+            if (sb.length > LIVE_TAIL_CHARS) sb.delete(0, sb.length - LIVE_TAIL_CHARS)
+        }
         extractJob = scope.launch {
-            val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
-            // S53：把 api 暴露给「停止」按钮和超时看门狗，好让它们能真正断开连接。
-            activeApi = api
-            // 累计账本从 runExtract 里搬进 ExtractTally（S112）：纯数据 + 纯函数才测得了。
-            // 以前这九个计数器加一段 buildString 嵌在 finally 里，没有任何自动化保护。
+            // 账本要在 finally 里读得到，所以放在 try 外。S140：连初始化也进 try，
+            // 以前 ChatApi/nodesDir/rawDir 抛异常时 finally 根本不执行——busy 不复位、
+            // 通知不撤、错误不显示，按钮永远显示「提取中…」。
             var tally = ExtractTally()
-            val nodesDir = KnowledgeStore.nodesDir(ctx)
-            val rawDir = Materials.rawDir(ctx)
             try {
+                val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+                // S53：把 api 暴露给「停止」按钮和超时看门狗，好让它们能真正断开连接。
+                activeApi = api
+                // 累计账本从 runExtract 里搬进 ExtractTally（S112）：纯数据 + 纯函数才测得了。
+                val nodesDir = KnowledgeStore.nodesDir(ctx)
+                val rawDir = Materials.rawDir(ctx)
                 for ((i, m) in targets.withIndex()) {
                     ensureActive() // 上一轮点了停止就不再开始下一篇
                     val it0 = System.currentTimeMillis()
@@ -1659,8 +1669,21 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         promptUser = "",
                         replyChars = 0,
                         replyHead = "",
+                        streamChars = 0,
+                        streamTail = "",
+                        thinkingChars = 0,
+                        thinkingText = "",
+                        streamText = "",
+                        streamPhase = StreamPhase.IDLE,
+                        hasThinking = false,
                         log = (extract?.log ?: emptyList()) + "${clock(it0)} 第 ${i + 1} 篇：${m.name}",
                     )
+                    pushNotif(extractNotifLine(i, targets.size, ExtractStage.PREPARE, 0, 0))
+                    // 新的一篇：两路流清空，别把上一篇的尾巴留在新一篇的面板上。
+                    thinkingBuf.clear()
+                    textBuf.clear()
+                    lastAttempt = 0
+                    lastDeltaPush = 0L
 
                     // ── 1. 准备：读原文 + 扫噪声 + 拼提示词 ──
                     val prep = withContext(Dispatchers.IO) {
@@ -1674,6 +1697,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         val why = e.message ?: e.javaClass.simpleName
                         extract = failOne(extract, i, m.name, why)
                         tally = tally.fail(m.name, why)
+                        pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$why")
                         continue
                     }
                     // 用户消息里的「已知概念」段：数一下有几个，让摘要说得出话
@@ -1696,6 +1720,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
 
                     // ── 2. 等模型（最久的一段，也是唯一不可细分的等待） ──
                     extract = extract?.copy(stage = ExtractStage.WAIT)
+                    pushNotif(extractNotifLine(i, targets.size, ExtractStage.WAIT, 0, 0))
                     val sentAt = System.currentTimeMillis()
                     // S53：硬超时看门狗。readTimeout=900s 在真实网络里靠不住——实测有一次
                     // 挂到 5055 秒（84 分钟）才抛 SocketTimeoutException，用户眼里就是「一直在跑」。
@@ -1721,21 +1746,48 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                 prompt.user,
                                 stream = true,
                                 onDelta = { d ->
-                                    // S140 过渡：契约换成 ChatDelta，这一步只保留 S63 的
-                                    // 「已收 N 字」行为（只认正文帧），完整思考链路在下一步接。
-                                    if (d.kind == ChatDelta.Kind.TEXT) {
-                                        // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写；
-                                        // 每 600ms 才推一次，避免每帧都重组整个面板。
-                                        val nowMs = System.currentTimeMillis()
-                                        if (nowMs - lastDeltaPush >= 600) {
-                                            lastDeltaPush = nowMs
-                                            mainHandler.post {
-                                                extract = extract?.copy(
-                                                    streamChars = d.textChars,
-                                                    streamTail = d.chunk.takeLast(90),
-                                                )
-                                            }
+                                    // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写。
+                                    // attempt 变了 = 网关断线重连、模型从头重发：缓冲必须清空，
+                                    // 否则用户会看到同一段字出现两遍。
+                                    if (d.attempt != lastAttempt) {
+                                        lastAttempt = d.attempt
+                                        thinkingBuf.clear()
+                                        textBuf.clear()
+                                        lastDeltaPush = 0L
+                                    }
+                                    val isThink = d.kind == ChatDelta.Kind.THINK
+                                    appendTail(if (isThink) thinkingBuf else textBuf, d.chunk)
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - lastDeltaPush >= 600) {
+                                        lastDeltaPush = nowMs
+                                        val think = thinkingBuf.toString()
+                                        val out = textBuf.toString()
+                                        val tChars = d.textChars
+                                        val hChars = d.thinkingChars
+                                        val phase = if (isThink) StreamPhase.THINKING else StreamPhase.WRITING
+                                        mainHandler.post {
+                                            extract = extract?.copy(
+                                                streamChars = tChars,
+                                                streamTail = if (isThink) (extract?.streamTail.orEmpty())
+                                                else d.chunk.takeLast(90),
+                                                thinkingChars = hChars,
+                                                thinkingText = think,
+                                                streamText = out,
+                                                streamPhase = phase,
+                                                hasThinking = hChars > 0,
+                                            )
                                         }
+                                    }
+                                    // 通知 5 秒一推：任务在后台、面板收起时也要看得见状态在动。
+                                    // 不跟着 600ms 刷——通知栏频繁重绘会被系统限流。
+                                    if (nowMs - lastNotifPush >= 5_000) {
+                                        lastNotifPush = nowMs
+                                        pushNotif(
+                                            extractNotifLine(
+                                                i, targets.size, ExtractStage.WAIT,
+                                                d.thinkingChars, d.textChars,
+                                            ),
+                                        )
                                     }
                                 },
                             )
@@ -1767,6 +1819,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     if (rejected != null) {
                         extract = failOne(extract, i, m.name, rejected)
                         tally = tally.fail(m.name, rejected)
+                        pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$rejected")
                         continue
                     }
                     // 上面放行 = 一定是完整回复（extractRejectReason 的口径，见单测）
@@ -1775,6 +1828,13 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         replyChars = reply.length,
                         replyHead = reply.take(4000),
                         stage = ExtractStage.APPLY,
+                        streamPhase = StreamPhase.WRITING,
+                    )
+                    pushNotif(
+                        extractNotifLine(
+                            i, targets.size, ExtractStage.APPLY,
+                            extract?.thinkingChars ?: 0, reply.length,
+                        ),
                     )
 
                     // ── 3. 解析 + 合并 + 落盘（内核一次做完，判据也在那边） ──
@@ -1822,6 +1882,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         val why = e.message ?: e.javaClass.simpleName
                         extract = failOne(extract, i, m.name, why)
                         tally = tally.fail(m.name, why)
+                        pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$why")
                     }
                     refresh()
                 }
@@ -1830,7 +1891,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 throw e
             } finally {
                 // S57：成功、失败、取消都走这里，通知不能留在栏里假装还在跑。
-                ExtractService.stop(ctx)
+                ExtractService.stop(appCtx)
                 busy = false
                 // S51：每次提取留一行账。diag.log 是唯一能事后回答
                 // 「这次为什么一条关系都没有」的地方——vivo 屏蔽第三方 logcat。
@@ -1843,7 +1904,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 }
                 onChanged()
                 val wasCancelled = extract?.cancelled ?: false
-                if (!wasCancelled) extract = extract?.copy(finished = true)
+                if (!wasCancelled) extract = extract?.copy(
+                    finished = true,
+                    streamPhase = StreamPhase.DONE,
+                )
                 isErr = tally.failed.isNotEmpty()
                 msg = extractSummary(tally, wasCancelled)
             }
