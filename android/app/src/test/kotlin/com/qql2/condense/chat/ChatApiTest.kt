@@ -269,4 +269,68 @@ class ChatApiTest {
         ChatApi(url, "k", "m").complete("s", "u")
         assertTrue("没要求就别擅自表态：${lastBody.get()}", !lastBody.get().contains("thinking"))
     }
+
+    // ── S140：流式读取 = 完整结果 + 实时数据流 ──────────────────────────
+
+    /** 拼一段最小 SSE：每帧一行 `data:`，结尾 `[DONE]`。 */
+    private fun sse(vararg frames: String): String =
+        frames.joinToString("\n\n") { "data: $it" } + "\n\ndata: [DONE]\n\n"
+
+    @Test
+    fun `chat 流式_思考与正文分两条流推给 UI_结果仍是完整回复`() {
+        val url = startServer(
+            200,
+            sse(
+                """{"choices":[{"delta":{"reasoning_content":"先想"}}]}""",
+                """{"choices":[{"delta":{"reasoning_content":"再想"}}]}""",
+                """{"choices":[{"delta":{"content":"结论"}}]}""",
+                """{"choices":[{"delta":{"content":"对了"},"finish_reason":"stop"}]}""",
+            ),
+        )
+        val got = mutableListOf<ChatDelta>()
+        val r = ChatApi(url, "k", "m").chat(
+            "s", emptyList(), "q", stream = true, onDelta = { got.add(it) },
+        )
+        assertTrue("流式也该返回完整结果：$r", r is ChatResult.Ok)
+        assertEquals("结论对了", (r as ChatResult.Ok).reply)
+        assertTrue("请求体要带 stream:true：${lastBody.get()}", lastBody.get().contains("\"stream\":true"))
+        assertEquals(
+            listOf(
+                ChatDelta.Kind.THINK, ChatDelta.Kind.THINK,
+                ChatDelta.Kind.TEXT, ChatDelta.Kind.TEXT,
+            ),
+            got.map { it.kind },
+        )
+        assertEquals("先想再想", got.filter { it.kind == ChatDelta.Kind.THINK }.joinToString("") { it.chunk })
+        assertEquals("结论对了", got.filter { it.kind == ChatDelta.Kind.TEXT }.joinToString("") { it.chunk })
+        assertEquals(4, got.last().textChars)
+        assertEquals(4, got.last().thinkingChars)
+        assertTrue("同一次连接里 attempt 不该变", got.all { it.attempt == 0 })
+    }
+
+    @Test
+    fun `流式只有思考没有正文_失败原因必须带思考两字`() {
+        val url = startServer(200, sse("""{"choices":[{"delta":{"reasoning_content":"想了很多"}}]}"""))
+        val r = ChatApi(url, "k", "m").chat("s", emptyList(), "q", stream = true)
+        assertTrue(r is ChatResult.Fail)
+        val why = (r as ChatResult.Fail).reason
+        assertTrue("关思考重试靠这个判据：$why", why.contains("思考"))
+        assertTrue(AgentLoop.shouldRetryWithoutThinking(why))
+    }
+
+    @Test
+    fun `网关忽略 stream 时_回退路径也把思考与正文推给 UI`() {
+        val url = startServer(
+            200,
+            """{"choices":[{"message":{"content":"整段","reasoning_content":"整段思考"}}]}""",
+        )
+        val got = mutableListOf<ChatDelta>()
+        val r = ChatApi(url, "k", "m").complete(
+            system = "s", user = "u", stream = true, onDelta = { got.add(it) },
+        )
+        assertEquals("整段", (r as ChatResult.Ok).reply)
+        assertEquals(listOf(ChatDelta.Kind.THINK, ChatDelta.Kind.TEXT), got.map { it.kind })
+        assertEquals("整段思考", got[0].chunk)
+        assertEquals("整段", got[1].chunk)
+    }
 }

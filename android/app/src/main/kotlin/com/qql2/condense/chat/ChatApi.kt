@@ -16,6 +16,29 @@ import kotlinx.serialization.json.jsonPrimitive
 /** 一条对话消息。role ∈ user / assistant。 */
 data class ChatMsg(val role: String, val text: String)
 
+/**
+ * 流式增量的一帧（S140）。
+ *
+ * 为什么分 [Kind]：思考（reasoning_content）与正文（content）是两条独立的数据流，
+ * 混成一根「已收 N 字」就把「模型在想什么」和「模型在写什么」都抹掉了。
+ * [attempt] 是第几次连接尝试：`post()` 重连时模型会从头重发，UI 见到它变化就要清空
+ * 缓冲，否则屏幕上会出现两遍同样的字。
+ */
+data class ChatDelta(
+    val kind: Kind,
+    val chunk: String,
+    /** 到这一帧为止累计的正文字数。 */
+    val textChars: Int = 0,
+    /** 到这一帧为止累计的思考字数。 */
+    val thinkingChars: Int = 0,
+    val attempt: Int = 0,
+) {
+    enum class Kind { THINK, TEXT }
+}
+
+/** 一帧 SSE 里拆出来的增量：正文与思考互不串台。 */
+internal data class ChatFrame(val text: String = "", val thinking: String = "")
+
 sealed interface ChatResult {
     /**
      * [inTokens] / [outTokens] 来自网关的 `usage` 字段（S34）。
@@ -79,6 +102,13 @@ class ChatApi(
         history: List<ChatMsg>,
         user: String,
         thinking: Boolean? = null,
+        /**
+         * S140：流式**只改读取方式**。整段收齐后照样返回完整的 [ChatResult]，
+         * 所以 Agent 的 ReAct 判据、工具协议解析都不用碰（半截 ```condense 围栏
+         * 绝不能拿去 parse）。默认 false：节点对话 / 目标起草保持原样。
+         */
+        stream: Boolean = false,
+        onDelta: ((ChatDelta) -> Unit)? = null,
     ): ChatResult {
         if (apiKey.isBlank()) return ChatResult.Fail("还没有填 API Key")
         if (endpoint.isBlank()) return ChatResult.Fail("还没有填接口地址")
@@ -104,13 +134,14 @@ class ChatApi(
             }
             append(",{\"role\":\"user\",\"content\":").append(quote(user)).append('}')
             append("],\"temperature\":0.3,\"max_tokens\":4000")
+            if (stream) append(",\"stream\":true")
             if (thinking != null) {
                 append(",\"thinking\":{\"type\":\"").append(if (thinking) "enabled" else "disabled").append("\"}")
             }
             append("}")
         }
 
-        return post(body, readTimeoutMs)
+        return post(body, readTimeoutMs, stream, onDelta)
     }
 
     /**
@@ -137,8 +168,8 @@ class ChatApi(
          * 看见模型在写什么，而不是盯着一个转圈的进度条。
          */
         stream: Boolean = false,
-        /** 流式回调：已收到的总字数 + 这一段新增的原文。UI 拿它显示「正在回…」。 */
-        onDelta: ((totalChars: Int, chunk: String) -> Unit)? = null,
+        /** 流式回调：一帧正文或思考。UI 拿它显示思考链路与输出文本（S140）。 */
+        onDelta: ((ChatDelta) -> Unit)? = null,
         /**
          * 是否允许模型输出思考过程（S92）。`false` 时显式发 `"thinking":{"type":"disabled"}`。
          *
@@ -224,7 +255,7 @@ class ChatApi(
         body: String,
         timeoutMs: Int,
         stream: Boolean = false,
-        onDelta: ((Int, String) -> Unit)? = null,
+        onDelta: ((ChatDelta) -> Unit)? = null,
     ): ChatResult {
         // S53：开始就要有一行账。以前只在结束时写，于是「跑了 84 分钟」那段时间
         // 日志里一片空白，事后分不清是发送卡住、还是已经发完在等。
@@ -282,7 +313,7 @@ class ChatApi(
         timeoutMs: Int,
         attempt: Int,
         stream: Boolean = false,
-        onDelta: ((Int, String) -> Unit)? = null,
+        onDelta: ((ChatDelta) -> Unit)? = null,
     ): ChatResult {
         val t0 = System.currentTimeMillis()
         var phase = Phase.CONNECT
@@ -339,6 +370,7 @@ class ChatApi(
             // 流式：逐帧读 SSE（`data: {...}` / `data: [DONE]`）。
             // 每帧都是外部输入，坏帧跳过而不是整体失败——网关偶尔塞一行心跳注释很正常。
             val answer = StringBuilder()
+            val thinking = StringBuilder()
             var usageIn = 0
             var usageOut = 0
             var frames = 0
@@ -356,11 +388,30 @@ class ChatApi(
                     val text = line + "\n" + reader.readText()
                     note(t0, attempt, phase, sent, null, code)
                     val (tin, tout) = extractUsage(text)
+                    // 回退路径也把思考和正文交给 UI：否则「网关忽略 stream」时用户又回到黑盒。
+                    val wholeThinking = extractWholeReasoning(text)
                     return when (val p = parsePayload(text)) {
-                        is Parsed.Text -> ChatResult.Ok(
-                            p.text, tin, tout,
-                            truncated = p.finish == "length", finishReason = p.finish,
-                        )
+                        is Parsed.Text -> {
+                            if (wholeThinking.isNotEmpty()) {
+                                onDelta?.invoke(
+                                    ChatDelta(
+                                        ChatDelta.Kind.THINK, wholeThinking,
+                                        thinkingChars = wholeThinking.length, attempt = attempt,
+                                    ),
+                                )
+                            }
+                            onDelta?.invoke(
+                                ChatDelta(
+                                    ChatDelta.Kind.TEXT, p.text,
+                                    textChars = p.text.length,
+                                    thinkingChars = wholeThinking.length, attempt = attempt,
+                                ),
+                            )
+                            ChatResult.Ok(
+                                p.text, tin, tout,
+                                truncated = p.finish == "length", finishReason = p.finish,
+                            )
+                        }
                         is Parsed.NoText -> ChatResult.Fail(p.reason)
                     }
                 }
@@ -370,10 +421,26 @@ class ChatApi(
                     if (payload == "[DONE]") break
                     if (payload.isNotEmpty()) {
                         frames++
-                        val delta = extractDelta(payload)
-                        if (delta.isNotEmpty()) {
-                            answer.append(delta)
-                            onDelta?.invoke(answer.length, delta)
+                        val frame = extractFrame(payload)
+                        if (frame.thinking.isNotEmpty()) {
+                            thinking.append(frame.thinking)
+                            onDelta?.invoke(
+                                ChatDelta(
+                                    ChatDelta.Kind.THINK, frame.thinking,
+                                    textChars = answer.length, thinkingChars = thinking.length,
+                                    attempt = attempt,
+                                ),
+                            )
+                        }
+                        if (frame.text.isNotEmpty()) {
+                            answer.append(frame.text)
+                            onDelta?.invoke(
+                                ChatDelta(
+                                    ChatDelta.Kind.TEXT, frame.text,
+                                    textChars = answer.length, thinkingChars = thinking.length,
+                                    attempt = attempt,
+                                ),
+                            )
                         }
                         val (ui, uo) = extractUsage(payload)
                         if (ui > 0) usageIn = ui
@@ -385,9 +452,15 @@ class ChatApi(
             }
             note(t0, attempt, phase, sent, null, code, frames)
             if (answer.isEmpty()) {
+                // S92：只有思考没有正文时，失败原因必须含「思考」两字——
+                // AgentLoop.shouldRetryWithoutThinking 靠它决定关掉思考重试一次。
                 return ChatResult.Fail(
-                    "流式结束了但一个字的正文都没收到（收到 $frames 帧）。" +
-                        "网关可能不支持 stream，或者把内容放在了别的字段里。",
+                    if (thinking.isNotEmpty()) {
+                        "模型只输出了思考过程，没有正式回答（流式收到 $frames 帧，思考 ${thinking.length} 字）"
+                    } else {
+                        "流式结束了但一个字的正文都没收到（收到 $frames 帧）。" +
+                            "网关可能不支持 stream，或者把内容放在了别的字段里。"
+                    },
                     retryable = false,
                 )
             }
@@ -549,21 +622,44 @@ class ChatApi(
     }
 
     /**
-     * 从一帧 SSE 里取增量正文：`choices[0].delta.content`。
+     * 从一帧 SSE 里拆出「正文增量 / 思考增量」（S140）。
      *
-     * 坏帧返回空串而不是抛：网关偶尔发心跳/注释/半截 JSON，一帧坏掉不该让整篇提取失败。
-     * 有些兼容层用 `choices[0].message.content`（非流式形状）回帧，也一并认。
+     * 坏帧返回两个空串而不是抛：网关偶尔发心跳/注释/半截 JSON，一帧坏掉不该让整篇提取失败。
+     * 有些兼容层用 `choices[0].message.*`（非流式形状）回帧，也一并认。
+     *
+     * 思考字段各家叫法不同：`reasoning_content`（DeepSeek / 多数 OpenAI 兼容层）、
+     * `reasoning`、`thinking`。**只认增量，不把正文伪装成思考**——没有就是没有。
      *
      * S80：`"content": null` 是 role 首帧 / finish 帧的标准写法，
      * 以前会被读成字面量 "null" 拼进回复。
      */
-    internal fun extractDelta(payload: String): String = runCatching {
+    internal fun extractFrame(payload: String): ChatFrame = runCatching {
         val obj = json.parseToJsonElement(payload).jsonObject
-        val choice = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return ""
+        val choice = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+            ?: return ChatFrame()
         val delta = choice["delta"] as? JsonObject
-        val fromDelta = textOf(delta?.get("content"))
-        if (fromDelta.isNotEmpty()) return fromDelta
-        textOf((choice["message"] as? JsonObject)?.get("content"))
+        val message = choice["message"] as? JsonObject
+        fun pick(key: String): String =
+            contentText(delta?.get(key)).ifEmpty { contentText(message?.get(key)) }
+        val text = pick("content").ifEmpty { contentText(choice["text"]) }
+        val reasoning = listOf("reasoning_content", "reasoning", "thinking")
+            .firstNotNullOfOrNull { k -> pick(k).takeIf { it.isNotEmpty() } }.orEmpty()
+        ChatFrame(text, reasoning)
+    }.getOrDefault(ChatFrame())
+
+    /** 窄接口：只要正文增量。留下的单测与旧语义都走这里。 */
+    internal fun extractDelta(payload: String): String = extractFrame(payload).text
+
+    /** 网关忽略 `stream:true` 回整段 JSON 时，把里面的思考也取出来给 UI 看。 */
+    internal fun extractWholeReasoning(raw: String): String = runCatching {
+        val root = json.parseToJsonElement(raw).jsonObject
+        val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return ""
+        val message = choice["message"] as? JsonObject
+        val delta = choice["delta"] as? JsonObject
+        listOf("reasoning_content", "reasoning", "thinking").firstNotNullOfOrNull { k ->
+            contentText(message?.get(k)).ifEmpty { contentText(delta?.get(k)) }
+                .takeIf { it.isNotEmpty() }
+        }.orEmpty()
     }.getOrDefault("")
 
     /**

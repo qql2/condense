@@ -91,6 +91,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.chat.ChatApi
+import com.qql2.condense.chat.ChatDelta
 import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.Naming
@@ -1719,17 +1720,21 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                 prompt.system,
                                 prompt.user,
                                 stream = true,
-                                onDelta = { total, chunk ->
-                                    // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写；
-                                    // 每 600ms 才推一次，避免每帧都重组整个面板。
-                                    val nowMs = System.currentTimeMillis()
-                                    if (nowMs - lastDeltaPush >= 600) {
-                                        lastDeltaPush = nowMs
-                                        mainHandler.post {
-                                            extract = extract?.copy(
-                                                streamChars = total,
-                                                streamTail = chunk.takeLast(90),
-                                            )
+                                onDelta = { d ->
+                                    // S140 过渡：契约换成 ChatDelta，这一步只保留 S63 的
+                                    // 「已收 N 字」行为（只认正文帧），完整思考链路在下一步接。
+                                    if (d.kind == ChatDelta.Kind.TEXT) {
+                                        // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写；
+                                        // 每 600ms 才推一次，避免每帧都重组整个面板。
+                                        val nowMs = System.currentTimeMillis()
+                                        if (nowMs - lastDeltaPush >= 600) {
+                                            lastDeltaPush = nowMs
+                                            mainHandler.post {
+                                                extract = extract?.copy(
+                                                    streamChars = d.textChars,
+                                                    streamTail = d.chunk.takeLast(90),
+                                                )
+                                            }
                                         }
                                     }
                                 },
