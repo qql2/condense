@@ -2090,16 +2090,6 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                 .padding(vertical = 8.dp, horizontal = 4.dp),
                         )
                     }
-                    if (extract?.finished == true) {
-                        Text(
-                            "看过程",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable { showExtract = true }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                        )
-                    }
                 }
             }
 
@@ -2116,6 +2106,19 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     style = Ty.caption(),
                     color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+            // S144：这个入口必须在 `if (list.isNotEmpty())` 外面。
+            // 切库中断后新库可能一篇材料都没有，旧版整行被隐藏，
+            // 用户只剩一句紫色状态字（点不动），通知却写着「点开看过程」。
+            if (shouldShowReviewEntry(extract, showExtract)) {
+                Text(
+                    "看过程",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable { showExtract = true }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                 )
             }
         }

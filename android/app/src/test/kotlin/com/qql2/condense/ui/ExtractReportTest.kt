@@ -356,4 +356,23 @@ class ExtractReportTest {
         assertTrue(text.contains("完成 1 / 4 篇"))
         assertTrue(text.contains("失败 1 篇"))
     }
+
+    @Test
+    fun `一炉结束后收着面板就要留看过程入口`() {
+        assertTrue(shouldShowReviewEntry(ExtractRun(total = 1, finished = true), false))
+    }
+
+    @Test
+    fun `面板开着或还没结束时不重复给入口`() {
+        val done = ExtractRun(total = 1, finished = true)
+        assertFalse("面板已经展开，不需要第二个入口", shouldShowReviewEntry(done, true))
+        assertFalse("还在跑，进度行已经能点回去", shouldShowReviewEntry(done.copy(finished = false), false))
+        assertFalse("从没跑过", shouldShowReviewEntry(null, false))
+    }
+
+    @Test
+    fun `切库中断同样要能点回过程面板`() {
+        val run = ExtractRun(total = 1, finished = true, cancelled = true, aborted = true)
+        assertTrue(shouldShowReviewEntry(run, false))
+    }
 }

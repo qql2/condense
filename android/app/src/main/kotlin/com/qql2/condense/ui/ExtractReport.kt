@@ -213,3 +213,16 @@ fun extractFinishNotice(run: ExtractRun): Pair<String, String> = when {
             "完成 ${run.done} / ${run.total} 篇 · ${run.failed.first().take(90)}（点开看原因）"
     else -> "提取完成" to "完成 ${run.done} / ${run.total} 篇（点开看过程）"
 }
+
+/**
+ * 要不要在材料卡片上留一个「看过程」入口（S144 真机发现）。
+ *
+ * 原来这个入口和「提取未提取的」按钮一起包在 `if (list.isNotEmpty())` 里：
+ * 切库中断后新库可能一篇材料都没有，整行被隐藏，用户只剩一句紫色的
+ * 「已停止：完成 0 篇，失败 0 篇」——看起来像链接，实际点不动；
+ * 终态通知却写着「点开看过程」。入口必须与「有没有材料」解耦。
+ *
+ * 收起面板时才需要；面板开着就别再给一个重复的入口。
+ */
+fun shouldShowReviewEntry(run: ExtractRun?, panelOpen: Boolean): Boolean =
+    run?.finished == true && !panelOpen
