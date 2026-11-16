@@ -1459,9 +1459,19 @@ private fun LiveStreamCard(
             style = Ty.caption(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (!hasThinking) {
+        // S142：一帧都还没收到时不能断言「网关没给思考帧」——那是在替还不知道的事下结论。
+        // 只有确实收到过帧、且其中没有思考帧，才如实说明。
+        val anyFrame = thinkingChars + textChars > 0
+        if (!hasThinking && anyFrame) {
             Text(
                 "这个网关这次没返回思考帧；下面是模型的原始输出（含工具协议），收齐后才解析。",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        } else if (!anyFrame) {
+            Text(
+                "还没收到第一帧；模型开始返回后，思考链路与输出文本会分别出现在这里。",
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
