@@ -407,11 +407,17 @@ fun AgentScreen(
         val textBuf = StringBuilder()
         var lastPush = 0L
         var lastAttempt = 0
+        /** 最后一帧的累计字数：整轮收齐后强制 flush，补上节流吃掉的尾部。 */
+        var lastDeltaSeen: ChatDelta? = null
+        /** 每轮递增：让迟到的主线程 post 旧快照失效。 */
+        val liveGen = java.util.concurrent.atomic.AtomicInteger(0)
         fun clearLive() {
             thinkBuf.clear()
             textBuf.clear()
             lastAttempt = 0
             lastPush = 0L
+            lastDeltaSeen = null
+            liveGen.incrementAndGet()
             liveThinking = ""
             liveText = ""
             liveThinkingChars = 0
@@ -420,6 +426,7 @@ fun AgentScreen(
             liveHasThinking = false
         }
         fun onStream(d: ChatDelta) {
+            lastDeltaSeen = d
             if (d.attempt != lastAttempt) {
                 lastAttempt = d.attempt
                 thinkBuf.clear()
@@ -449,15 +456,29 @@ fun AgentScreen(
                 val phase = if (isThink) StreamPhase.THINKING else StreamPhase.WRITING
                 val hChars = d.thinkingChars
                 val tChars = d.textChars
+                val gen = liveGen.get()
                 mainHandler.post {
-                    liveThinking = th
-                    liveText = tx
-                    liveThinkingChars = hChars
-                    liveTextChars = tChars
-                    livePhase = phase
-                    liveHasThinking = hChars > 0
+                    if (gen == liveGen.get()) {
+                        liveThinking = th
+                        liveText = tx
+                        liveThinkingChars = hChars
+                        liveTextChars = tChars
+                        livePhase = phase
+                        liveHasThinking = hChars > 0
+                    }
                 }
             }
+        }
+        /** S140 QA：节流会吃掉最后一帧，整轮收齐后强制写最终快照。 */
+        fun flushLive() {
+            liveGen.incrementAndGet()
+            val d = lastDeltaSeen ?: return
+            liveThinking = thinkBuf.toString()
+            liveText = textBuf.toString()
+            liveThinkingChars = d.thinkingChars
+            liveTextChars = d.textChars
+            liveHasThinking = d.thinkingChars > 0
+            livePhase = StreamPhase.WRITING
         }
         clearLive()
 
@@ -544,6 +565,7 @@ fun AgentScreen(
                             stream = true, onDelta = { d -> onStream(d) },
                         )
                     }
+                    flushLive()
                     logResult(r)
                     // 有些推理模型会把整轮预算用在"思考"上，正文一个字都没有。
                     // 对工具循环来说那是死信：不能直接当作整轮失败丢掉（用户会看到
@@ -560,6 +582,7 @@ fun AgentScreen(
                                 stream = true, onDelta = { d -> onStream(d) },
                             )
                         }
+                        flushLive()
                         logResult(r)
                     }
                     when (r) {
@@ -688,6 +711,7 @@ fun AgentScreen(
                                             stream = true, onDelta = { d -> onStream(d) },
                                         )
                                     }
+                                    flushLive()
                                     if (wrap is ChatResult.Ok) {
                                         val w = AgentProtocol.parse(wrap.reply)
                                         if (w.visible.isNotBlank()) finalText = w.visible
