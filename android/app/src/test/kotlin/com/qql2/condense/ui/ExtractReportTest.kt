@@ -290,6 +290,22 @@ class ExtractReportTest {
     }
 
     @Test
+    fun `通知文案的篇序号不会越界`() {
+        assertEquals(
+            "第 1 / 1 篇 · 等模型",
+            extractNotifLine(99, 1, ExtractStage.WAIT, 0, 0),
+        )
+    }
+
+    @Test
+    fun `切库中断的面板标题仍是已停止`() {
+        assertEquals(
+            "已停止",
+            extractTitle(ExtractRun(total = 1, finished = true, cancelled = true, aborted = true)),
+        )
+    }
+
+    @Test
     fun `切库中断会在进程级状态上标 aborted`() {
         ExtractRunner.runState.value = ExtractRun(total = 2)
         ExtractRunner.apiState.value = null
