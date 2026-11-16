@@ -48,6 +48,26 @@ object ExtractRunner {
     val apiState = mutableStateOf<ChatApi?>(null)
 
     /**
+     * S140 QA：通知标题的进程级状态。
+     *
+     * 为什么不放 `runExtract` 的局部变量：面板上的「停止」按钮在 Composable 里，
+     * 它也要能改标题；而流式回调每 5 秒还会推一次通知，用局部默认值会把
+     * 「正在停止 / 提取出现问题」覆盖回「正在提取」。放这里，一处改、处处生效。
+     */
+    @Volatile
+    var notifTitle: String = "正在提取"
+
+    /**
+     * S140 QA：用户点了「停止」。
+     *
+     * 用显式标志而不是 `job.cancel()`：取消 Job 会在当前篇的 suspend 点抛
+     * CancellationException，把已经收完的回复丢掉、落盘也跳过——真机实测
+     * 面板写着「完整收尾」而节点为 0。标志只拦「下一篇」，当前篇照常跑完。
+     */
+    @Volatile
+    var stopRequested: Boolean = false
+
+    /**
      * 停：**先断连接，再取消 Job**。
      *
      * Job 取消只能把协程标成 cancelled，中断不了阻塞中的 socket read（S53 的教训：

@@ -1610,6 +1610,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         busy = true
         isErr = false
         msg = null
+        ExtractRunner.stopRequested = false
         val t0 = System.currentTimeMillis()
         extract = ExtractRun(
             total = targets.size,
@@ -1623,9 +1624,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         val appCtx = ctx.applicationContext
         // 通知标题也是状态：出现过失败就一直带「提取出现问题」，
         // 直到整批结束——不能下一篇一开始又变回「正在提取」把错误盖掉。
-        var notifTitle = "正在提取"
+        // S140 QA：放进程级，面板「停止」按钮才能改，5 秒节流推送也不会覆盖回去。
+        ExtractRunner.notifTitle = "正在提取"
         fun pushNotif(text: String, title: String? = null) =
-            ExtractService.update(appCtx, text, title ?: notifTitle)
+            ExtractService.update(appCtx, text, title ?: ExtractRunner.notifTitle)
         // S57：S56 在 Realme 上 4/4 复现——点完提取只要切走（哪怕 30 秒），
         // 回来那一秒连接就被系统 abort。提取一开始就抬成前台服务，
         // 让这几分钟里进程一直保持前台优先级。
@@ -1638,6 +1640,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         // 流式节流：IO 线程算时间戳，主线程写 state
         var lastDeltaPush = 0L
         var lastNotifPush = 0L
+        /** 最后一帧的累计字数：整段收齐后强制 flush，补上节流吃掉的尾部。 */
+        var lastDeltaSeen: ChatDelta? = null
+        /** 每篇递增：让迟到的主线程 post 旧快照失效，不覆盖 flush 后的最终值。 */
+        val streamGen = java.util.concurrent.atomic.AtomicInteger(0)
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         // S140：两路流的尾部窗口只在 IO 线程累加；主线程只接 600ms 一次的快照。
         // 只保留最近 LIVE_TAIL_CHARS 字，长 JSON 不会把整块状态搬来搬去。
@@ -1662,7 +1668,13 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 val nodesDir = KnowledgeStore.nodesDir(ctx)
                 val rawDir = Materials.rawDir(ctx)
                 for ((i, m) in targets.withIndex()) {
-                    ensureActive() // 上一轮点了停止就不再开始下一篇
+                    // S140 QA：点停止 = 不再开始下一篇。用标志拦在循环开头，
+                    // 不 cancel Job，当前篇才能把已付费的回复收完并落盘。
+                    if (ExtractRunner.stopRequested) {
+                        extract = extract?.copy(cancelled = true, finished = true)
+                        break
+                    }
+                    ensureActive() // 切库等外部取消仍走原来的路径
                     val it0 = System.currentTimeMillis()
                     extract = extract?.copy(
                         index = i,
@@ -1689,6 +1701,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     textBuf.clear()
                     lastAttempt = 0
                     lastDeltaPush = 0L
+                    lastDeltaSeen = null
+                    streamGen.incrementAndGet()
 
                     // ── 1. 准备：读原文 + 扫噪声 + 拼提示词 ──
                     val prep = withContext(Dispatchers.IO) {
@@ -1702,7 +1716,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         val why = e.message ?: e.javaClass.simpleName
                         extract = failOne(extract, i, m.name, why)
                         tally = tally.fail(m.name, why)
-                        notifTitle = "提取出现问题"
+                        ExtractRunner.notifTitle = "提取出现问题"
                         pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$why")
                         continue
                     }
@@ -1752,6 +1766,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                 prompt.user,
                                 stream = true,
                                 onDelta = { d ->
+                                    lastDeltaSeen = d
                                     // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写。
                                     // attempt 变了 = 网关断线重连、模型从头重发：缓冲必须清空，
                                     // 否则用户会看到同一段字出现两遍。
@@ -1771,17 +1786,21 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                         val tChars = d.textChars
                                         val hChars = d.thinkingChars
                                         val phase = if (isThink) StreamPhase.THINKING else StreamPhase.WRITING
+                                        val gen = streamGen.get()
                                         mainHandler.post {
-                                            extract = extract?.copy(
-                                                streamChars = tChars,
-                                                streamTail = if (isThink) (extract?.streamTail.orEmpty())
-                                                else d.chunk.takeLast(90),
-                                                thinkingChars = hChars,
-                                                thinkingText = think,
-                                                streamText = out,
-                                                streamPhase = phase,
-                                                hasThinking = hChars > 0,
-                                            )
+                                            // 迟到的旧快照不能覆盖篇末 flush 的最终值。
+                                            if (gen == streamGen.get()) {
+                                                extract = extract?.copy(
+                                                    streamChars = tChars,
+                                                    streamTail = if (isThink) (extract?.streamTail.orEmpty())
+                                                    else d.chunk.takeLast(90),
+                                                    thinkingChars = hChars,
+                                                    thinkingText = think,
+                                                    streamText = out,
+                                                    streamPhase = phase,
+                                                    hasThinking = hChars > 0,
+                                                )
+                                            }
                                         }
                                     }
                                     // 通知 5 秒一推：任务在后台、面板收起时也要看得见状态在动。
@@ -1800,6 +1819,20 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         }
                     } finally {
                         watchdog.cancel()
+                    }
+                    // S140 QA：600ms 节流会吃掉最后一帧，短回复尤其明显
+                    // （实测思考 57 字，面板只显示 19 字）。整段收齐后强制写最终快照，
+                    // 让面板字数与通知、diag.log 对得上；递增 gen 让排队中的旧 post 失效。
+                    streamGen.incrementAndGet()
+                    lastDeltaSeen?.let { d ->
+                        extract = extract?.copy(
+                            streamChars = d.textChars,
+                            thinkingChars = d.thinkingChars,
+                            thinkingText = thinkingBuf.toString(),
+                            streamText = textBuf.toString(),
+                            streamPhase = StreamPhase.WRITING,
+                            hasThinking = d.thinkingChars > 0,
+                        )
                     }
                     UsageLog.append(
                         ctx,
@@ -1825,7 +1858,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     if (rejected != null) {
                         extract = failOne(extract, i, m.name, rejected)
                         tally = tally.fail(m.name, rejected)
-                        notifTitle = "提取出现问题"
+                        ExtractRunner.notifTitle = "提取出现问题"
                         pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$rejected")
                         continue
                     }
@@ -1845,11 +1878,16 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     )
 
                     // ── 3. 解析 + 合并 + 落盘（内核一次做完，判据也在那边） ──
-                    val applied = withContext(Dispatchers.IO) {
-                        runCatching {
-                            CoreOps.extractApply(
-                                rawDir, nodesDir, Materials.outDir(ctx), m.name, reply, cfg.model,
-                            ).getOrThrow()
+                    // S140 QA：用户点「停止」后父 Job 已取消，但这一篇的钱已经花了、
+                    // 回复也已收齐。落盘必须在 NonCancellable 里跑完，否则
+                    // 面板写着「完整收尾」而磁盘上一片空白（真机实测）。
+                    val applied = withContext(NonCancellable) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                CoreOps.extractApply(
+                                    rawDir, nodesDir, Materials.outDir(ctx), m.name, reply, cfg.model,
+                                ).getOrThrow()
+                            }
                         }
                     }
                     applied.onSuccess { st ->
@@ -1859,6 +1897,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             val why = "这篇没切出任何节点（材料仍算未提取，可以直接重提）"
                             extract = failOne(extract, i, m.name, why)
                             tally = tally.fail(m.name, why)
+                            // S140 QA：这也是失败分支。以前漏了推送，第 1 篇失败后
+                            // 通知一直显示「正在提取」，直到整批结束才报结果。
+                            ExtractRunner.notifTitle = "提取出现问题"
+                            pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$why")
                         } else {
                             tally = tally.plus(m.name, st)
                             extract = extract?.copy(
@@ -1889,7 +1931,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         val why = e.message ?: e.javaClass.simpleName
                         extract = failOne(extract, i, m.name, why)
                         tally = tally.fail(m.name, why)
-                        notifTitle = "提取出现问题"
+                        ExtractRunner.notifTitle = "提取出现问题"
                         pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$why")
                     }
                     refresh()
@@ -1914,9 +1956,12 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     )
                 }
                 onChanged()
-                val wasCancelled = extract?.cancelled ?: false
+                // S140 QA：只有一篇时，点停止后循环自然结束、不会走到开头的标志检查。
+                // 这里补一次判定，否则整批明明被用户叫停，标题却写「提取完成」。
+                val wasCancelled = (extract?.cancelled ?: false) || ExtractRunner.stopRequested
                 extract = extract?.copy(
                     finished = true,
+                    cancelled = wasCancelled,
                     streamPhase = StreamPhase.DONE,
                 )
                 // S140：成功 / 失败 / 停止 / 异常四种结局都贴一条明确终态通知，
@@ -2092,13 +2137,14 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 run = r,
                 batteryWarning = batteryWarning,
                 onOpenBatterySettings = { openBatterySettings() },
-                // S53：先断开连接再取消协程。只 cancel 协程的话，阻塞的 read 还在跑，
-                // 用户以为停了，请求其实继续占着网络（还可能继续计费）。
+                // S140 QA：停止 = 不再开始下一篇；正在等模型的那一篇**继续收完并落盘**。
+                // 旧版先 `api.cancel()` 断开 socket，把已付费的回复丢掉；改版试过
+                // `job.cancel()`，实测在 suspend 点抛 CancellationException，节点仍为 0，
+                // 而面板一直承诺「完整收尾」。现在只置标志：循环开头拦下一篇，
+                // 当前篇正常跑到 finally。前台服务保持，通知标题同步且不回退。
                 onCancel = {
-                    activeApi?.cancel()
-                    extractJob?.cancel()
-                    // 这里只改通知文案，**不撤前台服务**：正在等模型的那一篇还要完整收尾
-                    // （S35 的口径，钱已经花了）。真正的停服务/终态通知在 finally。
+                    ExtractRunner.stopRequested = true
+                    ExtractRunner.notifTitle = "正在停止"
                     ExtractService.update(
                         ctx.applicationContext,
                         "正在停止：等这一篇收尾后结束",
