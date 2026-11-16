@@ -195,8 +195,17 @@ fun extractNotifLine(
 
 /** 终态通知的标题 + 正文。返回 Pair 而不是两处各拼一次，免得标题和正文说反。 */
 fun extractFinishNotice(run: ExtractRun): Pair<String, String> = when {
-    run.cancelled ->
-        "已停止" to "完成 ${run.done} / ${run.total} 篇，失败 ${run.failed.size} 篇（点开看过程）"
+    run.cancelled -> {
+        // S142：0 完成 0 失败时，旧文案「完成 0 / 1 篇，失败 0 篇」看不出有一篇没处理。
+        // 把「未处理、是否落盘、能不能重提」说清楚，切库中断尤其需要。
+        val left = (run.total - run.done - run.failed.size).coerceAtLeast(0)
+        val tail = when {
+            run.aborted && left > 0 -> " · $left 篇未处理，切库中断未落盘可重提"
+            left > 0 -> " · $left 篇未处理，材料仍算未提取可重提"
+            else -> ""
+        }
+        "已停止" to "完成 ${run.done} / ${run.total} 篇，失败 ${run.failed.size} 篇$tail（点开看过程）"
+    }
     run.total > 0 && run.failed.size >= run.total ->
         "提取失败" to "全部 ${run.total} 篇失败：${run.failed.firstOrNull().orEmpty().take(90)}（点开看原因）"
     run.failed.isNotEmpty() ->

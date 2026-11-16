@@ -130,6 +130,11 @@ data class ExtractRun(
     val streamPhase: StreamPhase = StreamPhase.IDLE,
     /** 这次请求有没有真的收到思考帧。没有就如实说，不拿正文冒充思考。 */
     val hasThinking: Boolean = false,
+    /**
+     * S142：被切库等外部动作硬中断（当前请求立刻断开、本篇不落盘）。
+     * 与用户点「停止」不同——后者会让当前篇收完并落盘，面板不能共用一句话。
+     */
+    val aborted: Boolean = false,
 ) {
     val done: Int get() = doneNames.size
 
@@ -410,8 +415,13 @@ fun ExtractSheet(
                 }
                 if (run.cancelled) {
                     Text(
-                        "停止是「不再开始下一篇」：正在等模型的那一篇会完整收尾，" +
-                            "已经写进去的节点不会回退。",
+                        if (run.aborted) {
+                            "切库中断了这一炉：正在等模型的那一篇已断开、没有落盘；" +
+                                "材料仍算未提取，可以重提。已经写进去的节点不会回退。"
+                        } else {
+                            "停止是「不再开始下一篇」：正在等模型的那一篇会完整收尾，" +
+                                "已经写进去的节点不会回退。"
+                        },
                         style = Ty.caption(),
                         modifier = Modifier.padding(top = 4.dp),
                     )

@@ -290,6 +290,46 @@ class ExtractReportTest {
     }
 
     @Test
+    fun `切库中断会在进程级状态上标 aborted`() {
+        ExtractRunner.runState.value = ExtractRun(total = 2)
+        ExtractRunner.apiState.value = null
+        ExtractRunner.jobState.value = null
+        try {
+            ExtractRunner.stop()
+            assertTrue(
+                "切库中断必须标 aborted，否则面板会说「当前篇完整收尾」这句假话",
+                ExtractRunner.runState.value?.aborted == true,
+            )
+        } finally {
+            ExtractRunner.runState.value = null
+        }
+    }
+
+    @Test
+    fun `停止且全部篇都已处理时不报未处理`() {
+        val run = ExtractRun(
+            total = 2, finished = true, cancelled = true,
+            doneNames = listOf("A", "B"),
+        )
+        val (_, text) = extractFinishNotice(run)
+        assertTrue(text.contains("完成 2 / 2 篇"))
+        assertFalse("没有剩余篇数就不该加未处理提示：$text", text.contains("未处理"))
+    }
+
+    @Test
+    fun `切库中断的终态通知要说明未落盘可重提`() {
+        val run = ExtractRun(
+            total = 3, finished = true, cancelled = true, aborted = true,
+            doneNames = listOf("A"),
+        )
+        val (title, text) = extractFinishNotice(run)
+        assertEquals("已停止", title)
+        assertTrue("要说清还有几篇没处理：$text", text.contains("2 篇未处理"))
+        assertTrue("要说清切库中断没落盘：$text", text.contains("切库中断未落盘"))
+        assertTrue("要给出下一步：$text", text.contains("可重提"))
+    }
+
+    @Test
     fun `停止的终态通知要说清完成与失败篇数`() {
         val run = ExtractRun(
             total = 4, finished = true, cancelled = true,

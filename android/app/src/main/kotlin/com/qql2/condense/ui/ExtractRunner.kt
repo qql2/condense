@@ -76,6 +76,10 @@ object ExtractRunner {
     fun stop() {
         apiState.value?.cancel()
         jobState.value?.cancel()
+        // S142：切库等外部中断会立刻断开当前请求，本篇不落盘；
+        // 用户点「停止」则会让当前篇收完。两者都在面板上显示 cancelled，
+        // 必须用 aborted 区分，否则「完整收尾」在切库时是假话。
+        runState.value?.let { runState.value = it.copy(aborted = true) }
     }
 
     /** 有没有一炉还在跑。 */
