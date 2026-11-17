@@ -375,4 +375,19 @@ class ExtractReportTest {
         val run = ExtractRun(total = 1, finished = true, cancelled = true, aborted = true)
         assertTrue(shouldShowReviewEntry(run, false))
     }
+
+    @Test
+    fun `空材料在调用模型前就被拦下`() {
+        val blank = blankMaterialReason("")
+        assertNotNull(blank)
+        assertTrue("要说清没送给模型：$blank", blank!!.contains("没有送给模型"))
+        assertTrue("要给出下一步：$blank", blank.contains("重提"))
+        assertTrue(blankMaterialReason("   \n\t  \n")!!.contains("空"))
+    }
+
+    @Test
+    fun `有正文的材料不被误判为空`() {
+        assertEquals(null, blankMaterialReason("Feedback loops keep a system stable."))
+        assertEquals(null, blankMaterialReason("\n  有正文\n"))
+    }
 }

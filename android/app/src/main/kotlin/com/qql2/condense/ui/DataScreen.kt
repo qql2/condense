@@ -1705,13 +1705,16 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     streamGen.incrementAndGet()
 
                     // ── 1. 准备：读原文 + 扫噪声 + 拼提示词 ──
-                    val prep = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val text = Materials.file(ctx, m.name).readText()
-                            val prompt = CoreOps.extractPrompt(rawDir, nodesDir, m.name).getOrThrow()
-                            Triple(text, prompt, TextNoise.scan(text))
+                    val prep: Result<Triple<String, CoreOps.ExtractPrompt, TextNoise.Report>> =
+                        withContext(Dispatchers.IO) {
+                            runCatching<Triple<String, CoreOps.ExtractPrompt, TextNoise.Report>> {
+                                val text = Materials.file(ctx, m.name).readText()
+                                // S147：空材料先拦下，绝不发给模型（真机实测会凭空生成节点并标已提取）。
+                                blankMaterialReason(text)?.let { throw IllegalStateException(it) }
+                                val prompt = CoreOps.extractPrompt(rawDir, nodesDir, m.name).getOrThrow()
+                                Triple(text, prompt, TextNoise.scan(text))
+                            }
                         }
-                    }
                     val (srcText, prompt, noise) = prep.getOrElse { e ->
                         val why = e.message ?: e.javaClass.simpleName
                         extract = failOne(extract, i, m.name, why)
