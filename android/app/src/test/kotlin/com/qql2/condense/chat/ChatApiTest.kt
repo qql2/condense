@@ -96,6 +96,21 @@ class ChatApiTest {
     }
 
     @Test
+    fun `非流式只有思考时_thinking和reasoning字段也要认_S151`() {
+        for (field in listOf("reasoning", "thinking")) {
+            val url = startServer(
+                200,
+                """{"choices":[{"message":{"role":"assistant","content":null,"$field":"我先想了想"}}]}""",
+            )
+            val r = ChatApi(url, "k", "m").chat("s", emptyList(), "q")
+            assertTrue("$field 字段的只有思考必须判失败：$r", r is ChatResult.Fail)
+            val why = (r as ChatResult.Fail).reason
+            // S92：必须含「思考」两字，AgentLoop.shouldRetryWithoutThinking 靠它关思考重试。
+            assertTrue("$field 字段的失败原因必须含「思考」：$why", why.contains("思考"))
+        }
+    }
+
+    @Test
     fun `思考吃光配额时_失败原因要指向 max_tokens`() {
         val url = startServer(
             200,

@@ -1611,6 +1611,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         isErr = false
         msg = null
         ExtractRunner.stopRequested = false
+        ExtractRunner.abortRequested = false
         val t0 = System.currentTimeMillis()
         extract = ExtractRun(
             total = targets.size,
@@ -1961,7 +1962,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 onChanged()
                 // S140 QA：只有一篇时，点停止后循环自然结束、不会走到开头的标志检查。
                 // 这里补一次判定，否则整批明明被用户叫停，标题却写「提取完成」。
-                val wasCancelled = (extract?.cancelled ?: false) || ExtractRunner.stopRequested
+                // S151：abortRequested 是独立标志，不受 stop()/catch 写 runState 的竞态影响。
+                val wasCancelled = (extract?.cancelled ?: false) ||
+                    ExtractRunner.stopRequested || ExtractRunner.abortRequested
                 extract = extract?.copy(
                     finished = true,
                     cancelled = wasCancelled,

@@ -68,12 +68,24 @@ object ExtractRunner {
     var stopRequested: Boolean = false
 
     /**
+     * 切库等外部硬中断（S151 代码审查）。
+     *
+     * 为什么不放 `runState.aborted` 一处：stop() 先 cancel Job、再写 runState，
+     * 而 catch(CancellationException) 也在写 runState（写 cancelled=true）。
+     * 两边都是「读旧快照 → copy → 写回」，交错时会互相覆盖，终态就可能丢掉 cancelled。
+     * 把「被硬中断过」放独立原子标志：终态判定读它，不受 runState 写顺序影响。
+     */
+    @Volatile
+    var abortRequested: Boolean = false
+
+    /**
      * 停：**先断连接，再取消 Job**。
      *
      * Job 取消只能把协程标成 cancelled，中断不了阻塞中的 socket read（S53 的教训：
      * 那次「点了停止但连接还在跑」）。先 cancel 掉 api，read 会立刻抛异常退出。
      */
     fun stop() {
+        abortRequested = true // 先立标志，再动 Job：终态判定不依赖 runState 的写顺序。
         apiState.value?.cancel()
         jobState.value?.cancel()
         // S142：切库等外部中断会立刻断开当前请求，本篇不落盘；

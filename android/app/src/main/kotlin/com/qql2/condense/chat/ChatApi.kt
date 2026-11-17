@@ -578,7 +578,10 @@ class ChatApi(
         val content = msg?.get("content") ?: delta?.get("content") ?: choice?.get("text")
         val text = contentText(content)
         if (text.isNotBlank()) return Parsed.Text(text, finish)
-        val reasoning = contentText(msg?.get("reasoning_content") ?: delta?.get("reasoning_content"))
+        // S151：三种思考字段名都要认，和 extractFrame / extractWholeReasoning 同一口径。
+        // 以前这里只认 reasoning_content，用 reasoning / thinking 的兼容层在
+        // 「只有思考」时会报「空回复」（不含「思考」两字），Agent 的关思考重试就不触发。
+        val reasoning = firstReasoning(msg, delta)
         val why = when {
             reasoning.isNotBlank() && finish == "length" ->
                 "模型把 token 配额全用在思考上了，正文一个字都没留下（max_tokens 太小）"
@@ -642,9 +645,7 @@ class ChatApi(
         fun pick(key: String): String =
             contentText(delta?.get(key)).ifEmpty { contentText(message?.get(key)) }
         val text = pick("content").ifEmpty { contentText(choice["text"]) }
-        val reasoning = listOf("reasoning_content", "reasoning", "thinking")
-            .firstNotNullOfOrNull { k -> pick(k).takeIf { it.isNotEmpty() } }.orEmpty()
-        ChatFrame(text, reasoning)
+        ChatFrame(text, firstReasoning(delta, message))
     }.getOrDefault(ChatFrame())
 
     /** 窄接口：只要正文增量。留下的单测与旧语义都走这里。 */
@@ -654,13 +655,18 @@ class ChatApi(
     internal fun extractWholeReasoning(raw: String): String = runCatching {
         val root = json.parseToJsonElement(raw).jsonObject
         val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return ""
-        val message = choice["message"] as? JsonObject
-        val delta = choice["delta"] as? JsonObject
+        firstReasoning(choice["message"] as? JsonObject, choice["delta"] as? JsonObject)
+    }.getOrDefault("")
+
+    /**
+     * 三种思考字段名取第一个非空的（S151：parsePayload / extractFrame / extractWholeReasoning 共用）。
+     * message 优先于 delta——非流式的整段回复放 message，流式帧放 delta。
+     */
+    private fun firstReasoning(msg: JsonObject?, delta: JsonObject?): String =
         listOf("reasoning_content", "reasoning", "thinking").firstNotNullOfOrNull { k ->
-            contentText(message?.get(k)).ifEmpty { contentText(delta?.get(k)) }
+            contentText(msg?.get(k)).ifEmpty { contentText(delta?.get(k)) }
                 .takeIf { it.isNotEmpty() }
         }.orEmpty()
-    }.getOrDefault("")
 
     /**
      * `JsonNull` 也是 `JsonPrimitive`：直接取 `.content` 会得到字面量 `"null"`。

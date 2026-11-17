@@ -310,14 +310,36 @@ class ExtractReportTest {
         ExtractRunner.runState.value = ExtractRun(total = 2)
         ExtractRunner.apiState.value = null
         ExtractRunner.jobState.value = null
+        ExtractRunner.abortRequested = false
         try {
             ExtractRunner.stop()
             assertTrue(
                 "切库中断必须标 aborted，否则面板会说「当前篇完整收尾」这句假话",
                 ExtractRunner.runState.value?.aborted == true,
             )
+            assertTrue("独立中断标志也要立起来，供终态判定用", ExtractRunner.abortRequested)
         } finally {
             ExtractRunner.runState.value = null
+            ExtractRunner.abortRequested = false
+        }
+    }
+
+    @Test
+    fun `runState被竞态覆盖时_abortRequested仍让终态报已停止`() {
+        // 模拟 S151 审查发现的竞态：catch 先写 cancelled=true，随后 stop() 用旧快照
+        // 覆盖 runState（丢掉 cancelled）。终态不能因此说成「提取完成」。
+        ExtractRunner.runState.value = ExtractRun(total = 1, cancelled = true, finished = true)
+        ExtractRunner.abortRequested = true
+        try {
+            val run = ExtractRunner.runState.value!!.copy(cancelled = false, aborted = true)
+            // 与 DataScreen 的终态判定同一表达式（提取自 DataScreen.kt:1967）。
+            val wasCancelled = run.cancelled || ExtractRunner.stopRequested || ExtractRunner.abortRequested
+            assertEquals(true, wasCancelled)
+            assertEquals("已停止", extractTitle(run.copy(cancelled = wasCancelled)))
+        } finally {
+            ExtractRunner.runState.value = null
+            ExtractRunner.abortRequested = false
+            ExtractRunner.stopRequested = false
         }
     }
 
