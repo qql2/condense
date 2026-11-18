@@ -102,9 +102,12 @@ class ExtractService : Service() {
         /**
          * 更新同一条通知（id 不变）——不是重新弹一条，否则每换一个阶段
          * 就响一次，用户会被自己手机烦死。
+         *
+         * 标题也要能变：出错时通知栏不能还写着「正在提取」。
+         * S152：title 无默认值——以前默认「正在提取」，调用方漏传会把
+         * 「提取出现问题 / 正在停止」悄悄盖回去；必填让漏传变编译错误。
          */
-        /** 标题也要能变：出错时通知栏不能还写着「正在提取」。 */
-        fun update(ctx: Context, text: String, title: String = "正在提取") {
+        fun update(ctx: Context, text: String, title: String) {
             if (!running) return
             runCatching {
                 ctx.getSystemService(NotificationManager::class.java)
