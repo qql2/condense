@@ -107,4 +107,14 @@ class ChatDeltaTest {
         assertEquals("整段思考", api.extractWholeReasoning(body))
         assertEquals("", api.extractWholeReasoning("""{"choices":[{"message":{"content":"x"}}]}"""))
     }
+
+    @Test
+    fun `整段JSON的三种思考字段与帧口径一致_S151`() {
+        // S151 把 parsePayload / extractFrame / extractWholeReasoning 统一到 firstReasoning。
+        // 这条守住整段路径也认三种字段，不能只有流式认。
+        listOf("reasoning_content", "reasoning", "thinking").forEach { key ->
+            val body = """{"choices":[{"message":{"content":"正文","$key":"整段思考"}}]}"""
+            assertEquals("$key 整段路径没认", "整段思考", api.extractWholeReasoning(body))
+        }
+    }
 }

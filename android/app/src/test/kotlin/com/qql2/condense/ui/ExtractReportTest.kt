@@ -298,14 +298,6 @@ class ExtractReportTest {
     }
 
     @Test
-    fun `切库中断的面板标题仍是已停止`() {
-        assertEquals(
-            "已停止",
-            extractTitle(ExtractRun(total = 1, finished = true, cancelled = true, aborted = true)),
-        )
-    }
-
-    @Test
     fun `切库中断会在进程级状态上标 aborted`() {
         ExtractRunner.runState.value = ExtractRun(total = 2)
         ExtractRunner.apiState.value = null
@@ -332,15 +324,29 @@ class ExtractReportTest {
         ExtractRunner.abortRequested = true
         try {
             val run = ExtractRunner.runState.value!!.copy(cancelled = false, aborted = true)
-            // 与 DataScreen 的终态判定同一表达式（提取自 DataScreen.kt:1967）。
-            val wasCancelled = run.cancelled || ExtractRunner.stopRequested || ExtractRunner.abortRequested
-            assertEquals(true, wasCancelled)
-            assertEquals("已停止", extractTitle(run.copy(cancelled = wasCancelled)))
+            // S153：调生产函数，不再把 DataScreen 的表达式抄到测试里验证抄件。
+            val cancelled = wasCancelled(run, false, ExtractRunner.abortRequested)
+            assertTrue("runState 丢了 cancelled 也要靠独立标志判为已停止", cancelled)
+            assertEquals("已停止", extractTitle(run.copy(cancelled = cancelled)))
         } finally {
             ExtractRunner.runState.value = null
             ExtractRunner.abortRequested = false
             ExtractRunner.stopRequested = false
         }
+    }
+
+    @Test
+    fun `终态判定三路来源各自独立生效_S153`() {
+        val done = ExtractRun(total = 1, finished = true, doneNames = listOf("A"))
+        assertFalse("正常跑完不算被叫停", wasCancelled(done, false, false))
+        assertTrue("循环里标的 cancelled 算", wasCancelled(done.copy(cancelled = true), false, false))
+        assertTrue("用户点停止算", wasCancelled(done, true, false))
+        assertTrue("切库硬中断算", wasCancelled(done, false, true))
+        // 竞态关键：runState 被覆盖丢掉 cancelled，独立标志仍要生效。
+        assertTrue(
+            "run 无 cancelled 但 abortRequested=true 仍算",
+            wasCancelled(done.copy(cancelled = false), false, true),
+        )
     }
 
     @Test
@@ -390,12 +396,6 @@ class ExtractReportTest {
         assertFalse("面板已经展开，不需要第二个入口", shouldShowReviewEntry(done, true))
         assertFalse("还在跑，进度行已经能点回去", shouldShowReviewEntry(done.copy(finished = false), false))
         assertFalse("从没跑过", shouldShowReviewEntry(null, false))
-    }
-
-    @Test
-    fun `切库中断同样要能点回过程面板`() {
-        val run = ExtractRun(total = 1, finished = true, cancelled = true, aborted = true)
-        assertTrue(shouldShowReviewEntry(run, false))
     }
 
     @Test

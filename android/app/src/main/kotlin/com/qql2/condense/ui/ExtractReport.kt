@@ -242,3 +242,21 @@ fun extractFinishNotice(run: ExtractRun): Pair<String, String> = when {
  */
 fun shouldShowReviewEntry(run: ExtractRun?, panelOpen: Boolean): Boolean =
     run?.finished == true && !panelOpen
+
+/**
+ * 这一炉算不算「被叫停」（S153：从 DataScreen 抽出来，生产与测试共用同一份判据）。
+ *
+ * 三个来源都要看：
+ * - `run.cancelled`：循环里检测到取消时写的；
+ * - `stopRequested`：用户点「停止」，只拦下一篇；
+ * - `abortRequested`：切库等外部硬中断，独立标志，不受 stop()/catch 写 runState
+ *   的竞态影响（S151）。
+ *
+ * 抽成纯函数前，测试只能把 DataScreen 里的表达式抄一遍再验证抄件——
+ * 生产改了测试不会跟着变，是典型的同源同义假通过。
+ */
+fun wasCancelled(
+    run: ExtractRun?,
+    stopRequested: Boolean,
+    abortRequested: Boolean,
+): Boolean = (run?.cancelled ?: false) || stopRequested || abortRequested
