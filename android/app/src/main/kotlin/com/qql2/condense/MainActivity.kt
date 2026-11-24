@@ -8,6 +8,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.SystemClock
+import android.view.inputmethod.InputMethodManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -20,6 +23,7 @@ import android.os.Build
 import android.view.WindowManager
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.qql2.condense.ui.Motion
 import kotlinx.coroutines.delay
@@ -143,6 +147,34 @@ class MainActivity : ComponentActivity() {
      * S140：结果通知里写了「点开看过程」，就真的把提取面板展开。
      * 状态在进程级 `ExtractRunner` 里，冷启动先设好，DataScreen 组合时读到的就是 true。
      */
+    /**
+     * 兜底：当前页不可输入时，不允许键盘停在那儿（S155）。
+     *
+     * 为什么不用 `onWindowFocusChanged` 收：输入法是在窗口获焦**之后**才请求显示的，
+     * 那一刻 hide 会被它紧接着的 show 覆盖（真机实测：hide 调了，键盘照样出来）。
+     * 改成盯 IME 的 insets——它只要真的占了高度，就把这次误弹收掉，和时序无关。
+     *
+     * 只认 `InputPageState.hasInput`：知识库搜索、Agent 输入、抽屉开着时是 true。
+     */
+    private fun installImeGuard() {
+        var lastHideAt = 0L
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
+            val imeShown = insets.isVisible(WindowInsetsCompat.Type.ime())
+            val now = SystemClock.elapsedRealtime()
+            if (imeShown && !InputPageState.hasInput && now - lastHideAt > 700) {
+                lastHideAt = now
+                Diagnostics.append("imeGuard hide")
+                v.post {
+                    currentFocus?.clearFocus()
+                    getSystemService(InputMethodManager::class.java)
+                        ?.hideSoftInputFromWindow(v.windowToken, 0)
+                }
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(window.decorView)
+    }
+
     private fun handleOpenExtract(i: Intent?) {
         if (i?.getBooleanExtra(ExtractService.EXTRA_OPEN_EXTRACT, false) == true) {
             ExtractRunner.showState.value = true
@@ -159,6 +191,7 @@ class MainActivity : ComponentActivity() {
         // 诊断流水账落在私有目录：vivo 那类 ROM 会把第三方应用的 logcat 全部吞掉，
         // 没有它就只能靠「感觉慢不慢」。放在 setContent 之前，越早开始记越好。
         Diagnostics.init(filesDir)
+        installImeGuard()
         handleOpenExtract(intent)
         enableEdgeToEdge()
         // 全面屏（S69）：把窗口铺进挖孔/刘海区域。
@@ -291,6 +324,21 @@ private fun TabGlyph(s: Screen, tint: Color, glyphSize: Dp = 22.dp) {
             }
         }
     }
+}
+
+/**
+ * 当前页到底有没有输入框（S155）。
+ *
+ * 只回答一件事：从别的 App 切回来时，要不要让输入法恢复上次那条输入连接。
+ * 有输入框的页（知识库搜索、Agent 输入）和抽屉打开时（里面能对话）才允许；
+ * 其余页面弹键盘，用户看到的是「屏幕上没有任何输入框，键盘自己出来了」。
+ *
+ * 放文件级而不是 MainActivity 字段：读写两端分别在 `AppRoot`（顶层 @Composable）
+ * 与 Activity 回调里，跨这两个作用域只有单例最省事。
+ */
+internal object InputPageState {
+    @Volatile
+    var hasInput: Boolean = false
 }
 
 private enum class Screen(val label: String) {
@@ -511,6 +559,33 @@ private fun AppRoot(
     LaunchedEffect(pager) {
         snapshotFlow { pager.settledPage }.drop(1).collect {
             Haptics.segmentTick(hapticView)
+        }
+    }
+
+    // 切页时主动放掉输入焦点（S155）。
+    //
+    // 以前只改 `screen`，焦点留在原来那页：HorizontalPager 会把相邻页留在组合里，
+    // 那个输入框的 input connection 一直连着输入法。之后从别的 App 切回来，
+    // 系统恢复这条连接 —— **脑图页上弹出键盘，屏幕上却一个输入框都没有**。
+    // 真机复现：脑图 → 切到设置 → 切回，键盘自己弹出来（豆包输入法那条语音栏都出来了）。
+    //
+    // 用 settledPage 而不是 currentPage：滑动路过中间页时清焦点会让键盘闪一下。
+    val focusManager = LocalFocusManager.current
+    val imeView = LocalView.current
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.drop(1).collect {
+            focusManager.clearFocus()
+            // clearFocus 只让 Compose 侧失焦，输入法不一定会跟着收（实测豆包不收回）。
+            // 补一刀：切页就等于结束输入，键盘该走了。
+            imeView.context.getSystemService(InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(imeView.windowToken, 0)
+        }
+    }
+    // 把「当前页有没有输入框」告诉 Activity：窗口重新获焦时要用它决定收不收键盘
+    LaunchedEffect(pager.currentPage, brainSheetOpen, visibleScreens.size) {
+        InputPageState.hasInput = when (visibleScreens.getOrNull(pager.currentPage)) {
+            Screen.DATA, Screen.AGENT -> true
+            else -> brainSheetOpen
         }
     }
 

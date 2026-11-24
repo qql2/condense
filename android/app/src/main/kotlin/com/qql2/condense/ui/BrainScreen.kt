@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
@@ -335,6 +336,12 @@ fun BrainScreen(
     // **给谁看**。收起来时抽屉仍然在组合里（滑到屏幕外），所以里面改到一半的东西都还在。
     val sheetOpen = sheetVisible && sheetNode != null
     LaunchedEffect(sheetOpen) { onSheetOpenChange(sheetOpen) }
+    // 抽屉收起时放掉输入焦点（S155）。
+    //
+    // 抽屉是「收起不销毁」：它的对话输入框仍留在组合里，input connection 一直连着输入法。
+    // 不收焦点的话，从别的 App 切回来会在脑图上弹键盘——屏幕上根本看不到那个输入框。
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(sheetOpen) { if (!sheetOpen) focusManager.clearFocus() }
     fun openSheet(n: CondenseNode?) {
         if (n == null) return
         sheetNode = n
