@@ -107,6 +107,9 @@ fun ChatPane(
     var online by remember { mutableStateOf(isOnline(ctx)) }
     var draft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    // S155：与 Agent 共用同一套流式状态/实时卡片。以前这里调 chat() 没传 stream，
+    // 思考帧被直接丢掉——节点对话看不到"它在想什么"，只有一句话之后突然出现答案。
+    val stream = rememberChatStream()
     var lastError by remember { mutableStateOf<String?>(null) }
     // 「入正文」的结果提示。与 lastError 分开：这不是错误，是一条告知（第几条陈述是你的话）
     var speakNote by remember { mutableStateOf<String?>(null) }
@@ -209,9 +212,15 @@ fun ChatPane(
             // **必须切到 IO**：scope.launch 默认跑在主线程上，直接发请求会抛
             // NetworkOnMainThreadException，而它的 message 是 null——界面上只会看到
             // 「请求出错：null」这种毫无信息量的提示（实测踩到）。
+            stream.reset()
             val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                api.chat(system, history, text)
+                api.chat(
+                    system, history, text,
+                    stream = true,
+                    onDelta = { d -> stream.onDelta(d) },
+                )
             }
+            stream.flush()
             // 记账（S34）：成功失败都记——失败的请求在网关那侧通常也计费了
             UsageLog.append(
                 ctx,
@@ -331,7 +340,7 @@ fun ChatPane(
                         )
                     }
                     if (busy) {
-                        item { TypingBubble() }
+                        item { LiveStreamCard(stream.state) }
                     }
                 }
             }
@@ -354,37 +363,30 @@ fun ChatPane(
             }
         }
 
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("用自己的话说一遍…", style = MaterialTheme.typography.bodySmall) },
-                textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
-                maxLines = 4,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { send() }),
-            )
-            Spacer(Modifier.width(4.dp))
-            // 次要动作：把这段话写成你的陈述（不经 AI）。放在发送左边，
-            // 因为它比发送少见，但比「切到设置再操作」近得多——口述是学习的主动作。
-            TextButton(
-                onClick = {
-                    val t = draft.trim()
-                    if (t.isNotEmpty()) {
-                        pendingText = t
-                        pendingQuestion = null
-                        absorbSel = emptySet()
-                    }
-                },
-                enabled = !busy && draft.isNotBlank(),
-            ) { Text("入正文") }
-            Spacer(Modifier.width(4.dp))
-            Button(onClick = { send() }, enabled = !busy && draft.isNotBlank()) { Text("发送") }
-        }
+        ChatComposer(
+            value = draft,
+            onValueChange = { draft = it },
+            onSend = { send() },
+            busy = busy,
+            placeholder = "用自己的话说一遍…",
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { send() }),
+            secondary = {
+                // 次要动作：把这段话写成你的陈述（不经 AI）。放在发送左边，
+                // 因为它比发送少见，但比「切到设置再操作」近得多——口述是学习的主动作。
+                TextButton(
+                    onClick = {
+                        val t = draft.trim()
+                        if (t.isNotEmpty()) {
+                            pendingText = t
+                            pendingQuestion = null
+                            absorbSel = emptySet()
+                        }
+                    },
+                    enabled = !busy && draft.isNotBlank(),
+                ) { Text("入正文") }
+            },
+        )
     }
 
     // 「入正文」确认框：先选这段理解覆盖了哪些旧陈述（Web 端 v0.9.37 的去重动作）。
@@ -542,42 +544,6 @@ private fun EmptyChat(node: CondenseNode) {
  * 这也不是纯装饰：等十几秒的时候，静止的界面会被当成卡死——
  * 一个会呼吸的东西就是「还活着」的证据。
  */
-@Composable
-private fun TypingBubble() {
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    val t = rememberInfiniteTransition(label = "typing")
-    Row(
-        Modifier
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        listOf(0, 160, 320).forEach { offset ->
-            val a by t.animateFloat(
-                initialValue = 0.28f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(620, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse,
-                    initialStartOffset = StartOffset(offset),
-                ),
-                label = "dot$offset",
-            )
-            Box(
-                Modifier
-                    .size(6.dp)
-                    .graphicsLayer {
-                        alpha = a
-                        scaleX = 0.75f + 0.35f * a
-                        scaleY = 0.75f + 0.35f * a
-                    }
-                    .background(color, CircleShape),
-            )
-        }
-    }
-}
-
 @Composable
 private fun Bubble(
     m: ChatMsg,
