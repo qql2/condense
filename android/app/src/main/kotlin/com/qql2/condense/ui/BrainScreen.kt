@@ -764,6 +764,15 @@ fun BrainScreen(
                             // 它不需要瞄准中心（中心在哪由布局决定，可能偏上偏下），
                             // 这是它比「点中心」好的地方；松手才按过半与否吸附。
                             var pulling = false
+                            // 手势方向锁（S154）：**一次手势只定性一次**。
+                            //
+                            // 之前这里是每帧重算的：右滑刚起步那几帧 dx 还小，手指只要带一点
+                            // 上移，`up > slop` 就先成立——于是本次手势被判成「拉抽屉」，
+                            // 立刻 consume，外层 HorizontalPager 再也拿不到这一程。
+                            // 真机表现就是「右滑到一半停住，抽屉反而弹出来」。
+                            //
+                            // 定性之后不改判：横向整程让给分页，纵向整程归抽屉。
+                            var axis: DragAxis? = null
                             val pullRangePx = 200.dp.toPx()
                             // 双指捏合（S87）：捏合 = 展开一层，外搓 = 收起一层。
                             //
@@ -816,11 +825,29 @@ fun BrainScreen(
                                 }
                                 if (change == null) break
                                 if (change.isConsumed && !pinching) break // 被别的组件接管
-                                // 竖向为主的上滑 → 由「拉抽屉」接管；横向留给外层分页
-                                if (!pulling && !pinching) {
-                                    val up = down.position.y - change.position.y
-                                    val dxA = kotlin.math.abs(change.position.x - down.position.x)
-                                    if (up > slop && up > dxA * 1.5f) {
+
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                val adx = kotlin.math.abs(dx)
+                                // 越过 slop 的第一帧定性，之后不再改
+                                if (axis == null) {
+                                    axis = lockDragAxis(dx, dy, slop)
+                                    if (axis == DragAxis.HORIZONTAL) {
+                                        // 明确是横向：这一程一个字都别碰，让分页走完
+                                        moved = true
+                                        pressTitle = null
+                                    }
+                                }
+                                if (axis == DragAxis.HORIZONTAL) {
+                                    last = change
+                                    if (!change.pressed) break
+                                    continue
+                                }
+                                // 只有"向上且纵向占优"才由「拉抽屉」接管；
+                                // 斜着往上但横向更多的情况已经在上面被锁成 HORIZONTAL 了。
+                                if (!pulling && !pinching && axis == DragAxis.PULL) {
+                                    val up = -dy
+                                    if (up > slop && up > adx * 1.5f) {
                                         pulling = true
                                         moved = true
                                         pressTitle = null
@@ -2087,5 +2114,37 @@ private fun LevelPill(level: ViewLevel, debug: Boolean = false, onClick: () -> U
             style = Ty.caption(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/* ────────────────── 手势方向锁（S154） ────────────────── */
+
+/** 一次拖动在越过 touchSlop 时的定性结果。锁定之后本次手势不再改判。 */
+internal enum class DragAxis {
+    /** 横向为主：整程交给外层分页，脑图一个字都不碰。 */
+    HORIZONTAL,
+
+    /** 向上且纵向为主：拉抽屉。 */
+    PULL,
+
+    /** 纵向但朝下：既不是翻页方向也不是拉抽屉，交给别人。 */
+    OTHER,
+}
+
+/**
+ * 第一次越过 touchSlop 时的方向判定（纯函数，可单测）。
+ *
+ * 为什么不能每帧重算：右滑起步那几帧 dx 天然很小，手指只要带一点上移，
+ * "up > slop" 就成立——于是这一程被判成拉抽屉并 consume，分页再也拿不到。
+ * 一次手势只能有一种意图，判早了错、判晚了抢，所以只在**第一次**超阈值时判。
+ *
+ * @return null = 还没超过 slop，方向未定（继续看下一帧）
+ */
+internal fun lockDragAxis(dx: Float, dy: Float, slop: Float): DragAxis? {
+    if (maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy)) <= slop) return null
+    return when {
+        kotlin.math.abs(dx) > kotlin.math.abs(dy) -> DragAxis.HORIZONTAL
+        dy < 0f -> DragAxis.PULL
+        else -> DragAxis.OTHER
     }
 }
