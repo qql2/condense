@@ -134,13 +134,9 @@ fun AgentScreen(
     var turns by remember { mutableStateOf(listOf<AgentTurn>()) }
     var draft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    // S140：当前这一轮的实时数据流。只存尾部窗口 + 累计字数，不进会话文件、不落盘。
-    var liveThinking by remember { mutableStateOf("") }
-    var liveText by remember { mutableStateOf("") }
-    var liveThinkingChars by remember { mutableStateOf(0) }
-    var liveTextChars by remember { mutableStateOf(0) }
-    var livePhase by remember { mutableStateOf(StreamPhase.IDLE) }
-    var liveHasThinking by remember { mutableStateOf(false) }
+    // S140/S155：当前这一轮的实时数据流。只存尾部窗口 + 累计字数，不进会话文件、不落盘。
+    // 缓冲与节流在 ChatKit 里，节点对话共用同一份（否则两处手感会各走各的）。
+    val stream = rememberChatStream()
     var err by remember { mutableStateOf<String?>(null) }
     var showMemory by remember { mutableStateOf(false) }
     var memoryText by remember { mutableStateOf("") }
@@ -399,87 +395,15 @@ fun AgentScreen(
         val quoted = QuoteBasket.items.toList()
         turns = turns + AgentTurn(id, "user", task, quotes = quoted)
 
-        // S140：流式只换「怎么读」，整段收齐后仍由 AgentProtocol.parse 解析。
+        // S140/S155：流式只换「怎么读」，整段收齐后仍由 AgentProtocol.parse 解析。
         // 这里只把逐帧原文搬到主线程 state 给用户看：半截 ```condense 围栏
         // 绝不能提前送进协议解析（task_plan.md:1635 的旧提醒）。
-        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-        val thinkBuf = StringBuilder()
-        val textBuf = StringBuilder()
-        var lastPush = 0L
-        var lastAttempt = 0
-        /** 最后一帧的累计字数：整轮收齐后强制 flush，补上节流吃掉的尾部。 */
-        var lastDeltaSeen: ChatDelta? = null
-        /** 每轮递增：让迟到的主线程 post 旧快照失效。 */
-        val liveGen = java.util.concurrent.atomic.AtomicInteger(0)
-        fun clearLive() {
-            thinkBuf.clear()
-            textBuf.clear()
-            lastAttempt = 0
-            lastPush = 0L
-            lastDeltaSeen = null
-            liveGen.incrementAndGet()
-            liveThinking = ""
-            liveText = ""
-            liveThinkingChars = 0
-            liveTextChars = 0
-            livePhase = StreamPhase.IDLE
-            liveHasThinking = false
-        }
-        fun onStream(d: ChatDelta) {
-            lastDeltaSeen = d
-            if (d.attempt != lastAttempt) {
-                lastAttempt = d.attempt
-                thinkBuf.clear()
-                textBuf.clear()
-                lastPush = 0L
-                // 重连后模型从头重发：UI 也要立刻清，不然会看到重复前缀。
-                mainHandler.post {
-                    liveThinking = ""
-                    liveText = ""
-                    liveThinkingChars = 0
-                    liveTextChars = 0
-                    liveHasThinking = false
-                    livePhase = StreamPhase.IDLE
-                }
-            }
-            val isThink = d.kind == ChatDelta.Kind.THINK
-            val buf = if (isThink) thinkBuf else textBuf
-            buf.append(d.chunk)
-            if (buf.length > AGENT_LIVE_TAIL_CHARS) {
-                buf.delete(0, buf.length - AGENT_LIVE_TAIL_CHARS)
-            }
-            val nowMs = System.currentTimeMillis()
-            if (nowMs - lastPush >= 600) {
-                lastPush = nowMs
-                val th = thinkBuf.toString()
-                val tx = textBuf.toString()
-                val phase = if (isThink) StreamPhase.THINKING else StreamPhase.WRITING
-                val hChars = d.thinkingChars
-                val tChars = d.textChars
-                val gen = liveGen.get()
-                mainHandler.post {
-                    if (gen == liveGen.get()) {
-                        liveThinking = th
-                        liveText = tx
-                        liveThinkingChars = hChars
-                        liveTextChars = tChars
-                        livePhase = phase
-                        liveHasThinking = hChars > 0
-                    }
-                }
-            }
-        }
-        /** S140 QA：节流会吃掉最后一帧，整轮收齐后强制写最终快照。 */
-        fun flushLive() {
-            liveGen.incrementAndGet()
-            val d = lastDeltaSeen ?: return
-            liveThinking = thinkBuf.toString()
-            liveText = textBuf.toString()
-            liveThinkingChars = d.thinkingChars
-            liveTextChars = d.textChars
-            liveHasThinking = d.thinkingChars > 0
-            livePhase = StreamPhase.WRITING
-        }
+        //
+        // 缓冲/节流/重连清空/迟到帧作废都搬进了 ChatKit（S155）：节点对话用的是同一套，
+        // 两处看到的思考链路必须一样。这里只留三个名字，调用点不用改。
+        fun clearLive() = stream.reset()
+        fun onStream(d: ChatDelta) = stream.onDelta(d)
+        fun flushLive() = stream.flush()
         clearLive()
 
         AiJobs.scope.launch {
@@ -748,7 +672,8 @@ fun AgentScreen(
                 err = "Agent 出错：${e.message ?: e.javaClass.simpleName}"
             } finally {
                 busy = false
-                livePhase = StreamPhase.DONE
+                // 不再单独置「已结束」：实时卡片只在 busy 时渲染，收尾即消失。
+                // 留一个 DONE 状态没人看，反而会和新一轮的 IDLE 打架。
             }
         }
     }
@@ -852,16 +777,7 @@ fun AgentScreen(
                         )
                     }
                     if (busy) {
-                        item {
-                            LiveStreamCard(
-                                thinking = liveThinking,
-                                text = liveText,
-                                thinkingChars = liveThinkingChars,
-                                textChars = liveTextChars,
-                                phase = livePhase,
-                                hasThinking = liveHasThinking,
-                            )
-                        }
+                        item { LiveStreamCard(stream.state) }
                     }
                 }
             }
@@ -947,114 +863,44 @@ fun AgentScreen(
                     )
                 }
             }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                // 新对话：高频动作，占常驻位，但用**纯文字**而不是胶囊——
-                // 三个同色块并排会没有主次，而且文字胶囊比文字本身多占 20dp，
-                // 正好把输入框挤到占位文案被截断（真机验收时看到的）。
-                // 不用「＋」图标：聊天输入区里的 ＋ 惯例是附件，误触代价是清空当前会话。
-                Box(
-                    Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { newSession() }
-                        .padding(horizontal = 8.dp)
-                        .semantics { contentDescription = "新对话" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "新对话",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 14.dp, vertical = 13.dp),
-                ) {
-                    if (draft.isEmpty()) {
+            ChatComposer(
+                value = draft,
+                onValueChange = { draft = it },
+                onSend = {
+                    val t = draft.trim()
+                    draft = ""
+                    actionsFor = null
+                    run(t)
+                },
+                busy = busy,
+                placeholder = "问它一件事，或让它改图…",
+                onLongSend = { planFirst = !planFirst },
+                sendDesc = "发送。长按切换先出方案",
+                leading = {
+                    // 新对话：高频动作，占常驻位，但用**纯文字**而不是胶囊——
+                    // 三个同色块并排会没有主次，而且文字胶囊比文字本身多占 20dp，
+                    // 正好把输入框挤到占位文案被截断（真机验收时看到的）。
+                    // 不用「＋」图标：聊天输入区里的 ＋ 惯例是附件，误触代价是清空当前会话。
+                    Box(
+                        Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { newSession() }
+                            .padding(horizontal = 8.dp)
+                            .semantics { contentDescription = "新对话" },
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
-                            "问它一件事，或让它改图…",
+                            "新对话",
                             style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
                         )
                     }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        textStyle = Ty.row().copy(color = MaterialTheme.colorScheme.onSurface),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                val canSend = !busy && draft.isNotBlank()
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (canSend) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceVariant
-                        )
-                        .combinedClickable(
-                            // 长按始终可用：输入为空时也能切方案模式，不被禁用态挡住
-                            onClick = {
-                                if (canSend) {
-                                    val t = draft.trim()
-                                    draft = ""
-                                    actionsFor = null
-                                    run(t)
-                                }
-                            },
-                            onLongClick = { planFirst = !planFirst },
-                        )
-                        .semantics { contentDescription = "发送。长按切换先出方案" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        ArrowUpGlyph(
-                            color = if (canSend) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                        )
-                    }
-                }
-            }
+                },
+            )
         }
-    }
-}
-
-/* 输入区图形（S136）：不引入图标库，线条图形与全系统的手绘风格一致。 */
-
-@Composable
-private fun ArrowUpGlyph(color: Color, size: Dp = 18.dp) {
-    Canvas(Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val sw = 1.9.dp.toPx()
-        drawLine(color, Offset(w * 0.5f, h * 0.92f), Offset(w * 0.5f, h * 0.12f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.2f, h * 0.42f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.8f, h * 0.42f), sw, StrokeCap.Round)
     }
 }
 
@@ -1432,95 +1278,6 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
                 "引用过的会显示「已引用」，再点一下就能取消。",
             style = Ty.caption(),
             color = MaterialTheme.colorScheme.primary,
-        )
-    }
-}
-
-/** S140：只留最近一段原文。工具协议块本身可能很长，不把整轮输出搬进 Compose state。 */
-private const val AGENT_LIVE_TAIL_CHARS = 1_200
-
-/**
- * 运行时的「模型实时数据流」（S140）：替代原来那句静态的「Agent 在想…」。
- *
- * 两块都是**已经收到的原文**：思考链路来自 reasoning 帧，输出文本来自 content 帧。
- * 网关不给思考帧时明说没给，不拿正文冒充思考，也不编一句「正在分析」。
- * 半截的工具协议在输出块里原样可见，但只有整段收齐才会被解析执行。
- */
-@Composable
-private fun LiveStreamCard(
-    thinking: String,
-    text: String,
-    thinkingChars: Int,
-    textChars: Int,
-    phase: StreamPhase,
-    hasThinking: Boolean,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 6.dp)
-            .background(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                RoundedCornerShape(10.dp),
-            )
-            .padding(12.dp),
-    ) {
-        Text("模型实时数据流 · ${phase.label}", style = Ty.body(), fontWeight = FontWeight.Medium)
-        Text(
-            "思考 $thinkingChars 字 / 输出 $textChars 字",
-            style = Ty.caption(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        // S142：一帧都还没收到时不能断言「网关没给思考帧」——那是在替还不知道的事下结论。
-        // 只有确实收到过帧、且其中没有思考帧，才如实说明。
-        val anyFrame = thinkingChars + textChars > 0
-        if (!hasThinking && anyFrame) {
-            Text(
-                "这个网关这次没返回思考帧；下面是模型的原始输出（含工具协议），收齐后才解析。",
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        } else if (!anyFrame) {
-            Text(
-                "还没收到第一帧；模型开始返回后，思考链路与输出文本会分别出现在这里。",
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        if (thinking.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text("思考链路（最近一段）", style = Ty.caption(), fontWeight = FontWeight.Medium)
-            LiveScroll(thinking)
-        }
-        if (text.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text("输出文本（最近一段）", style = Ty.caption(), fontWeight = FontWeight.Medium)
-            LiveScroll(text)
-        }
-    }
-}
-
-/** 流式文本贴底、可选中：与提取面板的 LiveBlock 同一套语义。 */
-@Composable
-private fun LiveScroll(text: String) {
-    val scroll = rememberScrollState()
-    LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
-    SelectionContainer {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                lineHeight = 16.sp,
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 150.dp)
-                .verticalScroll(scroll)
-                .padding(8.dp),
         )
     }
 }
