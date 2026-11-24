@@ -120,6 +120,161 @@ class AgentLoopTest {
         assertNotNull(call)
     }
 
+    /* ── S154：模型改用 DeepSeek 原生标记（DSML） ── */
+
+    // 样本逐字取自真机会话文件（repos/中国社会保障/agent/sessions/20261124-213435-202.json）。
+    // 注意竖线是**全角** U+FF5C —— 只看截图会以为是 ASCII，那样修了也不生效。
+    private val dsmlReal = """
+我这就读一下节点。
+
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="condense">
+{"op":"tool","name":"node.read","args":{"title":"待业参加居民医保"},"why":"要拿到用户那条陈述的脚注 id 才能移动"}</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>
+    """.trimIndent()
+
+    @Test
+    fun `解析_DSML 原生标记也能认_正文不留标签`() {
+        val r = AgentProtocol.parse(dsmlReal)
+        assertEquals("我这就读一下节点。", r.visible)
+        assertEquals(1, r.calls.size)
+        assertEquals("node.read", r.calls[0].name)
+        assertEquals("待业参加居民医保", r.calls[0].args["title"])
+        assertEquals("要拿到用户那条陈述的脚注 id 才能移动", r.calls[0].why)
+        assertFalse("控制标记不能漏给用户（实际：${r.visible}）", r.visible.contains("DSML"))
+        assertFalse("正文里不该留原文", r.visible.contains("\"op\""))
+        assertTrue("一个字都不能少", r.broken.isEmpty())
+    }
+
+    @Test
+    fun `解析_DSML 一轮两个 invoke_读与搜都要执行`() {
+        val reply = """
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="condense">
+{"op":"tool","name":"node.read","args":{"title":"甲"},"why":"看陈述"}</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+<｜DSML｜ invoke name="condense">
+{"op":"tool","name":"graph.search","args":{"q":"居民医保","limit":20},"why":"确认标题"}</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>
+        """.trimIndent()
+        val r = AgentProtocol.parse(reply)
+        assertEquals(2, r.calls.size)
+        assertEquals("node.read", r.calls[0].name)
+        assertEquals("graph.search", r.calls[1].name)
+        assertEquals("居民医保", r.calls[1].args["q"])
+    }
+
+    @Test
+    fun `解析_DSML 里的写提案仍然只是提案_不绕过确认门`() {
+        val reply = """
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="condense">
+{"op":"propose","name":"stmt.move","args":{"from":"甲","footnoteId":"甲-s4","to":"乙"},"why":"用户要求挪"}</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>
+        """.trimIndent()
+        val r = AgentProtocol.parse(reply)
+        assertEquals(1, r.calls.size)
+        assertEquals("stmt.move", r.calls[0].name)
+        assertEquals("甲-s4", r.calls[0].args["footnoteId"])
+        assertEquals("乙", r.calls[0].args["to"])
+        // 解析层只认调用，执行权仍在 AgentOps 的确认门——这里断言的是"没把它当只读工具"
+        assertNull(AgentTools.runRead("stmt.move", r.calls[0].args, emptyList()))
+    }
+
+    @Test
+    fun `解析_DSML 用 ASCII 竖线也认_不同端点写法不一`() {
+        val reply = "<|DSML| calls>\n<|DSML| invoke name=\"condense\">\n" +
+            "{\"op\":\"tool\",\"name\":\"graph.lint\",\"args\":{}}</|DSML| parameter>\n" +
+            "</|DSML| invoke>\n</|DSML| calls>"
+        val r = AgentProtocol.parse(reply)
+        assertEquals(1, r.calls.size)
+        assertEquals("graph.lint", r.calls[0].name)
+    }
+
+    @Test
+    fun `解析_XML 风格围栏也认_真机第二轮写法`() {
+        // 真机第二轮：模型把围栏写成 <condense>…</condense>，整段 JSON 糊在正文里
+        val reply = """
+<condense>
+{"op":"tool","name":"node.read","args":{"title":"待业参加居民医保"},"why":"move 要脚注 id，只能取自工具返回"}
+</condense>
+
+上一轮我写的 s4 是猜的，现在重新读。
+        """.trimIndent()
+        val r = AgentProtocol.parse(reply)
+        assertEquals(1, r.calls.size)
+        assertEquals("node.read", r.calls[0].name)
+        assertFalse("标签不能漏给用户（实际：${r.visible}）", r.visible.contains("<condense>"))
+        assertTrue("说明要留下", r.visible.contains("上一轮我写的 s4"))
+    }
+
+    @Test
+    fun `解析_DSML 与 XML 围栏混在同一轮_都要执行`() {
+        val reply = """
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="condense">
+{"op":"tool","name":"graph.lint","args":{}}</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>
+
+<condense>
+{"op":"propose","name":"stmt.move","args":{"from":"甲","footnoteId":"甲-s1","to":"乙"},"why":"x"}
+</condense>
+        """.trimIndent()
+        val r = AgentProtocol.parse(reply)
+        assertEquals(2, r.calls.size)
+        assertEquals("graph.lint", r.calls[0].name)
+        assertEquals("stmt.move", r.calls[1].name)
+    }
+
+    @Test
+    fun `解析_DSML 没闭合也能认_被截断时不能整轮作废`() {
+        val reply = """
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="condense">
+{"op":"tool","name":"graph.lint","args":{}}
+        """.trimIndent()
+        val r = AgentProtocol.parse(reply)
+        assertEquals("截断的块也要认（实际 ${r.calls.size}）", 1, r.calls.size)
+        assertEquals("graph.lint", r.calls[0].name)
+    }
+
+    @Test
+    fun `解析_工具名写成下划线时归一`() {
+        val call = AgentProtocol.parseCall("""{"op":"tool","name":"node_read","args":{"title":"甲"}}""")
+        assertNotNull(call)
+        assertEquals("node.read", call!!.name)
+    }
+
+    @Test
+    fun `解析_op 直接写工具名也认_不必整块丢掉`() {
+        val call = AgentProtocol.parseCall("""{"op":"node_read","args":{"title":"甲"},"why":"看脚注"}}""")
+        assertNotNull("op 当工具名是线上写法，应当认（实际 null）", call)
+        assertEquals("node.read", call!!.name)
+        assertEquals("看脚注", call.why)
+    }
+
+    @Test
+    fun `解析_why 落在 args 里要提出来_别当工具参数`() {
+        val call = AgentProtocol.parseCall(
+            """{"op":"tool","name":"node.read","args":{"title":"甲","why":"看脚注"}}""",
+        )
+        assertNotNull(call)
+        assertEquals("看脚注", call!!.why)
+        assertNull("why 不该留在参数里（实际：${call.args["why"]}）", call.args["why"])
+    }
+
+    @Test
+    fun `格式错误的回灌提示_给出正确形状且不复述坏写法`() {
+        val hint = AgentProtocol.repairHint()
+        assertTrue(hint.contains("```condense"))
+        assertTrue(hint.contains("stmt.move"))
+        assertTrue("不要让模型继续输出控制标记", !hint.contains("DSML"))
+    }
+
     /* ── 循环 ── */
 
     @Test

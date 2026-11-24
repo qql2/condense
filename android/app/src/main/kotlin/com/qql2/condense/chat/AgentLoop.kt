@@ -64,30 +64,139 @@ object AgentProtocol {
         setOf(RegexOption.DOT_MATCHES_ALL),
     )
 
+    /**
+     * DeepSeek 的**原生**工具调用标记（DSML，S154）。
+     *
+     * 换端点/换模型后，模型可能不再写 ```condense，而是吐这个：
+     *
+     * ```
+     * <|DSML| calls>
+     * <|DSML| invoke name="condense">
+     * {"op":"tool","name":"node.read","args":{"title":"甲"}}</|DSML| parameter>
+     * </|DSML| invoke>
+     * </|DSML| calls>
+     * ```
+     *
+     * 里面的 JSON 与我们的协议**完全同形**，只是外壳换了。不认的代价不是"少一次调用"，
+     * 是整轮静默失败：`calls` 为空 → 直接收尾；正文里还留一坨控制标记，用户看不懂。
+     * 真机上表现为「AI 说它在读，但什么都没发生，连点三次继续都一样」。
+     *
+     * **竖线是全角的**（U+FF5C）：真机会话原文是 `<｜DSML｜ calls>`，截图上看像 ASCII。
+     * 只匹配 ASCII 等于没修——这是从落盘 JSON 里逐字节对出来的，不是照截图猜的。
+     */
+    private val DSML_CALLS = Regex(
+        "<[|\\uFF5C]DSML[|\\uFF5C]\\s*calls\\s*>(.*?)(?:</[|\\uFF5C]DSML[|\\uFF5C]\\s*calls\\s*>|\\z)",
+        setOf(RegexOption.DOT_MATCHES_ALL),
+    )
+    private val DSML_INVOKE = Regex(
+        "<[|\\uFF5C]DSML[|\\uFF5C]\\s*invoke[^>]*>(.*?)(?:</[|\\uFF5C]DSML[|\\uFF5C]\\s*invoke\\s*>|\\z)",
+        setOf(RegexOption.DOT_MATCHES_ALL),
+    )
+
+    /** 任何 DSML 标签本身（开/闭、parameter/calls/invoke）。残留一律从正文抹掉。 */
+    internal val DSML_TAG = Regex("</?[|\\uFF5C]DSML[|\\uFF5C]?[^>]*>")
+
+    /** 是否出现过 DSML 标记。别用 contains("<|DSML|")——竖线可能是全角。 */
+    private val DSML_HEAD = Regex("<[|\\uFF5C]DSML")
+
+    /**
+     * 第三种写法：XML 风格的 `<condense>{...}</condense>`（S154 真机第二轮实测）。
+     *
+     * 与三反引号分开处理：收尾符不一样（`</condense>` vs ` ``` `），塞进一个正则会把
+     * 两种块的边界搅在一起。不认的后果同样是整块 JSON 糊在正文里。
+     */
+    private val XML_FENCE = Regex(
+        "<condense>\\s*\\n?(.*?)(?:</condense>|\\z)",
+        setOf(RegexOption.DOT_MATCHES_ALL),
+    )
+
     /** 把回复拆成「正文」与「调用」。坏块折成一行提示——**不许把 JSON 糊给用户**。 */
     fun parse(reply: String): AgentReply {
-        if (!reply.contains("```condense") && !reply.contains("```json")) {
-            return AgentReply(reply.trim(), emptyList())
-        }
+        // DSML 先摘：它可能整轮单独出现，也可能与围栏混用（同一轮里漂移过）。
+        val (rest, dsml) = extractDsml(reply)
         val calls = mutableListOf<ToolCall>()
         val broken = mutableListOf<String>()
-        val visible = FENCE.replace(reply) { m ->
-            val raw = m.groupValues[1].trim()
+        for ((raw, call) in dsml) if (call == null) broken += raw else calls += call
+
+        fun take(raw: String): Boolean {
             val call = parseCall(raw)
             if (call == null) {
                 broken += raw
-                "（有一次工具调用格式有误，已跳过）"
-            } else {
-                calls += call
-                ""
+                return false
             }
+            calls += call
+            return true
         }
-        return AgentReply(
-            visible.replace(Regex("\n{3,}"), "\n\n").trim(),
-            calls,
-            broken,
-        )
+
+        val body = XML_FENCE.replace(rest) { m ->
+            if (take(m.groupValues[1].trim())) "" else "（有一次工具调用格式有误，已跳过）"
+        }
+        if (!body.contains("```condense") && !body.contains("```json")) {
+            return AgentReply(sanitize(body), calls, broken)
+        }
+        val visible = FENCE.replace(body) { m ->
+            if (take(m.groupValues[1].trim())) "" else "（有一次工具调用格式有误，已跳过）"
+        }
+        return AgentReply(sanitize(visible), calls, broken)
     }
+
+    /**
+     * 摘出 DSML 块。外层 `calls` 只是分组，真正要解析的是里面每个 `invoke`；
+     * 没有外层包裹的孤立 `invoke` 也认（模型被截断时常见）。
+     *
+     * @return 抹掉标记后的正文 + 每块的（原文, 解析结果）。null 结果由调用方记为 broken。
+     */
+    internal fun extractDsml(reply: String): Pair<String, List<Pair<String, ToolCall?>>> {
+        if (!DSML_HEAD.containsMatchIn(reply)) return reply to emptyList()
+        val found = mutableListOf<Pair<String, ToolCall?>>()
+
+        fun take(inner: String) {
+            val raw = DSML_TAG.replace(inner, "").trim()
+            if (raw.isEmpty()) return
+            found += raw to parseCall(jsonSlice(raw))
+        }
+
+        val body = DSML_CALLS.replace(reply) { m ->
+            val inner = m.groupValues[1]
+            val invokes = DSML_INVOKE.findAll(inner).toList()
+            if (invokes.isEmpty()) take(inner) else invokes.forEach { take(it.groupValues[1]) }
+            ""
+        }
+        val rest = DSML_INVOKE.replace(body) { m ->
+            take(m.groupValues[1])
+            ""
+        }
+        return rest to found
+    }
+
+    /**
+     * 从一块文本里切出 JSON 本体：模型常在前后加一句人话（"参数如下："），
+     * 直接 parse 会整块失败。切"第一个 { 到最后一个 }"就够了——块内不会有多余对象。
+     */
+    private fun jsonSlice(raw: String): String {
+        val s = raw.indexOf('{')
+        val e = raw.lastIndexOf('}')
+        return if (s >= 0 && e > s) raw.substring(s, e + 1) else raw
+    }
+
+    /** 正文收尾：DSML 标签即使没配成块也不能露给用户；顺手收掉多余空行。 */
+    private fun sanitize(text: String): String =
+        DSML_TAG.replace(text, "").replace(Regex("\n{3,}"), "\n\n").trim()
+
+    /**
+     * 格式没通过解析时的回灌提示（S154）。
+     *
+     * 之前 `calls` 为空就直接收尾：模型不知道自己写错了，用户看到的是"AI 说了话，
+     * 但按钮没出现"。把形状直接给它，比让它猜一轮便宜得多。
+     *
+     * 注意**不复述**它写错的原文模板——那会把错误形状再喂回去。
+     */
+    fun repairHint(): String =
+        "（上一轮的工具调用没有通过解析，系统一步都没执行。" +
+            "请只用一个 ```condense 围栏重发必要的那一步，形状如下：\n" +
+            "{\"op\":\"tool\",\"name\":\"node.read\",\"args\":{\"title\":\"节点标题\"},\"why\":\"为什么要读\"}\n" +
+            "{\"op\":\"propose\",\"name\":\"stmt.move\",\"args\":{\"from\":\"源节点\",\"footnoteId\":\"读到的脚注 id\",\"to\":\"目标节点\"},\"why\":\"为什么要挪\"}\n" +
+            "工具名用点号写法（node.read / graph.search / stmt.move），不要写成别的标记格式。）"
 
     /** 单块解析。认 `op=tool`（只读）与 `op=propose`（写）。 */
     fun parseCall(raw: String): ToolCall? {
@@ -101,14 +210,24 @@ object AgentProtocol {
     private fun parseOne(raw: String): ToolCall? = runCatching {
         val o = json.parseToJsonElement(raw).jsonObject
         val op = str(o["op"]).trim()
-        val name = str(o["name"]).trim()
-        if (name.isEmpty()) return null
-        when (op) {
-            "tool", "propose" -> {}
-            // 未知 op（例如节点对话的 add_stmt）不认：静默转成别的操作比不做更糟
-            else -> return null
+        val declared = when (op) {
+            "tool", "propose" -> op
+            // 未知 op：可能它把工具名写进了 op（S154 线上写法 op=node_read）。
+            // 只有下面归一后确实命中工具表才算数，add_stmt 这类仍然不认。
+            else -> ""
         }
-        ToolCall(name = name, args = flatMap(o["args"] as? JsonObject), why = str(o["why"]).trim())
+        val candidates = listOf(str(o["name"]).trim(), op)
+            .flatMap { listOf(it, it.replace('_', '.')) }
+            .filter { it.isNotEmpty() }
+        val name = candidates.firstOrNull { it in AgentTools.READ || it in AgentTools.WRITE }
+            // op 明说是 tool/propose 时，未知工具名照样往下走：让下游回
+            // "未知工具「x」，可用…"这条观察，比整块丢掉有用
+            ?: str(o["name"]).trim().takeIf { declared.isNotEmpty() }
+            ?: return null
+        val args = flatMap(o["args"] as? JsonObject).toMutableMap()
+        // why 落在 args 里也是见过的写法：提出来，别把它当工具参数传给内核
+        val why = str(o["why"]).trim().ifEmpty { args.remove("why").orEmpty().trim() }
+        ToolCall(name = name, args = args, why = why)
     }.getOrNull()
 
     /**

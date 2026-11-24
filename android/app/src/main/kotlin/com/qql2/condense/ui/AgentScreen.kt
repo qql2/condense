@@ -530,6 +530,8 @@ fun AgentScreen(
                 var seenChars = 0
                 /** 计划模式里"只说了一句、什么都没给"的轮数。最多催两次，防死循环。 */
                 var planNudge = 0
+                /** 工具块格式没通过解析的轮数（S154）。同样最多催两次。 */
+                var formatNudge = 0
                 val steps = mutableListOf<AgentStep>()
                 val pendings = mutableListOf<AgentPending>()
                 // 去重表：模型会在连续几轮里反复提同一条（"上一轮没真的出块，现在补上"），
@@ -621,6 +623,16 @@ fun AgentScreen(
                             // 但 messages 里永远留着「用户指了什么、要做什么」这一段。
                             AgentLoop.pinTurn(history, firstUserInput, reply.visible, step)
                             if (reply.calls.isEmpty()) {
+                                // S154：块写了、但格式没通过解析——**不能静默收尾**。
+                                // 之前直接 break：用户看到"AI 说它要读/要挪"，屏幕上却没有任何
+                                // 按钮；他点「继续」也只是让模型把同样的坏块重发一遍。
+                                // 把正确形状回灌，最多催两次；再不行才当答案收掉。
+                                if (reply.broken.isNotEmpty() && formatNudge < 2) {
+                                    formatNudge++
+                                    finalText = ""
+                                    pendingInput = AgentProtocol.repairHint()
+                                    continue
+                                }
                                 // 计划模式里模型常先回一句"我先跑诊断"，然后什么工具都没调。
                                 // 直接收尾会给出一份空方案；催它继续，但最多两次。
                                 if (planOnly && !planReady && planNudge < 2) {
