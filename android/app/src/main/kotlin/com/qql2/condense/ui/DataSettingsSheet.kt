@@ -136,7 +136,7 @@ internal fun DataSettingsSheet(
                 onClick = onCycleHandedness,
             )
             Text(
-                "换手后：底部导航整排反序，贴边的主操作换到另一侧。按钮的文字和顺序不变。",
+                "换手后：抽屉里的操作条（认可 / 引用 / 历史 / 改名）换到另一侧，主操作贴着你的拇指。底部导航顺序不变——位置本身就是记忆，翻整排反而要重新学。",
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),

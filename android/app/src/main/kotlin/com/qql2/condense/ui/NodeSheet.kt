@@ -572,6 +572,9 @@ fun NodeSheet(
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // 「收起」**不跟手别走**：关闭键在右上角是全系统的惯例，
+                // 挪到左上会把标题挤成两行（真机试过）。跟手别的只有下面那条操作条——
+                // 那里才是单手高频点击的地方。
                 Box(Modifier.size(8.dp).background(nodeStatusColor(node.status), CircleShape))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
@@ -783,18 +786,30 @@ private fun ApproveBar(
             .then(dragModifier)
             .padding(horizontal = 18.dp, vertical = 8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // 认可条是**操作区**：位置跟手别走。
+        //
+        // 右手：`● 状态 ————— 引用 历史 改名 [认可]`（主操作在最右）
+        // 左手：`[认可] 引用 历史 改名 ————— ● 状态`（主操作在最左）
+        //
+        // 只换位置，不换语义：按钮组内部始终是「引用 → 历史 → 改名」，
+        // 主操作永远贴着拇指那一侧。换手不用重新学（同 Reach.kt 那三条约束）。
+        // **标题行与三屏标签不动**——那是阅读与导航，位置本身就是语义（S126b）。
+        val hand = LocalHandedness.current
+        val nodeQuote = Quotes.node(node)
+        val nodeQuoted = QuoteBasket.has(nodeQuote)
+
+        val statusDot: @Composable () -> Unit = {
             Box(Modifier.size(7.dp).background(nodeStatusColor(status), CircleShape))
             Spacer(Modifier.width(8.dp))
-            Text(status.label, style = MaterialTheme.typography.labelMedium, color = nodeStatusColor(status))
-            Spacer(Modifier.weight(1f))
-            // 历史版本：只在真的动过这个节点（有备份）之后才有意义，
-            // 但按钮常驻——第一次改之前点开是「还没有历史版本」，比按钮时隐时现好懂
-            // 引用整个节点（S128）。脑图上长按已经是「看内容」，不再抢那个手势；
-            // 节点级的引用口就在这里，一次点击。
+            Text(
+                status.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = nodeStatusColor(status),
+            )
+        }
+        val secondary: @Composable () -> Unit = {
+            // 引用整个节点（S128）：脑图上长按已经是「看内容」，不再抢那个手势。
             // 引用节点传的是**身份**不是正文：8 条陈述全塞进上下文没必要，让 AI 自己 node.read 更省。
-            val nodeQuote = Quotes.node(node)
-            val nodeQuoted = QuoteBasket.has(nodeQuote)
             Text(
                 if (nodeQuoted) "已引用" else "引用",
                 style = MaterialTheme.typography.labelMedium,
@@ -833,6 +848,8 @@ private fun ApproveBar(
                     }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             )
+        }
+        val primary: @Composable () -> Unit = {
             if (status == NodeStatus.CANDIDATE) {
                 Box(
                     Modifier
@@ -855,6 +872,20 @@ private fun ApproveBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 )
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (hand.isLeft) {
+                primary()
+                secondary()
+                Spacer(Modifier.weight(1f))
+                statusDot()
+            } else {
+                statusDot()
+                Spacer(Modifier.weight(1f))
+                secondary()
+                primary()
             }
         }
         val m = msg
