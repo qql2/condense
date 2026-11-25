@@ -371,21 +371,9 @@ fun ChatPane(
             placeholder = "用自己的话说一遍…",
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { send() }),
-            secondary = {
-                // 次要动作：把这段话写成你的陈述（不经 AI）。放在发送左边，
-                // 因为它比发送少见，但比「切到设置再操作」近得多——口述是学习的主动作。
-                TextButton(
-                    onClick = {
-                        val t = draft.trim()
-                        if (t.isNotEmpty()) {
-                            pendingText = t
-                            pendingQuestion = null
-                            absorbSel = emptySet()
-                        }
-                    },
-                    enabled = !busy && draft.isNotBlank(),
-                ) { Text("入正文") }
-            },
+            // 这里原来还有一颗「入正文」（把这段话直接写成你的陈述，不经 AI）。
+            // S156 按用户要求去掉了：入口只留发送，写入统一走 AI 气泡下的提案 +
+            // 那个确认框（它会先问"覆盖哪几条旧陈述"）。内核的 speak 没动。
         )
     }
 
