@@ -168,8 +168,7 @@ private fun EmptyProposals() {
         Text("没有待裁决的提案", style = Ty.row())
         Spacer(Modifier.height(Sp.xs))
         Text(
-            "AI 在提取新材料时会跟现有图谱比对。没有问题就没有提案——" +
-                "这是常态，不是「功能没生效」。",
+            "AI 在提取新材料时会跟现有图谱比对；没有问题就没有提案。",
             style = Ty.caption(),
         )
     }

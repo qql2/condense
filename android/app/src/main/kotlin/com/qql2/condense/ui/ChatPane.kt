@@ -511,8 +511,7 @@ private fun EmptyChat(node: CondenseNode) {
     Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("跟教练说说你的理解", style = Ty.section(), fontWeight = FontWeight.SemiBold)
         Text(
-            "他会先判定你哪句对、哪句错，再给正确答案——不会只反问你。" +
-                "他说的话不会自动写进你的知识库，要入库得你自己动手。",
+            "教练说的话不会自动写进知识库，要入库得你自己动手。",
             style = Ty.body(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

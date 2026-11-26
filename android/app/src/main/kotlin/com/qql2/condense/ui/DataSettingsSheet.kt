@@ -132,11 +132,11 @@ internal fun DataSettingsSheet(
             // 多一次弹出就是多一次"我到底该选哪个"的停顿。
             SettingRow(
                 title = "用手习惯",
-                detail = handedness.label + " · 点这里换" ,
+                detail = handedness.label,
                 onClick = onCycleHandedness,
             )
             Text(
-                "换手后：抽屉里的操作条（认可 / 引用 / 历史 / 改名）换到另一侧，主操作贴着你的拇指。底部导航顺序不变——位置本身就是记忆，翻整排反而要重新学。",
+                "换手后：抽屉里的操作条换到另一侧，主操作贴着拇指。",
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),

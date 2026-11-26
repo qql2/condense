@@ -224,14 +224,14 @@ fun LiveStreamCard(s: ChatStream.Snapshot) {
         val anyFrame = s.thinkingChars + s.textChars > 0
         if (!s.hasThinking && anyFrame) {
             Text(
-                "这个网关这次没返回思考帧；下面是模型的原始输出，收齐后才解析。",
+                "这个网关这次没返回思考帧；下面是模型的原始输出。",
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
             )
         } else if (!anyFrame) {
             Text(
-                "还没收到第一帧；模型开始返回后，思考链路与输出文本会分别出现在这里。",
+                "还没收到第一帧。",
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),

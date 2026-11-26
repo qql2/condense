@@ -207,13 +207,13 @@ fun ExtractSheet(
                     defaultOpen = true,
                 ) {
                     Text(
-                        "网关逐帧发回来的原文。正文是待解析的 JSON，没写完时就是不完整的。",
+                        "网关逐帧发回的原文。",
                         style = Ty.caption(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (!run.hasThinking) {
                         Text(
-                            "这个网关这次没有返回思考帧，只有下面的输出文本流。",
+                            "这个网关这次没有返回思考帧。",
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp),

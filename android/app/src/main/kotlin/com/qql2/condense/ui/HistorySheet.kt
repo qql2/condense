@@ -49,7 +49,6 @@ internal fun StatementHistorySheet(
 
     CondenseSheet(
         title = "构建历史",
-        subtitle = "这条陈述是怎么变成现在这样的",
         onDismiss = onDismiss,
     ) {
         Column(
@@ -105,7 +104,7 @@ internal fun StatementHistorySheet(
             Spacer(Modifier.height(6.dp))
             if (events.isEmpty()) {
                 Text(
-                    "还没有构建事件。老数据没有标记动作主体，之后的每次改动都会记在这里。",
+                    "还没有构建事件。",
                     style = Ty.caption(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

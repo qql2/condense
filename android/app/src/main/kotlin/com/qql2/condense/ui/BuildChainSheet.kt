@@ -50,7 +50,7 @@ internal fun BuildChainSheet(
         ) {
             if (events.isEmpty()) {
                 Text(
-                    "这条还没有改动记录。老数据没有标记动作主体；之后的每一次改动都会记在这里。",
+                    "这条还没有改动记录。",
                     style = Ty.caption(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

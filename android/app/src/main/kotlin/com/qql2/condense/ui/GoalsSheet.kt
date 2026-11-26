@@ -426,7 +426,6 @@ internal fun GoalsSheet(
 
     CondenseSheet(
         title = "学习目标",
-        subtitle = "选中就只看它的节点；删掉不影响节点和陈述",
         onDismiss = onDismiss,
     ) {
         Column(Modifier.padding(horizontal = Sp.screen)) {
@@ -447,7 +446,7 @@ internal fun GoalsSheet(
             )
             GoalRow(
                 label = "全部节点",
-                detail = "不限目标，不筛选",
+                detail = null,
                 selected = currentGoalId == null,
                 onSelect = {
                     onDismiss()
@@ -456,7 +455,7 @@ internal fun GoalsSheet(
             )
             if (goals.isEmpty()) {
                 Text(
-                    "还没有目标。目标就是一份学习计划——先建一个，再去脑图里把要学的节点标进目标。",
+                    "还没有目标。",
                     style = Ty.caption(),
                     modifier = Modifier.padding(vertical = Sp.sm),
                 )
@@ -606,14 +605,8 @@ internal fun GoalsSheet(
                     Spacer(Modifier.width(Sp.xs))
                     Column(Modifier.weight(1f)) {
                         Text("细到每条陈述 / 每条关系", style = Ty.caption())
-                        // 代价必须写在开关**旁边**，不能藏在设置里：
-                        // 打开之后一次十几秒的起草会变成几分钟，用户有权先知道。
                         Text(
-                            if (fineGrain) {
-                                "打开后：核心节点逐批读给模型挑条目，多几次请求、几分钟，token 约 8 倍"
-                            } else {
-                                "默认整节点进目标；打开后会把正文读给模型，慢且更贵"
-                            },
+                            "打开后逐批把正文读给模型：多几次请求、几分钟，token 约 8 倍",
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -666,13 +659,7 @@ internal fun GoalsSheet(
                         }
                     }
                     Text(
-                        "只看没纳入的节点，只建议新增；勾好再点加入。",
-                        style = Ty.caption(),
-                        modifier = Modifier.padding(top = Sp.xs),
-                    )
-                } else {
-                    Text(
-                        "说一句想学什么，AI 从全库挑出「不掌握就做不成」的核心节点。只出草稿，点创建才写盘。",
+                        "只建议新增。",
                         style = Ty.caption(),
                         modifier = Modifier.padding(top = Sp.xs),
                     )
@@ -1165,7 +1152,7 @@ private fun DraftCard(
             Column(Modifier.weight(1f)) {
                 Text(title, style = Ty.section(), fontWeight = FontWeight.Medium)
                 Text(
-                    fineLine ?: "${cores.size} 个核心节点 · 全库挑出",
+                    fineLine ?: "${cores.size} 个核心节点",
                     style = Ty.caption(),
                     color = if (fineLine != null && canCreate.not()) {
                         MaterialTheme.colorScheme.primary
@@ -1235,9 +1222,9 @@ private fun DraftCard(
                     val inCount = rows.count { it.inGoal }
                     Text(
                         if (picked == null) {
-                            "整节点进目标 · ${n.statements.size} 条陈述 · ${n.edges.size} 条关系"
+                            "${n.statements.size} 条陈述 · ${n.edges.size} 条关系"
                         } else {
-                            "挑了 $inCount / 共 ${rows.size} 条（✓ 进目标 · ✗ 没进，✗ 的不会进复习）"
+                            "挑了 $inCount / 共 ${rows.size} 条"
                         },
                         style = Ty.caption(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

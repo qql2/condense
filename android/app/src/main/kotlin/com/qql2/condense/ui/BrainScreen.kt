@@ -1950,7 +1950,7 @@ private fun LayersDialog(
     // 弹窗 → 抽屉（S32）：开关一拨就要看图上变化，弹窗正好把图盖住了一半。
     CondenseSheet(
         title = "图上显示什么",
-        subtitle = "关掉的图层不画；选择存在这台机器上",
+        subtitle = "选择存在这台机器上",
         onDismiss = onDismiss,
         headerActions = {
             TextButton(onClick = {
@@ -1988,7 +1988,7 @@ private fun LayersDialog(
                 ) { onChange(layers.copy(trail = it)) }
                 LayerRow(
                     "图例",
-                    "左下那两行说明。看熟了就是噪音，默认不显示",
+                    "左下角那两行说明",
                     layers.legend,
                 ) { onChange(layers.copy(legend = it)) }
                 Hairline()

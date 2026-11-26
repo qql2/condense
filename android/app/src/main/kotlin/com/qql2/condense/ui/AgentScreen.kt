@@ -1244,7 +1244,6 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Spacer(Modifier.height(18.dp))
-        Text("它能替你管这张图", style = Ty.section())
         Text(
             "查结构、找重复、读某个节点、提出改名与关系调整。所有改动都要你逐条确认，" +
                 "确认前它碰不到磁盘。",
@@ -1274,8 +1273,7 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
         // 功能长在别的页面的长按上，不主动讲，用户永远不知道「把它改成…」到底在改哪个它。
         Spacer(Modifier.height(10.dp))
         Text(
-            "想让它改某一条？在复习页、脑图节点抽屉里长按那一条 →「引用给 AI」。" +
-                "引用过的会显示「已引用」，再点一下就能取消。",
+            "想让它改某一条？在复习页、脑图节点抽屉里长按那一条 →「引用给 AI」。",
             style = Ty.caption(),
             color = MaterialTheme.colorScheme.primary,
         )

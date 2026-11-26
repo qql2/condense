@@ -355,8 +355,7 @@ fun DataScreen(
                         Column(Modifier.padding(horizontal = 18.dp)) {
                             if (libraries.size <= 1) {
                                 Text(
-                                    "现在只有一个库。新建一个就能在多个知识库之间切换" +
-                                        "（与 Web 端的「仓库」是同一套约定，插上同步两边都看得见）。",
+                                    "现在只有一个库。新建一个就能在多个库之间切换。",
                                     style = Ty.caption(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(bottom = 6.dp),
@@ -1197,7 +1196,7 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "能自动合的直接合；同一处两边都改了，逐条选保留哪一版。副本会移进备份目录，合错了还能找回。",
+                    "能自动合的直接合；同一处两边都改了，逐条选保留哪一版。",
                     style = Ty.caption(),
                 )
             }
@@ -2386,7 +2385,7 @@ private fun PasteMaterialDialog(
                         nameEdited = it.isNotBlank()
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    label = { Text("名字（材料靠它区分，重名会被挡）", style = MaterialTheme.typography.labelSmall) },
+                    label = { Text("名字", style = MaterialTheme.typography.labelSmall) },
                     singleLine = true,
                     enabled = !busy,
                 )

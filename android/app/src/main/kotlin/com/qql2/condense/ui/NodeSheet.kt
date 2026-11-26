@@ -2216,7 +2216,7 @@ private fun GoalNodeChip(
                         if (marked == 0) {
                             "这个节点还没有条目进目标（共 $total 条）"
                         } else {
-                            "已进目标 $marked / $total 条（逐条改请点每行右侧的小方块）"
+                            "已进目标 $marked / $total 条"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

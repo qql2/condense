@@ -131,7 +131,7 @@ fun BrainSearchSheet(
                 } else if (hits.isEmpty()) {
                     item {
                         Text(
-                            "没有匹配。换个说法试试——正文里的原话也算。",
+                            "没有匹配。换个说法试试。",
                             style = Ty.body(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 12.dp),

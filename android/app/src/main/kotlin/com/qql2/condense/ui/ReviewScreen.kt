@@ -646,9 +646,8 @@ private fun QueuePage(
                 Text(
                     if (activeGoal != null) {
                         "这个目标里没有要复习的内容。\n\n" +
-                            "目标模式只排被标成「核心 / 相关」的**条目**（句子、关系说明），" +
-                            "而且它们所在的节点还得是「正式/你的」、且今天到期。" +
-                            "想让某几句进队列，去节点抽屉里给它们点上档位；想看整个库就切回「全部」。"
+                            "目标模式只排标了「核心 / 相关」的条目，且所在节点已认可、今天到期。" +
+                            "想让某几句进队列，去节点抽屉里给它们点上档位。"
                     } else {
                         "还没有要复习的内容。\n\n" +
                             "复习队列只排「正式」和「你的」节点——候选还没过你的眼，不算数。" +
@@ -1084,7 +1083,7 @@ private fun QuizPanel(
                 Text(q.feedback, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "建议档位仅供参考——分数你自己点下面条目的四档，AI 的建议不算数。",
+                    "建议仅供参考，分数以你点的档位为准。",
                     style = Ty.caption(),
                 )
                 Spacer(Modifier.height(6.dp))
