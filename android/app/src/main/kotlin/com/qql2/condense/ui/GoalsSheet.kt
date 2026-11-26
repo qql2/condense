@@ -165,6 +165,20 @@ internal fun GoalsSheet(
         )
     }
 
+    // 展开节点行要能看条目正文（S160）：三个入口里复习页不传 nodes，那里展开
+    // 只会看到「找不到了」。这里兜底自己读一次盘——脑图/知识库入口照旧零开销。
+    var poolNodes by remember { mutableStateOf(nodes) }
+    LaunchedEffect(nodes) {
+        if (nodes.isEmpty() && poolNodes.isEmpty()) {
+            poolNodes = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.qql2.condense.data.KnowledgeStore.load(ctx).nodes
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+    val displayNodes = nodes.ifEmpty { poolNodes }
+
     fun clearAiDraft() {
         aiDraft = null
         maintainDraft = null
@@ -728,6 +742,10 @@ internal fun GoalsSheet(
                             else -> null
                         },
                         canCreate = fineProgress == null,
+                        // S160 关键一接：初版漏传这两个参数，展开行永远显示「整节点 /
+                        // 找不到了」——细粒度挑了什么、条目正文是什么，全都被这层挡死。
+                        picks = finePicks,
+                        nodes = displayNodes,
                         onClear = { clearAiDraft() },
                         onCreate = {
                             val nodeWeights = g.cores.associateWith { 3 }
@@ -1194,12 +1212,43 @@ private fun DraftCard(
             if (open) {
                 val n = nodes.firstOrNull { it.title == c }
                 if (picked == null) {
-                    Text(
-                        "这一轮没细到条目：整个节点都进目标",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
-                    )
+                    // 粗模式（默认路径）也要能看内容：只写「整节点进目标」等于没回答
+                    // 「我到底建了个什么」。展开列出节点里的陈述预览，创建前就看得见。
+                    if (n == null) {
+                        Text(
+                            "这个节点的正文不在当前库里，看不到内容",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
+                        )
+                    } else {
+                        val stmts = n.statements
+                        val edges = n.edges
+                        Text(
+                            "整节点进目标 · ${stmts.size} 条陈述 · ${edges.size} 条关系",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 20.dp, top = 2.dp),
+                        )
+                        stmts.take(DRAFT_NODE_PREVIEW_ITEMS).forEach { s ->
+                            Text(
+                                "陈述 · " + s.text.replace('\n', ' ').take(90),
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 20.dp, top = 1.dp),
+                            )
+                        }
+                        if (stmts.size + edges.size > DRAFT_NODE_PREVIEW_ITEMS) {
+                            Text(
+                                "…创建后到节点页看全部",
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 20.dp, top = 1.dp, bottom = 4.dp),
+                            )
+                        } else {
+                            Spacer(Modifier.height(4.dp))
+                        }
+                    }
                 } else if (picked.isEmpty()) {
                     Text(
                         "AI 一条都没挑出来，会按整节点进目标",
@@ -1251,6 +1300,9 @@ private fun DraftCard(
 
 /** 结果卡默认列几个节点，剩下的折叠（但要能点开）。 */
 private const val DRAFT_PREVIEW_CORES = 8
+
+/** 粗模式展开节点行时，最多预览几条陈述——再长会把这个卡撑过一屏。 */
+private const val DRAFT_NODE_PREVIEW_ITEMS = 5
 
 /**
  * 把条目 id 还原成一行能读懂的话。
