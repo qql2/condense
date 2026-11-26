@@ -469,6 +469,41 @@ internal fun GoalsSheet(
                         clearAiDraft()
                     },
                 )
+                // 细粒度只影响「起草新目标」：维护模式给的是增量节点建议，本来就是节点粒度。
+                // 放在输入框之前：先定这次按哪个粒度挑，再写想学什么。
+                if (!aiMaintain) {
+                // ── 细粒度开关（S158）──
+                // 放在按钮下面而不是折叠里：它改的是「这一次按哪个粒度挑」，
+                // 用户点之前就该看见，点完再解释就晚了。
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = Sp.sm)
+                        .clickable {
+                            fineGrain = !fineGrain
+                            com.qql2.condense.data.AppPrefs.setFineGrainDraft(ctx, fineGrain)
+                        },
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    CheckSquare(fineGrain)
+                    Spacer(Modifier.width(Sp.xs))
+                    Column(Modifier.weight(1f)) {
+                        Text("细到每条陈述 / 每条关系", style = Ty.caption())
+                        // 代价必须写在开关**旁边**，不能藏在设置里：
+                        // 打开之后一次十几秒的起草会变成几分钟，用户有权先知道。
+                        Text(
+                            if (fineGrain) {
+                                "打开后：核心节点逐批读给模型挑条目，多几次请求、几分钟，token 约 8 倍"
+                            } else {
+                                "默认整节点进目标；打开后会把正文读给模型，慢且更贵"
+                            },
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                }
                 if (aiMaintain) {
                     Row(
                         Modifier.fillMaxWidth().padding(top = Sp.sm),
@@ -563,38 +598,6 @@ internal fun GoalsSheet(
                             !drafting && !saving && !applying,
                         onClick = { runDraft() },
                     )
-                }
-
-                // ── 细粒度开关（S158）──
-                // 放在按钮下面而不是折叠里：它改的是「这一次按哪个粒度挑」，
-                // 用户点之前就该看见，点完再解释就晚了。
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = Sp.sm)
-                        .clickable {
-                            fineGrain = !fineGrain
-                            com.qql2.condense.data.AppPrefs.setFineGrainDraft(ctx, fineGrain)
-                        },
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    CheckSquare(fineGrain)
-                    Spacer(Modifier.width(Sp.xs))
-                    Column(Modifier.weight(1f)) {
-                        Text("细到每条陈述 / 每条关系", style = Ty.caption())
-                        // 代价必须写在开关**旁边**，不能藏在设置里：
-                        // 打开之后一次十几秒的起草会变成几分钟，用户有权先知道。
-                        Text(
-                            if (fineGrain) {
-                                com.qql2.condense.chat.GoalDraftItems.costLine(0)
-                                    .replace("先挑出核心节点，才能细到条目", "把核心节点逐批读给模型挑条目，比普通起草慢很多")
-                            } else {
-                                "默认只挑节点，整节点进目标。打开后会多花时间与 token。"
-                            },
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                 }
 
                 draftErr?.let {

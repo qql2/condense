@@ -75,6 +75,9 @@ object GoalDraftItems {
         return "多 ${p.requests} 次请求 · 约 ${if (mins <= 1) "1 分钟" else "${mins} 分钟"} · token 约为普通起草的 8 倍$capped"
     }
 
+    /** 关系在提示词里的写法：`节点/e-1`。见 sanitize 里为什么必须带前缀。 */
+    private fun edgeRef(title: String, noteId: String): String = "$title/$noteId"
+
     fun system(): String = """
 你在给一份学习目标挑「值得背」的具体条目。只输出 JSON，不要解释。
 
@@ -82,6 +85,7 @@ object GoalDraftItems {
 
 规则：
 1. id **只能原样复制**清单里给出的，不要自己拼、不要改大小写；给不出的就不给。
+   关系的 id 带节点前缀（`节点/e-1`），**整段复制**——只写 `e-1` 会被当成别的节点的关系。
 2. 每个节点最多挑 $MAX_PER_NODE 条；宁少勿多——进了目标的条目会进复习队列，多挑等于让用户背废话。
 3. "与目标相关"指：这条内容是这个目标下必须能讲出来的事实/区别/条件；只是背景介绍的不算。
 4. 一个节点如果整节都相关，就把它的条目都列上；一个都不相关就省略这个节点（不是给空数组）。
@@ -108,7 +112,10 @@ object GoalDraftItems {
             if (n.edges.isNotEmpty()) {
                 sb.append("关系：\n")
                 for (e in n.edges) {
-                    sb.append("- ").append(e.noteId).append(" | ").append(e.type)
+                    // 边 id 是 `e-1` 这种，**每个节点都会重号**。不限定到节点，
+                    // 模型给「甲」的 e-1 会被当成「乙」的 e-1 放过去——静默错挂（Worker 审查发现）。
+                    sb.append("- ").append(edgeRef(n.title, e.noteId))
+                        .append(" | ").append(e.type)
                         .append(" → ").append(e.to)
                     val note = e.noteText
                     if (note.isNotBlank()) {
@@ -171,8 +178,19 @@ object GoalDraftItems {
         val out = LinkedHashMap<String, List<String>>()
         for ((title, ids) in picks) {
             val n = byTitle[title] ?: continue
-            val known = (n.statements.map { it.footnoteId } + n.edges.map { it.noteId }).toSet()
-            val kept = ids.filter { it in known }
+            val knownStmt = n.statements.map { it.footnoteId }.toSet()
+            val knownEdge = n.edges.map { it.noteId }.toSet()
+            val kept = ids.mapNotNull { raw ->
+                // 关系 id 带节点前缀：`甲/e-1`。前缀不是本节点的一律丢——
+                // 那说明模型把别的节点的关系搬过来了，宁少不多。
+                if (raw.contains('/')) {
+                    val t = raw.substringBefore('/')
+                    val id = raw.substringAfter('/')
+                    if (t != title || id !in knownEdge) null else id
+                } else {
+                    if (raw in knownStmt) raw else null
+                }
+            }
             if (kept.isNotEmpty()) out[title] = kept
         }
         return out

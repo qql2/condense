@@ -98,7 +98,11 @@ class GoalDraftItemsTest {
             listOf("s1" to "全称城乡居民基本医疗保险", "s2" to "通常不设个人账户"),
             listOf(Edge(type = "Child", to = "中国基本医疗保险", noteId = "e-1", noteText = "两类制度之一")),
         )
-        val picks = mapOf("居民医保" to listOf("s1", "s9", "e-1", "e-9"), "不存在的节点" to listOf("s1"))
+        // 关系必须带节点前缀（S158 Worker 审查后收紧）：裸 e-1 分不清是哪个节点的
+        val picks = mapOf(
+            "居民医保" to listOf("s1", "s9", "居民医保/e-1", "居民医保/e-9"),
+            "不存在的节点" to listOf("s1"),
+        )
         val out = GoalDraftItems.sanitize(picks, listOf(n))
         assertEquals(listOf("s1", "e-1"), out["居民医保"])
         assertFalse("不存在的节点整个丢掉", out.containsKey("不存在的节点"))
@@ -118,6 +122,26 @@ class GoalDraftItemsTest {
         assertTrue("必须带 id", u.contains("s1"))
         assertTrue("必须截断（实际长度 ${u.length}）", u.length < long.length)
         assertTrue(u.contains("目标"))
+    }
+
+    @Test
+    fun `收敛_别的节点的关系 id 不能混进来_边 id 会重号`() {
+        // Worker 审查发现的真问题：e-1 在每个节点里都重号，按节点查 known 会放行 A 的 e-1
+        // 去挂 B 的关系——能点到，但内容不是模型判过的那条。
+        val a = node("甲", listOf("甲-s1" to "内容甲"), listOf(Edge(type = "Use", to = "乙", noteId = "e-1")))
+        val b = node("乙", listOf("乙-s1" to "内容乙"), listOf(Edge(type = "Use", to = "甲", noteId = "e-1")))
+        // 模型给「甲」挑的是「乙/e-1」——必须丢掉
+        val out = GoalDraftItems.sanitize(mapOf("甲" to listOf("乙/e-1", "甲/e-1")), listOf(a, b))
+        assertEquals("只留本节点那条", listOf("e-1"), out["甲"])
+        // 只给裸 e-1 也不行（分不清是谁的）
+        assertTrue(GoalDraftItems.sanitize(mapOf("甲" to listOf("e-1")), listOf(a, b)).isEmpty())
+    }
+
+    @Test
+    fun `提示词_关系 id 带节点前缀_否则模型分不清谁是谁`() {
+        val n = node("甲", emptyList(), listOf(Edge(type = "Use", to = "乙", noteId = "e-1", noteText = "说明")))
+        val u = GoalDraftItems.user(listOf(n), "目标")
+        assertTrue("必须写成 甲/e-1（实际含 e-1 但缺前缀）", u.contains("甲/e-1"))
     }
 
     @Test
