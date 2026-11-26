@@ -312,20 +312,13 @@ private fun ConflictDetail(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("没有需要选的地方", fontWeight = FontWeight.Medium)
                         Text(
-                            "两边的改动落在不同地方，合并后两边的都会保留。" +
-                                "副本会移进备份目录，合错了还能找回。",
+                            "两边的改动落在不同地方，合并后都会保留。",
                             style = Ty.body(),
                         )
                     }
                 }
             } else {
                 Spacer(Modifier.height(10.dp))
-                Text(
-                    "下面 ${pending.conflicts.size} 处两边都改了，逐条选保留哪一边。",
-                    style = Ty.body(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
                 pending.conflicts.forEach { c ->
                     ConflictRow(
                         conflict = c,

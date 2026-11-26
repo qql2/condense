@@ -1977,7 +1977,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 // 再停服务放锁。文案来自纯函数，不让通知栏和面板说两样话。
                 val f = fatal
                 val (nTitle, nText) = if (f != null) {
-                    "提取异常" to "任务中断：${f.take(120)}（点开看过程）"
+                    "提取异常" to "任务中断：${f.take(120)}"
                 } else {
                     extractFinishNotice(
                         extract ?: ExtractRun(total = targets.size, finished = true),

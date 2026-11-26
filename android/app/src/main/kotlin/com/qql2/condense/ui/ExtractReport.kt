@@ -68,7 +68,7 @@ data class ExtractTally(
 fun extractRejectReason(res: ChatResult): String? = when (res) {
     is ChatResult.Fail -> res.reason
     is ChatResult.Ok -> if (res.truncated) {
-        "模型输出被截断（finish_reason=length），这篇没有落盘；材料仍算未提取，可以直接重提（或拆成更小的材料）"
+        "模型输出被截断，这篇没有落盘；可以直接重提（或拆成更小的材料）"
     } else {
         null
     }
@@ -85,7 +85,7 @@ fun extractRejectReason(res: ChatResult): String? = when (res) {
  * 判据用 `isBlank()`：只有空白/换行也算空，别让模型去猜一个空文件。
  */
 fun blankMaterialReason(text: String): String? = if (text.isBlank()) {
-    "这篇材料是空的（没有正文），没有送给模型；补上正文后可以重提"
+    "这篇材料是空的，没有送给模型；补上正文后可以重提"
 } else {
     null
 }
@@ -220,14 +220,14 @@ fun extractFinishNotice(run: ExtractRun): Pair<String, String> = when {
             left > 0 -> " · $left 篇未处理，材料仍算未提取可重提"
             else -> ""
         }
-        "已停止" to "完成 ${run.done} / ${run.total} 篇，失败 ${run.failed.size} 篇$tail（点开看过程）"
+        "已停止" to "完成 ${run.done} / ${run.total} 篇，失败 ${run.failed.size} 篇$tail"
     }
     run.total > 0 && run.failed.size >= run.total ->
-        "提取失败" to "全部 ${run.total} 篇失败：${run.failed.firstOrNull().orEmpty().take(90)}（点开看原因）"
+        "提取失败" to "全部 ${run.total} 篇失败：${run.failed.firstOrNull().orEmpty().take(90)}"
     run.failed.isNotEmpty() ->
         "提取完成（${run.failed.size} 篇失败）" to
-            "完成 ${run.done} / ${run.total} 篇 · ${run.failed.first().take(90)}（点开看原因）"
-    else -> "提取完成" to "完成 ${run.done} / ${run.total} 篇（点开看过程）"
+            "完成 ${run.done} / ${run.total} 篇 · ${run.failed.first().take(90)}"
+    else -> "提取完成" to "完成 ${run.done} / ${run.total} 篇"
 }
 
 /**
