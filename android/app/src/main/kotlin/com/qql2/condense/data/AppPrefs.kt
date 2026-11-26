@@ -37,6 +37,7 @@ object AppPrefs {
     private const val K_PRICE_OUT = "price_out"
     private const val K_REVIEW_ORDER = "review_order"
     private const val K_HANDEDNESS = "handedness"
+    private const val K_FINE_DRAFT = "fine_draft"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -149,6 +150,18 @@ object AppPrefs {
      * 为什么给开关：有人就是天天按返回退出，每次都要按两下会烦。
      * 这是本机偏好，不同步——它跟屏幕尺寸和握持习惯有关，跟知识库无关。
      */
+    /**
+     * 目标起草要不要细到「每条陈述 / 每条关系」（S158）。
+     *
+     * 默认关：细粒度会把核心节点逐个读给模型，请求数从 1 次变成「1 + 核心数/6」次，
+     * 成本和耗时都翻好几倍。这是用户有权自己决定的取舍，不要替他默认打开。
+     */
+    fun fineGrainDraft(ctx: Context): Boolean = p(ctx).getBoolean(K_FINE_DRAFT, false)
+
+    fun setFineGrainDraft(ctx: Context, on: Boolean) {
+        p(ctx).edit().putBoolean(K_FINE_DRAFT, on).apply()
+    }
+
     fun exitConfirm(ctx: Context): Boolean = p(ctx).getBoolean(K_EXIT_CONFIRM, true)
 
     fun setExitConfirm(ctx: Context, on: Boolean) {

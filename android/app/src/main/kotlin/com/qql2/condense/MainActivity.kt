@@ -997,6 +997,8 @@ private fun AppRoot(
                         if (showGoals) {
                             GoalsSheet(
                                 goals = s.goals.goals,
+                                // 细粒度起草要读正文（S158）；粗起草只认标题
+                                nodes = s.nodes,
                                 currentGoalId = goalId,
                                 onSwitch = switchGoal,
                                 onCreate = createGoal,

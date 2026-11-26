@@ -82,6 +82,11 @@ import com.qql2.condense.data.Goal
 @Composable
 internal fun GoalsSheet(
     goals: List<Goal>,
+    /**
+     * 全库节点（S158）。只有「细到每条陈述/关系」这一段要用：粗起草只认标题，
+     * 细粒度必须把正文读给模型，才知道哪句话值得背。
+     */
+    nodes: List<com.qql2.condense.data.CondenseNode> = emptyList(),
     currentGoalId: String?,
     onSwitch: (String?) -> Unit,
     onCreate: (String) -> Unit,
@@ -132,6 +137,15 @@ internal fun GoalsSheet(
     var maintainGoalId by remember { mutableStateOf(currentGoalId) }
     var goalMenuOpen by remember { mutableStateOf(false) }
     var maintainDraft by remember { mutableStateOf<com.qql2.condense.chat.MaintainDraft?>(null) }
+    // ── 细粒度起草（S158）──
+    // 默认关：它把一次请求变成「1 + 核心数/6」次，代价是用户自己有权决定的取舍。
+    var fineGrain by remember { mutableStateOf(com.qql2.condense.data.AppPrefs.fineGrainDraft(ctx)) }
+    /** 模型挑出的条目（节点 → 条目 id）。null = 没跑细粒度，保存时按整节点处理。 */
+    var finePicks by remember { mutableStateOf<Map<String, List<String>>?>(null) }
+    /** 进度：已跑完的批 / 总批数。非空时「创建」要先等它。 */
+    var fineProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    /** 失败批数。失败批按整节点降级，不拦住建目标。 */
+    var fineFailed by remember { mutableStateOf(0) }
     var selectedAdds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var applying by remember { mutableStateOf(false) }
 
@@ -147,6 +161,57 @@ internal fun GoalsSheet(
         maintainDraft = null
         selectedAdds = emptySet()
         draftErr = null
+        finePicks = null
+        fineProgress = null
+        fineFailed = 0
+    }
+
+    /**
+     * 细粒度第二段（S158）：逐批把节点正文读给模型，挑出该进目标的条目。
+     *
+     * 单批失败**重试一次**，仍失败就记一笔、按整节点降级——不能因为一批网络抖动
+     * 让整个目标建不出来。进度写进 [fineProgress]，创建按钮在它非空时禁用。
+     */
+    fun runFineGrain(g: com.qql2.condense.chat.DraftGoal) {
+        if (nodes.isEmpty()) {
+            draftErr = "还没读到节点，细粒度挑不了条目；可以先按整节点建。"
+            return
+        }
+        val cfg = com.qql2.condense.chat.ChatSettings.load(ctx)
+        val plan = com.qql2.condense.chat.GoalDraftItems.plan(g.cores)
+        val api = com.qql2.condense.chat.ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+        com.qql2.condense.chat.AiJobs.scope.launch {
+            val collected = LinkedHashMap<String, List<String>>()
+            var failed = 0
+            try {
+                plan.batches.forEachIndexed { idx, batch ->
+                    fineProgress = (idx + 1) to plan.batches.size
+                    val ns = batch.mapNotNull { t -> nodes.firstOrNull { it.title == t } }
+                    if (ns.isEmpty()) return@forEachIndexed
+                    val sys = com.qql2.condense.chat.GoalDraftItems.system()
+                    val usr = com.qql2.condense.chat.GoalDraftItems.user(ns, g.title)
+                    var r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        api.chat(sys, emptyList(), usr)
+                    }
+                    if (r is com.qql2.condense.chat.ChatResult.Fail) {
+                        r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            api.chat(sys, emptyList(), usr)
+                        }
+                    }
+                    when (r) {
+                        is com.qql2.condense.chat.ChatResult.Ok ->
+                            com.qql2.condense.chat.GoalDraftItems.parse(r.reply)?.let { collected.putAll(it) }
+                        else -> failed++
+                    }
+                }
+                finePicks = com.qql2.condense.chat.GoalDraftItems.sanitize(collected, nodes)
+                fineFailed = failed
+            } catch (e: Exception) {
+                draftErr = "细粒度挑选中断：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                fineProgress = null
+            }
+        }
     }
 
     fun runDraft() {
@@ -211,6 +276,8 @@ internal fun GoalsSheet(
                                 }
                             } else {
                                 aiDraft = g
+                                // 细粒度是第二段：先有核心节点，再逐批读正文挑条目
+                                if (fineGrain) runFineGrain(g)
                             }
                         }
                     }
@@ -498,6 +565,38 @@ internal fun GoalsSheet(
                     )
                 }
 
+                // ── 细粒度开关（S158）──
+                // 放在按钮下面而不是折叠里：它改的是「这一次按哪个粒度挑」，
+                // 用户点之前就该看见，点完再解释就晚了。
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = Sp.sm)
+                        .clickable {
+                            fineGrain = !fineGrain
+                            com.qql2.condense.data.AppPrefs.setFineGrainDraft(ctx, fineGrain)
+                        },
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    CheckSquare(fineGrain)
+                    Spacer(Modifier.width(Sp.xs))
+                    Column(Modifier.weight(1f)) {
+                        Text("细到每条陈述 / 每条关系", style = Ty.caption())
+                        // 代价必须写在开关**旁边**，不能藏在设置里：
+                        // 打开之后一次十几秒的起草会变成几分钟，用户有权先知道。
+                        Text(
+                            if (fineGrain) {
+                                com.qql2.condense.chat.GoalDraftItems.costLine(0)
+                                    .replace("先挑出核心节点，才能细到条目", "把核心节点逐批读给模型挑条目，比普通起草慢很多")
+                            } else {
+                                "默认只挑节点，整节点进目标。打开后会多花时间与 token。"
+                            },
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
                 draftErr?.let {
                     Text(
                         it,
@@ -512,30 +611,67 @@ internal fun GoalsSheet(
                         title = g.title,
                         cores = g.cores,
                         saving = saving,
+                        fineLine = when {
+                            fineProgress != null ->
+                                "细到条目：第 ${fineProgress!!.first}/${fineProgress!!.second} 批…"
+                            finePicks != null -> {
+                                val picked = finePicks!!.values.sumOf { it.size }
+                                "已细到 $picked 条陈述/关系（${finePicks!!.size} 个节点）；其余节点按整节点"
+                            }
+                            fineFailed > 0 -> "有 $fineFailed 批没跑成，那些节点按整节点进目标"
+                            else -> null
+                        },
+                        canCreate = fineProgress == null,
                         onClear = { clearAiDraft() },
                         onCreate = {
-                            val nodes = g.cores.associateWith { 3 }
+                            val nodeWeights = g.cores.associateWith { 3 }
                             saving = true
                             draftErr = null
                             scope.launch {
-                                runCatching {
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                try {
+                                    val dir = com.qql2.condense.data.KnowledgeStore.nodesDir(ctx)
+                                    val id = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                         com.qql2.condense.data.CoreOps.goalSave(
-                                            com.qql2.condense.data.KnowledgeStore.nodesDir(ctx),
-                                            g.title,
-                                            nodes,
-                                            "draft",
+                                            dir, g.title, nodeWeights, "draft",
                                         )
                                     }
-                                }.onSuccess { id ->
+                                    // 细粒度：新建时内核按整节点展开，这里把没挑中的条目移出。
+                                    // 内核只暴露「单条」这一个写入口（goal_set_item_weight），
+                                    // 一个节点几十条也就是几次毫秒级写盘，不值得为它加新 op。
+                                    val picks = finePicks
+                                    var dropped = 0
+                                    if (picks != null) {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            for ((t, keep) in picks) {
+                                                val n = nodes.firstOrNull { it.title == t } ?: continue
+                                                val all = n.statements.map { it.footnoteId } +
+                                                    n.edges.map { it.noteId }
+                                                for (item in all) {
+                                                    if (item in keep) continue
+                                                    runCatching {
+                                                        com.qql2.condense.data.CoreOps.goalSetItemIn(
+                                                            dir, id, t, item, false,
+                                                        )
+                                                    }
+                                                    dropped++
+                                                }
+                                            }
+                                        }
+                                    }
                                     onSwitch(id)
                                     onReload()
-                                    hint = "已创建「${g.title}」· ${g.cores.size} 个核心节点，已切过去"
+                                    val kept = picks?.values?.sumOf { it.size }
+                                    hint = if (picks != null) {
+                                        "已创建「${g.title}」· ${picks.size} 个节点 / $kept 条陈述与关系" +
+                                            "（从整节点里剔掉 $dropped 条）"
+                                    } else {
+                                        "已创建「${g.title}」· ${g.cores.size} 个核心节点，已切过去"
+                                    }
                                     aiDraft = null
                                     ask = ""
                                     creating = false
-                                }.onFailure {
-                                    draftErr = "创建失败：${it.message ?: it.javaClass.simpleName}"
+                                } catch (e: Exception) {
+                                    draftErr = "创建失败：${e.message ?: e.javaClass.simpleName}"
                                 }
                                 saving = false
                             }
@@ -872,6 +1008,10 @@ private fun DraftCard(
     title: String,
     cores: List<String>,
     saving: Boolean,
+    /** 细粒度那一段的说明（进度/结果）。null = 没开细粒度。 */
+    fineLine: String? = null,
+    /** 细粒度还在跑时不许创建：那时条目还没挑完，建出来的就是整节点。 */
+    canCreate: Boolean = true,
     onClear: () -> Unit,
     onCreate: () -> Unit,
 ) {
@@ -886,7 +1026,15 @@ private fun DraftCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = Ty.section(), fontWeight = FontWeight.Medium)
-                Text("${cores.size} 个核心节点 · 全库挑出", style = Ty.caption())
+                Text(
+                    fineLine ?: "${cores.size} 个核心节点 · 全库挑出",
+                    style = Ty.caption(),
+                    color = if (fineLine != null && canCreate.not()) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
             }
             ClearChip(onClear)
         }
@@ -906,9 +1054,13 @@ private fun DraftCard(
             horizontalArrangement = Arrangement.End,
         ) {
             ActionPill(
-                if (saving) "创建中…" else "创建这个目标",
+                when {
+                    saving -> "创建中…"
+                    !canCreate -> "正在挑条目…"
+                    else -> "创建这个目标"
+                },
                 tone = PillTone.PRIMARY,
-                enabled = !saving,
+                enabled = !saving && canCreate,
                 onClick = onCreate,
             )
         }
@@ -999,6 +1151,34 @@ private fun ClearChip(onClick: () -> Unit) {
     )
 }
 
+/** 18dp 方框勾选态。抽出来是为了让「细粒度开关」和「建议行」长得一模一样。 */
+@Composable
+private fun CheckSquare(on: Boolean) {
+    Box(
+        Modifier
+            .size(18.dp)
+            .background(
+                if (on) MaterialTheme.colorScheme.primary else Color.Transparent,
+                RoundedCornerShape(5.dp),
+            )
+            .border(
+                1.5.dp,
+                if (on) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                RoundedCornerShape(5.dp),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (on) {
+            Text(
+                "✓",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 11.sp),
+                color = MaterialTheme.colorScheme.onPrimary,
+            )
+        }
+    }
+}
+
 /** 一条可勾选的建议。整行可点，勾选框是真的方框——不靠字符猜状态。 */
 @Composable
 private fun AddCheckRow(text: String, checked: Boolean, onToggle: () -> Unit) {
@@ -1010,29 +1190,7 @@ private fun AddCheckRow(text: String, checked: Boolean, onToggle: () -> Unit) {
             .padding(vertical = 7.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(18.dp)
-                .background(
-                    if (checked) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    RoundedCornerShape(5.dp),
-                )
-                .border(
-                    1.5.dp,
-                    if (checked) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                    RoundedCornerShape(5.dp),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (checked) {
-                Text(
-                    "✓",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 11.sp),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-            }
-        }
+        CheckSquare(checked)
         Spacer(Modifier.width(Sp.sm))
         Text(text, style = Ty.row(), maxLines = 2, overflow = TextOverflow.Ellipsis)
     }

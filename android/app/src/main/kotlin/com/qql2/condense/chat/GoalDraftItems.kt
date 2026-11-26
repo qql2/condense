@@ -1,0 +1,180 @@
+package com.qql2.condense.chat
+
+import com.qql2.condense.data.CondenseNode
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+
+/**
+ * 目标起草的**细粒度**第二段（S158）：把「哪些节点」细化到「每条陈述 / 每条关系」。
+ *
+ * ## 为什么要分两段
+ *
+ * 第一段（`goalDraftPrompt` + `GoalDraft`）只给模型「标题 · 连接数」，一次请求就够，
+ * 因为它只需要判断"哪些概念重要"。细粒度不行：要判断哪句话值得背，就必须把正文读进去。
+ * 一次把全库正文喂进去有两个死法——上下文爆掉，或者模型被几百条陈述淹没后随手全选。
+ *
+ * 所以：**先定节点，再逐批读正文挑条目**。每批 [BATCH_SIZE] 个节点，
+ * 请求数 = ceil(核心节点数 / 6)，单批失败不影响其它批。
+ *
+ * ## 成本是用户自己开的
+ *
+ * 默认关闭（`AppPrefs.fineGrainDraft`）。开关旁边必须写清请求数、耗时量级、token 倍数——
+ * 这个操作会把一次十几秒的起草变成几分钟，用户有权在知道代价之后再决定。
+ *
+ * ## 稳定性的三条
+ *
+ * 1. [MAX_CORES] 截断：核心节点再多也只处理前 40 个，剩下的按整节点进目标；
+ * 2. 单批失败**降级不放弃**：这一批的节点按整节点进目标（等于回到粗粒度），
+ *    而不是让整个目标建不出来；
+ * 3. 挑出来的 id 必须**在清单里出现过**才算数——模型编 id 是常态，
+ *    编的 id 会让内核写进去一条谁也不认识的条目。
+ */
+object GoalDraftItems {
+
+    /** 每批几个节点。6 个 ≈ 一次请求 2-4k 字输入，deepseek-flash 十几秒。 */
+    const val BATCH_SIZE = 6
+
+    /** 核心节点上限。再多就截断——不是能力限制，是"用户等不动"的限制。 */
+    const val MAX_CORES = 40
+
+    /** 一个节点最多挑几条。给上限，模型才不会把整个节点都选上。 */
+    const val MAX_PER_NODE = 8
+
+    /** 每条陈述 / 每条关系在提示词里最多露多少字。露多了上下文全是细节，反而挑不准。 */
+    private const val STMT_PREVIEW = 90
+    private const val EDGE_PREVIEW = 40
+
+    /**
+     * 这次的计划：分几批、要几次请求、大概多久。
+     *
+     * [seconds] 是经验值（每批 20 秒量级），用来给用户一个"要不要现在做"的判断依据，
+     * 不是承诺。UI 上写「约」，别写成倒计时。
+     */
+    data class Plan(val batches: List<List<String>>, val requests: Int, val seconds: Int)
+
+    fun plan(cores: List<String>): Plan {
+        val capped = cores.take(MAX_CORES)
+        val batches = capped.chunked(BATCH_SIZE)
+        return Plan(batches = batches, requests = batches.size, seconds = batches.size * 20)
+    }
+
+    /**
+     * 给用户看的代价说明（一句话）。
+     *
+     * 不写进提示词、只给界面：用户看到的是「多 5 次请求 / 约 2 分钟 / token 约 8 倍」，
+     * 而不是"细粒度模式会消耗更多资源"这种没有量级的空话。
+     */
+    fun costLine(coreCount: Int): String {
+        val p = plan(List(coreCount.coerceAtMost(MAX_CORES)) { "" })
+        if (p.requests == 0) return "先挑出核心节点，才能细到条目"
+        val capped = if (coreCount > MAX_CORES) "（只处理前 $MAX_CORES 个）" else ""
+        val mins = (p.seconds + 59) / 60
+        return "多 ${p.requests} 次请求 · 约 ${if (mins <= 1) "1 分钟" else "${mins} 分钟"} · token 约为普通起草的 8 倍$capped"
+    }
+
+    fun system(): String = """
+你在给一份学习目标挑「值得背」的具体条目。只输出 JSON，不要解释。
+
+{"items":{"节点标题":["条目id","条目id"]}}
+
+规则：
+1. id **只能原样复制**清单里给出的，不要自己拼、不要改大小写；给不出的就不给。
+2. 每个节点最多挑 $MAX_PER_NODE 条；宁少勿多——进了目标的条目会进复习队列，多挑等于让用户背废话。
+3. "与目标相关"指：这条内容是这个目标下必须能讲出来的事实/区别/条件；只是背景介绍的不算。
+4. 一个节点如果整节都相关，就把它的条目都列上；一个都不相关就省略这个节点（不是给空数组）。
+    """.trimIndent()
+
+    /**
+     * 一批节点的清单。
+     *
+     * 只给「id + 前几十字」：模型判"值不值得背"看的是这句话在说什么，
+     * 不需要完整论证；给全文会把一批 6 个节点撑到上万字，成本和噪声一起涨。
+     */
+    fun user(nodes: List<CondenseNode>, goal: String): String {
+        val sb = StringBuilder()
+        sb.append("目标：").append(goal.trim()).append("\n\n")
+        for (n in nodes) {
+            sb.append("【").append(n.title).append("】\n")
+            if (n.statements.isNotEmpty()) {
+                sb.append("陈述：\n")
+                for (s in n.statements) {
+                    sb.append("- ").append(s.footnoteId).append(" | ")
+                        .append(s.text.take(STMT_PREVIEW).replace('\n', ' ')).append('\n')
+                }
+            }
+            if (n.edges.isNotEmpty()) {
+                sb.append("关系：\n")
+                for (e in n.edges) {
+                    sb.append("- ").append(e.noteId).append(" | ").append(e.type)
+                        .append(" → ").append(e.to)
+                    val note = e.noteText
+                    if (note.isNotBlank()) {
+                        sb.append(" | ").append(note.take(EDGE_PREVIEW).replace('\n', ' '))
+                    }
+                    sb.append('\n')
+                }
+            }
+            sb.append('\n')
+        }
+        sb.append("只输出 JSON。")
+        return sb.toString()
+    }
+
+    /**
+     * 解析一批的回复。
+     *
+     * 两种形状都认：`{"items":{…}}` 和直接 `{"节点":[…]}`——模型经常省掉外层。
+     * 认不出的块直接丢，不猜（id 写错比少一条严重得多）。
+     */
+    fun parse(raw: String): Map<String, List<String>>? {
+        val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        val candidates = buildList {
+            add(raw.trim())
+            val i = raw.indexOf('{')
+            val j = raw.lastIndexOf('}')
+            if (i in 0 until j) add(raw.substring(i, j + 1))
+        }
+        for (c in candidates) {
+            val parsed = runCatching {
+                val root = json.parseToJsonElement(c).jsonObject
+                val inner = (root["items"] as? JsonObject) ?: root
+                val out = LinkedHashMap<String, List<String>>()
+                for ((k, v) in inner) {
+                    val ids = (v as? kotlinx.serialization.json.JsonArray)
+                        ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        ?: continue
+                    if (ids.isNotEmpty()) out[k.trim()] = ids.distinct().take(MAX_PER_NODE)
+                }
+                out
+            }.getOrNull()
+            if (!parsed.isNullOrEmpty()) return parsed
+        }
+        return null
+    }
+
+    /**
+     * 把模型挑的 id 收敛到「这个节点真实存在的条目」。
+     *
+     * 模型编 id 是常态（尤其 `s1` 这种短 id，它会把别的节点的 id 搬过来）。
+     * 不收敛的话，内核会写进一条谁也点不到的条目——复习队列里查不到，界面上也不显示，
+     * 用户只会觉得"我明明勾了"。
+     */
+    fun sanitize(
+        picks: Map<String, List<String>>,
+        nodes: List<CondenseNode>,
+    ): Map<String, List<String>> {
+        val byTitle = nodes.associateBy { it.title }
+        val out = LinkedHashMap<String, List<String>>()
+        for ((title, ids) in picks) {
+            val n = byTitle[title] ?: continue
+            val known = (n.statements.map { it.footnoteId } + n.edges.map { it.noteId }).toSet()
+            val kept = ids.filter { it in known }
+            if (kept.isNotEmpty()) out[title] = kept
+        }
+        return out
+    }
+}
