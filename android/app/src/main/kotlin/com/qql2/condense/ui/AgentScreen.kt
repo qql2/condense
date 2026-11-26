@@ -687,7 +687,9 @@ fun AgentScreen(
             Column(Modifier.weight(1f)) {
                 Text("Agent", style = Ty.screen())
                 Text(
-                    "$libraryLabel · 能查也能改，改动逐条确认",
+                    // 副标题只留库名。「能查也能改，改动逐条确认」是 Agent 的自我宣传——
+                    // 确认这道门由提案卡本身把守，写在标题里是同一信息说两遍。
+                    libraryLabel,
                     style = Ty.caption(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

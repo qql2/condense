@@ -164,14 +164,10 @@ fun QualityScreen(
 
 @Composable
 private fun EmptyProposals() {
-    Column(Modifier.padding(top = 40.dp)) {
-        Text("没有待裁决的提案", style = Ty.row())
-        Spacer(Modifier.height(Sp.xs))
-        Text(
-            "AI 在提取新材料时会跟现有图谱比对；没有问题就没有提案。",
-            style = Ty.caption(),
-        )
-    }
+    // 只留一句状态。括注那句「AI 在提取新材料时会跟现有图谱比对；没有问题就没有提案」
+    // 是在解释流水线怎么工作、预支「没提案很正常」的辩解——与上一轮删掉的
+    // 「这是常态，不是功能没生效」同族，开发者的担心不是用户的信息。
+    Text("没有待裁决的提案", style = Ty.row(), modifier = Modifier.padding(top = 40.dp))
 }
 
 @Composable

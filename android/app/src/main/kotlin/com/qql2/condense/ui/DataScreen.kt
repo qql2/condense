@@ -578,10 +578,11 @@ fun DataScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
+                        // 空状态不放小字：标题「还没有目标」+ 行尾「新建」已经说完了，
+                        // 「建一个，把它当成一份学习计划」是教人怎么理解 UI 的旁白（AI 味）。
+                        if (cur != null || goals.goals.isNotEmpty()) Text(
                             when {
                                 cur != null -> "${cur.nodes.size} 个节点 · 复习与筛选只看这些"
-                                goals.goals.isEmpty() -> "建一个，把它当成一份学习计划"
                                 else -> "共 ${goals.goals.size} 个目标 · 现在看全部节点"
                             },
                             style = Ty.caption(),

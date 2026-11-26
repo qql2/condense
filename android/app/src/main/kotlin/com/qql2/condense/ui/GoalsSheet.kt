@@ -453,13 +453,8 @@ internal fun GoalsSheet(
                     onSwitch(null)
                 },
             )
-            if (goals.isEmpty()) {
-                Text(
-                    "还没有目标。",
-                    style = Ty.caption(),
-                    modifier = Modifier.padding(vertical = Sp.sm),
-                )
-            }
+            // 空状态不写「还没有目标。」：这行字在知识库页的目标卡上刚读过一遍
+            // （这张表就是从那行「新建」点开的），再写一遍是同一信息说两次。
             goals.forEach { g ->
                 GoalRow(
                     label = g.title,
