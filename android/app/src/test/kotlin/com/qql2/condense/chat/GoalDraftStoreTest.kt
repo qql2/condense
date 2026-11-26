@@ -72,6 +72,19 @@ class GoalDraftStoreTest {
     }
 
     @Test
+    fun `重复保存是覆盖_不留 tmp 也不丢内容`() {
+        // 早先实现是「删原文件 → rename」，删完被杀就两个文件都没有。
+        // 这条用例锁住「原子覆盖」：写第二次之后，读到的必须是第二次的内容，
+        // 目录里也不该残留 tmp。
+        val dir = tmp()
+        GoalDraftStore.save(dir, cp(done = listOf(0)))
+        GoalDraftStore.save(dir, cp(done = listOf(0, 1)))
+        assertEquals(listOf(0, 1), GoalDraftStore.load(dir)?.done)
+        val leftovers = dir.listFiles()?.map { it.name }.orEmpty()
+        assertTrue("不该留临时文件（实际：$leftovers）", leftovers.none { it.endsWith(".tmp") })
+    }
+
+    @Test
     fun `核心集顺序变了也算不同活_因为批号会错位`() {
         val c = cp(cores = listOf("甲", "乙", "丙"))
         assertFalse(c.isSameWork("医保差异", listOf("丙", "乙", "甲")))

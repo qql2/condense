@@ -65,19 +65,25 @@ object GoalDraftStore {
         json.decodeFromString<DraftCheckpoint>(f.readText())
     }.getOrNull()
 
-    /** 写断点。先写临时文件再改名：写到一半被杀时不能留下半个 JSON。 */
+    /**
+     * 写断点。先写临时文件再**原子改名**：写到一半被杀时不能留下半个 JSON。
+     *
+     * 早先这里是「删原文件 → rename」，那是错的：删完还没改名时进程被杀，
+     * 两个文件都没有，断点直接丢。POSIX 的 rename(2) 对已存在的目标就是原子覆盖，
+     * 不需要先删——`File.renameTo` 在 Android 上走的就是 rename(2)。
+     */
     fun save(root: File, cp: DraftCheckpoint) {
         runCatching {
             val f = file(root)
             f.parentFile?.mkdirs()
+            val body = json.encodeToString(cp)
             val tmp = File(f.parentFile, "$FILE.tmp")
-            tmp.writeText(json.encodeToString(cp))
-            if (f.exists()) f.delete()
-            if (!tmp.renameTo(f)) {
-                // rename 失败（跨文件系统/权限）：退化成直接写，别把断点丢掉
-                f.writeText(json.encodeToString(cp))
-                tmp.delete()
-            }
+            tmp.writeText(body)
+            if (tmp.renameTo(f)) return@runCatching
+            // rename 真失败了（极少：跨挂载点/权限异常）才退化。退化也不先删原文件，
+            // 宁可多留一个 tmp，也不制造"两份都没有"的窗口。
+            runCatching { f.writeText(body) }
+            tmp.delete()
         }
     }
 
