@@ -1,0 +1,87 @@
+package com.qql2.condense.chat
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+
+/**
+ * 细粒度起草的**断点**（S159）。
+ *
+ * ## 为什么必须落盘
+ *
+ * 一次起草可能跑几十批：537 个节点的库，核心节点挑出上百个，就是二十来批、
+ * 十几分钟。这期间用户会切 App、地铁会没信号、系统会杀后台——
+ * 没有断点的话，第 19 批失败 = 前 18 批的钱和时间一起作废，重来还得再花一遍。
+ *
+ * 所以：**一批跑完就写盘**。恢复时只跑没跑完的批，已挑出的条目原样带回来。
+ *
+ * ## 什么时候算"同一件活"
+ *
+ * 比对 [title] + [cores]：粗起草的结果没变，就是同一次活；
+ * 用户改了描述 → 标题或核心集变了 → 旧断点作废（不混着用，否则条目对不上节点）。
+ *
+ * ## 存在哪
+ *
+ * 库根下的 `goal_draft_checkpoint.json`（不进 nodes/，也不是 goals.json 的一部分）。
+ * 删掉它只是丢断点，不影响任何已建目标。
+ */
+@Serializable
+data class DraftCheckpoint(
+    /** 粗起草产出的目标名。用来判断"这是不是同一次活的续跑"。 */
+    val title: String = "",
+    /** 核心节点，顺序即分批依据（恢复时必须完全一致，否则批号对不上）。 */
+    val cores: List<String> = emptyList(),
+    /** 已经挑出来的条目：节点 → 条目 id。 */
+    val picks: Map<String, List<String>> = emptyMap(),
+    /** 已完成的批号（0 起）。 */
+    val done: List<Int> = emptyList(),
+    /** 最近一次写入时间，只用来显示"上次跑到什么时候"。 */
+    val at: Long = 0,
+) {
+    /** 还剩几批没跑。 */
+    fun remaining(total: Int): List<Int> = (0 until total).filter { it !in done }
+
+    fun isSameWork(otherTitle: String, otherCores: List<String>): Boolean =
+        title == otherTitle && cores == otherCores
+}
+
+object GoalDraftStore {
+
+    private const val FILE = "goal_draft_checkpoint.json"
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = false
+        encodeDefaults = true
+    }
+
+    fun file(root: File): File = File(root, FILE)
+
+    /** 读断点。文件不在 / 坏了 / 版本不认识都返回 null——断点不是数据，丢了不影响正事。 */
+    fun load(root: File): DraftCheckpoint? = runCatching {
+        val f = file(root)
+        if (!f.exists()) return null
+        json.decodeFromString<DraftCheckpoint>(f.readText())
+    }.getOrNull()
+
+    /** 写断点。先写临时文件再改名：写到一半被杀时不能留下半个 JSON。 */
+    fun save(root: File, cp: DraftCheckpoint) {
+        runCatching {
+            val f = file(root)
+            f.parentFile?.mkdirs()
+            val tmp = File(f.parentFile, "$FILE.tmp")
+            tmp.writeText(json.encodeToString(cp))
+            if (f.exists()) f.delete()
+            if (!tmp.renameTo(f)) {
+                // rename 失败（跨文件系统/权限）：退化成直接写，别把断点丢掉
+                f.writeText(json.encodeToString(cp))
+                tmp.delete()
+            }
+        }
+    }
+
+    fun clear(root: File) {
+        runCatching { file(root).delete() }
+    }
+}

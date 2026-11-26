@@ -37,11 +37,14 @@ class GoalDraftItemsTest {
     }
 
     @Test
-    fun `分批_超过上限只处理前 40 个_并说清楚截断`() {
+    fun `分批_不截断_60 个节点全部排进去`() {
+        // S159：去掉上限。批数变多没关系，只要时间够就该跑完——
+        // 截断等于替用户决定"后面那些概念不重要"。
         val cores = (1..60).map { "节点$it" }
         val p = GoalDraftItems.plan(cores)
-        assertEquals(GoalDraftItems.MAX_CORES, p.batches.sumOf { it.size })
-        assertTrue("必须告诉用户被截断了（实际：${GoalDraftItems.costLine(60)}）",
+        assertEquals(10, p.batches.size)
+        assertEquals("一个都不能丢", cores, p.batches.flatten())
+        assertFalse("不该再出现截断说明（实际：${GoalDraftItems.costLine(60)}）",
             GoalDraftItems.costLine(60).contains("前 40"))
     }
 

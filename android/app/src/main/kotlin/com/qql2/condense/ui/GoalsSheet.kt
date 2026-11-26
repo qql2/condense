@@ -146,6 +146,8 @@ internal fun GoalsSheet(
     var fineProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     /** 失败批数。失败批按整节点降级，不拦住建目标。 */
     var fineFailed by remember { mutableStateOf(0) }
+    /** 上次没跑完的断点（S159）。非空时面板顶部给一个「继续」入口。 */
+    var checkpoint by remember { mutableStateOf<com.qql2.condense.chat.DraftCheckpoint?>(null) }
     var selectedAdds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var applying by remember { mutableStateOf(false) }
 
@@ -155,6 +157,13 @@ internal fun GoalsSheet(
         ?: currentGoalId?.takeIf { id -> goals.any { it.id == id } }
         ?: goals.firstOrNull()?.id
     val goalName = goals.firstOrNull { it.id == effectiveGoalId }?.title.orEmpty()
+
+    // 断点：面板一开就读一次，有就显示「继续上次」——不用用户记得自己跑过一半
+    LaunchedEffect(Unit) {
+        checkpoint = com.qql2.condense.chat.GoalDraftStore.load(
+            com.qql2.condense.data.LibraryRoot.root(ctx),
+        )
+    }
 
     fun clearAiDraft() {
         aiDraft = null
@@ -172,10 +181,18 @@ internal fun GoalsSheet(
      * 单批失败**重试一次**，仍失败就记一笔、按整节点降级——不能因为一批网络抖动
      * 让整个目标建不出来。进度写进 [fineProgress]，创建按钮在它非空时禁用。
      */
+    /**
+     * 细粒度第二段（S159）：逐批把节点正文读给模型挑条目，**每批落盘**。
+     *
+     * 不设核心节点上限：批数随节点数增长，只要时间够就一定能跑完。
+     * 断网 / 切后台被杀 / 单批失败都不会让已完成的批作废——
+     * 下次进来只跑剩下的（[com.qql2.condense.chat.GoalDraftStore]）。
+     */
     fun runFineGrain(g: com.qql2.condense.chat.DraftGoal) {
         val cfg = com.qql2.condense.chat.ChatSettings.load(ctx)
         val plan = com.qql2.condense.chat.GoalDraftItems.plan(g.cores)
         val api = com.qql2.condense.chat.ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+        val root = com.qql2.condense.data.LibraryRoot.root(ctx)
         com.qql2.condense.chat.AiJobs.scope.launch {
             // 三个入口（脑图/知识库/复习）都弹这一个面板，参数传漏过一次——
             // 兜底自己读一遍盘，别让"某个入口的细粒度永远报没节点"。
@@ -193,13 +210,30 @@ internal fun GoalsSheet(
                 fineProgress = null
                 return@launch
             }
-            val collected = LinkedHashMap<String, List<String>>()
+            // 同一次活（标题 + 核心集都没变）就接着跑，只跑没跑完的批
+            val saved = com.qql2.condense.chat.GoalDraftStore.load(root)
+            val resume = saved?.takeIf { it.isSameWork(g.title, g.cores) }
+            val collected = LinkedHashMap<String, List<String>>(resume?.picks.orEmpty())
+            val done = (resume?.done.orEmpty()).toMutableSet()
+            val todo = plan.batches.indices.filter { it !in done }
             var failed = 0
+            if (todo.isEmpty()) {
+                finePicks = com.qql2.condense.chat.GoalDraftItems.sanitize(collected, pool)
+                fineFailed = 0
+                fineProgress = null
+                return@launch
+            }
             try {
-                plan.batches.forEachIndexed { idx, batch ->
-                    fineProgress = (idx + 1) to plan.batches.size
+                todo.forEachIndexed { seq, idx ->
+                    fineProgress = (seq + 1) to todo.size
+                    val batch = plan.batches[idx]
                     val ns = batch.mapNotNull { t -> pool.firstOrNull { it.title == t } }
-                    if (ns.isEmpty()) return@forEachIndexed
+                    if (ns.isEmpty()) {
+                        // 节点被删了：这一批当作完成，不然每次续跑都卡在同一批
+                        done += idx
+                        fineProgress = null
+                        return@forEachIndexed
+                    }
                     val sys = com.qql2.condense.chat.GoalDraftItems.system()
                     val usr = com.qql2.condense.chat.GoalDraftItems.user(ns, g.title)
                     var r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -211,15 +245,43 @@ internal fun GoalsSheet(
                         }
                     }
                     when (r) {
-                        is com.qql2.condense.chat.ChatResult.Ok ->
-                            com.qql2.condense.chat.GoalDraftItems.parse(r.reply)?.let { collected.putAll(it) }
+                        is com.qql2.condense.chat.ChatResult.Ok -> {
+                            com.qql2.condense.chat.GoalDraftItems.parse(r.reply)?.let {
+                                it.forEach { (k, v) ->
+                                    // 同一节点可能出现在不同批（核心集理论上不重复，防一手）
+                                    collected[k] = (collected[k].orEmpty() + v).distinct()
+                                }
+                            }
+                            done += idx
+                            // **一批一落盘**：这是断点的全部意义
+                            com.qql2.condense.chat.GoalDraftStore.save(
+                                root,
+                                com.qql2.condense.chat.DraftCheckpoint(
+                                    title = g.title,
+                                    cores = g.cores,
+                                    picks = collected,
+                                    done = done.toList().sorted(),
+                                    at = System.currentTimeMillis(),
+                                ),
+                            )
+                        }
                         else -> failed++
                     }
                 }
                 finePicks = com.qql2.condense.chat.GoalDraftItems.sanitize(collected, pool)
                 fineFailed = failed
+                checkpoint = com.qql2.condense.chat.GoalDraftStore.load(root)
+                // 全部批次都有着落 → 断点没用了，清掉（否则下次误以为还能续）
+                if (done.size == plan.batches.size) {
+                    com.qql2.condense.chat.GoalDraftStore.clear(root)
+                    checkpoint = null
+                }
             } catch (e: Exception) {
-                draftErr = "细粒度挑选中断：${e.message ?: e.javaClass.simpleName}"
+                // 中断也要保住已完成的批：断点已经逐批落盘了，这里只负责说清楚
+                draftErr = "细粒度挑选中断（已完成 ${done.size}/${plan.batches.size} 批，可继续）：" +
+                    (e.message ?: e.javaClass.simpleName)
+                finePicks = com.qql2.condense.chat.GoalDraftItems.sanitize(collected, pool)
+                checkpoint = com.qql2.condense.chat.GoalDraftStore.load(root)
             } finally {
                 fineProgress = null
             }
@@ -481,6 +543,35 @@ internal fun GoalsSheet(
                         clearAiDraft()
                     },
                 )
+                // 断点续跑（S159）：上次没跑完的批次在这儿接着跑，不用重来。
+                // 不设核心节点上限，所以"跑不完"是常态（几十批），这个入口必须有。
+                checkpoint?.let { cp ->
+                    val total = com.qql2.condense.chat.GoalDraftItems.plan(cp.cores).batches.size
+                    val finished = cp.done.size
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = Sp.sm)
+                            .clip(Rd.inner)
+                            .background(Surface2.inset())
+                            .clickable {
+                                if (fineProgress == null) {
+                                    runFineGrain(com.qql2.condense.chat.DraftGoal(cp.title, cp.cores))
+                                }
+                            }
+                            .padding(horizontal = Sp.sm, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "上次起草「${cp.title}」跑到 $finished/$total 批 · 继续",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("→", style = Ty.caption(), color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+
                 // 细粒度只影响「起草新目标」：维护模式给的是增量节点建议，本来就是节点粒度。
                 // 放在输入框之前：先定这次按哪个粒度挑，再写想学什么。
                 if (!aiMaintain) {
@@ -673,6 +764,11 @@ internal fun GoalsSheet(
                                             }
                                         }
                                     }
+                                    // 目标建出来了，断点没用了——留着只会让下次误以为还有活没干
+                                    com.qql2.condense.chat.GoalDraftStore.clear(
+                                        com.qql2.condense.data.LibraryRoot.root(ctx),
+                                    )
+                                    checkpoint = null
                                     onSwitch(id)
                                     onReload()
                                     val kept = picks?.values?.sumOf { it.size }

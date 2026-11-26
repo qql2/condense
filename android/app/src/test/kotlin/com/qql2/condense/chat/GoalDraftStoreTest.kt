@@ -1,0 +1,79 @@
+package com.qql2.condense.chat
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * 细粒度起草的断点（S159）。
+ *
+ * 锁的是「钱不能白花」：一批几十秒、一次起草几十批，断点坏了等于每次中断都从头再来。
+ * 所以这里测的不是"能不能存"，是**坏了也不能把好数据读成坏数据**：
+ * 文件损坏、核心集变了、同名不同批——每种都要有明确结论。
+ */
+class GoalDraftStoreTest {
+
+    private fun tmp(): File =
+        File(System.getProperty("java.io.tmpdir"), "condense-cp-${System.nanoTime()}").apply { mkdirs() }
+
+    private fun cp(
+        title: String = "医保差异",
+        cores: List<String> = listOf("甲", "乙", "丙"),
+        picks: Map<String, List<String>> = mapOf("甲" to listOf("甲-s1")),
+        done: List<Int> = listOf(0),
+    ) = DraftCheckpoint(title, cores, picks, done, at = 1_700_000_000_000)
+
+    @Test
+    fun `往返_存进去读出来一模一样`() {
+        val dir = tmp()
+        val c = cp()
+        GoalDraftStore.save(dir, c)
+        val back = GoalDraftStore.load(dir)
+        assertEquals(c, back)
+    }
+
+    @Test
+    fun `没存过时返回 null_不是空对象`() {
+        assertNull(GoalDraftStore.load(tmp()))
+    }
+
+    @Test
+    fun `文件坏了返回 null_不抛异常`() {
+        val dir = tmp()
+        GoalDraftStore.file(dir).writeText("{ 这不是 JSON")
+        assertNull("断点坏了只是丢断点，不能让面板炸", GoalDraftStore.load(dir))
+    }
+
+    @Test
+    fun `清掉之后读不到`() {
+        val dir = tmp()
+        GoalDraftStore.save(dir, cp())
+        GoalDraftStore.clear(dir)
+        assertNull(GoalDraftStore.load(dir))
+    }
+
+    @Test
+    fun `同一件活_标题和核心集都一致才算`() {
+        val c = cp()
+        assertTrue(c.isSameWork("医保差异", listOf("甲", "乙", "丙")))
+        assertFalse("换了描述就是新活", c.isSameWork("别的目标", listOf("甲", "乙", "丙")))
+        assertFalse("核心集变了批号就对不上", c.isSameWork("医保差异", listOf("甲", "乙")))
+    }
+
+    @Test
+    fun `剩余批_只跑没完成的`() {
+        val c = cp(done = listOf(0, 2))
+        // 总共 5 批 → 还剩 1、3、4
+        assertEquals(listOf(1, 3, 4), c.remaining(5))
+        assertEquals("全跑完时没有剩余", emptyList<Int>(), cp(done = listOf(0, 1, 2)).remaining(3))
+    }
+
+    @Test
+    fun `核心集顺序变了也算不同活_因为批号会错位`() {
+        val c = cp(cores = listOf("甲", "乙", "丙"))
+        assertFalse(c.isSameWork("医保差异", listOf("丙", "乙", "甲")))
+    }
+}

@@ -24,11 +24,12 @@ import kotlinx.serialization.json.jsonObject
  * 默认关闭（`AppPrefs.fineGrainDraft`）。开关旁边必须写清请求数、耗时量级、token 倍数——
  * 这个操作会把一次十几秒的起草变成几分钟，用户有权在知道代价之后再决定。
  *
- * ## 稳定性的三条
+ * ## 稳定性的三条（S159 改：不设上限，靠分批 + 断点）
  *
- * 1. [MAX_CORES] 截断：核心节点再多也只处理前 40 个，剩下的按整节点进目标；
- * 2. 单批失败**降级不放弃**：这一批的节点按整节点进目标（等于回到粗粒度），
- *    而不是让整个目标建不出来；
+ * 1. **不截断**：核心节点再多也全部跑完，只是批数跟着变多——
+ *    只要时间够，总能跑完；截断等于替用户决定"后面那些概念不重要"，那是错的。
+ * 2. **每批落盘**（[GoalDraftStore]）：一批跑完就写进断点文件，
+ *    断网 / 切后台被杀 / 单批失败都不作废已完成的批，下次只跑剩下的。
  * 3. 挑出来的 id 必须**在清单里出现过**才算数——模型编 id 是常态，
  *    编的 id 会让内核写进去一条谁也不认识的条目。
  */
@@ -36,9 +37,6 @@ object GoalDraftItems {
 
     /** 每批几个节点。6 个 ≈ 一次请求 2-4k 字输入，deepseek-flash 十几秒。 */
     const val BATCH_SIZE = 6
-
-    /** 核心节点上限。再多就截断——不是能力限制，是"用户等不动"的限制。 */
-    const val MAX_CORES = 40
 
     /** 一个节点最多挑几条。给上限，模型才不会把整个节点都选上。 */
     const val MAX_PER_NODE = 8
@@ -56,8 +54,8 @@ object GoalDraftItems {
     data class Plan(val batches: List<List<String>>, val requests: Int, val seconds: Int)
 
     fun plan(cores: List<String>): Plan {
-        val capped = cores.take(MAX_CORES)
-        val batches = capped.chunked(BATCH_SIZE)
+        // 不截断：批数随节点数线性增长，用户看到的是"还要跑多久"，不是"后面不算了"
+        val batches = cores.chunked(BATCH_SIZE)
         return Plan(batches = batches, requests = batches.size, seconds = batches.size * 20)
     }
 
@@ -68,11 +66,10 @@ object GoalDraftItems {
      * 而不是"细粒度模式会消耗更多资源"这种没有量级的空话。
      */
     fun costLine(coreCount: Int): String {
-        val p = plan(List(coreCount.coerceAtMost(MAX_CORES)) { "" })
+        val p = plan(List(coreCount) { "" })
         if (p.requests == 0) return "先挑出核心节点，才能细到条目"
-        val capped = if (coreCount > MAX_CORES) "（只处理前 $MAX_CORES 个）" else ""
         val mins = (p.seconds + 59) / 60
-        return "多 ${p.requests} 次请求 · 约 ${if (mins <= 1) "1 分钟" else "${mins} 分钟"} · token 约为普通起草的 8 倍$capped"
+        return "多 ${p.requests} 次请求 · 约 ${if (mins <= 1) "1 分钟" else "${mins} 分钟"} · token 约为普通起草的 8 倍"
     }
 
     /** 关系在提示词里的写法：`节点/e-1`。见 sanitize 里为什么必须带前缀。 */
