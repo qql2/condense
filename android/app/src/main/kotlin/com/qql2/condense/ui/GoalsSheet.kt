@@ -173,20 +173,32 @@ internal fun GoalsSheet(
      * 让整个目标建不出来。进度写进 [fineProgress]，创建按钮在它非空时禁用。
      */
     fun runFineGrain(g: com.qql2.condense.chat.DraftGoal) {
-        if (nodes.isEmpty()) {
-            draftErr = "还没读到节点，细粒度挑不了条目；可以先按整节点建。"
-            return
-        }
         val cfg = com.qql2.condense.chat.ChatSettings.load(ctx)
         val plan = com.qql2.condense.chat.GoalDraftItems.plan(g.cores)
         val api = com.qql2.condense.chat.ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
         com.qql2.condense.chat.AiJobs.scope.launch {
+            // 三个入口（脑图/知识库/复习）都弹这一个面板，参数传漏过一次——
+            // 兜底自己读一遍盘，别让"某个入口的细粒度永远报没节点"。
+            val pool = if (nodes.isNotEmpty()) {
+                nodes
+            } else {
+                runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.qql2.condense.data.KnowledgeStore.load(ctx).nodes
+                    }
+                }.getOrDefault(emptyList())
+            }
+            if (pool.isEmpty()) {
+                draftErr = "还没读到节点，细粒度挑不了条目；可以先按整节点建。"
+                fineProgress = null
+                return@launch
+            }
             val collected = LinkedHashMap<String, List<String>>()
             var failed = 0
             try {
                 plan.batches.forEachIndexed { idx, batch ->
                     fineProgress = (idx + 1) to plan.batches.size
-                    val ns = batch.mapNotNull { t -> nodes.firstOrNull { it.title == t } }
+                    val ns = batch.mapNotNull { t -> pool.firstOrNull { it.title == t } }
                     if (ns.isEmpty()) return@forEachIndexed
                     val sys = com.qql2.condense.chat.GoalDraftItems.system()
                     val usr = com.qql2.condense.chat.GoalDraftItems.user(ns, g.title)
@@ -204,7 +216,7 @@ internal fun GoalsSheet(
                         else -> failed++
                     }
                 }
-                finePicks = com.qql2.condense.chat.GoalDraftItems.sanitize(collected, nodes)
+                finePicks = com.qql2.condense.chat.GoalDraftItems.sanitize(collected, pool)
                 fineFailed = failed
             } catch (e: Exception) {
                 draftErr = "细粒度挑选中断：${e.message ?: e.javaClass.simpleName}"

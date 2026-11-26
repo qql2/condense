@@ -603,6 +603,8 @@ fun DataScreen(
             if (pickGoal) {
                 GoalsSheet(
                     goals = goals.goals,
+                    // 细粒度起草要读正文（S158）：这个入口也要传，否则只有脑图那个入口能细到条目
+                    nodes = snapshot?.nodes.orEmpty(),
                     currentGoalId = currentGoalId,
                     onSwitch = onSwitchGoal,
                     onCreate = onCreateGoal,
