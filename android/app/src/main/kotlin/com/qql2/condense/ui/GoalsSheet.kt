@@ -1211,45 +1211,14 @@ private fun DraftCard(
             }
             if (open) {
                 val n = nodes.firstOrNull { it.title == c }
-                if (picked == null) {
-                    // 粗模式（默认路径）也要能看内容：只写「整节点进目标」等于没回答
-                    // 「我到底建了个什么」。展开列出节点里的陈述预览，创建前就看得见。
-                    if (n == null) {
-                        Text(
-                            "这个节点的正文不在当前库里，看不到内容",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
-                        )
-                    } else {
-                        val stmts = n.statements
-                        val edges = n.edges
-                        Text(
-                            "整节点进目标 · ${stmts.size} 条陈述 · ${edges.size} 条关系",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 20.dp, top = 2.dp),
-                        )
-                        stmts.take(DRAFT_NODE_PREVIEW_ITEMS).forEach { s ->
-                            Text(
-                                "陈述 · " + s.text.replace('\n', ' ').take(90),
-                                style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 20.dp, top = 1.dp),
-                            )
-                        }
-                        if (stmts.size + edges.size > DRAFT_NODE_PREVIEW_ITEMS) {
-                            Text(
-                                "…创建后到节点页看全部",
-                                style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 20.dp, top = 1.dp, bottom = 4.dp),
-                            )
-                        } else {
-                            Spacer(Modifier.height(4.dp))
-                        }
-                    }
-                } else if (picked.isEmpty()) {
+                if (n == null) {
+                    Text(
+                        "这个节点的正文不在当前库里，看不到内容",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
+                    )
+                } else if (picked != null && picked.isEmpty()) {
                     Text(
                         "AI 一条都没挑出来，会按整节点进目标",
                         style = Ty.caption(),
@@ -1257,16 +1226,72 @@ private fun DraftCard(
                         modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
                     )
                 } else {
-                    picked.forEach { id ->
-                        val line = n?.let { itemLineOf(it, id) }
-                        Text(
-                            line ?: "（这条已经找不到了，节点可能被改过）",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 20.dp, top = 1.dp),
-                        )
+                    // 抽查清单（S160 二轮）：这个节点里**每一条**都在这儿——
+                    // 细粒度下 ✓ 是挑进目标的、✗ 是被放掉的；粗模式下全部 ✓。
+                    // 「没挑中的」也必须看得见：只给「挑了什么」不给「没挑什么」，
+                    // 用户没法判断 AI 是挑得准，还是把相关的漏了。
+                    var showAllItems by remember(c) { mutableStateOf(false) }
+                    val rows = nodeItemRows(n, picked)
+                    val inCount = rows.count { it.inGoal }
+                    Text(
+                        if (picked == null) {
+                            "整节点进目标 · ${n.statements.size} 条陈述 · ${n.edges.size} 条关系"
+                        } else {
+                            "挑了 $inCount / 共 ${rows.size} 条（✓ 进目标 · ✗ 没进，✗ 的不会进复习）"
+                        },
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 20.dp, top = 2.dp),
+                    )
+                    val shownItems = if (showAllItems) rows else rows.take(DRAFT_NODE_PREVIEW_ITEMS)
+                    shownItems.forEach { r ->
+                        Row(
+                            Modifier.padding(start = 20.dp, top = 1.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                if (r.inGoal) "✓" else "✗",
+                                style = Ty.caption(),
+                                color = if (r.inGoal) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                },
+                                modifier = Modifier.width(18.dp),
+                            )
+                            Text(
+                                r.label,
+                                style = Ty.caption(),
+                                color = if (r.inGoal) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(4.dp))
+                    if (rows.size > shownItems.size) {
+                        Text(
+                            "…还有 ${rows.size - shownItems.size} 条 · 点开看全部",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable { showAllItems = true }
+                                .padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
+                        )
+                    } else if (showAllItems && rows.size > DRAFT_NODE_PREVIEW_ITEMS) {
+                        Text(
+                            "收起",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable { showAllItems = false }
+                                .padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
+                        )
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                    }
                 }
             }
         }
@@ -1301,7 +1326,7 @@ private fun DraftCard(
 /** 结果卡默认列几个节点，剩下的折叠（但要能点开）。 */
 private const val DRAFT_PREVIEW_CORES = 8
 
-/** 粗模式展开节点行时，最多预览几条陈述——再长会把这个卡撑过一屏。 */
+/** 展开节点行时最多预览几条（陈述+关系都算，细粒度下挑中的排前面），多了给「点开看全部」。 */
 private const val DRAFT_NODE_PREVIEW_ITEMS = 5
 
 /**
@@ -1319,6 +1344,38 @@ private fun itemLineOf(n: com.qql2.condense.data.CondenseNode, id: String): Stri
         return "关系 · ${it.type} → ${it.to}$note"
     }
     return null
+}
+
+/** 节点抽查清单里的一行：条目正文 + 它进没进这次的目标。 */
+private data class DraftItemRow(val label: String, val inGoal: Boolean)
+
+/**
+ * 把一个节点的全部条目（陈述 + 关系）摊平成可抽查的清单（S160 二轮）。
+ *
+ * picked == null（粗模式）：整节点进目标，每行都是 inGoal，原序返回。
+ * picked != null（细粒度）：挑中的排在前面、没挑中的跟在后面——抽查时先看 AI 选了
+ * 什么，再看它放掉了什么；两组内部保持节点原有顺序（sortByDescending 是稳定排序）。
+ */
+private fun nodeItemRows(
+    n: com.qql2.condense.data.CondenseNode,
+    picked: List<String>?,
+): List<DraftItemRow> {
+    val keep = picked?.toSet()
+    val rows = ArrayList<DraftItemRow>(n.statements.size + n.edges.size)
+    n.statements.forEach { s ->
+        rows += DraftItemRow(
+            itemLineOf(n, s.footnoteId) ?: "（这条正文缺失）",
+            keep == null || s.footnoteId in keep,
+        )
+    }
+    n.edges.forEach { e ->
+        rows += DraftItemRow(
+            itemLineOf(n, e.noteId) ?: "（这条正文缺失）",
+            keep == null || e.noteId in keep,
+        )
+    }
+    if (keep != null) rows.sortByDescending { it.inGoal }
+    return rows
 }
 
 /**
