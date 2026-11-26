@@ -1123,9 +1123,18 @@ private fun DraftCard(
     fineLine: String? = null,
     /** 细粒度还在跑时不许创建：那时条目还没挑完，建出来的就是整节点。 */
     canCreate: Boolean = true,
+    /** 细粒度挑出的条目：节点 → 条目 id。null = 没跑细粒度（只能看节点名）。 */
+    picks: Map<String, List<String>>? = null,
+    /** 全库节点：把条目 id 还原成正文给人看。 */
+    nodes: List<com.qql2.condense.data.CondenseNode> = emptyList(),
     onClear: () -> Unit,
     onCreate: () -> Unit,
 ) {
+    // 一张只读的清单没人能确认自己建了什么（用户报的：只列 8 个，剩下的还展不开）。
+    // 这里两件事都要能点：**节点行展开看条目**、**「还有 N 个」展开看全部**。
+    var showAll by remember { mutableStateOf(false) }
+    var openNode by remember { mutableStateOf<String?>(null) }
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -1150,15 +1159,77 @@ private fun DraftCard(
             ClearChip(onClear)
         }
         Spacer(Modifier.height(Sp.sm))
-        cores.take(8).forEach { c ->
-            Row(Modifier.padding(vertical = 1.dp)) {
-                Text("·", style = Ty.caption())
+
+        val shown = if (showAll) cores else cores.take(DRAFT_PREVIEW_CORES)
+        shown.forEach { c ->
+            val open = openNode == c
+            val picked = picks?.get(c)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(Rd.inner)
+                    .clickable { openNode = if (open) null else c }
+                    .padding(vertical = 5.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (open) "▾" else "▸",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.primary,
+                )
                 Spacer(Modifier.width(Sp.xs))
-                Text(c, style = Ty.caption(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    c,
+                    style = Ty.caption(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    if (picked != null) "${picked.size} 条" else "整节点",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (open) {
+                val n = nodes.firstOrNull { it.title == c }
+                if (picked == null) {
+                    Text(
+                        "这一轮没细到条目：整个节点都进目标",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
+                    )
+                } else if (picked.isEmpty()) {
+                    Text(
+                        "AI 一条都没挑出来，会按整节点进目标",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
+                    )
+                } else {
+                    picked.forEach { id ->
+                        val line = n?.let { itemLineOf(it, id) }
+                        Text(
+                            line ?: "（这条已经找不到了，节点可能被改过）",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 20.dp, top = 1.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
             }
         }
-        if (cores.size > 8) {
-            Text("…还有 ${cores.size - 8} 个", style = Ty.caption())
+        if (cores.size > DRAFT_PREVIEW_CORES) {
+            Text(
+                if (showAll) "收起" else "…还有 ${cores.size - DRAFT_PREVIEW_CORES} 个 · 点开看全部",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable { showAll = !showAll }
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+            )
         }
         Row(
             Modifier.fillMaxWidth().padding(top = Sp.sm),
@@ -1176,6 +1247,26 @@ private fun DraftCard(
             )
         }
     }
+}
+
+/** 结果卡默认列几个节点，剩下的折叠（但要能点开）。 */
+private const val DRAFT_PREVIEW_CORES = 8
+
+/**
+ * 把条目 id 还原成一行能读懂的话。
+ *
+ * 返回 null = 这条在节点里找不到了（节点被改/被删）。**必须区分「空」和「找不到」**：
+ * 显示空白会让用户以为 AI 挑了一条空的。
+ */
+private fun itemLineOf(n: com.qql2.condense.data.CondenseNode, id: String): String? {
+    n.statements.firstOrNull { it.footnoteId == id }?.let {
+        return "陈述 · " + it.text.replace('\n', ' ').take(90)
+    }
+    n.edges.firstOrNull { it.noteId == id }?.let {
+        val note = if (it.noteText.isNotBlank()) " · " + it.noteText.replace('\n', ' ').take(40) else ""
+        return "关系 · ${it.type} → ${it.to}$note"
+    }
+    return null
 }
 
 /**
