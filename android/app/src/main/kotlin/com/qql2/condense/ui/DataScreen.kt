@@ -1792,6 +1792,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                     stopOnPartial = true,
                                 )
                             },
+                            // S161：用户喊停就别再发新一轮了。
+                            // 断点每轮都写盘，下次提取从那儿接着来。
+                            shouldStop = { ExtractRunner.stopRequested },
                         )
                         withContext(Dispatchers.IO + NonCancellable) {
                             runner.run(
@@ -1901,6 +1904,30 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     // S126/S161：截断与失败都由 [ExtractStream] 兜住了——
                     // 截断当半截处理（捞出完整的那些，下一轮补齐），
                     // 失败则把原因原样带出来。
+                    if (outcome is ExtractStream.Outcome.Stopped) {
+                        // S161：用户喊停**不是失败**。
+                        //
+                        // 这一篇不落盘（回复不完整，落地会把它标成「已提取」，
+                        // 后半篇知识静默丢失——S126 踩过的坑）。但已经收到的那些
+                        // 存进了断点，下次提取从这儿接着来。
+                        // 列表头已经写了「已停止 N 篇」，这里只说**这一篇**的情况，
+                        // 别再重复一遍「已停止」——那三个字连着出现两次很别扭。
+                        val why = if (outcome.salvaged > 0) {
+                            "已收到 ${outcome.salvaged} 个概念存着了，下次提取接着来"
+                        } else {
+                            "这一篇还没收到完整内容，下次提取从头再来"
+                        }
+                        extract = stopOne(extract, i, m.name, why)
+                        ExtractRunner.notifTitle = "已停止"
+                        pushNotif(why)
+                        // 切库等硬中断：断点**不能**带过去——
+                        // 那一炉读的是旧库的料，带过去就是串库。
+                        if (ExtractRunner.abortRequested) {
+                            ExtractCheckpointStore.clear(ctx.filesDir, m.name)
+                        }
+                        // 断点**留着**（只有成功落盘时才清）
+                        continue
+                    }
                     if (outcome is ExtractStream.Outcome.Failed) {
                         // S161：失败原因要能指出**下一步做什么**。
                         // 「连接被掐 + 不在电池白名单」是唯一有确定解法的一种，
@@ -1918,6 +1945,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         tally = tally.fail(m.name, rejected)
                         ExtractRunner.notifTitle = "提取出现问题"
                         pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$rejected")
+                        // 切库等硬中断：那一炉读的是旧库的料，断点不能带过去（串库）。
+                        if (ExtractRunner.abortRequested) {
+                            ExtractCheckpointStore.clear(ctx.filesDir, m.name)
+                        }
                         continue
                     }
                     val reply = (outcome as ExtractStream.Outcome.Done).content
@@ -2208,12 +2239,26 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 // `job.cancel()`，实测在 suspend 点抛 CancellationException，节点仍为 0，
                 // 而面板一直承诺「完整收尾」。现在只置标志：循环开头拦下一篇，
                 // 当前篇正常跑到 finally。前台服务保持，通知标题同步且不回退。
+                //
+                // ── S161 改 ──────────────────────────────────────────────
+                // 「只置标志」在 S161 之后变成了**没有效果**：面板要等这一篇
+                // 跑完（真网关上一篇 3~4 分钟）才变样，用户全程看的是「点了没反应」；
+                // 而且有了断点续跑之后，一篇材料最多会发 3 轮请求，标志只拦得住
+                // 「下一篇」，拦不住「这一篇的后两轮」——那是在继续烧钱。
+                //
+                // S140 当年不敢断连，是因为断了就丢掉已付费的回复。
+                // 现在断点能存住已收到的部分（S161），断了不亏：
+                // 已收到的存进断点，下次提取从那儿接着来。
                 onCancel = {
                     ExtractRunner.stopRequested = true
                     ExtractRunner.notifTitle = "正在停止"
+                    // 立刻断掉当前连接。这一篇当场结束，不用干等。
+                    activeApi?.cancel(ChatApi.CancelReason.USER)
+                    // 面板立刻给反馈：按钮变成「停止中…」，不等这一篇走完收尾流程。
+                    extract = extract?.copy(stopping = true)
                     ExtractService.update(
                         ctx.applicationContext,
-                        "正在停止：等这一篇收尾后结束",
+                        "正在停止：已收到的内容存着，下次提取接着来",
                         "正在停止",
                     )
                 },
@@ -2860,4 +2905,18 @@ private fun failOne(run: ExtractRun?, idx: Int, name: String, why: String): Extr
         // 往后数，中间一篇失败会让后面每一格都错位（S112）。
         failedIdx = run.failedIdx + idx,
         log = run.log + "${clock(System.currentTimeMillis())} 失败：$name · $why",
+    )
+
+/**
+ * 记一篇被用户叫停（S161）。
+ *
+ * 与 [failOne] 分开：叫停不是失败，混进 `failed` 里会让用户以为这一篇坏了，
+ * 进度条也会把它涂成报错的红。单独一列，涂中性色。
+ */
+private fun stopOne(run: ExtractRun?, idx: Int, name: String, why: String): ExtractRun? =
+    run?.copy(
+        stage = ExtractStage.DONE,
+        stopped = run.stopped + "$name：$why",
+        stoppedIdx = run.stoppedIdx + idx,
+        log = run.log + "${clock(System.currentTimeMillis())} 停止：$name · $why",
     )

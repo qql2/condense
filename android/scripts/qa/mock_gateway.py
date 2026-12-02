@@ -209,6 +209,22 @@ class H(BaseHTTPRequestHandler):
                 time.sleep(0.2)
             self._finish("stop")
             return
+        if mode == "slow_nodes":
+            # S161：慢慢吐**完整**节点，中途不结束连接。
+            # 用来验「用户点停止」那条路：连接被断开时，已经完整收到的那些节点
+            # 会被存进断点（面板上会说「已收到 N 个概念存着了，下次提取接着来」）。
+            # 断流之后连接就断了，所以这里必须一个节点一个节点地慢慢吐，
+            # 让「停」发生在已经有几个完整节点之后。
+            self._sse_headers()
+            self._text('{"nodes":[')
+            for i, nd in enumerate(PARTIAL_NODES):
+                if i:
+                    self._text(",")
+                self._text(json.dumps(nd, ensure_ascii=False))
+                time.sleep(5.0)
+            self._text('],"edges":[]}')
+            self._finish("stop")
+            return
         if mode == "slow":
             self._sse_headers()
             for i in range(15):

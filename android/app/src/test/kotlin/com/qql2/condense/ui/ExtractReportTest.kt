@@ -210,6 +210,73 @@ class ExtractReportTest {
         )
     }
 
+    // ── S161：被叫停的篇不是失败 ──────────────────────────────────────
+
+    @Test
+    fun `被叫停的格不是失败格`() {
+        // 用户是自己叫停的。涂成报错的红 = 告诉他「这一篇坏了」，
+        // 而它没坏，只是没提完（已收到的存进断点了）。
+        val run = ExtractRun(
+            total = 3,
+            index = 1,
+            doneNames = listOf("a.md"),
+            failed = listOf("b.md：证书错误"),
+            failedIdx = listOf(1),
+            stopped = listOf("c.md：已停止"),
+            stoppedIdx = listOf(2),
+            finished = true,
+            cancelled = true,
+        )
+        assertEquals(
+            listOf(StepState.DONE, StepState.FAILED, StepState.STOPPED),
+            stepStates(run),
+        )
+    }
+
+    @Test
+    fun `被叫停的篇占掉一篇的进度`() {
+        val run = ExtractRun(
+            total = 2,
+            index = 1,
+            stopped = listOf("b.md：已停止"),
+            stoppedIdx = listOf(1),
+            finished = true,
+            cancelled = true,
+        )
+        assertEquals(1, run.settled)
+        assertEquals(0.5f, run.overall, 0.001f)
+    }
+
+    @Test
+    fun `终态通知里被叫停的不混进失败`() {
+        val run = ExtractRun(
+            total = 2,
+            index = 1,
+            doneNames = listOf("a.md"),
+            stopped = listOf("b.md：已停止：已收到 3 个概念存着了"),
+            stoppedIdx = listOf(1),
+            finished = true,
+            cancelled = true,
+        )
+        val (title, text) = extractFinishNotice(run)
+        assertEquals("已停止", title)
+        assertTrue("失败数是 0：$text", text.contains("失败 0 篇"))
+        assertTrue("要单独说叫停：$text", text.contains("已停止 1 篇"))
+    }
+
+    @Test
+    fun `叫停的篇不该让标题变成提取失败`() {
+        val run = ExtractRun(
+            total = 1,
+            index = 0,
+            stopped = listOf("a.md：已停止"),
+            stoppedIdx = listOf(0),
+            finished = true,
+            cancelled = true,
+        )
+        assertEquals("已停止", extractTitle(run))
+    }
+
     // ────────────── 模型这一跳能不能进落盘（S126） ──────────────
 
     /**

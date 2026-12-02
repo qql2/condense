@@ -83,10 +83,14 @@ object ExtractRunner {
      *
      * Job 取消只能把协程标成 cancelled，中断不了阻塞中的 socket read（S53 的教训：
      * 那次「点了停止但连接还在跑」）。先 cancel 掉 api，read 会立刻抛异常退出。
+     *
+     * 取消原因用 [ChatApi.CancelReason.ABORT] 而不是 USER：这是**切库等外部硬中断**，
+     * 不是用户点停止。区别在断点的去留——切库时旧断点不能带过去（那一炉读的是
+     * 旧库的料），用户点停止则要留着（下次接着来）。见 DataScreen 的 abortRequested 分支。
      */
     fun stop() {
         abortRequested = true // 先立标志，再动 Job：终态判定不依赖 runState 的写顺序。
-        apiState.value?.cancel()
+        apiState.value?.cancel(ChatApi.CancelReason.ABORT)
         jobState.value?.cancel()
         // S142：切库等外部中断会立刻断开当前请求，本篇不落盘；
         // 用户点「停止」则会让当前篇收完。两者都在面板上显示 cancelled，

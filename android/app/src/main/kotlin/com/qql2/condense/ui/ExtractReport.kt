@@ -175,6 +175,9 @@ enum class StepState {
     /** 这篇失败了（失败原因见面板下方那行字）。 */
     FAILED,
 
+    /** 这篇被用户叫停了（S161）。不是失败——用户是自己叫停的。 */
+    STOPPED,
+
     /** 正在跑这一篇。 */
     CURRENT,
 
@@ -191,6 +194,7 @@ enum class StepState {
  */
 fun stepStates(run: ExtractRun): List<StepState> = List(run.total) { i ->
     when {
+        i in run.stoppedIdx -> StepState.STOPPED
         i in run.failedIdx -> StepState.FAILED
         i < run.settled -> StepState.DONE
         i == run.index && !run.finished -> StepState.CURRENT
@@ -238,13 +242,15 @@ fun extractFinishNotice(run: ExtractRun): Pair<String, String> = when {
     run.cancelled -> {
         // S142：0 完成 0 失败时，旧文案「完成 0 / 1 篇，失败 0 篇」看不出有一篇没处理。
         // 把「未处理、是否落盘、能不能重提」说清楚，切库中断尤其需要。
-        val left = (run.total - run.done - run.failed.size).coerceAtLeast(0)
+        val left = (run.total - run.done - run.failed.size - run.stopped.size).coerceAtLeast(0)
         val tail = when {
             run.aborted && left > 0 -> " · $left 篇未处理，切库中断未落盘可重提"
             left > 0 -> " · $left 篇未处理，材料仍算未提取可重提"
             else -> ""
         }
-        "已停止" to "完成 ${run.done} / ${run.total} 篇，失败 ${run.failed.size} 篇$tail"
+        // S161：被叫停的那几篇单独说，别混进「失败」里——用户是自己叫停的。
+        val stoppedPart = if (run.stopped.isEmpty()) "" else "，已停止 ${run.stopped.size} 篇"
+        "已停止" to "完成 ${run.done} / ${run.total} 篇，失败 ${run.failed.size} 篇$stoppedPart$tail"
     }
     run.total > 0 && run.failed.size >= run.total ->
         "提取失败" to "全部 ${run.total} 篇失败：${run.failed.firstOrNull().orEmpty().take(90)}"

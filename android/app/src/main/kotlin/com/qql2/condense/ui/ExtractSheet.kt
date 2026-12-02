@@ -117,6 +117,22 @@ data class ExtractRun(
      * 一条进度条上同时有两处假话（S112）。
      */
     val failedIdx: List<Int> = emptyList(),
+    /**
+     * 被用户叫停的篇（S161）。**不是失败**——用户是自己叫停的，
+     * 混进 `failed` 里会让他以为这一篇坏了。
+     */
+    val stopped: List<String> = emptyList(),
+    /** 被叫停的是第几篇（0 起）。进度条要单独涂一种颜色，不能涂成「失败」的红色。 */
+    val stoppedIdx: List<Int> = emptyList(),
+    /**
+     * 用户刚点了「停止」、这一篇正在收尾（S161）。
+     *
+     * 为什么要有这个中间态：停止会**立刻断开连接**，这一篇马上就结束，
+     * 但面板的状态是 `extract = extract?.copy(...)` 一帧一帧更新的。
+     * 没有这个标志，用户点了按钮之后面板要等这一篇走完整个收尾流程才变样——
+     * 中间那几秒看起来就是「点了没反应」。
+     */
+    val stopping: Boolean = false,
     val finished: Boolean = false,
     val cancelled: Boolean = false,
     /** 流式已收到的正文字数（0 = 还没收到第一帧）。 */
@@ -138,8 +154,8 @@ data class ExtractRun(
 ) {
     val done: Int get() = doneNames.size
 
-    /** 已有结论的篇数（成功 + 失败）。循环是顺序跑的，所以它们一定是 0..settled-1。 */
-    val settled: Int get() = doneNames.size + failed.size
+    /** 已有结论的篇数（成功 + 失败 + 叫停）。循环是顺序跑的，所以它们一定是 0..settled-1。 */
+    val settled: Int get() = doneNames.size + failed.size + stopped.size
 
     /** 整批的进度（只按篇算，不含篇内的小数——不假装精确）。 */
     val overall: Float get() = if (total <= 0) 0f else (settled.toFloat() / total).coerceIn(0f, 1f)
@@ -191,7 +207,13 @@ fun ExtractSheet(
         fullHeight = false,
         headerActions = {
             if (!run.finished) {
-                OutlinedButton(onClick = onCancel) { Text("停止") }
+                if (run.stopping) {
+                    // 已经喊停了：按钮变成状态，不再是能点的（S161）。
+                    // 点了没反应比不给反馈更让人以为按钮坏了。
+                    Text("停止中…", style = Ty.caption())
+                } else {
+                    OutlinedButton(onClick = onCancel) { Text("停止") }
+                }
             }
         },
     ) {
@@ -278,6 +300,9 @@ fun ExtractSheet(
                                     when (steps.getOrElse(i) { StepState.TODO }) {
                                         StepState.DONE -> MaterialTheme.colorScheme.primary
                                         StepState.FAILED -> MaterialTheme.colorScheme.error
+                                        // 被叫停的格子用中性色：不是失败，不该涂成报错的红。
+                                        StepState.STOPPED ->
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                                         StepState.CURRENT ->
                                             MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                                         // 未开始的格子必须在深色主题下也看得见：
@@ -413,14 +438,20 @@ fun ExtractSheet(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
+                if (run.stopped.isNotEmpty()) {
+                    Text(
+                        "已停止 ${run.stopped.size} 篇：${run.stopped.joinToString("；")}",
+                        style = Ty.caption(),
+                    )
+                }
                 if (run.cancelled) {
                     Text(
                         if (run.aborted) {
                             "切库中断了这一炉：正在等模型的那一篇已断开、没有落盘；" +
                                 "材料仍算未提取，可以重提。已经写进去的节点不会回退。"
                         } else {
-                            "停止是「不再开始下一篇」：正在等模型的那一篇会完整收尾，" +
-                                "已经写进去的节点不会回退。"
+                            "停止会立刻断开这一篇：已经收到的内容存着了，" +
+                                "下次提取从那儿接着来，不用从头再来。已经写进去的节点不会回退。"
                         },
                         style = Ty.caption(),
                         modifier = Modifier.padding(top = 4.dp),

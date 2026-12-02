@@ -49,6 +49,16 @@ class ExtractStream(
     private val call: (system: String, user: String, onDelta: (ChatDelta) -> Unit) -> ChatResult,
     /** 最多试几轮（含第一轮）。 */
     private val maxAttempts: Int = 3,
+    /**
+     * 用户喊停了就别再发新一轮请求（S161）。
+     *
+     * 为什么要单独问一句：S140 的停止只是「拦下一篇」，当前篇照常跑完。
+     * 有了断点续跑之后，一篇材料最多会发 **3 轮**请求——用户点了停止，
+     * 后面那两轮就不该再发出去（那是在烧用户的钱）。
+     *
+     * 默认恒假 = 没人管这件事时的老行为。
+     */
+    private val shouldStop: () -> Boolean = { false },
 ) {
 
     /** 一篇材料的最终结果。 */
@@ -80,6 +90,24 @@ class ExtractStream(
             override val inTok: Int = 0,
             override val outTok: Int = 0,
         ) : Outcome
+
+        /**
+         * **用户喊停**（S161）。
+         *
+         * 跟 [Failed] 分开是因为它不是失败：
+         * - 不该在账本上记成「失败 N 篇」（用户是自己叫停的）；
+         * - 该说的是「已收到的 N 个概念存着了，下次提取接着来」，
+         *   而不是一句吓人的报错；
+         * - 这一篇**不落盘**（回复不完整，落地会把这篇标成「已提取」，
+         *   后半篇知识静默丢失——那是 S126 踩过的坑）。
+         */
+        data class Stopped(
+            val reason: String,
+            override val attempts: Int,
+            override val salvaged: Int,
+            override val inTok: Int = 0,
+            override val outTok: Int = 0,
+        ) : Outcome
     }
 
     /**
@@ -104,6 +132,13 @@ class ExtractStream(
         var outTok = 0
 
         while (attempt < maxAttempts) {
+            // S161：用户喊停就不再发新请求了。
+            // 断点已经存着（每轮都写盘），下次提取从那儿接着来。
+            if (shouldStop()) {
+                return Outcome.Stopped(
+                    "已停止（你点了停止）", attempt, cp.nodeCount, inTok, outTok,
+                )
+            }
             attempt++
             val round = attempt
             // 每轮一个「轮次号」：把 ChatApi 内部的尝试次数也编进去，
@@ -156,6 +191,18 @@ class ExtractStream(
                 }
                 is ChatResult.Fail -> {
                     lastReason = r.reason
+                    // S161：**任何**失败都要把已收到的存进断点。
+                    //
+                    // 以前不可重试的失败是直接 return，已收的那些就白扔了——
+                    // 用户点停止、或者看门狗超时，已付过钱的推理不该跟着消失。
+                    // 存进断点之后，用户下次提取能从这儿接着来。
+                    val got = PartialJson.salvage(r.partial.orEmpty())
+                    cp = absorb(cp, got, attempt)
+                    onCheckpoint(cp)
+                    // 用户喊停：不是失败，停下（不续跑）。
+                    if (r.byUserStop) {
+                        return Outcome.Stopped(lastReason, attempt, cp.nodeCount, inTok, outTok)
+                    }
                     // **不可重试的失败不续跑**（S161）。
                     // 用户点了「停止」、看门狗超时、证书不对——这些是**决定**，不是网络抖动。
                     // 续跑会把用户喊停这件事无视掉（他按了停止，App 却又发了一次请求）。
@@ -163,9 +210,6 @@ class ExtractStream(
                     if (!r.retryable) {
                         return Outcome.Failed(lastReason, attempt, cp.nodeCount, inTok, outTok)
                     }
-                    val got = PartialJson.salvage(r.partial.orEmpty())
-                    cp = absorb(cp, got, attempt)
-                    onCheckpoint(cp)
                     // 一轮都没捞到东西 = 流刚开就断：重试有意义（换个连接可能就好了）。
                     // 已经捞到东西 = 至少一次有实质进展，继续续。
                     if (cp.isEmpty && attempt >= 2) {

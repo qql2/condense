@@ -316,4 +316,111 @@ class ExtractStreamTest {
         assertTrue(out is ExtractStream.Outcome.Done)
         assertTrue("断点里的甲要保住", (out as ExtractStream.Outcome.Done).content.contains("甲"))
     }
+
+    // ── S161：停止 ────────────────────────────────────────────────────
+    //
+    // 用户反馈「点停止按钮没有效果」。真机实测：停止只置了个标志，
+    // 当前篇照常跑（真网关上一篇 3~4 分钟），面板全程没变化——
+    // 看起来就是「点了没反应」。而且续跑那层不知道这个标志，
+    // 流断了还会再发一轮请求。
+
+    @Test
+    fun `用户喊停：算「已停止」而不是失败`() {
+        val stream = ExtractStream(
+            call = { _, _, _ ->
+                ChatResult.Fail("已取消（你点了停止），等了 12 秒", retryable = false, byUserStop = true)
+            },
+        )
+        val out = stream.run(
+            checkpoint = ExtractCheckpoint(material = "m.md"),
+            system = "系统",
+            user = "原材料",
+            onDelta = {},
+        )
+        assertTrue("用户喊停不是失败", out is ExtractStream.Outcome.Stopped)
+        assertEquals("只发一次", 1, out.attempts)
+    }
+
+    @Test
+    fun `用户喊停：已收到的那些要存进断点`() {
+        // 用户点停止 = 立刻断连。断连前收到的内容是真金白银买来的，
+        // 存进断点，下次提取接着来——不能跟着进程一起没。
+        var saved: ExtractCheckpoint? = null
+        val stream = ExtractStream(
+            call = { _, _, _ ->
+                ChatResult.Fail("已取消（你点了停止）", retryable = false, partial = cutAfterOne, byUserStop = true)
+            },
+        )
+        val out = stream.run(
+            checkpoint = ExtractCheckpoint(material = "m.md"),
+            system = "系统",
+            user = "原材料",
+            onDelta = {},
+            onCheckpoint = { saved = it },
+        )
+        assertTrue(out is ExtractStream.Outcome.Stopped)
+        assertNotNull("断点要写盘", saved)
+        assertEquals("断点里要保住那个节点", 1, saved!!.nodeCount)
+        assertEquals(1, (out as ExtractStream.Outcome.Stopped).salvaged)
+    }
+
+    @Test
+    fun `看门狗超时（不可重试）：已收到的也要存进断点`() {
+        // 超时不是用户喊停，但已付过钱的推理同样不该丢。
+        var saved: ExtractCheckpoint? = null
+        val stream = ExtractStream(
+            call = { _, _, _ ->
+                ChatResult.Fail("等了 120 秒网关一个字都没回，已主动断开。", retryable = false, partial = cutAfterOne)
+            },
+        )
+        val out = stream.run(
+            checkpoint = ExtractCheckpoint(material = "m.md"),
+            system = "系统",
+            user = "原材料",
+            onDelta = {},
+            onCheckpoint = { saved = it },
+        )
+        assertTrue(out is ExtractStream.Outcome.Failed)
+        assertNotNull("断点要写盘", saved)
+        assertEquals(1, saved!!.nodeCount)
+    }
+
+    @Test
+    fun `用户喊停后：不再发新一轮请求`() {
+        // 续跑最多 3 轮。用户点了停止，后两轮就不该再发出去——那是在烧钱。
+        var calls = 0
+        val stop = { calls >= 1 }
+        val stream = ExtractStream(
+            call = { _, _, _ ->
+                calls++
+                ChatResult.Fail("断了", retryable = true, partial = cutAfterOne)
+            },
+            shouldStop = stop,
+        )
+        val out = stream.run(
+            checkpoint = ExtractCheckpoint(material = "m.md"),
+            system = "系统",
+            user = "原材料",
+            onDelta = {},
+        )
+        assertTrue(out is ExtractStream.Outcome.Stopped)
+        assertEquals("只发一轮就停", 1, calls)
+    }
+
+    @Test
+    fun `停止标志一开始就成立：一个请求都不发`() {
+        var calls = 0
+        val stream = ExtractStream(
+            call = { _, _, _ -> calls++; ChatResult.Ok("""{"nodes":[],"edges":[]}""") },
+            shouldStop = { true },
+        )
+        val out = stream.run(
+            checkpoint = ExtractCheckpoint(material = "m.md"),
+            system = "系统",
+            user = "原材料",
+            onDelta = {},
+        )
+        assertTrue(out is ExtractStream.Outcome.Stopped)
+        assertEquals("一个请求都不该发", 0, calls)
+    }
 }

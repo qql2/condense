@@ -70,11 +70,17 @@ sealed interface ChatResult {
      *
      * 为什么不给默认值强塞一个空串：空串和「没收到」是两回事，
      * 调用方要靠它判断「值不值得续」。
+     *
+     * [byUserStop] 是**用户点「停止」**叫停的（不是失败、不是超时）。
+     * 有了它，提取那一层才能把「用户喊停」和「网络断了」分开：
+     * 前者要把已收到的存进断点、告诉用户「下次接着来」，后者要续跑。
+     * 光看 reason 里的字不够——那句文案以后会改。
      */
     data class Fail(
         val reason: String,
         val retryable: Boolean = false,
         val partial: String? = null,
+        val byUserStop: Boolean = false,
     ) : ChatResult
 }
 
@@ -238,7 +244,15 @@ class ChatApi(
      * 用户就会以为是自己点了什么——真机上他盯着屏幕等了 10 分钟，看到「已取消」很自然
      * 会以为 App 自己放弃了，而不是「网关一个字都没回」。
      */
-    enum class CancelReason { USER, TIMEOUT }
+    /**
+     * 主动取消的原因。
+     *
+     * 三种要分开，因为**处置**不同：
+     * - [USER]：用户点「停止」——已收到的存进断点，下次提取接着来；
+     * - [ABORT]：切库等外部硬中断——那一炉读的是旧库的料，断点不能带过去，要清掉；
+     * - [TIMEOUT]：看门狗超时——也是硬中断，处置同 ABORT。
+     */
+    enum class CancelReason { USER, ABORT, TIMEOUT }
 
     /** 是否被主动取消（用户点停止 / 硬超时看门狗）。取消后不再重试。 */
     @Volatile
@@ -516,7 +530,12 @@ class ChatApi(
                             "不是网络断，是对端一直没响应——模型可能排队、卡住，或者这个接口不回这个模型。"
                     else -> "已取消（你点了停止），等了 $secs 秒"
                 }
-                return ChatResult.Fail(why, retryable = false, partial = partialOrNull())
+                return ChatResult.Fail(
+                    why,
+                    retryable = false,
+                    partial = partialOrNull(),
+                    byUserStop = cancelReason == CancelReason.USER,
+                )
             }
             // HttpURLConnection 是**懒连接**：openConnection() 只是造对象，真正建 TCP 发生在
             // 第一次 I/O（也就是 outputStream 那里）。所以「域名解析不了 / 对方拒连」会落在
