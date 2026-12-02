@@ -94,6 +94,9 @@ import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatDelta
 import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
+import com.qql2.condense.chat.ExtractCheckpoint
+import com.qql2.condense.chat.ExtractCheckpointStore
+import com.qql2.condense.chat.ExtractStream
 import com.qql2.condense.chat.Naming
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.Diagnostics
@@ -1457,6 +1460,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     val powerMgr = ctx.getSystemService(PowerManager::class.java)
     val batteryWarning = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
         !powerMgr.isIgnoringBatteryOptimizations(ctx.packageName)
+    // S161：同一个事实的**肯定式**说法。失败提示里要判断「在不在白名单」，
+    // 用否定式推（!batteryWarning）容易在低版本上反过来。
+    val ignoringBatteryOpt = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+        powerMgr.isIgnoringBatteryOptimizations(ctx.packageName)
 
     fun openBatterySettings() {
         runCatching {
@@ -1757,7 +1764,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // 明确标成超时：用户没点停止，报「已取消」会让他以为自己取消了
                         api.cancel(ChatApi.CancelReason.TIMEOUT)
                     }
-                    val res = try {
+                    val outcome = try {
                         // NonCancellable：用户点停止（或看门狗断开）后，这一块要把结果跑完再退出。
                         // 否则协程一取消就抛 CancellationException，下面的 UsageLog.append 永不执行——
                         // 实测 21:04 那次超时在 usage.jsonl 里就没落账，账单上凭空少了一次调用。
@@ -1766,11 +1773,31 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // （实测 994 秒后 SocketException: Software caused connection abort）。
                         // 流式后每几十毫秒有 data: 帧流过，连接不会被判空闲；
                         // 顺带把「模型正在写什么」显示给用户。
+                        //
+                        // S161：包一层 [ExtractStream]——断流了不从头再来，
+                        // 而是把**已经完整收到的节点**带进下一次请求，只让模型补剩下的。
+                        // 修复前这里是「重发整个 body」：真机实测主力机第一遍跑 272 秒被
+                        // 系统 abort，重试从零再来还是断 → 整篇 0 节点、钱全白花。
+                        val srcHash = ExtractCheckpointStore.hashOf(srcText)
+                        val ckpt = ExtractCheckpointStore.load(ctx.filesDir, m.name, srcHash)
+                            ?: ExtractCheckpoint(material = m.name, srcHash = srcHash)
+                        val runner = ExtractStream(
+                            call = { system, userText, onDelta ->
+                                api.complete(
+                                    system,
+                                    userText,
+                                    stream = true,
+                                    onDelta = onDelta,
+                                    // 收到一部分就交出去续，**不要**在这里从零重发。
+                                    stopOnPartial = true,
+                                )
+                            },
+                        )
                         withContext(Dispatchers.IO + NonCancellable) {
-                            api.complete(
-                                prompt.system,
-                                prompt.user,
-                                stream = true,
+                            runner.run(
+                                checkpoint = ckpt,
+                                system = prompt.system,
+                                user = prompt.user,
                                 onDelta = { d ->
                                     lastDeltaSeen = d
                                     // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写。
@@ -1821,6 +1848,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                         )
                                     }
                                 },
+                                // 每捞到一批就写盘：进程被杀 / 断网退出都不白花（S161）
+                                onCheckpoint = { cp ->
+                                    ExtractCheckpointStore.save(ctx.filesDir, cp)
+                                },
                             )
                         }
                     } finally {
@@ -1846,30 +1877,52 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             ts = System.currentTimeMillis(),
                             tag = "提取",
                             model = cfg.model,
-                            inTok = (res as? ChatResult.Ok)?.inTokens ?: 0,
-                            outTok = (res as? ChatResult.Ok)?.outTokens ?: 0,
-                            ok = res is ChatResult.Ok,
+                            // 跨轮累加：续跑是好几次模型调用，每次都花了钱。
+                            // 只记最后一轮的话，账单上会凭空少掉前几轮（S63 踩过）。
+                            inTok = outcome.inTok,
+                            outTok = outcome.outTok,
+                            ok = outcome is ExtractStream.Outcome.Done,
                             note = m.name,
                         ),
                     )
                     extract = extract?.copy(
-                        log = (extract?.log ?: emptyList()) + "${clock(System.currentTimeMillis())} 模型回了（等 ${
-                            ((System.currentTimeMillis() - sentAt) / 1000)
-                        } 秒）",
+                        log = (extract?.log ?: emptyList()) + buildString {
+                            append(clock(System.currentTimeMillis())).append(" 模型回了（等 ")
+                            append((System.currentTimeMillis() - sentAt) / 1000).append(" 秒")
+                            if (outcome.attempts > 1) {
+                                // 断了又续上了，要让用户看见：这是「断点续跑」在起作用，
+                                // 不是模型忽然变快了。
+                                append(" · 断了 ").append(outcome.attempts - 1).append(" 次，续跑保住了 ")
+                                append(outcome.salvaged).append(" 个节点")
+                            }
+                            append("）")
+                        },
                     )
-                    // S126：ChatApi 已经把 finish_reason=length 标成 truncated，
-                    // 提取这一跳必须消费它。以前半截 JSON 照样进内核：救回的节点
-                    // 会写缓存、材料标成「已提取」，后半篇知识静默丢失且没有重提入口。
-                    val rejected = extractRejectReason(res)
-                    if (rejected != null) {
+                    // S126/S161：截断与失败都由 [ExtractStream] 兜住了——
+                    // 截断当半截处理（捞出完整的那些，下一轮补齐），
+                    // 失败则把原因原样带出来。
+                    if (outcome is ExtractStream.Outcome.Failed) {
+                        // S161：失败原因要能指出**下一步做什么**。
+                        // 「连接被掐 + 不在电池白名单」是唯一有确定解法的一种，
+                        // 说出来比只丢一句 SocketException 有用得多。
+                        val hint = batteryCutHint(outcome.reason, ignoringBatteryOpt)
+                        val rejected = buildString {
+                            append(outcome.reason)
+                            if (hint != null) append("。").append(hint)
+                            if (outcome.salvaged > 0) {
+                                append("（已保住 ").append(outcome.salvaged)
+                                append(" 个节点，下次提取会从这里接着来，不用从头再来）")
+                            }
+                        }
                         extract = failOne(extract, i, m.name, rejected)
                         tally = tally.fail(m.name, rejected)
                         ExtractRunner.notifTitle = "提取出现问题"
                         pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$rejected")
                         continue
                     }
-                    // 上面放行 = 一定是完整回复（extractRejectReason 的口径，见单测）
-                    val reply = (res as ChatResult.Ok).reply
+                    val reply = (outcome as ExtractStream.Outcome.Done).content
+                    // 这篇成了 → 断点没用了（留着只会让下次误以为还有半截要补）
+                    ExtractCheckpointStore.clear(ctx.filesDir, m.name)
                     extract = extract?.copy(
                         replyChars = reply.length,
                         replyHead = reply.take(4000),

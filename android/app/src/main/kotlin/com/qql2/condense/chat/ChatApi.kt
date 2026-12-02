@@ -64,8 +64,18 @@ sealed interface ChatResult {
     /**
      * [retryable] 由 [ChatApi] 内部判断：**网络层断了**才算可重试，请求本身有问题（4xx）不算，
      * 重发只会再错一次还多扣一次钱。默认 false，老调用点不用改。
+     *
+     * [partial] 失败之前**已经收到的正文**（S161）。断流时这部分是真金白银买来的，
+     * 扔掉重发等于再花一遍。它只在流式模式下非空。
+     *
+     * 为什么不给默认值强塞一个空串：空串和「没收到」是两回事，
+     * 调用方要靠它判断「值不值得续」。
      */
-    data class Fail(val reason: String, val retryable: Boolean = false) : ChatResult
+    data class Fail(
+        val reason: String,
+        val retryable: Boolean = false,
+        val partial: String? = null,
+    ) : ChatResult
 }
 
 /**
@@ -178,6 +188,16 @@ class ChatApi(
          * 传 null = 不表态，交给网关默认。
          */
         thinking: Boolean? = null,
+        /**
+         * 断流后**不要**在这里从零重发（S161）。
+         *
+         * true = 收到了一部分就立刻把失败交出去，让调用方拿 [ChatResult.Fail.partial]
+         * 去续跑（提取走断点续传）。
+         *
+         * false（默认）= 老行为：换条连接从头再试一次。对话 / Agent 这条路是对的——
+         * 半截的工具调用协议没法续，只能重来。
+         */
+        stopOnPartial: Boolean = false,
     ): ChatResult {
         if (apiKey.isBlank()) return ChatResult.Fail("还没有填 API Key")
         if (endpoint.isBlank()) return ChatResult.Fail("还没有填接口地址")
@@ -194,7 +214,7 @@ class ChatApi(
             }
             append('}')
         }
-        return post(body, timeoutMs, stream, onDelta)
+        return post(body, timeoutMs, stream, onDelta, stopOnPartial)
     }
 
     /** 网络层失败最多再试 1 次（见 [post]）。 */
@@ -256,6 +276,7 @@ class ChatApi(
         timeoutMs: Int,
         stream: Boolean = false,
         onDelta: ((ChatDelta) -> Unit)? = null,
+        stopOnPartial: Boolean = false,
     ): ChatResult {
         // S53：开始就要有一行账。以前只在结束时写，于是「跑了 84 分钟」那段时间
         // 日志里一片空白，事后分不清是发送卡住、还是已经发完在等。
@@ -285,6 +306,11 @@ class ChatApi(
                 is ChatResult.Fail -> {
                     last = r
                     if (!r.retryable) return r
+                    // S161：**已经收到了一部分就不要从零重发。**
+                    // 重发 = 把已经付过钱的推理扔掉、再买一遍。真机实测主力机
+                    // 第一遍跑了 272 秒被系统 abort，重试从零重来还是断 → 整篇归零。
+                    // 这里把失败交出去，由调用方拿 partial 去续（提取走断点续传）。
+                    if (stopOnPartial && !r.partial.isNullOrEmpty()) return r
                 }
             }
         }
@@ -318,6 +344,18 @@ class ChatApi(
         val t0 = System.currentTimeMillis()
         var phase = Phase.CONNECT
         var sent = 0
+        // S161：这几个要提到 try 外面——断流时 catch 分支还得知道
+        // 「已经收到多少帧、多少字」。以前它们是 try 块里的局部变量，
+        // 一断流就跟着没了，日志里只剩一句「SocketException」，查不出是
+        // 「一个字都没收到」还是「收到了 9000 帧才断」（两者处置完全不同）。
+        var frames = 0
+        val answer = StringBuilder()
+        val thinking = StringBuilder()
+        var usageIn = 0
+        var usageOut = 0
+        var finish: String? = null
+        /** 已经收到的正文。断流时交出去，交给调用方续（S161）。空 = 一个字都没收到。 */
+        fun partialOrNull(): String? = answer.toString().takeIf { it.isNotEmpty() }
         val conn = try {
             (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -369,12 +407,6 @@ class ChatApi(
             }
             // 流式：逐帧读 SSE（`data: {...}` / `data: [DONE]`）。
             // 每帧都是外部输入，坏帧跳过而不是整体失败——网关偶尔塞一行心跳注释很正常。
-            val answer = StringBuilder()
-            val thinking = StringBuilder()
-            var usageIn = 0
-            var usageOut = 0
-            var frames = 0
-            var finish: String? = null
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 // S80：先看第一行再决定按哪种格式读。
                 // 有些兼容层/代理压根不认 `stream:true`，直接回一整段普通 JSON。
@@ -471,20 +503,20 @@ class ChatApi(
         } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
             // 真机实测踩到：某些网络下网关出示的证书 SAN 只有 IP，域名对不上。
             // 原文「Hostname www.packyapi.ai not verified」对用户毫无意义，说清是什么事。
-            note(t0, attempt, phase, sent, e)
+            note(t0, attempt, phase, sent, e, null, frames)
             ChatResult.Fail("网关证书和域名对不上（当前网络可能有代理/劫持）：换网络或换接口地址")
         } catch (e: IOException) {
             val secs = (System.currentTimeMillis() - t0) / 1000
             // 主动取消不记成「网络断了」：那是我们自己的决定，重试也没意义。
             if (cancelled) {
-                note(t0, attempt, phase, sent, e)
+                note(t0, attempt, phase, sent, e, null, frames)
                 val why = when (cancelReason) {
                     CancelReason.TIMEOUT ->
                         "等了 $secs 秒网关一个字都没回，已主动断开。" +
                             "不是网络断，是对端一直没响应——模型可能排队、卡住，或者这个接口不回这个模型。"
                     else -> "已取消（你点了停止），等了 $secs 秒"
                 }
-                return ChatResult.Fail(why, retryable = false)
+                return ChatResult.Fail(why, retryable = false, partial = partialOrNull())
             }
             // HttpURLConnection 是**懒连接**：openConnection() 只是造对象，真正建 TCP 发生在
             // 第一次 I/O（也就是 outputStream 那里）。所以「域名解析不了 / 对方拒连」会落在
@@ -496,21 +528,28 @@ class ChatApi(
                 -> Phase.CONNECT
                 else -> phase
             }
-            note(t0, attempt, p, sent, e)
-            // 说清断在哪一段、等了多久——「没有收到回复」查不出东西。
+            note(t0, attempt, p, sent, e, null, frames)
+            // 说清断在哪一段、等了多久、收到多少——「没有收到回复」查不出东西。
             ChatResult.Fail(
                 buildString {
                     append(phaseText(p)).append('，').append(secs).append(" 秒后断开")
                     append("（").append(e.javaClass.simpleName).append("）：").append(e.message)
+                    if (frames > 0) {
+                        append("。已收到 ").append(frames).append(" 帧 / ").append(answer.length).append(" 字")
+                    }
                     if (attempt >= maxRetry) append("。已自动换连接重试 ").append(maxRetry).append(" 次仍失败")
                 },
                 retryable = true,
+                partial = partialOrNull(),
             )
         } catch (e: Exception) {
             // message 可能为 null（NetworkOnMainThreadException 就是），
             // 那就把异常类型说出来——「请求出错：null」等于没说。
-            note(t0, attempt, phase, sent, e)
-            ChatResult.Fail("请求出错（${e.javaClass.simpleName}）：${e.message ?: "无详情"}")
+            note(t0, attempt, phase, sent, e, null, frames)
+            ChatResult.Fail(
+                "请求出错（${e.javaClass.simpleName}）：${e.message ?: "无详情"}",
+                partial = partialOrNull(),
+            )
         } finally {
             active = null
             conn.disconnect()

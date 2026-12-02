@@ -35,6 +35,22 @@ OK_JSON = json.dumps({
 EMPTY_JSON = '{"nodes":[],"edges":[]}'
 TRUNC_JSON = '{"nodes":[{"title":"半截","statements":[{"content":"写到一半'
 
+# S161：断点续跑的用例材料。
+# 先完整吐 N 个节点，再在**下一个节点中间**腰斩——模拟「流到一半被系统掐断」。
+# 修复前：这一炉收到的完整节点会被整个丢掉，重试从零再来（等于白花一遍钱）。
+# 修复后：这 N 个节点要被捞出来、带进下一次请求，模型只补剩下的。
+PARTIAL_NODES = [
+    {"title": "半1", "statements": [{"content": "断点前收到的第一个节点。",
+                                   "question": "第一个节点是什么？",
+                                   "kind": "ai_inferred", "citations": []}]},
+    {"title": "半2", "statements": [{"content": "断点前收到的第二个节点。",
+                                   "question": "第二个节点是什么？",
+                                   "kind": "ai_inferred", "citations": []}]},
+    {"title": "半3", "statements": [{"content": "断点前收到的第三个节点。",
+                                   "question": "第三个节点是什么？",
+                                   "kind": "ai_inferred", "citations": []}]},
+]
+
 _lock = threading.Lock()
 
 
@@ -105,6 +121,23 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
 
+    def _cut(self):
+        """把连接硬断掉，**不发 chunked 的结束块**。
+
+        客户端会先收到已经写出去的那些帧，然后在读结尾时抛
+        `unexpected end of stream`——这才是「流到一半被掐断」的样子。
+
+        **不要用 Content-Length 假装长度**：那样写出去的是分帧长度行而不是
+        `data:` 帧，客户端第一行就认不出格式，一个数据帧都读不到
+        （S161 踩过：帧数恒为 0，断点续跑无从谈起）。
+        """
+        self.close_connection = True
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
     def _stream_json(self, text, think=True, finish="stop", delay=0.12):
         self._sse_headers()
         if think:
@@ -124,6 +157,11 @@ class H(BaseHTTPRequestHandler):
         with open(LOG, "a") as f:
             f.write("%.3f #%d mode=%s stream=%s len=%d\n" %
                     (time.time(), seq, mode, '"stream":true' in body, n))
+            # 续跑说明（如果有）单独落一份：它有多长、带了什么，是断点续跑最要紧的证据。
+            # 实测过把整份已收内容塞回去 = 11 万字符、3.7 万 token；改成只给标题后是几百字节。
+            k = body.find("续跑说明")
+            if k >= 0:
+                f.write("    [续跑说明] %s\n" % body[k:k + 900].replace("\n", " "))
         if mode == "fail502":
             payload = b'{"error":{"message":"QA 502"}}'
             self.send_response(502)
@@ -143,17 +181,26 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if mode == "drop_mid":
-            # 声明一个远大于实际写入的长度，写几帧后硬关连接 → 客户端 premature EOF → 重试
-            self._sse_headers(length=100000)
+            # 写几帧后硬关连接 → 客户端 premature EOF → 重试
+            self._sse_headers()
             self._think("QA: first part")
             self._text('{"nodes":[{"title":"前半段"')
             self._text(',"statements":[]}]')
-            self.wfile.flush()
-            self.close_connection = True
-            try:
-                self.connection.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+            self._cut()
+            return
+        if mode == "drop_after":
+            # S161：完整吐 3 个节点，然后在**第 4 个节点中间**硬关连接。
+            # 客户端收到的是「半个 JSON」——前 3 个节点是好的，第 4 个是半截。
+            # 用 chunked（不声明 Content-Length），并且**不发结束块**：
+            # 这样客户端会先拿到那 3 个节点，再在读结尾时收到 unexpected end of stream。
+            self._sse_headers()
+            self._text('{"nodes":[')
+            for nd in PARTIAL_NODES:
+                self._text(json.dumps(nd, ensure_ascii=False))
+                self._text(",")
+            # 第 4 个节点写到一半就断
+            self._text('{"title":"半4","statements":[{"content":"写到一半')
+            self._cut()
             return
         if mode == "thinking_only":
             self._sse_headers()

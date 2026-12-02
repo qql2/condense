@@ -1,6 +1,5 @@
 package com.qql2.condense.ui
 
-import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.data.CoreOps
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -221,24 +220,6 @@ class ExtractReportTest {
      * → 写缓存 → 材料标成「已提取」。后半篇知识静默丢失，用户连重提入口都没有。
      * CLI 那边（run_extract）早就有这条判据，手机端漏了。
      */
-    @Test
-    fun `模型输出被截断时不许落盘_要告诉用户能重提`() {
-        val half = """{"nodes":[{"title":"A","statements":[{"content":"写到一半"""
-        val why = extractRejectReason(ChatResult.Ok(half, truncated = true))
-        assertNotNull("截断必须被拦下", why)
-        assertTrue("要说清还有救、能重提：$why", why!!.contains("重提"))
-    }
-
-    @Test
-    fun `完整回复不该被拦`() {
-        assertEquals(null, extractRejectReason(ChatResult.Ok("""{"nodes":[]}""")))
-    }
-
-    @Test
-    fun `网关失败原因原样交给用户`() {
-        assertEquals("网络断了", extractRejectReason(ChatResult.Fail("网络断了")))
-    }
-
     // ────────────── S140：标题与通知不许说错话 ──────────────
 
     @Test
@@ -411,5 +392,47 @@ class ExtractReportTest {
     fun `有正文的材料不被误判为空`() {
         assertEquals(null, blankMaterialReason("Feedback loops keep a system stable."))
         assertEquals(null, blankMaterialReason("\n  有正文\n"))
+    }
+
+    // ── S161：连接被掐断的判据 + 白名单建议 ──────────────────────────
+    //
+    // 主力机真机现场：`SocketException: Software caused connection abort`。
+    // 用户看到这六个字只知道「坏了」，不知道该做什么。而唯一有确定解法的一种
+    // （系统掐连接）必须能认出来，否则提示永远说不出那句「去加白名单」。
+
+    @Test
+    fun `认得出连接被掐断`() {
+        assertTrue(looksLikeCutConnection("发出去了但没等到回复，272 秒后断开（SocketException）：Software caused connection abort"))
+        assertTrue(looksLikeCutConnection("unexpected end of stream"))
+        assertTrue(looksLikeCutConnection("EOFException: null"))
+        assertTrue(looksLikeCutConnection("Connection reset"))
+    }
+
+    @Test
+    fun `认不出与断连无关的失败`() {
+        assertFalse(looksLikeCutConnection("404 not found"))
+        assertFalse(looksLikeCutConnection("接口地址不合法"))
+        assertFalse(looksLikeCutConnection("还没填 API Key"))
+    }
+
+    @Test
+    fun `不在白名单且连接被掐：给可执行建议`() {
+        val hint = batteryCutHint("SocketException: Software caused connection abort", ignoringBatteryOptimizations = false)
+        assertNotNull("该给建议", hint)
+        assertTrue("要说清是手机掐的：$hint", hint!!.contains("后台"))
+        assertTrue("要给得出下一步：$hint", hint.contains("白名单"))
+    }
+
+    @Test
+    fun `已经在白名单就不啰嗦`() {
+        assertEquals(
+            null,
+            batteryCutHint("SocketException: Software caused connection abort", ignoringBatteryOptimizations = true),
+        )
+    }
+
+    @Test
+    fun `与断连无关的失败不给白名单建议`() {
+        assertEquals(null, batteryCutHint("404 not found", ignoringBatteryOptimizations = false))
     }
 }

@@ -12,6 +12,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import com.qql2.condense.data.Diagnostics
 
 /**
  * 提取期间的前台服务（S57）。
@@ -188,6 +189,9 @@ class ExtractService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // S161：服务起落都要有账。以前整条链路上只有「请求发出去没有」这种记录，
+        // 事后分不清「连接是被系统掐的」还是「网关不回了」——两种的处置完全不同。
+        runCatching { Diagnostics.append("extract 前台服务创建") }
         // 第二层保活：厂商 ROM（Realme/ColorOS 有 cached_apps_freezer）即使承认
         // 前台服务，也可能把进程冻结、或让 Wi-Fi 掉进省电态。网盘类应用通常
         // 同时持有 CPU 锁与 Wi-Fi 锁，这里补上，且只在提取这几分钟里持有。
@@ -246,7 +250,16 @@ class ExtractService : Service() {
         }
         val text = intent?.getStringExtra(EXTRA_TEXT) ?: "正在提取…"
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "正在提取"
-        runCatching {
+        // S161：startForeground 失败**不能吞**。
+        //
+        // 以前这里整个包在 runCatching 里，抛了就当没事发生——于是「前台服务没起来」
+        // 这件事谁都不知道。用户切到后台，进程没有前台优先级，系统把那条 TCP 连接
+        // 回收掉，回来时只剩一句 SocketException: connection abort。
+        // 看起来像「网络不好」，实际是「保活没生效」。
+        //
+        // 现在：失败就记进 diag.log（vivo 那类 ROM 看不到 logcat，只有这个文件算数），
+        // 并把错误抛出去让提取那边知道保活没成。
+        val fgError = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIF_ID,
@@ -256,6 +269,18 @@ class ExtractService : Service() {
             } else {
                 startForeground(NOTIF_ID, build(this, title, text, ongoing = true))
             }
+        }.exceptionOrNull()
+        if (fgError != null) {
+            runCatching {
+                Diagnostics.append(
+                    "extract 前台服务没起来（${fgError.javaClass.simpleName}: ${fgError.message}）" +
+                        "——后台期间连接可能被系统掐断",
+                )
+            }
+            // 不抛出去：抛了 Service 会被系统判死，提取直接停，用户更没戏。
+            // 记下账，让失败提示里能给建议（见 DataScreen 的 batteryCutHint）。
+        } else {
+            runCatching { Diagnostics.append("extract 前台服务已就位：$title · $text") }
         }
         // 被系统杀掉时不自动重启：重启后没有 ExtractRun 状态，只会挂一条
         // 永远不消失的空通知，比老老实实报失败更糟。
@@ -266,6 +291,7 @@ class ExtractService : Service() {
 
     override fun onDestroy() {
         running = false
+        runCatching { Diagnostics.append("extract 前台服务销毁（放锁）") }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
         wakeLock = null

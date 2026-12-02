@@ -1,0 +1,240 @@
+package com.qql2.condense.chat
+
+import com.qql2.condense.data.Diagnostics
+
+/** 压成一行，免得 diag.log 被换行撑爆。 */
+private fun oneLine(s: String): String =
+    s.replace("\n", " ").replace("\r", " ").trim()
+
+/**
+ * 一篇材料的模型调用 + **断点续跑**（S161）。
+ *
+ * ## 为什么要有这一层
+ *
+ * 修复前，提取的失败处理是「重试一次」——而重试是**把整个请求从零重发一遍**。
+ * 真机实测（主力机 vivo PD2408）：第一遍跑了 272 秒后被系统 abort，
+ * 重试把 272 秒的成果整个扔掉、重新花一遍钱，第二遍又断 → 这篇归零。
+ *
+ * 用户点的是「提取新的文档」，看到的却是「提取失败，0 个节点」。
+ *
+ * ## 断点续跑怎么做
+ *
+ * 大模型是无状态的：断掉的那条流**没法从中间接上**。所以能续的不是「那条流」，
+ * 是**已经收到的内容**：
+ *
+ * 1. 流断 → 从收到的半截 JSON 里**捞出完整的节点与边**（[PartialJson]）。
+ * 2. 把它们**带进下一次请求**：告诉模型「这些已经收到了，只补剩下的」。
+ * 3. 新回复到达 → 与断点里的内容**按语义去重合并**（同 title 的节点只留一个）。
+ * 4. 合并结果一次性交给内核落盘（**只落一次**，不会重复计数）。
+ *
+ * 第 2 步那句「只补剩下的」是唯一的软肋：模型可能不听、可能重说。
+ * 所以第 3 步必须去重——按 title 而不是按文本，重说一遍也只会留一份。
+ *
+ * ## 为什么断点要落盘
+ *
+ * 断网只是小场面。切后台被系统掐断、进程被杀、用户杀 App——这些都会让流停在半路。
+ * 已经付过钱的推理不该跟着进程一起没。所以每捞到一批就写一次盘（原子覆盖写）。
+ *
+ * ## 什么时候放弃
+ *
+ * - 捞不到任何完整节点 → 重试也只是从头再来，**第二轮还不行就停**（别无限烧钱）。
+ * - 达到 [maxAttempts] 上限。
+ */
+class ExtractStream(
+    /**
+     * 发一次请求。抽成 lambda 是为了能单测：真发请求要钱、要网、还不确定。
+     *
+     * @param onDelta 流式增量
+     */
+    private val call: (system: String, user: String, onDelta: (ChatDelta) -> Unit) -> ChatResult,
+    /** 最多试几轮（含第一轮）。 */
+    private val maxAttempts: Int = 3,
+) {
+
+    /** 一篇材料的最终结果。 */
+    sealed interface Outcome {
+        /** 实际发了几轮请求（第一轮算 1）。 */
+        val attempts: Int
+        /** 从断流里捞回来的节点数。 */
+        val salvaged: Int
+        /** 这次花掉多少 token（跨轮累加）。 */
+        val inTok: Int
+        val outTok: Int
+
+        /**
+         * 跑成了。[content] 是**合并后**的完整 JSON，可以直接交给内核。
+         */
+        data class Done(
+            val content: String,
+            override val attempts: Int,
+            override val salvaged: Int,
+            override val inTok: Int = 0,
+            override val outTok: Int = 0,
+        ) : Outcome
+
+        /** 没跑成。[reason] 要能直接给用户看。 */
+        data class Failed(
+            val reason: String,
+            override val attempts: Int,
+            override val salvaged: Int,
+            override val inTok: Int = 0,
+            override val outTok: Int = 0,
+        ) : Outcome
+    }
+
+    /**
+     * 跑一篇材料。
+     *
+     * @param checkpoint 已有断点（一般是空的；跨进程续跑时从盘上读来）
+     * @param onCheckpoint 每轮之后回调一次，调用方负责把它写盘
+     */
+    fun run(
+        checkpoint: ExtractCheckpoint,
+        system: String,
+        user: String,
+        onDelta: (ChatDelta) -> Unit,
+        onCheckpoint: (ExtractCheckpoint) -> Unit = {},
+    ): Outcome {
+        var cp = checkpoint
+        var attempt = 0
+        var lastReason = "请求失败（无详情）"
+        // 记账要跨轮累加：续跑是**好几次**模型调用，每次都花了钱。
+        // 只记最后一轮的话，账单上会凭空少掉前几轮（S63 踩过：超时那次没落账）。
+        var inTok = 0
+        var outTok = 0
+
+        while (attempt < maxAttempts) {
+            attempt++
+            val round = attempt
+            // 每轮一个「轮次号」：把 ChatApi 内部的尝试次数也编进去，
+            // 这样**任何一次重发**都会让 attempt 变化，UI 那边就知道该清缓冲了。
+            val emit: (ChatDelta) -> Unit = { d -> onDelta(d.copy(attempt = round * 100 + d.attempt)) }
+            val askUser = if (cp.isEmpty) user else resumeUser(user, cp)
+
+            when (val r = call(system, askUser, emit)) {
+                is ChatResult.Ok -> {
+                    inTok += r.inTokens
+                    outTok += r.outTokens
+                    // 记一下回复的**开头长什么样**。vivo 那类 ROM 看不到 logcat，
+                    // diag.log 是唯一的账本：形状不对的时候（模型包了一层字符串、外壳、
+                    // 或者干脆只给了思考没给正文）光看「节点+0」是猜不出来的。
+                    runCatching {
+                        Diagnostics.append(
+                            "extract 收到回复 ${r.reply.length}字 头=${oneLine(r.reply.take(160))}",
+                        )
+                    }
+                    if (!r.truncated) {
+                        // 没被掐断 → **原文交给内核**，不要自己拼。
+                        //
+                        // 内核才认得「围栏 / 外壳 / 整段 JSON 字符串」这些形状
+                        // （core/src/extract.rs 里专门挑顶层 nodes/edges 是数组的那个）。
+                        // 我们在外面猜形状，猜错就把好数据判成空：真机实测模型那次回的是
+                        // 一整段带引号的 JSON 字符串，PartialJson 一个节点都捞不出来，
+                        // 拼成 {"nodes":[]} 交进去，这篇直接归零——和没修之前一模一样。
+                        //
+                        // 所以：形状的判断权留给内核；我们只负责「掐断了」那种
+                        // 确实缺了一半的情况（那才是断点续跑的地盘）。
+                        val content = if (cp.isEmpty) {
+                            r.reply
+                        } else {
+                            // 续跑：要把断点里的和这次的合并。
+                            val fresh = PartialJson.salvage(r.reply)
+                            if (fresh.isEmpty) {
+                                // 这次的形状认不出 → 保住断点里已经有的，别把两边都丢了
+                                PartialJson.assemble(cp.nodes, cp.edges)
+                            } else {
+                                PartialJson.assemble(cp.nodes + fresh.nodes, cp.edges + fresh.edges)
+                            }
+                        }
+                        return Outcome.Done(content, attempt, cp.nodeCount, inTok, outTok)
+                    }
+                    // 被 max_tokens 掐断：当作半截处理——捞出完整的那些，下一轮补齐。
+                    // 措辞沿用旧版那条判据（S126）：说清「没落盘」和「能重提」。
+                    lastReason = "模型输出被截断，这篇没有落盘；可以直接重提（或拆成更小的材料）"
+                    cp = absorb(cp, PartialJson.salvage(r.reply), attempt)
+                    onCheckpoint(cp)
+                }
+                is ChatResult.Fail -> {
+                    lastReason = r.reason
+                    // **不可重试的失败不续跑**（S161）。
+                    // 用户点了「停止」、看门狗超时、证书不对——这些是**决定**，不是网络抖动。
+                    // 续跑会把用户喊停这件事无视掉（他按了停止，App 却又发了一次请求）。
+                    // 判据就是 [ChatResult.Fail.retryable]：只有网络层断了才值得续。
+                    if (!r.retryable) {
+                        return Outcome.Failed(lastReason, attempt, cp.nodeCount, inTok, outTok)
+                    }
+                    val got = PartialJson.salvage(r.partial.orEmpty())
+                    cp = absorb(cp, got, attempt)
+                    onCheckpoint(cp)
+                    // 一轮都没捞到东西 = 流刚开就断：重试有意义（换个连接可能就好了）。
+                    // 已经捞到东西 = 至少一次有实质进展，继续续。
+                    if (cp.isEmpty && attempt >= 2) {
+                        return Outcome.Failed(lastReason, attempt, 0, inTok, outTok)
+                    }
+                }
+            }
+        }
+        return Outcome.Failed(lastReason, attempt, cp.nodeCount, inTok, outTok)
+    }
+
+    /** 把这一轮捞到的东西并进断点。 */
+    private fun absorb(cp: ExtractCheckpoint, got: PartialJson.Salvaged, attempt: Int): ExtractCheckpoint {
+        if (got.isEmpty) return cp.copy(attempt = attempt)
+        return cp.copy(
+            nodes = PartialJson.dedupeNodes(cp.nodes + got.nodes),
+            edges = PartialJson.dedupeEdges(cp.edges + got.edges),
+            attempt = attempt,
+            at = System.currentTimeMillis(),
+        )
+    }
+
+    /**
+     * 续跑时的提问：**只补剩下的**。
+     *
+     * 放在 user 消息的**末尾**，不碰内核那份 system 提示词——
+     * 那份是逐字移植自实测验证过的探针（core/src/extract.rs 里写明「一行不改」），
+     * 动它就是无谓回归。user 消息末尾追加一段说明，与内核自己追加 `<known_concepts>`
+     * 是同一种做法。
+     *
+     * ## 为什么只给标题，不给全部内容
+     *
+     * 最初这一段是把**已收到的节点原文整个**塞回去的。实测真机断流时已收到 11 万字符
+     * （约 3.7 万 token）——续跑请求的输入比输出预算还大，模型被挤得没地方写正文。
+     *
+     * 但模型续跑真正需要的只有一件事：**哪些概念已经做完了**。标题就够了：
+     * - 原材料还在提示词里，模型自己看得见每个概念讲了什么；
+     * - 节点身份 = title（内核里边的 from/to 就是逐字匹配 title），
+     *   所以标题就是**身份**，不需要陈述和引文来证明。
+     *
+     * 重说也不怕：[PartialJson.dedupeNodes] 按 title 去重，同 title 只留一份。
+     */
+    private fun resumeUser(user: String, cp: ExtractCheckpoint): String = buildString {
+        append(user)
+        append("\n\n<续跑说明>\n")
+        val titles = PartialJson.titlesOf(cp.nodes)
+        if (titles.isEmpty()) {
+            append("上一次生成这条回复时连接被中断了，但**一个完整节点都没收到**，")
+            append("请从头完整提取一遍。\n")
+        } else {
+            append("上一次生成这条回复时连接被中断了。下面这些概念**已经完整收到**，")
+            append("不要重复输出：\n")
+            append(titles.take(MAX_RESUME_TITLES).joinToString("、"))
+            if (titles.size > MAX_RESUME_TITLES) {
+                append("（等共 ")
+                append(titles.size)
+                append(" 个）")
+            }
+            append("\n\n")
+            append("请只提取原材料中**尚未覆盖**上面这些概念的部分。")
+            // 这一句不能省：模型看到「这些概念已经做完了」很可能顺手把
+            // 连到它们身上的边也一起省掉——那会让新概念变成**孤立节点**。
+            append("**如果新概念与上面已收到的概念有明确关系，")
+            append("仍然要照常输出这条边**（from/to 用上面逐字相同的标题）。")
+            append("输出格式与原来完全一致：一个 JSON 对象，含 nodes 与 edges 两个数组。\n")
+        }
+        append("</续跑说明>")
+    }
+}
+
+/** 续跑提示里最多列多少个标题。超了只列前面这些，剩下的靠去重兜底。 */
+private const val MAX_RESUME_TITLES = 400

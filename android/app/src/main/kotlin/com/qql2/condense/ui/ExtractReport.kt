@@ -1,6 +1,5 @@
 package com.qql2.condense.ui
 
-import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.data.CoreOps
 
 /**
@@ -54,25 +53,16 @@ data class ExtractTally(
         copy(failed = failed + "$name：$why")
 }
 
-/**
- * 模型这一跳的结果能不能进落盘（S126）。返回 null = 可用；否则是能直接给用户看的原因。
+/*
+ * S161：`extractRejectReason` 退役。
  *
- * `ChatApi` 已经把 `finish_reason=length` 标成 [ChatResult.Ok.truncated]，
- * 但提取这一跳以前没消费它：半截 JSON 照样送进内核，内核会尽力救回前面写完的
- * 节点并**写缓存**，材料从此标成「已提取」——后半篇静默丢失，用户连重提入口都没有。
- * CLI 的 `run_extract` 早就有这条判据（截断不落缓存），手机端漏了这一跳。
+ * 它守的是「模型输出被截断时，半截 JSON 不许进内核」（S126）。
+ * 现在这道关由 ExtractStream 守，而且守得更严：
+ * 截断的回复**先当半截处理**——捞出已经完整写完的节点，带进下一轮续跑；
+ * 续不动就不落盘，材料仍是「未提取」，用户能重提。
  *
- * 判据放在这里而不是 250 行协程里：它是纯函数、能单测，且「什么样的回复算废」
- * 只该有一份口径。
+ * 口径搬到了 ExtractStream 里（`truncated` 分支），单测也跟过去了。
  */
-fun extractRejectReason(res: ChatResult): String? = when (res) {
-    is ChatResult.Fail -> res.reason
-    is ChatResult.Ok -> if (res.truncated) {
-        "模型输出被截断，这篇没有落盘；可以直接重提（或拆成更小的材料）"
-    } else {
-        null
-    }
-}
 
 /**
  * 空材料在**调用模型之前**就该被拦下来（S147 真机发现）。
@@ -89,6 +79,40 @@ fun blankMaterialReason(text: String): String? = if (text.isBlank()) {
 } else {
     null
 }
+
+/**
+ * 失败看起来像「连接被中途掐断」吗？
+ *
+ * 为什么要有这个判据：连接断了有好几种，处置完全不同——
+ * - 域名解析不了 / 对方拒连：网络或地址错了，改配置才有用；
+ * - 连上了、发出去了、然后断了：**有人掐了这条连接**。
+ *
+ * 第二种在真机上绝大多数是「系统在后台回收了连接」。用户看到的却只是
+ * 「SocketException: Software caused connection abort」——六个字，谁也不知道该干什么。
+ */
+fun looksLikeCutConnection(reason: String): Boolean =
+    listOf(
+        "connection abort", "SocketException", "EOFException", "ProtocolException",
+        "unexpected end of stream", "socket closed", "Connection reset", "StreamResetException",
+    ).any { reason.contains(it, ignoreCase = true) }
+
+/**
+ * 「连接被掐了」而且**应用不在电池优化白名单**里 → 给一条能直接照做的建议。
+ *
+ * 为什么这条值得单独判：S57 的实测已经证明（ColorOS 三层保活全在仍 95 秒 abort，
+ * 加白名单后 187 秒 HTTP 200）——厂商 ROM 的后台管控**无视**前台服务 + CPU 锁 +
+ * Wi-Fi 锁，只有进了白名单才跑得完。用户不点那个入口，提取在后台就是会断。
+ *
+ * 所以这句提示不是安慰，是**唯一能真正解决这个问题的动作**。
+ *
+ * @param ignoringBatteryOptimizations 应用当前是否已在白名单里
+ */
+fun batteryCutHint(reason: String, ignoringBatteryOptimizations: Boolean): String? =
+    if (ignoringBatteryOptimizations || !looksLikeCutConnection(reason)) {
+        null
+    } else {
+        "手机在后台掐掉了这条连接：把「凝结」加进电池优化白名单（下面有入口），不然切后台就会断"
+    }
 
 /**
  * 「模型给了关系，但一条都没挂上」的原因。
