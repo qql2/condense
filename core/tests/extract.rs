@@ -393,3 +393,31 @@ fn 别名命中即合并_新称呼自动扩充() {
     assert!(back.aliases.contains(&"透传属性".to_string()));
     fs::remove_dir_all(&tmp).unwrap();
 }
+
+/// 2026-12-02 用户要求：提取的思考**写死开，开到最大级**。
+///
+/// 这条断言守的是「请求形状」而不是行为——真行为的证据在 findings 30：
+/// 本网关只认 `type`，enabled 就是最大级（budget_tokens / reasoning_effort 实测是噪声）。
+/// 所以这里连「不许塞假旋钮」一起钉住。
+#[test]
+fn 提取请求必须显式开思考且不塞假旋钮() {
+    let with_schema = extract_body("deepseek-flash", "原材料", true);
+    let plain = extract_body("deepseek-flash", "原材料", false);
+    for (name, b) in [("json_schema", &with_schema), ("fallback_plain", &plain)] {
+        assert!(
+            b.contains(r#""thinking":{"type":"enabled"}"#),
+            "{name} 这条路必须显式开思考（不靠「不传=默认开」）：{b}"
+        );
+        assert!(
+            !b.contains("budget_tokens") && !b.contains("reasoning_effort"),
+            "{name} 不许塞网关不认的档位参数（假旋钮）：{b}"
+        );
+        assert!(
+            b.contains(&format!("\"max_tokens\":{MAX_TOKENS}")),
+            "{name} 的配额要顶到渠道上限：{b}"
+        );
+    }
+    // 两条路只差 response_format：降级那条靠 FORMAT_ANCHOR 收口
+    assert!(with_schema.contains("json_schema"));
+    assert!(!plain.contains("json_schema"));
+}

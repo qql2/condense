@@ -279,10 +279,23 @@ class ChatApiTest {
     }
 
     @Test
-    fun `不指定 thinking 时不发这个字段`() {
+    fun `提取的补全默认显式开思考_且配额顶上限`() {
         val url = startServer(200, okBody("ok"))
         ChatApi(url, "k", "m").complete("s", "u")
-        assertTrue("没要求就别擅自表态：${lastBody.get()}", !lastBody.get().contains("thinking"))
+        val body = lastBody.get()
+        // 2026-12-02 用户要求：提取的思考写死开，"开到最大级"。
+        // 本网关只有开/关两档（budget_tokens / reasoning_effort 实测被忽略），
+        // 所以 enabled 就是最大级；这里连"不许塞假旋钮"一起钉住。
+        assertTrue("提取必须显式开思考：$body", body.contains("\"thinking\":{\"type\":\"enabled\"}"))
+        assertTrue("不许塞网关不认的档位参数：$body", !body.contains("budget_tokens") && !body.contains("reasoning_effort"))
+        assertTrue("提取的配额要顶到 65536：$body", body.contains("\"max_tokens\":65536"))
+    }
+
+    @Test
+    fun `只有显式传 null 才不表态`() {
+        val url = startServer(200, okBody("ok"))
+        ChatApi(url, "k", "m").complete("s", "u", thinking = null)
+        assertTrue("传 null 是不表态，不该擅自发字段：${lastBody.get()}", !lastBody.get().contains("thinking"))
     }
 
     // ── S140：流式读取 = 完整结果 + 实时数据流 ──────────────────────────

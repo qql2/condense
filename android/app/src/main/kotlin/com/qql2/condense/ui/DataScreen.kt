@@ -1788,6 +1788,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                     userText,
                                     stream = true,
                                     onDelta = onDelta,
+                                    // 思考写死开（2026-12-02 用户要求）：提取是「读懂材料」的活，
+                                    // 关掉思考省下的那点时间，换的是漏概念、关系断。
+                                    // 网关只有开/关两档，enabled 就是最大级（budget_tokens 被忽略）。
+                                    thinking = true,
                                     // 收到一部分就交出去续，**不要**在这里从零重发。
                                     stopOnPartial = true,
                                 )

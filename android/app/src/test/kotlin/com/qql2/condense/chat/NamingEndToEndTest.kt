@@ -40,7 +40,9 @@ class NamingEndToEndTest {
                 "in space, then reconstructs a 21-joint skeleton and exposes it to developers " +
                 "through the tracking subsystem. Latency matters more than accuracy here."
 
-            val r = api.complete(Naming.SYSTEM, Naming.user(text), Naming.MAX_TOKENS, 5_000)
+            // 与生产调用点一致（DataScreen 起名那段）：起名显式关思考，
+            // 别让「complete 默认开」把这条测试的请求形状带偏。
+            val r = api.complete(Naming.SYSTEM, Naming.user(text), Naming.MAX_TOKENS, 5_000, thinking = false)
             assertTrue("假端点应该回 Ok，实际：$r", r is ChatResult.Ok)
 
             val name = Naming.parse((r as ChatResult.Ok).reply, "1102-1100")

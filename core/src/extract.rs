@@ -611,33 +611,51 @@ fn post_with_watchdog(api_key: &str, body: &str) -> Result<String, String> {
     }
 }
 
-pub fn call_model(api_key: &str, model: &str, doc_name: &str, numbered: &str, known_section: &str) -> Result<CallResult, String> {
-    let user = format!("原材料文件：{doc_name}\n（每行行号|原文）\n\n{}{}", numbered, known_section);
-    let body = format!(
+/// 提取请求体——**唯一**的构造点，两条路（json_schema / 降级纯文本）都从这里出。
+///
+/// ## 为什么把 `thinking` 写死成 enabled
+///
+/// 2026-12-02 用户要求：提取这条路的思考**写死开，开到最大级**。
+///
+/// - **不靠「不传 = 默认开」**：`dialogue.rs` 早就按这条纪律写（模型/网关换代时默认值
+///   会静默变，而提取质量掉下来，用户只会看到「这次提得差」，看不出是开关变了）。
+/// - **最大级就是 enabled，没有第二档**：实测（findings 30 复测，同一提示词同一材料，
+///   reasoning_tokens）——不传 4455 / enabled 4282 / enabled+budget_tokens:32768 → 3628 /
+///   enabled+reasoning_effort:high → 4457。后两个是噪声，网关只认 `type`。
+///   所以这里**不塞** budget_tokens / reasoning_effort：那是给用户看的假旋钮，
+///   代码里留一个装样子的参数，下次排查只会多一层误导。
+/// - 配额已经顶到渠道上限（`MAX_TOKENS` = 65536，16384 实测会截断）；思考与正文共用它。
+pub fn extract_body(model: &str, user: &str, structured: bool) -> String {
+    let response_format = if structured {
+        format!(
+            ",\"response_format\":{{\"type\":\"json_schema\",\"json_schema\":{{\"name\":\"graph_extraction\",\"strict\":true,\"schema\":{}}}}}",
+            EXTRACTION_SCHEMA
+        )
+    } else {
+        String::new()
+    };
+    format!(
         "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},\
          {{\"role\":\"user\",\"content\":\"{}\"}}],\"temperature\":0,\"max_tokens\":{},\
-         \"response_format\":{{\"type\":\"json_schema\",\"json_schema\":{{\"name\":\"graph_extraction\",\"strict\":true,\"schema\":{}}}}}}}",
+         \"thinking\":{{\"type\":\"enabled\"}}{}}}",
         json_escape(model),
         json_escape(EXTRACTION_SYSTEM_PROMPT),
-        json_escape(&user),
+        json_escape(user),
         MAX_TOKENS,
-        EXTRACTION_SCHEMA,
-    );
+        response_format,
+    )
+}
+
+pub fn call_model(api_key: &str, model: &str, doc_name: &str, numbered: &str, known_section: &str) -> Result<CallResult, String> {
+    let user = format!("原材料文件：{doc_name}\n（每行行号|原文）\n\n{}{}", numbered, known_section);
     let mut schema_path = "json_schema".to_string();
-    let mut body_try = body;
+    let mut body_try = extract_body(model, &user, true);
     let mut text = post_with_watchdog(api_key, &body_try);
     if let Err(e) = &text {
         if e.starts_with("HTTP 400") {
             // P0-1 实测：400 = 不支持 json_schema → 降级无结构化路径
             schema_path = "fallback_plain".into();
-            body_try = format!(
-                "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},\
-                 {{\"role\":\"user\",\"content\":\"{}\"}}],\"temperature\":0,\"max_tokens\":{}}}",
-                json_escape(model),
-                json_escape(EXTRACTION_SYSTEM_PROMPT),
-                json_escape(&format!("{user}{FORMAT_ANCHOR}")),
-                MAX_TOKENS,
-            );
+            body_try = extract_body(model, &format!("{user}{FORMAT_ANCHOR}"), false);
             text = post_with_watchdog(api_key, &body_try);
         }
     }
