@@ -202,6 +202,38 @@ class H(BaseHTTPRequestHandler):
             self._text('{"title":"半4","statements":[{"content":"写到一半')
             self._cut()
             return
+        if mode == "think_forever":
+            # S164：**只吐思考、永不吐正文**，一直挂着直到对面断。
+            #
+            # 复现的是「真实提取的第一个阶段」：模型在思考，正文一个字都还没有。
+            # 旧场景（drop_after / drop_mid）都是「先有正文再断」，所以
+            # `ChatResult.Fail.partial` 非空、断点续跑接得住；而真机上被系统掐断的
+            # 那一刻往往正好在这个阶段——结果是**重试从零把整个 body 再发一遍**。
+            #
+            # 这里不主动断：断不断由设备/系统决定，脚本要量的就是「断之后客户端做了什么」。
+            self._sse_headers()
+            i = 0
+            try:
+                while i < 2400:      # 20 分钟上限，够任何一次复现
+                    self._think("QA: 正在思考第 %d 段（还没有正文）" % i)
+                    i += 1
+                    time.sleep(0.5)
+            except OSError:
+                pass
+            with open(LOG, "a") as f:
+                f.write("    [think_forever] 对面断开：已发 %d 帧\n" % i)
+            return
+        if mode == "drop_thinking":
+            # S164：思考若干帧后**硬断**，正文一个字都没有。
+            #
+            # 这是真机断流的真实形状（主力机 2026-12-03 00:03：672 帧 / 0 字）。
+            # 用它把「零正文断流」做成确定性场景，不必依赖设备后台策略。
+            self._sse_headers()
+            for i in range(20):
+                self._think("QA: 思考中 %d" % i)
+                time.sleep(0.1)
+            self._cut()
+            return
         if mode == "thinking_only":
             self._sse_headers()
             for i in range(3):

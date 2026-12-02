@@ -59,6 +59,21 @@ class ExtractStream(
      * 默认恒假 = 没人管这件事时的老行为。
      */
     private val shouldStop: () -> Boolean = { false },
+    /**
+     * 现在是不是在前台（S164）。
+     *
+     * 为什么提取要关心这件事：真机上「切后台 → 系统掐断连接」不是偶发，是稳定行为。
+     * 而掐断的那一刻往往还在思考阶段（正文 0 字），捞不出任何节点——重发只能整篇重来。
+     * **在后台重来必被再掐一次**（实测一炉 4 次请求、全部 0 字、钱照扣）。
+     * 所以什么都捞不到时，先等用户回到前台，再发下一轮。
+     *
+     * 默认恒真 = 没人管这件事时的老行为（也方便单测）。
+     */
+    private val isForeground: () -> Boolean = { true },
+    /** 等前台/等重试时的说明，空串 = 清掉。UI 拿它显示「为什么停住了」。 */
+    private val onHold: (String) -> Unit = {},
+    /** 等前台时多久看一次。单测传 10ms。 */
+    private val holdPollMs: Long = 1_000,
 ) {
 
     /** 一篇材料的最终结果。 */
@@ -215,6 +230,28 @@ class ExtractStream(
                     if (cp.isEmpty && attempt >= 2) {
                         return Outcome.Failed(lastReason, attempt, 0, inTok, outTok)
                     }
+                    // S164：人已经不在 App 里 → **别急着重发**，等回到前台。
+                    //
+                    // 真机现场：切后台 → 系统掐断 → 重发 → 再掐 → 再重发，
+                    // 一炉 4 次请求全是「0 字」，钱照扣、进度还是 0。
+                    // 重发的唯一作用，是让用户在通知栏看到「还在提取」。
+                    //
+                    // 捞到过节点也照样等：后台发出去同样会被掐，白买一次；
+                    // 已经捞到的那些在断点里，等回来再续不损失任何东西。
+                    if (!isForeground()) {
+                        onHold(HOLD_BG)
+                        val back = waitForForeground()
+                        // 回到前台**不清**这句话：下一轮要等第一帧到才恢复计数，
+                        // 中间那几秒面板上什么都不动——留着它，用户才知道不是卡死。
+                        // 清场由 UI 负责（收到帧就清）。
+                        if (!back) {
+                            onHold("")
+                            // 用户没回来、或者中途喊了停：留着断点，下次接着来。
+                            return Outcome.Stopped(
+                                "已停止（等回到前台时被叫停）", attempt, cp.nodeCount, inTok, outTok,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -230,6 +267,27 @@ class ExtractStream(
             attempt = attempt,
             at = System.currentTimeMillis(),
         )
+    }
+
+    /**
+     * 等回到前台。返回 false = 用户喊停、或者等超时（那就留着断点下次来）。
+     *
+     * 为什么用阻塞 sleep 而不是协程 delay：`run()` 本来就在
+     * `Dispatchers.IO + NonCancellable` 里跑，而且它整段就是「阻塞地读一条 HTTP 流」，
+     * 再引一个挂起点只会让调用方多一层协程边界。轮询间隔可注入，单测传 10ms。
+     */
+    private fun waitForForeground(): Boolean {
+        val t0 = System.currentTimeMillis()
+        while (!isForeground()) {
+            if (shouldStop()) return false
+            if (System.currentTimeMillis() - t0 >= HOLD_MAX_MS) return false
+            try {
+                Thread.sleep(holdPollMs)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        return true
     }
 
     /**
@@ -282,3 +340,15 @@ class ExtractStream(
 
 /** 续跑提示里最多列多少个标题。超了只列前面这些，剩下的靠去重兜底。 */
 private const val MAX_RESUME_TITLES = 400
+
+/** 等在后台被掐断时，面板上说给用户听的那句话（S164）。 */
+private const val HOLD_BG =
+    "连接被系统掐断（当时在后台）。回到前台自动接着跑；已经收到的进度存在断点里。"
+
+/**
+ * 最多等多久回到前台（S164）。
+ *
+ * 十分钟：比任何一次提取都长得多，又不会让一个「用户锁屏去睡觉」的任务
+ * 攥着协程和通知不放。等超时不算失败，断点留着，下次提取从那儿接着来。
+ */
+private const val HOLD_MAX_MS = 10 * 60 * 1000L

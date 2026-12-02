@@ -3,6 +3,8 @@ package com.qql2.condense.chat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Test
 
 /**
@@ -422,5 +424,87 @@ class ExtractStreamTest {
         )
         assertTrue(out is ExtractStream.Outcome.Stopped)
         assertEquals("一个请求都不该发", 0, calls)
+    }
+
+    // ── S164：断在「只有思考、没有正文」那一段 ─────────────────────────────
+
+    /**
+     * 真机现场：切后台 → 系统掐断 → 重发 → 再掐。一炉 4 次请求全是「0 字」，钱照扣。
+     *
+     * 这条守的是：**什么都没捞到时，人不在前台就别急着重发**——等回来再发。
+     */
+    @Test
+    fun `后台断了什么都没捞到_先等回到前台再发下一轮`() {
+        val asks = AtomicInteger(0)
+        val holds = mutableListOf<String>()
+        val fg = AtomicBoolean(false)
+        val secondSentWhileFg = AtomicBoolean(false)
+
+        val stream = ExtractStream(
+            call = { _, _, _ ->
+                if (asks.incrementAndGet() == 2) secondSentWhileFg.set(fg.get())
+                ChatResult.Fail("断了", retryable = true, partial = null, receivedFrames = 30)
+            },
+            isForeground = { fg.get() },
+            onHold = { synchronized(holds) { holds.add(it) } },
+            holdPollMs = 10,
+        )
+        // 150ms 后用户回到前台
+        Thread {
+            Thread.sleep(150)
+            fg.set(true)
+        }.start()
+
+        val out = stream.run(ExtractCheckpoint(material = "m.md"), "系统", "原材料", {})
+
+        assertTrue("两轮都没捞到东西 → 失败", out is ExtractStream.Outcome.Failed)
+        assertEquals("后台只该发 1 次；第二轮等回到前台才发", 2, asks.get())
+        assertTrue("第二轮必须发生在回到前台之后", secondSentWhileFg.get())
+        assertTrue("要告诉用户为什么停住了：${holds}", holds.any { it.contains("后台") })
+    }
+
+    @Test
+    fun `人在前台时断了_立刻重发_不写等待说明`() {
+        val asks = AtomicInteger(0)
+        val holds = mutableListOf<String>()
+
+        val stream = ExtractStream(
+            call = { _, _, _ ->
+                asks.incrementAndGet()
+                ChatResult.Fail("断了", retryable = true, partial = null, receivedFrames = 30)
+            },
+            isForeground = { true },
+            onHold = { synchronized(holds) { holds.add(it) } },
+            holdPollMs = 10,
+        )
+        stream.run(ExtractCheckpoint(material = "m.md"), "系统", "原材料", {})
+
+        assertEquals(2, asks.get())
+        assertTrue("前台不需要等，不该有等待说明：$holds", holds.isEmpty())
+    }
+
+    @Test
+    fun `等前台时用户喊停_不再发请求且不是失败`() {
+        val asks = AtomicInteger(0)
+        val stop = AtomicBoolean(false)
+
+        val stream = ExtractStream(
+            call = { _, _, _ ->
+                asks.incrementAndGet()
+                ChatResult.Fail("断了", retryable = true, partial = null, receivedFrames = 30)
+            },
+            isForeground = { false },
+            holdPollMs = 10,
+            shouldStop = { stop.get() },
+        )
+        Thread {
+            Thread.sleep(120)
+            stop.set(true)
+        }.start()
+
+        val out = stream.run(ExtractCheckpoint(material = "m.md"), "系统", "原材料", {})
+
+        assertTrue("喊停不是失败", out is ExtractStream.Outcome.Stopped)
+        assertEquals("喊停之后不许再发", 1, asks.get())
     }
 }

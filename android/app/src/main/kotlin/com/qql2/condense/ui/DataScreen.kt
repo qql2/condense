@@ -1799,6 +1799,12 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             // S161：用户喊停就别再发新一轮了。
                             // 断点每轮都写盘，下次提取从那儿接着来。
                             shouldStop = { ExtractRunner.stopRequested },
+                            // S164：后台重发必被系统再掐一次——实测一炉 4 次请求全空。
+                            // 什么都不捞到时先等回到前台，再发下一轮。
+                            isForeground = { ExtractRunner.appInForeground },
+                            onHold = { note ->
+                                extract = extract?.copy(holdNote = note.ifBlank { null })
+                            },
                         )
                         withContext(Dispatchers.IO + NonCancellable) {
                             runner.run(
@@ -1839,6 +1845,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                                     streamText = out,
                                                     streamPhase = phase,
                                                     hasThinking = hChars > 0,
+                                                    // 又收到帧了 = 已经从「等前台」里恢复
+                                                    holdNote = null,
                                                 )
                                             }
                                         }
@@ -1876,6 +1884,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             streamText = textBuf.toString(),
                             streamPhase = StreamPhase.WRITING,
                             hasThinking = d.thinkingChars > 0,
+                            holdNote = null,
                         )
                     }
                     UsageLog.append(

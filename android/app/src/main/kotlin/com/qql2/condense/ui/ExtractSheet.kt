@@ -151,6 +151,14 @@ data class ExtractRun(
      * 与用户点「停止」不同——后者会让当前篇收完并落盘，面板不能共用一句话。
      */
     val aborted: Boolean = false,
+    /**
+     * 「为什么停住了」（S164）。
+     *
+     * 真机上切后台会被系统掐断连接，而掐断时往往还没写出正文——重发只能整篇重来。
+     * 所以 App 什么都不捞到时先等回到前台，这段等待期间字数不再增长。
+     * 不说这一句，用户只会看到「数字不动了」，判断成卡死。
+     */
+    val holdNote: String? = null,
 ) {
     val done: Int get() = doneNames.size
 
@@ -222,6 +230,14 @@ fun ExtractSheet(
             // 非流式时这几个字永远不会出现，用户只能看到一个不动的进度条，
             // 22 分钟里没有任何证据说明模型到底在干活还是已经死了。
             // 两段都是**已经收到的原文**，不是估算、不是动画；没给思考帧就明说没给。
+            if (run.holdNote != null) {
+                Text(
+                    run.holdNote,
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
             if (run.thinkingChars > 0 || run.streamChars > 0) {
                 Section(
                     head = if (run.finished || run.cancelled) "模型数据流" else "实时数据流",

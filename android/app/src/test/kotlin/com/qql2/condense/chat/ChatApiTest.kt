@@ -291,6 +291,30 @@ class ChatApiTest {
         assertTrue("提取的配额要顶到 65536：$body", body.contains("\"max_tokens\":65536"))
     }
 
+    /**
+     * S164：断了之后该不该「换条连接把整个 body 再发一遍」。
+     *
+     * 真机现场：切后台 → 系统掐断 → 重发 → 再掐，一炉 4 次请求全是「672 帧 / 0 字」。
+     * 判据错在把「收到正文」当成「收到东西」，而整段思考的正文恰好是空的。
+     */
+    @Test
+    fun `提取收到过帧就不再从零重发_对话保持老行为`() {
+        val api = ChatApi("http://127.0.0.1:1/v1/chat/completions", "k", "m")
+        // 提取：收到 672 帧思考、0 字正文 → 不许重发（这是 S164 修的那个洞）
+        val thinkOnly = ChatResult.Fail("断了", retryable = true, partial = null, receivedFrames = 672)
+        assertTrue("受到过帧就不该重发", !api.shouldResendFromScratch(true, thinkOnly))
+        // 提取：一个字都没收到（没连上 / 没发出去）→ 重发有意义
+        val nothing = ChatResult.Fail("没连上", retryable = true)
+        assertTrue("完全没收到才值得重发", api.shouldResendFromScratch(true, nothing))
+        // 提取：已有正文 → S161 断点续跑接得住，也不重发
+        val withText = ChatResult.Fail("断了", retryable = true, partial = "{\"nodes\":[", receivedFrames = 5)
+        assertTrue("有正文就该续跑，不是重发", !api.shouldResendFromScratch(true, withText))
+        // 对话 / Agent：没有断点续跑，老行为不变
+        assertTrue("对话保持重试", api.shouldResendFromScratch(false, thinkOnly))
+        // 不可重试（4xx、用户喊停）永远不重发
+        assertTrue("4xx 重发只会再错一次", !api.shouldResendFromScratch(false, ChatResult.Fail("400", retryable = false)))
+    }
+
     @Test
     fun `只有显式传 null 才不表态`() {
         val url = startServer(200, okBody("ok"))

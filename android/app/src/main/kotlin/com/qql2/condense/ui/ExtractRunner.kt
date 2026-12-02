@@ -79,6 +79,15 @@ object ExtractRunner {
     var abortRequested: Boolean = false
 
     /**
+     * App 现在在不在前台（S164）。由 MainActivity 的 onStart/onStop 维护。
+     *
+     * 提取用它决定「这一轮失败了要不要马上再发」：后台重发必被系统再掐一次，
+     * 只是把同一次失败买第二遍。默认 true 是安全的——真前台时会话本来就在跑。
+     */
+    @Volatile
+    var appInForeground: Boolean = true
+
+    /**
      * 停：**先断连接，再取消 Job**。
      *
      * Job 取消只能把协程标成 cancelled，中断不了阻塞中的 socket read（S53 的教训：

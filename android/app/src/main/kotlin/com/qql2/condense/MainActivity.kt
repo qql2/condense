@@ -186,6 +186,26 @@ class MainActivity : ComponentActivity() {
         handleOpenExtract(intent)
     }
 
+    /**
+     * 前后台是**提取的调度信号**，不是 UI 细节（S164）。
+     *
+     * 真机上切后台 → 系统会掐断那条 TCP（实测 35s / 107s 两次都断在思考阶段）。
+     * 断了之后如果立刻重发，发一次掐一次，钱照扣、进度还是 0。
+     * 所以 [ExtractRunner] 要知道现在在不在前台：不在就等，回来再发。
+     *
+     * 用 onStart/onStop 而不是 onResume/onPause：后者在弹权限框、下拉通知栏时
+     * 也会触发，那些时刻人还在用 App——不该被当成「走了」。
+     */
+    override fun onStart() {
+        super.onStart()
+        ExtractRunner.appInForeground = true
+    }
+
+    override fun onStop() {
+        ExtractRunner.appInForeground = false
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 诊断流水账落在私有目录：vivo 那类 ROM 会把第三方应用的 logcat 全部吞掉，

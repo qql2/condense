@@ -81,6 +81,18 @@ sealed interface ChatResult {
         val retryable: Boolean = false,
         val partial: String? = null,
         val byUserStop: Boolean = false,
+        /**
+         * 失败之前**收到了多少帧**（S164），不论这些帧是思考还是正文。
+         *
+         * 为什么要跟 [partial] 分开：`partial` 只装正文，而真机上被系统掐断的那一刻
+         * 往往整段都是思考——帧收了一堆、正文一个字没有。旧逻辑只看 `partial`，
+         * 于是判定「什么都没收到」，把整个 body 从零再发一遍：已经付过钱的思考全扔，
+         * 而且后台再发一次还是同样被掐（实测一炉 4 次请求、全部 0 字）。
+         *
+         * 「收到过帧」= 这条连接已经跑起来过，断的是连接本身。
+         * 这种情况**不该由传输层偷偷重发**，交给上层决定「等回前台再续」。
+         */
+        val receivedFrames: Int = 0,
     ) : ChatResult
 }
 
@@ -281,6 +293,25 @@ class ChatApi(
     }
 
     /**
+     * 断了之后该不该「换条连接把整个 body 再发一遍」（S164）。
+     *
+     * 三条判据按代价从大到小排：
+     * 1. **提取这条路**（[stopOnPartial]）只要收到过帧，就不再重发。
+     *    真机现场是「672 帧 / 0 字」——整段都在思考，正文一个字没写。
+     *    已经付过钱的思考扔了、重发一遍，结果还是同一个位置被掐（实测一炉 4 次全空）。
+     * 2. 收到过正文（[Fail.partial] 非空）也不能重发——那是 S161 的断点续跑。
+     * 3. 一个字都没收到（连不上 / 发不出去）：重发有意义，交给 [maxRetry] 那次重试。
+     *
+     * 对话 / Agent 不受影响（[stopOnPartial]=false）：它们没有断点续跑，
+     * 半截的工具调用协议本来也只能重来。
+     */
+    internal fun shouldResendFromScratch(stopOnPartial: Boolean, fail: ChatResult.Fail): Boolean {
+        if (!fail.retryable) return false
+        if (!stopOnPartial) return true
+        return fail.receivedFrames == 0 && fail.partial.isNullOrEmpty()
+    }
+
+    /**
      * 真正的 HTTP。chat 与 complete 只在这里汇合，免得两份超时/错误处理各错一次。
      *
      * ## S49：外面再包一层重试
@@ -331,7 +362,12 @@ class ChatApi(
                     // 重发 = 把已经付过钱的推理扔掉、再买一遍。真机实测主力机
                     // 第一遍跑了 272 秒被系统 abort，重试从零重来还是断 → 整篇归零。
                     // 这里把失败交出去，由调用方拿 partial 去续（提取走断点续传）。
-                    if (stopOnPartial && !r.partial.isNullOrEmpty()) return r
+                    //
+                    // S164：判据从「正文非空」放宽到「收到过帧」。
+                    // 真机现场是「672 帧 / 0 字」——全在思考阶段，正文一个字没有，
+                    // 旧判据判定「没收到东西」，于是又发一遍；下一次还是同样被掐。
+                    // 收到过帧说明连接跑起来过，断的是连接本身，重发只是再买一次同样的失败。
+                    if (!shouldResendFromScratch(stopOnPartial, r)) return r
                 }
             }
         }
@@ -567,6 +603,7 @@ class ChatApi(
                 },
                 retryable = true,
                 partial = partialOrNull(),
+                receivedFrames = frames,
             )
         } catch (e: Exception) {
             // message 可能为 null（NetworkOnMainThreadException 就是），
@@ -575,6 +612,7 @@ class ChatApi(
             ChatResult.Fail(
                 "请求出错（${e.javaClass.simpleName}）：${e.message ?: "无详情"}",
                 partial = partialOrNull(),
+                receivedFrames = frames,
             )
         } finally {
             active = null
