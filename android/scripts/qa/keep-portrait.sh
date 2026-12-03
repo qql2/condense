@@ -9,6 +9,11 @@
 # 这台 RMX3357 的 shell 没有 WRITE_SETTINGS，会直接抛 SecurityException。
 # 官方口子是 `wm user-rotation lock 0`（它会把 accelerometer_rotation 一并置 0）。
 #
+# **不要用 `monkey -p <pkg> -c LAUNCHER 1` 启动 App**（2026-12-03 实测）：
+# 这台机上的 monkey 会把 `accelerometer_rotation` 置成 1（自动旋转打开），
+# 而 `am start -n <pkg>/.MainActivity` 不会。用户两次发现「自动旋转被打开了」，
+# 元凶就是 monkey。
+#
 # 用法：android/scripts/qa/keep-portrait.sh [serial]
 set -e
 
