@@ -762,6 +762,11 @@ fun BrainScreen(
                         // 长按阈值。比系统默认 500ms 略短：脑图上的长按只有一件事（开抽屉），
                         // 不需要和「选择文字」那种精细操作对齐。
                         val longMs = 450L
+                        // 长按容忍的漂移（S166b）。**不能用 touchSlop（8dp）**：
+                        // 人手按住半秒几乎不可能不动，8dp 的门槛意味着「长按」要靠运气。
+                        // 也不能给太大：30dp 往上就可能是真的在拉抽屉，那时该让拉抽屉赢。
+                        // 20dp ≈ 一根手指压出来的晃动上限。
+                        val holdSlop = 20.dp.toPx()
                         // 命中查询：**倒序**（后画的在上层）。命中用目标位置：
                         // 动画中点到的概率极低，而按目标位置判断更「跟手」——
                         // 手指落点与心里想的那块更一致。
@@ -776,9 +781,14 @@ fun BrainScreen(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             // 按下就亮（S28）：不等抬手。抬手才反馈的话，手指按住不动的那几百
                             // 毫秒里界面是死的——「到底按上了没有」全靠猜。
-                            pressTitle = hitAt(down.position)
+                            // 同时把「按的是哪个节点」记死：后面手指漂移会清掉高亮，
+                            // 但长按要开的仍然是最初按下的那个。
+                            val downTitle = hitAt(down.position)
+                            pressTitle = downTitle
                             var last = down
                             var moved = false
+                            // 这次手势已经开过菜单了：剩下的位移一律吞掉（S166b）
+                            var longFired = false
                             // 上滑拉抽屉（S103）：**跟手**——手指带多少，抽屉露多少。
                             // 它不需要瞄准中心（中心在哪由布局决定，可能偏上偏下），
                             // 这是它比「点中心」好的地方；松手才按过半与否吸附。
@@ -848,6 +858,32 @@ fun BrainScreen(
                                 val dx = change.position.x - down.position.x
                                 val dy = change.position.y - down.position.y
                                 val adx = kotlin.math.abs(dx)
+                                // ── 长按判定：**在按住的当下就判，不等抬手，也不等方向定性**（S166b）
+                                //
+                                // 旧判据是「抬手时算 diff，再和 down 比位置」，而且位置门槛用的是
+                                // touchSlop（8dp）。人手按住半秒几乎不可能不动：超过 8dp 就被判成
+                                // 滑动（没反应），往上漂还会被「拉抽屉」接管（抽屉闪一下又回去）。
+                                // 用户报「长按没有更多菜单」就是这个——不是没实现，是判定太脆。
+                                //
+                                // 现在：按住够久 + 漂移在 holdSlop 内 → 立刻开菜单，并且这一程
+                                // 剩下的手势全部吞掉，不许再翻页/拉抽屉。
+                                // 放在方向定性**之前**：横向抖一下也不该把长按判没。
+                                val held = change.uptimeMillis - down.uptimeMillis
+                                val drift = (change.position - down.position).getDistance()
+                                if (!longFired && !pinching && held >= longMs && drift < holdSlop) {
+                                    longFired = true
+                                    pressTitle = null
+                                    if (downTitle != null) {
+                                        Haptics.confirm(view)
+                                        actionNode = nodes.firstOrNull { it.title == downTitle }
+                                    }
+                                }
+                                if (longFired) {
+                                    change.consume()
+                                    last = change
+                                    if (!change.pressed) break
+                                    continue
+                                }
                                 // 越过 slop 的第一帧定性，之后不再改
                                 if (axis == null) {
                                     axis = lockDragAxis(dx, dy, slop)
@@ -890,6 +926,8 @@ fun BrainScreen(
                             }
                             pressTitle = null
                             if (pinching) return@awaitEachGesture
+                            // 菜单已经开了：这一程到此为止，后面的滑动别再生效
+                            if (longFired) return@awaitEachGesture
                             if (pulling) {
                                 // 松手：过了三成就算「要」，弹到全开；否则滑回去。
                                 // 阈值偏低（0.35）是因为「拉出来一点就算数」比「必须拉一半」
@@ -921,12 +959,12 @@ fun BrainScreen(
                                 }
                                 return@awaitEachGesture
                             }
-                            // 长按 = 对这个节点做一件事（更多菜单，S166）。
-                            // 手势语义：点=导航（飞过去），长按=操作菜单；中心点一下=详情。
-                            // 长按以前是直接开详情——详情很重（三屏 + 可编辑陈述），
-                            // 而「想复制走 / 想看详情」在一屏菜单里就能选，不必先落进详情。
+                            // 兜底：手指按住完全不动时系统可能一个事件都不发，
+                            // 上面「按住就判」的那条路没机会跑——抬手时再判一次。
+                            // 判据与上面同源：时长够、漂移在 holdSlop 内、没被捏合/拉抽屉接管。
                             val held = last.uptimeMillis - down.uptimeMillis
-                            if (held >= longMs) {
+                            val drift = (last.position - down.position).getDistance()
+                            if (held >= longMs && drift < holdSlop) {
                                 Haptics.confirm(view)
                                 actionNode = nodes.firstOrNull { it.title == title }
                                 return@awaitEachGesture
