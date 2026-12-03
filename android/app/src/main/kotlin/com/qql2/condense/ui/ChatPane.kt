@@ -1,19 +1,17 @@
 package com.qql2.condense.ui
 
-import com.qql2.condense.data.UsageLog
-import com.qql2.condense.data.UsageEntry
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,131 +52,155 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.chat.AgentOps
+import com.qql2.condense.chat.AgentPending
+import com.qql2.condense.chat.AgentRunner
+import com.qql2.condense.chat.AgentSessionFile
+import com.qql2.condense.chat.AgentSessionStore
+import com.qql2.condense.chat.AgentStep
+import com.qql2.condense.chat.AgentTurn
 import com.qql2.condense.chat.AiJobs
 import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatConfig
+import com.qql2.condense.chat.ChatDelta
 import com.qql2.condense.chat.ChatMsg
 import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.Coach
+import com.qql2.condense.chat.PendingState
 import com.qql2.condense.chat.isOnline
 import com.qql2.condense.data.ChatStore
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.KnowledgeStore
+import com.qql2.condense.data.LibraryRoot
+import com.qql2.condense.data.UsageEntry
+import com.qql2.condense.data.UsageLog
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 对话页（S4）。
+ * 节点里的对话（S4，S168 起**跑的是 Agent 引擎**）。
  *
- * 三件事按用户定的约束落实：
- * 1. **不依赖外部服务器**：直接连模型网关（自己的 key 存在本机），不经过 PC。
- * 2. **没网就不能用**，而且要说清为什么——不做排队待发。
- *    「以为发出去了其实在等」比明确不可用更糟：用户会以为模型在思考。
- * 3. **没配 key 就引导配置**，而不是发出去再报错。
+ * 这里曾经是第二套 AI：单次请求、没有工具、提示词是费曼教练。
+ * 用户要的是「节点里的 AI 和 Agent Tab 是同一个东西」——所以现在：
+ *
+ * - 引擎：`AgentRunner`（与 Agent Tab 同一份循环、同一套工具、同一道确认门）
+ * - 提示词：`AgentPrompt` + 一段「你在哪个节点」的上下文（不另写提示词）
+ * - 会话：`agent/node-sessions/<节点>.json`，与 Agent Tab 的会话列表分开存
+ * - 提案：同一个 `PendingCard`，确认后同样走 `AgentOps.apply`
+ *
+ * 唯一保留的差异是**作用域**：默认对象是这个节点，需要看别处再用工具去查。
+ * 这就是「同一套系统、两种入口」，不是两套实现。
  */
 @Composable
 fun ChatPane(
     node: CondenseNode,
-    /**
-     * 口述入正文：(这段话, 要覆盖的旧陈述 id, 复习问句)。
-     * 问句是**这条陈述的题目**（S74）——没有它，卡在复习里就没题可露。
-     */
-    onSpeak: suspend (String, List<String>, String?) -> com.qql2.condense.data.SpeakResult =
-        { _, _, _ -> com.qql2.condense.data.SpeakResult("noop", 0, 0) },
-    /**
-     * 交给 Agent（S125）：节点对话与 Agent 的**单向交接**。
-     *
-     * 不替换 ChatPane，也不合并两套引擎：这里是费曼教练（要逼你自己说），
-     * 那边是工具循环（要替你动手）。合并会丢掉前者。
-     * 只把"从某个节点出发"这件事带过去，过去之后由 Agent 自己 node.read 取数。
-     */
-    onHandoff: () -> Unit = {},
+    /** 全图快照：工具面（graph.search / node.read…）要读它 */
+    nodes: List<CondenseNode> = emptyList(),
+    /** 提案执行完要刷新快照，否则脑图上还是旧内容 */
+    onReload: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
-    val scope = rememberCoroutineScope()
+    val root = LibraryRoot.root(ctx)
+    val nodesDir = KnowledgeStore.nodesDir(ctx)
 
     var cfg by remember { mutableStateOf(ChatSettings.load(ctx)) }
     var showSettings by remember { mutableStateOf(false) }
     var online by remember { mutableStateOf(isOnline(ctx)) }
     var draft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    // S155：与 Agent 共用同一套流式状态/实时卡片。以前这里调 chat() 没传 stream，
-    // 思考帧被直接丢掉——节点对话看不到"它在想什么"，只有一句话之后突然出现答案。
     val stream = rememberChatStream()
     var lastError by remember { mutableStateOf<String?>(null) }
-    // 「入正文」的结果提示。与 lastError 分开：这不是错误，是一条告知（第几条陈述是你的话）
-    var speakNote by remember { mutableStateOf<String?>(null) }
-    // 复制成功的短暂提示：复制是无声动作，不给反馈用户会怀疑「刚才点到了吗」
     var copyNote by remember { mutableStateOf<String?>(null) }
-    // 「入正文」前先让用户决定：这段话覆盖了哪些旧陈述（Web 端 v0.9.37 的去重动作）。
-    // pendingText 非空时弹选择框；absorbSel 是勾中的脚注 id。
-    var pendingText by remember { mutableStateOf<String?>(null) }
-    // 这条陈述的复习问句（S74）。AI 提案会自带一条；自己手打的留空，可在确认框里补。
-    // **必须和陈述同一次写盘**：写进去之后脚注第一行就是它，复习卡才有题可露。
-    var pendingQuestion by remember { mutableStateOf<String?>(null) }
-    var absorbSel by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // tick 是「历史刚加载完」的重组触发器。`ChatStore.of()` 给的是普通 ArrayList，
-    // 往里加元素**不会**让 Compose 重组——不清不楚地改了数据、界面没动，
-    // 表现就是「存档读到了但不显示」。加一个自增版本号，最省事也最不容易误会。
-    var tick by remember(node.title) { mutableStateOf(0) }
-    val msgs = remember(node.title, tick) { ChatStore.of(node.title) }
+
+    var turns by remember(node.title) { mutableStateOf(listOf<AgentTurn>()) }
+    var summary by remember(node.title) { mutableStateOf("") }
+    var summarized by remember(node.title) { mutableStateOf(0) }
     var storeErr by remember(node.title) { mutableStateOf<String?>(null) }
-    // 进对话就把磁盘上的历史拉回来（IO 线程）。没聊过时读不到是正常的，不提示。
-    LaunchedEffect(node.title) {
-        withContext(Dispatchers.IO) {
-            ChatStore.ensureLoaded(KnowledgeStore.nodesDir(ctx), node.title)
-        }
-        storeErr = ChatStore.lastError
-        tick++
-    }
-    // 进来先重算一次联网状态：用户可能刚切完飞行模式
-    LaunchedEffect(Unit) { online = isOnline(ctx) }
+    var loaded by remember(node.title) { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(msgs.size, busy) {
-        if (msgs.isNotEmpty()) {
-            // 忙碌时最后一项是「在想」气泡，要跟着它滚——否则新出现的等待提示在屏幕外，
-            // 用户只看到发送键变灰，以为没发出去。
-            listState.animateScrollToItem(if (busy) msgs.size else msgs.size - 1)
+
+    // 旧记录（ChatStore）**保留不读**：用户在 S168 选的是「旧文件留着，界面不再显示」。
+    LaunchedEffect(node.title) {
+        val s = withContext(Dispatchers.IO) { AgentSessionStore.loadNode(root, node.title) }
+        turns = s?.turns.orEmpty()
+        summary = s?.summary.orEmpty()
+        summarized = s?.summarized ?: 0
+        loaded = true
+    }
+    LaunchedEffect(Unit) { online = isOnline(ctx) }
+
+    // 每轮变化后落盘（防抖 400ms）：一轮几十秒，攒到最后存 = 中途退出全丢
+    LaunchedEffect(turns, summary, summarized) {
+        if (!loaded) return@LaunchedEffect
+        delay(400)
+        val ok = withContext(Dispatchers.IO) {
+            AgentSessionStore.saveNode(
+                root,
+                node.title,
+                AgentSessionFile(
+                    title = node.title,
+                    turns = turns,
+                    summary = summary,
+                    summarized = summarized,
+                ),
+            )
+        }
+        storeErr = if (ok) null else "会话存不下来（磁盘写失败）"
+    }
+
+    LaunchedEffect(turns.size, busy) {
+        if (turns.isNotEmpty()) {
+            listState.animateScrollToItem(if (busy) turns.size else turns.size - 1)
         }
     }
 
-    /**
-     * 提交入库（走确认框之后的落盘那一步）。
-     *
-     * S156 之前这里还接「输入框直接入正文（不经 AI）」——那颗按钮已按用户要求去掉，
-     * 现在唯一入口是 AI 气泡下的 `写入正文` 提案：它带着 `absorbs` 进来，
-     * 用户在确认框里勾"覆盖哪几条旧陈述"。内核 `speak` 不动，PC/Web 端仍在用。
-     */
-    /** 提交入库。`absorbs` 非空 = 覆盖（旧陈述离场，历史挂到新陈述下）。 */
-    fun commitSpeak(text: String, absorbs: List<String>, question: String?) {
-        if (busy) return
-        busy = true
-        lastError = null
-        speakNote = null
+    /** 提案确认：与 Agent Tab 同一条路（AgentOps.apply → 刷新快照）。 */
+    fun applyPending(turnId: Long, index: Int) {
+        val turn = turns.firstOrNull { it.id == turnId } ?: return
+        val p = turn.pendings.getOrNull(index) ?: return
+        if (p.state != PendingState.WAITING) return
         AiJobs.scope.launch {
-            try {
-            runCatching { withContext(Dispatchers.IO) { onSpeak(text, absorbs, question) } }
-                .onSuccess { r ->
-                    draft = ""
-                    speakNote = when {
-                        r.isNoop -> "这句话已经在正文里了（无操作）"
-                        r.absorbed > 0 -> "已入正文：并入 ${r.absorbed} 条旧陈述"
-                        question.isNullOrBlank() ->
-                            "已入正文：第 ${r.statements} 条。没写问句 —— 复习时这条只能展开自己核对"
-                        else -> "已入正文：现在第 ${r.statements} 条陈述是你的话，节点 → 你的"
-                    }
-                    Haptics.confirm(view)
-                }
-                .onFailure { lastError = "入正文失败：${it.message ?: it.javaClass.simpleName}" }
-            } finally {
-                busy = false
+            val applied = withContext(Dispatchers.IO) {
+                runCatching { AgentOps.apply(p.proposal, nodesDir, root) }
             }
+            val next = applied.getOrNull()
+            val state = when {
+                next == null -> PendingState.FAILED
+                next.ok -> PendingState.DONE
+                else -> PendingState.FAILED
+            }
+            val msg = next?.note.orEmpty().ifBlank {
+                applied.exceptionOrNull()?.message ?: "执行失败"
+            }
+            turns = turns.map { t ->
+                if (t.id != turnId) t
+                else t.copy(
+                    pendings = t.pendings.mapIndexed { i, q ->
+                        if (i != index) q else q.copy(state = state, result = msg)
+                    },
+                )
+            }
+            if (state == PendingState.DONE) {
+                onReload()
+                Haptics.confirm(view)
+            }
+        }
+    }
+
+    fun skipPending(turnId: Long, index: Int) {
+        turns = turns.map { t ->
+            if (t.id != turnId) t
+            else t.copy(
+                pendings = t.pendings.mapIndexed { i, q ->
+                    if (i != index) q else q.copy(state = PendingState.SKIPPED)
+                },
+            )
         }
     }
 
@@ -196,79 +218,58 @@ fun ChatPane(
         }
         draft = ""
         lastError = null
-        msgs.add(ChatMsg("user", text))
         busy = true
         Haptics.tick(ctx)
-        // **先把"我问了"落盘**（S92）：原来只在整个往返结束后才 save，
-        // 切后台被杀 / 切页取消时，这句问话连存档都没有，回来像没问过。
-        AiJobs.scope.launch {
-            withContext(Dispatchers.IO) { ChatStore.save(KnowledgeStore.nodesDir(ctx), node.title) }
-        }
-        // 挂进程级作用域（S92）：切到别的标签页会把 ChatPane 整个 dispose，
-        // 用 rememberCoroutineScope 时请求会被连带取消——用户等到一半回来什么都没有。
-        AiJobs.scope.launch {
-            val history = msgs.dropLast(1).takeLast(10)
-            val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
-            val system = Coach.SYSTEM_PROMPT + "\n\n===== 上下文 =====\n" + Coach.buildContext(node)
-            // **必须切到 IO**：scope.launch 默认跑在主线程上，直接发请求会抛
-            // NetworkOnMainThreadException，而它的 message 是 null——界面上只会看到
-            // 「请求出错：null」这种毫无信息量的提示（实测踩到）。
-            stream.reset()
-            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                api.chat(
-                    system, history, text,
-                    stream = true,
-                    onDelta = { d -> stream.onDelta(d) },
+        val user = AgentTurn(AgentRunner.newTurnId(), "user", text)
+        turns = turns + user
+        val req = AgentRunner.RunRequest(
+            cfg = cfg,
+            libraryRoot = root,
+            libraryLabel = node.title,
+            task = text,
+            turns = turns,
+            planOnly = false,
+            summary = summary,
+            summarized = summarized,
+            nodes = nodes,
+            scope = AgentRunner.NodeScope(node.title, Coach.buildContext(node)),
+            usageTagPrefix = "节点对话",
+            usageNote = node.title.take(24),
+        )
+        val sink = object : AgentRunner.RunSink {
+            override fun onResetStream() = stream.reset()
+            override fun onDelta(delta: ChatDelta) = stream.onDelta(delta)
+            override fun onStep(step: AgentStep) = Unit
+            override fun onPending(pending: AgentPending) = Unit
+            override fun onUsage(tag: String, res: ChatResult) {
+                UsageLog.append(
+                    ctx,
+                    UsageEntry(
+                        ts = System.currentTimeMillis(),
+                        tag = tag,
+                        model = cfg.model,
+                        inTok = (res as? ChatResult.Ok)?.inTokens ?: 0,
+                        outTok = (res as? ChatResult.Ok)?.outTokens ?: 0,
+                        ok = res is ChatResult.Ok,
+                        note = node.title.take(24),
+                    ),
                 )
             }
-            stream.flush()
-            // 记账（S34）：成功失败都记——失败的请求在网关那侧通常也计费了
-            UsageLog.append(
-                ctx,
-                UsageEntry(
-                    ts = System.currentTimeMillis(),
-                    tag = "对话",
-                    model = cfg.model,
-                    inTok = (r as? ChatResult.Ok)?.inTokens ?: 0,
-                    outTok = (r as? ChatResult.Ok)?.outTokens ?: 0,
-                    ok = r is ChatResult.Ok,
-                    note = node.title,
-                ),
-            )
-            when (r) {
-                is ChatResult.Ok -> {
-                    msgs.add(ChatMsg("assistant", r.reply))
-                    Haptics.confirm(view)
-                    // 每轮落盘：一次对话几十秒，用户随时可能切走或杀进程。
-                    // 攒到最后再存 = 中途退出全丢。
-                    withContext(Dispatchers.IO) {
-                        ChatStore.save(KnowledgeStore.nodesDir(ctx), node.title)
-                    }
-                }
-                is ChatResult.Fail -> {
-                    // 失败不写进对话历史：那是错误，不是教练说的话。
-                    // 但也绝不能静默——用户点发送后什么都没发生，是最差的体验。
-                    lastError = r.reason
-                    // 用户那句已经进了列表，也要存下来——否则「我问了但没答」这句会消失
-                    withContext(Dispatchers.IO) {
-                        ChatStore.save(KnowledgeStore.nodesDir(ctx), node.title)
-                    }
-                }
+        }
+        AiJobs.scope.launch {
+            try {
+                val out = AgentRunner.run(req, sink)
+                summary = out.summary
+                summarized = out.summarized
+                out.error?.let { lastError = it }
+                if (out.error == null) turns = turns + out.turn
+            } finally {
+                busy = false
             }
-        }.also { job ->
-            // busy 必须在 finally 里复位（S92）：异常/取消时也要回到可用状态，
-            // 否则整个对话面板永久卡在"正在回…"
-            job.invokeOnCompletion { busy = false }
         }
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            ActionPill(text = "交给 Agent", onClick = onHandoff)
-        }
         if (!online) {
             NoticeBar("没有网络，对话不可用。对话本身需要联网，本地只保证读和复习。")
         } else if (!cfg.configured) {
@@ -278,18 +279,13 @@ fun ChatPane(
                 onAction = { showSettings = true },
             )
         }
-
-        // 存档读/写失败必须说出来：对话还在屏幕上，用户以为存住了，下次打开却是空的。
         storeErr?.let { NoticeBar("对话存档有问题：$it") }
-        speakNote?.let { NoticeBar(it) }
         copyNote?.let { NoticeBar(it) }
 
         Box(Modifier.weight(1f)) {
-            if (msgs.isEmpty()) {
+            if (turns.isEmpty()) {
                 EmptyChat(node)
             } else {
-                // overscrollEffect = null：与陈述/关系两个列表一致——
-                // 回弹会把「滑到底之后剩下的位移」吃掉，抽屉就分不清「到底了」和「滑不动」
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -297,56 +293,56 @@ fun ChatPane(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     overscrollEffect = null,
                 ) {
-                    itemsIndexed(msgs) { _, m ->
-                        // AI 的回复里可能带 ```condense 提案块：把它从正文里摘掉，
-                        // 换成气泡下面的一颗「写入正文」按钮（S68）。
-                        // 学生自己的话不解析——万一他手打了一段 JSON，也只当普通文本。
-                        val split = if (m.role == "user") {
-                            m.text to emptyList<com.qql2.condense.chat.WriteProposal>()
+                    itemsIndexed(turns) { _, t ->
+                        if (t.role == "user") {
+                            Bubble(
+                                m = ChatMsg("user", t.text),
+                                body = t.text,
+                                proposals = emptyList(),
+                                onCopied = {},
+                                onQuote = { text ->
+                                    val plain = text.replace("**", "").replace("`", "")
+                                    val q = if (plain.length > 200) plain.take(200) + "…" else plain
+                                    draft = if (draft.isBlank()) {
+                                        "> " + q.replace("\n", "\n> ") + "\n\n"
+                                    } else {
+                                        draft + "\n> " + q.replace("\n", "\n> ") + "\n\n"
+                                    }
+                                },
+                                onApply = {},
+                            )
                         } else {
-                            com.qql2.condense.chat.Proposals.split(m.text)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Bubble(
+                                    m = ChatMsg("assistant", t.text),
+                                    body = t.text,
+                                    proposals = emptyList(),
+                                    onCopied = {
+                                        copyNote = "已复制"
+                                    },
+                                    onQuote = { text ->
+                                        val plain = text.replace("**", "").replace("`", "")
+                                        val q = if (plain.length > 200) plain.take(200) + "…" else plain
+                                        draft = "> " + q.replace("\n", "\n> ") + "\n\n"
+                                    },
+                                    onApply = {},
+                                )
+                                if (t.steps.isNotEmpty()) StepStrip(t.steps)
+                                t.pendings.forEachIndexed { i, p ->
+                                    PendingCard(
+                                        p = p,
+                                        onConfirm = { applyPending(t.id, i) },
+                                        onSkip = { skipPending(t.id, i) },
+                                    )
+                                }
+                            }
                         }
-                        Bubble(
-                            m,
-                            body = split.first,
-                            proposals = split.second,
-                            onApply = { prop ->
-                                // 只认这个节点里真实存在的脚注 id：模型可能编、也可能
-                                // 引用了已经被覆盖掉的旧 id。多选框中不存在的那几条直接丢。
-                                val known = node.statements.map { it.footnoteId }.toSet()
-                                absorbSel = prop.absorbs.filter { it in known }.toSet()
-                                pendingQuestion = prop.question
-                                pendingText = prop.text
-                            },
-                            onCopied = {
-                                copyNote = "已复制"
-                                scope.launch {
-                                    delay(1400)
-                                    copyNote = null
-                                }
-                            },
-                            onQuote = { text ->
-                                // 引用整段会很长：只取前 200 字，够定位是哪一段，
-                                // 剩下的交给「你指的是这里吗」这种追问
-                                // 引用的是「人话」，不是 markdown 源码：`**粗体**`、`` `代码` ``
-                                // 这些标记进到输入框里只是噪音，模型照样看得懂去掉后的文字
-                                val plain = text.replace("**", "").replace("`", "")
-                                val q = if (plain.length > 200) plain.take(200) + "…" else plain
-                                draft = if (draft.isBlank()) {
-                                    "> " + q.replace("\n", "\n> ") + "\n\n"
-                                } else {
-                                    draft + "\n> " + q.replace("\n", "\n> ") + "\n\n"
-                                }
-                            },
-                        )
                     }
                     if (busy) {
                         item { LiveStreamCard(stream.state) }
                     }
                 }
             }
-            // 角落里的小转圈去掉了（S28）：列表底部已经有「教练在想」的气泡，
-            // 两处在说同一件事，而且转圈在顶右、气泡在底中——视线要跳两次。
         }
 
         lastError?.let { err ->
@@ -369,106 +365,9 @@ fun ChatPane(
             onValueChange = { draft = it },
             onSend = { send() },
             busy = busy,
-            placeholder = "用自己的话说一遍…",
+            placeholder = "问这个节点，或者让它改（提案会先给你确认）…",
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { send() }),
-            // 这里原来还有一颗「入正文」（把这段话直接写成你的陈述，不经 AI）。
-            // S156 按用户要求去掉了：入口只留发送，写入统一走 AI 气泡下的提案 +
-            // 那个确认框（它会先问"覆盖哪几条旧陈述"）。内核的 speak 没动。
-        )
-    }
-
-    // 「入正文」确认框：先选这段理解覆盖了哪些旧陈述（Web 端 v0.9.37 的去重动作）。
-    // 不选 = 纯追加，一个旧陈述都不动；选了 = 覆盖：它们离场，来历与构建历史挂到新陈述下。
-    pendingText?.let { text ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { pendingText = null },
-            title = { Text("入正文") },
-            text = {
-                Column {
-                    Text(
-                        text,
-                        style = Ty.body(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // 复习问句（S74）：这张卡在复习里露的就是这一行。
-                    // 空的也能写进去，但那条陈述以后只能「展开自己核对」——所以放在这里
-                    // 让人看见、也让人当场补一句，而不是等到复习时才发现没题。
-                    Text(
-                        "复习问句（复习卡折叠时只露这一句）",
-                        style = Ty.caption(),
-                        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
-                    )
-                    OutlinedTextField(
-                        value = pendingQuestion.orEmpty(),
-                        onValueChange = { pendingQuestion = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = {
-                            Text(
-                                "留空 = 复习时没有题目；自己写一句也行",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        },
-                        textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
-                        singleLine = true,
-                        maxLines = 1,
-                    )
-                    if (node.statements.isEmpty()) {
-                        Text(
-                            "这个节点还没有陈述，会直接加第一条。",
-                            style = Ty.caption(),
-                            modifier = Modifier.padding(top = 10.dp),
-                        )
-                    } else {
-                        Text(
-                            "这段话覆盖了哪几条旧陈述？（不选 = 只追加，一条都不动）",
-                            style = Ty.caption(),
-                            modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
-                        )
-                        node.statements.forEach { st ->
-                            val on = absorbSel.contains(st.footnoteId)
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        absorbSel = if (on) absorbSel - st.footnoteId
-                                        else absorbSel + st.footnoteId
-                                    }
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                androidx.compose.material3.Checkbox(
-                                    checked = on,
-                                    onCheckedChange = null,
-                                )
-                                Text(
-                                    st.text.take(40) + if (st.text.length > 40) "…" else "",
-                                    style = Ty.caption(),
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Text(
-                    if (absorbSel.isEmpty()) "入正文" else "覆盖 ${absorbSel.size} 条并入正文",
-                    modifier = Modifier
-                        .clickable {
-                            val t = text
-                            val q = pendingQuestion
-                            pendingText = null
-                            pendingQuestion = null
-                            draft = ""
-                            commitSpeak(t, absorbSel.toList(), q)
-                        }
-                        .padding(8.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            },
-            dismissButton = {
-                Text("取消", modifier = Modifier.clickable { pendingText = null }.padding(8.dp))
-            },
         )
     }
 
@@ -476,14 +375,15 @@ fun ChatPane(
         SettingsDialog(
             cfg = cfg,
             onDismiss = { showSettings = false },
-            onSave = {
-                ChatSettings.save(ctx, it)
-                cfg = ChatSettings.load(ctx)
+            onSave = { c ->
+                ChatSettings.save(ctx, c)
+                cfg = c
                 showSettings = false
             },
         )
     }
 }
+
 
 @Composable
 private fun NoticeBar(text: String, action: String? = null, onAction: (() -> Unit)? = null) {
@@ -509,15 +409,15 @@ private fun NoticeBar(text: String, action: String? = null, onAction: (() -> Uni
 @Composable
 private fun EmptyChat(node: CondenseNode) {
     Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("跟教练说说你的理解", style = Ty.section(), fontWeight = FontWeight.SemiBold)
+        Text("问这个节点", style = Ty.section(), fontWeight = FontWeight.SemiBold)
         Text(
-            "教练说的话不会自动写进知识库，要入库得你自己动手。",
+            "它和 Agent 用的是同一个引擎：能查全库，也能改；改动会先给一张卡，点确认才落盘。",
             style = Ty.body(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "这个节点有 ${node.statements.size} 条陈述，教练能看到它们的依据原文。",
+            "这个节点有 ${node.statements.size} 条陈述，默认就谈它——要看别处让它自己去查。",
             style = Ty.caption(),
         )
     }

@@ -66,6 +66,7 @@ import com.qql2.condense.chat.AgentCompact
 import com.qql2.condense.chat.AgentLoop
 import com.qql2.condense.chat.AgentMemory
 import com.qql2.condense.chat.AgentOps
+import com.qql2.condense.chat.AgentRunner
 import com.qql2.condense.chat.AgentPending
 import com.qql2.condense.chat.AgentPrompt
 import com.qql2.condense.chat.AgentProposal
@@ -97,7 +98,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Agent 工作台（S120）。
@@ -194,7 +194,7 @@ fun AgentScreen(
         sessionTitle = s.title
         summarized = s.summarized
         summary = s.summary
-        turns = s.turns.map { t -> t.copy(id = nextTurnId.incrementAndGet()) }
+        turns = s.turns.map { t -> t.copy(id = AgentRunner.newTurnId()) }
     }
 
     // 自动保存：turns / 提案状态变化后落盘。防抖 400ms——一轮循环里 turns 只变两次，
@@ -230,7 +230,7 @@ fun AgentScreen(
         sessionTitle = s.title
         summarized = s.summarized
         summary = s.summary
-        turns = s.turns.map { t -> t.copy(id = nextTurnId.incrementAndGet()) }
+        turns = s.turns.map { t -> t.copy(id = AgentRunner.newTurnId()) }
         err = null
         showHistory = false
         actionsFor = null
@@ -390,87 +390,37 @@ fun AgentScreen(
             sessionId = AgentSessionStore.newId()
             createdAt = System.currentTimeMillis()
         }
-        val id = nextTurnId.incrementAndGet()
-        // 引用在这一刻**定格**：之后用户再加/减引用，不该改这一轮发出去的内容。
+        // 引用在这一刻**定格**：之后用户再加/减引用，不该改这一轮发出去的内容
         val quoted = QuoteBasket.items.toList()
-        turns = turns + AgentTurn(id, "user", task, quotes = quoted)
-
-        // S140/S155：流式只换「怎么读」，整段收齐后仍由 AgentProtocol.parse 解析。
-        // 这里只把逐帧原文搬到主线程 state 给用户看：半截 ```condense 围栏
-        // 绝不能提前送进协议解析（task_plan.md:1635 的旧提醒）。
-        //
-        // 缓冲/节流/重连清空/迟到帧作废都搬进了 ChatKit（S155）：节点对话用的是同一套，
-        // 两处看到的思考链路必须一样。这里只留三个名字，调用点不用改。
-        fun clearLive() = stream.reset()
-        fun onStream(d: ChatDelta) = stream.onDelta(d)
-        fun flushLive() = stream.flush()
-        clearLive()
-
+        turns = turns + AgentTurn(AgentRunner.newTurnId(), "user", task, quotes = quoted)
+        val req = AgentRunner.RunRequest(
+            cfg = cfg,
+            libraryRoot = libraryRoot,
+            libraryLabel = libraryLabel,
+            task = task,
+            turns = turns,
+            quotes = quoted,
+            planOnly = planOnly,
+            summary = summary,
+            summarized = summarized,
+            nodes = nodes,
+        )
         AiJobs.scope.launch {
-            try {
-                val memBlock = withContext(Dispatchers.IO) { AgentMemory.promptBlock(libraryRoot) }
-                // 记忆全文另读一份（promptBlock 可能被截断），给提案校验做去重用
-                val knownMemory = withContext(Dispatchers.IO) { AgentMemory.read(libraryRoot) }
-                val system = AgentPrompt.system(memBlock, libraryLabel) +
-                    if (planOnly) "\n\n" + AgentPrompt.PLAN_ONLY else ""
-                val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
-
-                // ── 上下文压缩（S121）──
-                // 会话长了先压成摘要再拼 history。不压的后果不是"慢"，是用户最早说的
-                // 那条约束悄悄从上下文里掉出去，后面全在错误前提下推理。
-                var working = snapshot()
-                if (AgentCompact.needed(working)) {
-                    val input = AgentCompact.toDigest(working)
-                    val dr = withContext(Dispatchers.IO) {
-                        api.complete(
-                            system = AgentCompact.digestSystem(),
-                            user = input,
-                            maxTokens = 700,
-                            timeoutMs = 60_000,
-                            thinking = false,
-                        )
-                    }
-                    if (dr is ChatResult.Ok && dr.reply.isNotBlank()) {
-                        val applied = AgentCompact.applyDigest(working, dr.reply)
-                        summary = applied.summary
-                        summarized = applied.summarized
-                        working = applied
-                    }
-                    // 摘要失败不拦路：大不了这一轮上下文长一点，对话照常
-                }
-                // 最新的那句用户输入由 chat(user = …) 单独传，history 里不能再有一份
-                val history = AgentCompact
-                    .historyFor(working.copy(turns = working.turns.dropLast(1)))
-                    .toMutableList()
-
-                // 引用块拼在用户那句话**前面**（S128）：先给对象，再给指令。
-                // 反过来（先指令后附对象）实测模型更容易把"它"当成上文里的别的东西。
-                var pendingInput = QuoteText.withQuotes(quoted, task)
-                // S139：完整用户输入（含引用块）定格一份。循环里 pendingInput 会被
-                // 工具观察覆盖，但这条 user 必须常驻 history——否则模型调一次工具后，
-                // 「删哪个节点」和「删除这个节点」这句指令会一起从上下文里消失。
-                val firstUserInput = pendingInput
-                var step = 0
-                var seenChars = 0
-                /** 计划模式里"只说了一句、什么都没给"的轮数。最多催两次，防死循环。 */
-                var planNudge = 0
-                /** 工具块格式没通过解析的轮数（S154）。同样最多催两次。 */
-                var formatNudge = 0
-                val steps = mutableListOf<AgentStep>()
-                val pendings = mutableListOf<AgentPending>()
-                // 去重表：模型会在连续几轮里反复提同一条（"上一轮没真的出块，现在补上"），
-                // 累计下来屏幕上会出现三张一模一样的卡。**不能靠模型自觉**——
-                // 它看不见自己上一轮已经提过什么（history 里只有正文，没有 pending 列表）。
-                val seenProposals = HashSet<String>()
-                var finalText = ""
-
-                /** 成功失败都记账（S34）：失败的请求在网关那侧通常也计费了。 */
-                fun logResult(res: ChatResult) {
+            // 循环已抽到 AgentRunner（S168）：节点里的对话跑的是同一份。
+            // 这里只做「把引擎吐出来的东西接到界面状态上」。
+            val sink = object : AgentRunner.RunSink {
+                override fun onResetStream() = stream.reset()
+                override fun onDelta(delta: ChatDelta) = stream.onDelta(delta)
+                // 步骤与提案最终都装在 result.turn 里一次性上屏——
+                // 与抽引擎之前的行为一模一样（当时也是先攒后放）。
+                override fun onStep(step: AgentStep) = Unit
+                override fun onPending(pending: AgentPending) = Unit
+                override fun onUsage(tag: String, res: ChatResult) {
                     UsageLog.append(
                         ctx,
                         UsageEntry(
                             ts = System.currentTimeMillis(),
-                            tag = "Agent·步骤$step",
+                            tag = tag,
                             model = cfg.model,
                             inTok = (res as? ChatResult.Ok)?.inTokens ?: 0,
                             outTok = (res as? ChatResult.Ok)?.outTokens ?: 0,
@@ -479,201 +429,15 @@ fun AgentScreen(
                         ),
                     )
                 }
-
-                while (true) {
-                    step++
-                    var planReady = false
-                    // 每一轮重新起一条流：中间轮上一步的原文不能留到下一步。
-                    clearLive()
-                    var r = withContext(Dispatchers.IO) {
-                        api.chat(
-                            system, history.toList(), pendingInput,
-                            stream = true, onDelta = { d -> onStream(d) },
-                        )
-                    }
-                    flushLive()
-                    logResult(r)
-                    // 有些推理模型会把整轮预算用在"思考"上，正文一个字都没有。
-                    // 对工具循环来说那是死信：不能直接当作整轮失败丢掉（用户会看到
-                    // 一条错误然后什么都没发生）。关掉思考重试一次，并在输入里说清要什么。
-                    if (r is ChatResult.Fail && AgentLoop.shouldRetryWithoutThinking(r.reason)) {
-                        clearLive()
-                        r = withContext(Dispatchers.IO) {
-                            api.chat(
-                                system = system,
-                                history = history.toList(),
-                                user = pendingInput +
-                                    "\n\n（上一轮只输出了思考过程、没有正文。这一轮直接给正文或工具块，不要只思考。）",
-                                thinking = false,
-                                stream = true, onDelta = { d -> onStream(d) },
-                            )
-                        }
-                        flushLive()
-                        logResult(r)
-                    }
-                    when (r) {
-                        is ChatResult.Fail -> {
-                            err = r.reason
-                            return@launch
-                        }
-                        is ChatResult.Ok -> {
-                            val reply = AgentProtocol.parse(r.reply)
-                            // 格式坏掉的工具块进步骤条，不糊进正文：人看不懂 JSON，
-                            // 但"它想调一个工具却没调成"这件事必须留痕
-                            if (reply.broken.isNotEmpty()) {
-                                steps += AgentStep(
-                                    name = "格式",
-                                    summary = "有 ${reply.broken.size} 个工具块格式不对（已跳过）",
-                                    result = reply.broken.joinToString("\n\n"),
-                                )
-                            }
-                            if (reply.visible.isNotBlank()) {
-                                if (reply.calls.isEmpty()) {
-                                    // 最后一轮：这是答案
-                                    finalText = reply.visible
-                                } else {
-                                    // 中间轮：模型常在这里"边想边说"（"我再看一眼…""撤回上一条…"）。
-                                    // 全部塞进正文会变成五段独白；但也不能丢——收进步骤条，
-                                    // 想复盘的人展开就看得到。
-                                    steps += AgentStep(
-                                        name = "思考",
-                                        summary = "第 $step 轮的判断",
-                                        result = reply.visible,
-                                    )
-                                }
-                            }
-                            // S139：第一轮把完整 user（含 [用户引用的对象] 块）放进 history，
-                            // 且必须在 assistant 之前。之后每轮的 user 参数仍是工具观察，
-                            // 但 messages 里永远留着「用户指了什么、要做什么」这一段。
-                            AgentLoop.pinTurn(history, firstUserInput, reply.visible, step)
-                            if (reply.calls.isEmpty()) {
-                                // S154：块写了、但格式没通过解析——**不能静默收尾**。
-                                // 之前直接 break：用户看到"AI 说它要读/要挪"，屏幕上却没有任何
-                                // 按钮；他点「继续」也只是让模型把同样的坏块重发一遍。
-                                // 把正确形状回灌，最多催两次；再不行才当答案收掉。
-                                if (reply.broken.isNotEmpty() && formatNudge < 2) {
-                                    formatNudge++
-                                    finalText = ""
-                                    pendingInput = AgentProtocol.repairHint()
-                                    continue
-                                }
-                                // 计划模式里模型常先回一句"我先跑诊断"，然后什么工具都没调。
-                                // 直接收尾会给出一份空方案；催它继续，但最多两次。
-                                if (planOnly && !planReady && planNudge < 2) {
-                                    planNudge++
-                                    finalText = ""
-                                    steps += AgentStep(
-                                        name = "思考",
-                                        summary = "第 $step 轮只给了说明",
-                                        result = reply.visible,
-                                    )
-                                    pendingInput =
-                                        "（计划模式）继续：把诊断工具跑完，然后给出方案正文，" +
-                                            "并为每条改动配一个 propose 块。不要只回一句话。"
-                                    continue
-                                }
-                                break
-                            }
-
-                            val obs = StringBuilder()
-                            // 计划模式：一旦它把方案（正文 + propose 块）交出来了就收尾。
-                            for (call in reply.calls) {
-                                val read = AgentTools.runRead(call.name, call.args, nodes)
-                                if (read != null) {
-                                    steps += AgentStep(
-                                        name = call.name,
-                                        summary = AgentTools.summarize(call.name, call.args),
-                                        result = read,
-                                    )
-                                    seenChars += read.length
-                                    obs.append(AgentLoop.observe(call.name, read)).append("\n\n")
-                                } else {
-                                    when (
-                                        val pr = AgentTools.proposal(
-                                            call.name, call.args, call.why, nodes, knownMemory,
-                                        )
-                                    ) {
-                                        is AgentTools.ProposalResult.Ok -> {
-                                            val p = pr.proposal
-                                            // 去重 key 用排序后的参数：JSON 里键序变了也算同一条。
-                                            // 计划模式和正常模式共用一张表，避免一轮里同一改动出两张卡。
-                                            val key = p.op + "\u0000" + p.title + "\u0000" +
-                                                p.args.entries.sortedBy { it.key }
-                                                    .joinToString { "${it.key}=${it.value}" }
-                                            if (!seenProposals.add(key)) {
-                                                obs.append("[这条已经记过了，不要重复提]\n\n")
-                                            } else if (planOnly) {
-                                                // S124：计划里的每一步都是一张**已校验**的卡，
-                                                // 只是状态为 PLANNED（不可确认、不写盘）。
-                                                // 之前把它塞进步骤条，用户点"执行计划"后还得等 Agent
-                                                // 重新跑一轮把文字方案再翻成提案——既慢又可能翻走样。
-                                                pendings += AgentPending(p, state = PendingState.PLANNED)
-                                                obs.append("[计划模式] 已记为计划卡（未执行）：${p.headline}\n\n")
-                                                planReady = true
-                                            } else {
-                                                pendings += AgentPending(p)
-                                                obs.append("[已记下提案，等待用户确认] ${p.headline}\n\n")
-                                            }
-                                        }
-                                        is AgentTools.ProposalResult.Bad -> {
-                                            steps += AgentStep(
-                                                name = call.name,
-                                                summary = AgentTools.summarize(call.name, call.args),
-                                                result = "参数无效：${pr.reason}",
-                                            )
-                                            obs.append("[提案无效] ${pr.reason}（请修正参数后重试，或改用别的做法）\n\n")
-                                        }
-                                    }
-                                }
-                            }
-                            if (planOnly && planReady) {
-                                // 这一轮的正文就是方案本身，不该被当成"中间思考"塞进步条
-                                finalText = reply.visible
-                                if (steps.lastOrNull()?.name == "思考") {
-                                    steps.removeAt(steps.lastIndex)
-                                }
-                                break
-                            }
-                            val stop = AgentLoop.stopReason(step, reply.calls.size, seenChars)
-                            if (stop != null) {
-                                if (stop == AgentLoop.Stop.STEP_LIMIT || stop == AgentLoop.Stop.BUDGET) {
-                                    obs.append(AgentPrompt.WRAP_UP)
-                                    // 给模型最后一次说话的机会：不再执行它的工具，只要结论
-                                    clearLive()
-                                    val wrap = withContext(Dispatchers.IO) {
-                                        api.chat(
-                                            system, history.toList(),
-                                            obs.toString() + "\n\n" + AgentPrompt.WRAP_UP,
-                                            stream = true, onDelta = { d -> onStream(d) },
-                                        )
-                                    }
-                                    flushLive()
-                                    if (wrap is ChatResult.Ok) {
-                                        val w = AgentProtocol.parse(wrap.reply)
-                                        if (w.visible.isNotBlank()) finalText = w.visible
-                                    }
-                                }
-                                break
-                            }
-                            pendingInput = obs.toString()
-                        }
-                    }
-                }
-
-                turns = turns + AgentTurn(
-                    id = nextTurnId.incrementAndGet(),
-                    role = "agent",
-                    text = finalText.ifBlank { "（这一轮没有结论，可以再问一次或换个说法）" },
-                    steps = steps,
-                    pendings = pendings,
-                    plan = planOnly,
-                )
-            } catch (e: Exception) {
-                err = "Agent 出错：${e.message ?: e.javaClass.simpleName}"
+            }
+            try {
+                val out = AgentRunner.run(req, sink)
+                summary = out.summary
+                summarized = out.summarized
+                out.error?.let { err = it }
+                if (out.error == null) turns = turns + out.turn
             } finally {
                 busy = false
-                // 不再单独置「已结束」：实时卡片只在 busy 时渲染，收尾即消失。
-                // 留一个 DONE 状态没人看，反而会和新一轮的 IDLE 打架。
             }
         }
     }
@@ -912,7 +676,6 @@ fun AgentScreen(
  * 只在这一个进程里用来给 LazyColumn 排 key。消息本体（[AgentTurn]）在 chat/AgentSession.kt，
  * 因为要落盘——它是"两个会话文件之间"的差别，不是界面状态。
  */
-private val nextTurnId = AtomicLong(1)
 
 /* ────────────────── 组件 ────────────────── */
 
@@ -1152,7 +915,7 @@ private fun QuoteChips(
 
 /** 步骤条：一行摘要，展开看每一步的输入与结果。 */
 @Composable
-private fun StepStrip(steps: List<AgentStep>) {
+internal fun StepStrip(steps: List<AgentStep>) {
     var open by remember(steps.size) { mutableStateOf(false) }
     Column(
         Modifier
@@ -1187,7 +950,7 @@ private fun StepStrip(steps: List<AgentStep>) {
 
 /** 提案卡：改什么 / 为什么 / 影响，逐条确认。 */
 @Composable
-private fun PendingCard(p: AgentPending, onConfirm: () -> Unit, onSkip: () -> Unit) {
+internal fun PendingCard(p: AgentPending, onConfirm: () -> Unit, onSkip: () -> Unit) {
     val done = p.state != PendingState.WAITING
     Column(
         Modifier
