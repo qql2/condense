@@ -147,6 +147,11 @@ data class NodeSheetActions(
      */
     val speak: suspend (CondenseNode, String, List<String>, String?) -> SpeakResult =
         { _, _, _, _ -> SpeakResult("noop", 0, 0) },
+    /**
+     * 写完之后刷新快照（S168）。节点对话里执行 Agent 提案走的是 `AgentOps.apply`，
+     * 它只写盘、不通知界面——不刷新的话，脑图与抽屉还停在改动前。
+     */
+    val reload: () -> Unit = {},
 )
 
 /** 抽屉里的三屏。标签行与标题行两处手势共用，下标上界只有一处定义。 */
@@ -1221,12 +1226,12 @@ private fun DetailBody(
                     node, relations, allNodes, actions, edgeState, onJumpToNode,
                     goalId = goalId, goalItemIds = goalItemIds, onToggleItem = onToggleItem,
                 )
+                // S168：节点对话与 Agent Tab 同一套引擎——工具、提案确认都一样，
+                // 只是作用域默认在这个节点。提案执行完要刷新快照，否则脑图还是旧的。
                 else -> ChatPane(
                     node = node,
-                    onSpeak = { text, absorbs, question ->
-                        actions.speak(node, text, absorbs, question)
-                    },
-                    onHandoff = { onHandoffToAgent(node.title) },
+                    nodes = allNodes,
+                    onReload = actions.reload,
                 )
             }
         }

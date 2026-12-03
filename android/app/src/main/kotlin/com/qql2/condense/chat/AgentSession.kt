@@ -148,6 +148,45 @@ object AgentSessionStore {
         true
     }.getOrDefault(false)
 
+    /* ────────────────── 节点会话（S168） ────────────────── */
+
+    /**
+     * 节点会话目录：`agent/node-sessions/<节点>.json`。
+     *
+     * 为什么和 Agent Tab 的会话分开放：用户打开「历史」时看的是自己那几件事，
+     * 几百个节点的对话混进去会把列表淹掉。两者**格式相同、引擎相同**，
+     * 只是收纳位置与入口不同。
+     */
+    fun nodeDir(root: File): File = File(File(root, "agent"), "node-sessions")
+
+    /**
+     * 文件名：能读的中文前缀 + 标题哈希。
+     *
+     * 只用标题会让「A/B」和「A:B」落到同一个文件；只用哈希则谁也看不出这是哪个节点。
+     * 两截都留：前半截给人看（备份、同步冲突时能认），后半截保证唯一。
+     */
+    fun nodeFile(root: File, title: String): File {
+        val base = title.trim()
+            .replace(Regex("[^\\p{L}\\p{N}]+"), "-")
+            .trim('-')
+            .take(40)
+            .ifBlank { "node" }
+        return File(nodeDir(root), "$base-${Integer.toHexString(title.hashCode())}.json")
+    }
+
+    fun loadNode(root: File, title: String): AgentSessionFile? {
+        val f = nodeFile(root, title)
+        if (!f.isFile) return null
+        return runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull()
+    }
+
+    fun saveNode(root: File, title: String, s: AgentSessionFile): Boolean = runCatching {
+        val f = nodeFile(root, title)
+        f.parentFile?.mkdirs()
+        FsUtil.atomicWrite(f, json.encodeToString(s), "node-session")
+        true
+    }.getOrDefault(false)
+
     fun delete(root: File, id: String): Boolean = runCatching {
         val f = file(root, id)
         if (f.exists()) f.delete() else true
