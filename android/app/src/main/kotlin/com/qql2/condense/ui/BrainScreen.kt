@@ -332,7 +332,7 @@ fun BrainScreen(
         delay(LONG_PRESS_MS)
         if (holdTitle != null && !holdArmed) {
             holdArmed = true
-            Haptics.armReady(hapticCtx)
+            Haptics.armReady(hapticView)
         }
     }
 
