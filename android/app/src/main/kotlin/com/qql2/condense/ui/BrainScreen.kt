@@ -290,6 +290,21 @@ fun BrainScreen(
     var actionNode by remember { mutableStateOf<CondenseNode?>(null) }
     /** 齿轮点开的「复制 Markdown」设置小抽屉（S166）。 */
     var showCopySettings by remember { mutableStateOf(false) }
+    /**
+     * 长按的「计时器」状态（S166e）。
+     *
+     * 为什么不能只在手势循环里算时间：**人按住不动时系统可能一个事件都不发**，
+     * 循环里那行 `held >= longMs` 要等到抬手才有机会执行——于是震动总是在松手时出现
+     * （用户两次都报这一条）。时间不能靠事件驱动，得靠真正的定时器。
+     *
+     * 三个状态分工：
+     * - [holdTitle]：当前按住的是哪个节点（null = 没有候选，定时器自动作废）；
+     * - [holdArmed]：到点了、震过了；
+     * - [holdToken]：每次按下自增，让 LaunchedEffect 重启一次计时。
+     */
+    var holdTitle by remember { mutableStateOf<String?>(null) }
+    var holdArmed by remember { mutableStateOf(false) }
+    var holdToken by remember { mutableStateOf(0) }
     /** 搜索面板（S40）：孤立节点在图上永远画不出来，只能靠它落到 */
     var showSearch by remember { mutableStateOf(false) }
     // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
@@ -309,6 +324,17 @@ fun BrainScreen(
     // 触感：只给「用户做了一个决定」的瞬间，不给滚动/动画（那会震到手麻）
     val hapticView = LocalView.current
     val hapticCtx = LocalContext.current
+
+    // 长按计时器（S166e）：到点就震，不等抬手，也不等下一个触摸事件。
+    // 令牌变了就重启一次；`holdTitle` 被手势清空（动了/捏合/抬手）时这次计时作废。
+    LaunchedEffect(holdToken) {
+        if (holdToken == 0) return@LaunchedEffect
+        delay(LONG_PRESS_MS)
+        if (holdTitle != null && !holdArmed) {
+            holdArmed = true
+            Haptics.armReady(hapticCtx)
+        }
+    }
 
     // 抽屉开着时把地图「推后」一点（S28）。
     // 不用遮罩（scrim）：遮罩的语义是「下面点不动了」，可这里地图还能点（点邻居换中心）。
@@ -759,9 +785,7 @@ fun BrainScreen(
                         //
                         // 判据回到手指本身：按下到抬起，**位移不超过 touchSlop（8dp）**才算点击。
                         val slop = viewConfiguration.touchSlop
-                        // 长按阈值。比系统默认 500ms 略短：脑图上的长按只有一件事（开抽屉），
-                        // 不需要和「选择文字」那种精细操作对齐。
-                        val longMs = 450L
+                        // 长按阈值在文件级的 LONG_PRESS_MS：定时器和手势两处必须用同一个数
                         // 长按容忍的漂移（S166b）。**不能用 touchSlop（8dp）**：
                         // 人手按住半秒几乎不可能不动，8dp 的门槛意味着「长按」要靠运气。
                         // 也不能给太大：30dp 往上就可能是真的在拉抽屉，那时该让拉抽屉赢。
@@ -789,12 +813,14 @@ fun BrainScreen(
                             // 但长按要开的仍然是最初按下的那个。
                             val downTitle = hitAt(down.position)
                             pressTitle = downTitle
+                            // 交给定时器（S166e）：到点就震，不看有没有后续触摸事件
+                            holdTitle = downTitle
+                            holdArmed = false
+                            holdToken += 1
                             var last = down
                             var moved = false
-                            /** 上膛：按住够久、震动过了，等抬手才弹菜单（S166c）。 */
-                            var longArmed = false
-                            /** 上膛后又大幅移动 = 改主意，这次不许弹。 */
-                            var longCancelled = false
+                            /** 已上膛后又动大了：这次不许弹。 */
+                            var holdCancelled = false
                             // 上滑拉抽屉（S103）：**跟手**——手指带多少，抽屉露多少。
                             // 它不需要瞄准中心（中心在哪由布局决定，可能偏上偏下），
                             // 这是它比「点中心」好的地方；松手才按过半与否吸附。
@@ -864,35 +890,21 @@ fun BrainScreen(
                                 val dx = change.position.x - down.position.x
                                 val dy = change.position.y - down.position.y
                                 val adx = kotlin.math.abs(dx)
-                                // ── 长按判定：**在按住的当下就判，不等抬手，也不等方向定性**（S166b）
+                                // 长按的判定主体已经挪到上面的定时器（S166e）：它负责「到点就震」。
+                                // 这里只剩两件事：
+                                // 1. 手指动出容忍范围 → 把候选清掉（定时器随即作废）；
+                                // 2. 上膛之后动大了 → 取消这次弹出。
                                 //
-                                // 旧判据是「抬手时算 diff，再和 down 比位置」，而且位置门槛用的是
-                                // touchSlop（8dp）。人手按住半秒几乎不可能不动：超过 8dp 就被判成
-                                // 滑动（没反应），往上漂还会被「拉抽屉」接管（抽屉闪一下又回去）。
-                                // 用户报「长按没有更多菜单」就是这个——不是没实现，是判定太脆。
-                                //
-                                // 现在：按住够久 + 漂移在 holdSlop 内 → **上膛**（震一下），
-                                // 松手才弹菜单；上膛之后再大幅移动 = 取消（用户 2026-12-03 追加）。
-                                // 放在方向定性**之前**：横向抖一下也不该把长按判没。
-                                //
-                                // 为什么不在上膛那一刻就弹：按住时弹，手指还压在菜单上，
-                                // 松手很容易点到菜单里任意一项（误触核按钮）。震一下 = 「已就绪」，
-                                // 抬手 = 「确认」，两件事分开才不会被手指挡住。
-                                val held = change.uptimeMillis - down.uptimeMillis
+                                // 为什么判定不能只放在这里：**人按住不动时一个事件都不发**，
+                                // 这行代码要等到抬手才执行——用户两次反馈「震动在松手那一刻才出现」
+                                // 就是这个原因。事件只能用来判「动没动」，不能用来计时。
                                 val drift = (change.position - down.position).getDistance()
-                                if (!longArmed && !pinching && !pulling && held >= longMs && drift < holdSlop) {
-                                    longArmed = true
-                                    if (downTitle != null) {
-                                        // 用 armReady 而不是 confirm：这台机器的 CONFIRM 是空响
-                                        Haptics.armReady(hapticCtx)   // 「到点了，松手就出菜单」
-                                    }
-                                }
-                                if (longArmed) {
+                                if (holdArmed) {
                                     // 上膛后大幅移动 = 改主意了（想翻页/拉抽屉）。
-                                    // **取消只发生在上膛之后**：上膛前的移动轮不到长按说话。
                                     if (drift > cancelSlop || pinching) {
-                                        longArmed = false
-                                        longCancelled = true
+                                        holdArmed = false
+                                        holdCancelled = true
+                                        holdTitle = null
                                     }
                                     // 已上膛这一程不再交给别人：吞到抬手为止。
                                     // 取消后也继续吞——手已经动大了，再让分页接管会变成
@@ -901,6 +913,10 @@ fun BrainScreen(
                                     last = change
                                     if (!change.pressed) break
                                     continue
+                                }
+                                // 还没上膛就已经挪出容忍范围：这次不算长按（定时器作废）
+                                if (drift > holdSlop) {
+                                    holdTitle = null
                                 }
                                 // 越过 slop 的第一帧定性，之后不再改
                                 if (axis == null) {
@@ -948,11 +964,16 @@ fun BrainScreen(
                                 if (!change.pressed) break
                             }
                             pressTitle = null
+                            // **先收状态再分支**：每一条出口都要把定时器熄掉，
+                            // 否则短按那条路会漏掉 holdTitle——抬手 450ms 后凭空震一下。
+                            val armedNow = holdArmed
+                            holdArmed = false
+                            holdTitle = null
                             if (pinching) return@awaitEachGesture
                             // 上膛后动大了 = 取消：这次什么都不弹（也不翻页/拉抽屉，见上面的注释）
-                            if (longCancelled) return@awaitEachGesture
-                            // 上膛了、手指抬了 → 现在才弹菜单（S166c）
-                            if (longArmed) {
+                            if (holdCancelled) return@awaitEachGesture
+                            // 上膛了（震动过了）、手指抬了 → 现在才弹菜单（S166c）
+                            if (armedNow && downTitle != null) {
                                 actionNode = nodes.firstOrNull { it.title == downTitle }
                                 return@awaitEachGesture
                             }
@@ -987,16 +1008,9 @@ fun BrainScreen(
                                 }
                                 return@awaitEachGesture
                             }
-                            // 兜底：手指按住完全不动时系统可能一个事件都不发，
-                            // 上面「上膛」那一步没机会跑——抬手时补一次：
-                            // 时长够、漂移在 holdSlop 内，就当作「震过了、现在松手」直接弹。
-                            val held = last.uptimeMillis - down.uptimeMillis
-                            val drift = (last.position - down.position).getDistance()
-                            if (held >= longMs && drift < holdSlop) {
-                                Haptics.armReady(hapticCtx)
-                                actionNode = nodes.firstOrNull { it.title == title }
-                                return@awaitEachGesture
-                            }
+                            // 走到这里 = 短按：长按那条路要么没上膛（定时器还差一点，或中途动过），
+                            // 要么已经在上面 return 了。S166e 之后不再有「抬手补震」——
+                            // 计时交给定时器，抬手只负责决定「弹还是不弹」。
                             if (title == center) {
                                 // 中心已被点中：它是「当前在读的那个」，点它看详情
                                 Haptics.confirm(view)
@@ -2226,6 +2240,17 @@ private fun LevelPill(level: ViewLevel, debug: Boolean = false, onClick: () -> U
 }
 
 /* ────────────────── 手势方向锁（S154） ────────────────── */
+
+/**
+ * 长按阈值（ms）。
+ *
+ * 比系统默认 500ms 略短：脑图上的长按只有一件事（开菜单），不需要和「选择文字」
+ * 那种精细操作对齐。
+ *
+ * **必须是文件级常量**：定时器（LaunchedEffect）和手势循环两处都读它。
+ * 两处各写一个字面量，迟早出现「震了但没上膛」或反过来。
+ */
+private const val LONG_PRESS_MS = 450L
 
 /** 一次拖动在越过 touchSlop 时的定性结果。锁定之后本次手势不再改判。 */
 internal enum class DragAxis {
