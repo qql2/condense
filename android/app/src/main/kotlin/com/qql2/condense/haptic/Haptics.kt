@@ -73,6 +73,32 @@ object Haptics {
         }
     }
 
+    /**
+     * 长按「上膛」的那一下（S166c）：手指按住够久，菜单已经就绪、等松手。
+     *
+     * **不用 `HapticFeedbackConstants.CONFIRM`**。这台机器（RMX3357 / realme）的
+     * `mSupportedEffects` 只有 TICK / CLICK，CONFIRM 走到平台兜底时**什么都不发生**——
+     * `dumpsys vibrator_manager` 里能查到我们发过的每一次 TICK，却查不到任何一次 CONFIRM。
+     * 「到点了」是整条长按交互里唯一必须被感知的信号，不能赌厂商有没有映射常量。
+     *
+     * 用满强度的 PRIMITIVE_CLICK：比 tick 重、比 thud 短，正好是「触到了一条线」。
+     */
+    fun armReady(context: Context) {
+        val v = vibrator(context) ?: return
+        if (!hasVibrator(context)) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 30) {
+                v.vibrate(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f)
+                        .compose(),
+                )
+            } else {
+                v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+            }
+        }
+    }
+
     /** 区间切换（横滑换页、档位换档）。API 34+ 才有 SEGMENT_TICK。 */
     fun segmentTick(view: View) {
         if (Build.VERSION.SDK_INT >= 34) {

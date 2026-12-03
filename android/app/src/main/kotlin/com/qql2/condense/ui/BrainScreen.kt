@@ -767,6 +767,10 @@ fun BrainScreen(
                         // 也不能给太大：30dp 往上就可能是真的在拉抽屉，那时该让拉抽屉赢。
                         // 20dp ≈ 一根手指压出来的晃动上限。
                         val holdSlop = 20.dp.toPx()
+                        // 上膛后「改主意」的门槛（S166c）：比 holdSlop 大一档。
+                        // 两者相等的话，手指在抖动边缘来回晃会不停 上膛/取消，
+                        // 触感一下一下地抖；32dp 之后才算「他确实在往别处走」。
+                        val cancelSlop = 32.dp.toPx()
                         // 命中查询：**倒序**（后画的在上层）。命中用目标位置：
                         // 动画中点到的概率极低，而按目标位置判断更「跟手」——
                         // 手指落点与心里想的那块更一致。
@@ -787,8 +791,10 @@ fun BrainScreen(
                             pressTitle = downTitle
                             var last = down
                             var moved = false
-                            // 这次手势已经开过菜单了：剩下的位移一律吞掉（S166b）
-                            var longFired = false
+                            /** 上膛：按住够久、震动过了，等抬手才弹菜单（S166c）。 */
+                            var longArmed = false
+                            /** 上膛后又大幅移动 = 改主意，这次不许弹。 */
+                            var longCancelled = false
                             // 上滑拉抽屉（S103）：**跟手**——手指带多少，抽屉露多少。
                             // 它不需要瞄准中心（中心在哪由布局决定，可能偏上偏下），
                             // 这是它比「点中心」好的地方；松手才按过半与否吸附。
@@ -865,20 +871,32 @@ fun BrainScreen(
                                 // 滑动（没反应），往上漂还会被「拉抽屉」接管（抽屉闪一下又回去）。
                                 // 用户报「长按没有更多菜单」就是这个——不是没实现，是判定太脆。
                                 //
-                                // 现在：按住够久 + 漂移在 holdSlop 内 → 立刻开菜单，并且这一程
-                                // 剩下的手势全部吞掉，不许再翻页/拉抽屉。
+                                // 现在：按住够久 + 漂移在 holdSlop 内 → **上膛**（震一下），
+                                // 松手才弹菜单；上膛之后再大幅移动 = 取消（用户 2026-12-03 追加）。
                                 // 放在方向定性**之前**：横向抖一下也不该把长按判没。
+                                //
+                                // 为什么不在上膛那一刻就弹：按住时弹，手指还压在菜单上，
+                                // 松手很容易点到菜单里任意一项（误触核按钮）。震一下 = 「已就绪」，
+                                // 抬手 = 「确认」，两件事分开才不会被手指挡住。
                                 val held = change.uptimeMillis - down.uptimeMillis
                                 val drift = (change.position - down.position).getDistance()
-                                if (!longFired && !pinching && held >= longMs && drift < holdSlop) {
-                                    longFired = true
-                                    pressTitle = null
+                                if (!longArmed && !pinching && !pulling && held >= longMs && drift < holdSlop) {
+                                    longArmed = true
                                     if (downTitle != null) {
-                                        Haptics.confirm(view)
-                                        actionNode = nodes.firstOrNull { it.title == downTitle }
+                                        // 用 armReady 而不是 confirm：这台机器的 CONFIRM 是空响
+                                        Haptics.armReady(hapticCtx)   // 「到点了，松手就出菜单」
                                     }
                                 }
-                                if (longFired) {
+                                if (longArmed) {
+                                    // 上膛后大幅移动 = 改主意了（想翻页/拉抽屉）。
+                                    // **取消只发生在上膛之后**：上膛前的移动轮不到长按说话。
+                                    if (drift > cancelSlop || pinching) {
+                                        longArmed = false
+                                        longCancelled = true
+                                    }
+                                    // 已上膛这一程不再交给别人：吞到抬手为止。
+                                    // 取消后也继续吞——手已经动大了，再让分页接管会变成
+                                    // 「按着按着突然翻页」，比「什么都不发生」更难理解。
                                     change.consume()
                                     last = change
                                     if (!change.pressed) break
@@ -900,9 +918,14 @@ fun BrainScreen(
                                 }
                                 // 只有"向上且纵向占优"才由「拉抽屉」接管；
                                 // 斜着往上但横向更多的情况已经在上面被锁成 HORIZONTAL 了。
+                                //
+                                // 起点用 holdSlop（20dp）而不是 touchSlop（8dp）（S166c）：
+                                // 8dp 就开始拉抽屉，等于把「按着不动但手抖了一下」截胡成拉抽屉——
+                                // 长按永远等不到上膛那一步（用户实测：按住上漂 13dp 就没菜单了）。
+                                // 20dp 之后才动抽屉，真拉的人几乎察觉不到这 12dp 的延后。
                                 if (!pulling && !pinching && axis == DragAxis.PULL) {
                                     val up = -dy
-                                    if (up > slop && up > adx * 1.5f) {
+                                    if (up > holdSlop && up > adx * 1.5f) {
                                         pulling = true
                                         moved = true
                                         pressTitle = null
@@ -915,7 +938,7 @@ fun BrainScreen(
                                 }
                                 if (pulling) {
                                     val up = down.position.y - change.position.y
-                                    sheetPull = ((up - slop) / pullRangePx).coerceIn(0f, 1f)
+                                    sheetPull = ((up - holdSlop) / pullRangePx).coerceIn(0f, 1f)
                                     change.consume()   // 拉抽屉这一下不交给别人
                                 } else if ((change.position - down.position).getDistance() > slop) {
                                     moved = true
@@ -926,8 +949,13 @@ fun BrainScreen(
                             }
                             pressTitle = null
                             if (pinching) return@awaitEachGesture
-                            // 菜单已经开了：这一程到此为止，后面的滑动别再生效
-                            if (longFired) return@awaitEachGesture
+                            // 上膛后动大了 = 取消：这次什么都不弹（也不翻页/拉抽屉，见上面的注释）
+                            if (longCancelled) return@awaitEachGesture
+                            // 上膛了、手指抬了 → 现在才弹菜单（S166c）
+                            if (longArmed) {
+                                actionNode = nodes.firstOrNull { it.title == downTitle }
+                                return@awaitEachGesture
+                            }
                             if (pulling) {
                                 // 松手：过了三成就算「要」，弹到全开；否则滑回去。
                                 // 阈值偏低（0.35）是因为「拉出来一点就算数」比「必须拉一半」
@@ -960,12 +988,12 @@ fun BrainScreen(
                                 return@awaitEachGesture
                             }
                             // 兜底：手指按住完全不动时系统可能一个事件都不发，
-                            // 上面「按住就判」的那条路没机会跑——抬手时再判一次。
-                            // 判据与上面同源：时长够、漂移在 holdSlop 内、没被捏合/拉抽屉接管。
+                            // 上面「上膛」那一步没机会跑——抬手时补一次：
+                            // 时长够、漂移在 holdSlop 内，就当作「震过了、现在松手」直接弹。
                             val held = last.uptimeMillis - down.uptimeMillis
                             val drift = (last.position - down.position).getDistance()
                             if (held >= longMs && drift < holdSlop) {
-                                Haptics.confirm(view)
+                                Haptics.armReady(hapticCtx)
                                 actionNode = nodes.firstOrNull { it.title == title }
                                 return@awaitEachGesture
                             }
