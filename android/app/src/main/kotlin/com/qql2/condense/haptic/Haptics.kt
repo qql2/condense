@@ -26,15 +26,6 @@ import android.view.View
  */
 object Haptics {
 
-    /**
-     * 上膛那一下的时长（ms）。
-     *
-     * 70ms：这台机器上系统自己的长按反馈是 35ms / strength 2000，摸得到；
-     * 我们的 PRIMITIVE_CLICK（100ms，走的是另一套预定义波形）反而几乎无感。
-     * 所以用「够长的一次性波形」压在 70ms——比系统长按更明确，又不至于像通知。
-     */
-    private const val ARM_MS = 70L
-
     /** 设备有没有真马达。`getDefaultVibrator` 在没有马达的设备上也返回非 null 对象，必须问 hasVibrator。 */
     fun hasVibrator(context: Context): Boolean = runCatching {
         vibrator(context)?.hasVibrator() == true
@@ -85,25 +76,16 @@ object Haptics {
     /**
      * 长按「上膛」的那一下（S166c）：手指按住够久，菜单已经就绪、等松手。
      *
-     * 两次都失败过的写法，别再退回去：
-     * 1. `HapticFeedbackConstants.CONFIRM` —— 这台机器（RMX3357 / realme）只映射
-     *    TICK / CLICK，CONFIRM 是**空响**：dumpsys 里查不到任何一次。
-     * 2. `PRIMITIVE_CLICK, scale=1.0` —— 真发出去了（dumpsys 里有记录），但弱到
-     *    感觉不到。用户连按八次都说「没有震动」。
+     * 用户明确要的强度：「就类似于 Tab 转换那种触感，不要这么强的震动。」
+     * 所以这里**直接复用区间切换那一记**，两种操作手感一致——
+     * 自己另调一套参数，迟早会出现「翻页是轻的、长按是重的」这种不一致。
      *
-     * 现在用**满振幅 + 50ms** 的一次性波形：不求细腻，只求一定摸得到。
-     * 上膛是整条长按交互里唯一的「可以松手了」信号，它宁可粗一点也不能被错过。
+     * 试过、不要再退回去的写法：
+     * 1. `HapticFeedbackConstants.CONFIRM` —— 这台机器只映射 TICK / CLICK，CONFIRM 是**空响**；
+     * 2. `PRIMITIVE_CLICK, scale=1.0` —— 真发出去了，但弱到感觉不到（用户连按八次说没有）；
+     * 3. 一次性波形 70ms / 满振幅 —— 摸得到了，但用户反馈「太明显，这不是触感是震动」。
      */
-    fun armReady(context: Context) {
-        val v = vibrator(context) ?: return
-        if (!hasVibrator(context)) return
-        runCatching {
-            v.vibrate(VibrationEffect.createOneShot(ARM_MS, 255))
-        }.onFailure {
-            // 个别机型对 amplitude 参数挑剔，退回最轻的一档，别让手感整条断掉
-            tick(context)
-        }
-    }
+    fun armReady(view: View) = segmentTick(view)
 
     /** 区间切换（横滑换页、档位换档）。API 34+ 才有 SEGMENT_TICK。 */
     fun segmentTick(view: View) {
