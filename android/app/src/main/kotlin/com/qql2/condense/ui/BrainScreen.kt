@@ -1682,15 +1682,19 @@ fun BrainScreen(
                     },
                 )
                 // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
-                ActionPill(
-                    text = "搜索",
+                // S167：改成图标——放大的玻璃杯是系统级的通用符号，比两个字更省地方，
+                // 也不会在窄屏上把左边那枚密度胶囊挤扁。
+                GlyphPill(
+                    glyph = Glyph.SEARCH,
+                    desc = "搜索节点",
                     onClick = {
                         Haptics.tick(hapticCtx)
                         showSearch = true
                     },
                 )
-                ActionPill(
-                    text = "显示",
+                GlyphPill(
+                    glyph = Glyph.EYE,
+                    desc = "图上显示什么",
                     onClick = {
                         Haptics.tick(hapticCtx)
                         showLayers = true

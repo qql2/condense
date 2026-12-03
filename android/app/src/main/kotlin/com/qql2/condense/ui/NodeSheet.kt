@@ -645,8 +645,11 @@ fun NodeSheet(
                     }
                     Spacer(Modifier.width(4.dp))
                 }
-                ActionPill(
-                    text = "收起",
+                // S167：图标代替「收起」二字。抽屉顶上的下箭头是通用符号，
+                // 两个字在这里只是一直占着标题的横向空间（长标题会因此多折一行）。
+                GlyphPill(
+                    glyph = Glyph.CHEVRON_DOWN,
+                    desc = "收起",
                     // 走 dismiss（不是 onClose）：收起也要有下滑动画
                     onClick = { dismiss() },
                     tone = PillTone.PRIMARY,
