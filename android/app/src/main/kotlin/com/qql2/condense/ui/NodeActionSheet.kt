@@ -1,6 +1,5 @@
 package com.qql2.condense.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +21,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -37,9 +32,6 @@ import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.delay
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * 节点的「更多菜单」抽屉（S166）。
@@ -122,7 +114,7 @@ internal fun NodeActionSheet(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        GearGlyph(MaterialTheme.colorScheme.onSurfaceVariant)
+                        GlyphIcon(Glyph.GEAR)
                     }
                 },
             )
@@ -223,30 +215,5 @@ private fun ActionRow(
         }
         Spacer(Modifier.width(8.dp))
         trailing()
-    }
-}
-
-/**
- * 齿轮。手绘线条（S166）：项目不引 material-icons（见 MainActivity 的 TabGlyph），
- * 一枚 18dp 的图标不值得为它多背一个依赖。
- */
-@Composable
-private fun GearGlyph(tint: Color, size: Dp = 18.dp) {
-    Canvas(Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val c = Offset(w / 2f, h / 2f)
-        val r = w * 0.24f
-        drawCircle(tint, r, c, style = Stroke(w * 0.15f))
-        repeat(8) { i ->
-            val a = (i * 45f) * PI.toFloat() / 180f
-            drawLine(
-                tint,
-                Offset(c.x + cos(a) * r * 1.35f, c.y + sin(a) * r * 1.35f),
-                Offset(c.x + cos(a) * w * 0.45f, c.y + sin(a) * w * 0.45f),
-                strokeWidth = w * 0.13f,
-                cap = StrokeCap.Round,
-            )
-        }
     }
 }
