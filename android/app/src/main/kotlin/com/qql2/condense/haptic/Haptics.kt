@@ -26,6 +26,15 @@ import android.view.View
  */
 object Haptics {
 
+    /**
+     * 上膛那一下的时长（ms）。
+     *
+     * 70ms：这台机器上系统自己的长按反馈是 35ms / strength 2000，摸得到；
+     * 我们的 PRIMITIVE_CLICK（100ms，走的是另一套预定义波形）反而几乎无感。
+     * 所以用「够长的一次性波形」压在 70ms——比系统长按更明确，又不至于像通知。
+     */
+    private const val ARM_MS = 70L
+
     /** 设备有没有真马达。`getDefaultVibrator` 在没有马达的设备上也返回非 null 对象，必须问 hasVibrator。 */
     fun hasVibrator(context: Context): Boolean = runCatching {
         vibrator(context)?.hasVibrator() == true
@@ -76,26 +85,23 @@ object Haptics {
     /**
      * 长按「上膛」的那一下（S166c）：手指按住够久，菜单已经就绪、等松手。
      *
-     * **不用 `HapticFeedbackConstants.CONFIRM`**。这台机器（RMX3357 / realme）的
-     * `mSupportedEffects` 只有 TICK / CLICK，CONFIRM 走到平台兜底时**什么都不发生**——
-     * `dumpsys vibrator_manager` 里能查到我们发过的每一次 TICK，却查不到任何一次 CONFIRM。
-     * 「到点了」是整条长按交互里唯一必须被感知的信号，不能赌厂商有没有映射常量。
+     * 两次都失败过的写法，别再退回去：
+     * 1. `HapticFeedbackConstants.CONFIRM` —— 这台机器（RMX3357 / realme）只映射
+     *    TICK / CLICK，CONFIRM 是**空响**：dumpsys 里查不到任何一次。
+     * 2. `PRIMITIVE_CLICK, scale=1.0` —— 真发出去了（dumpsys 里有记录），但弱到
+     *    感觉不到。用户连按八次都说「没有震动」。
      *
-     * 用满强度的 PRIMITIVE_CLICK：比 tick 重、比 thud 短，正好是「触到了一条线」。
+     * 现在用**满振幅 + 50ms** 的一次性波形：不求细腻，只求一定摸得到。
+     * 上膛是整条长按交互里唯一的「可以松手了」信号，它宁可粗一点也不能被错过。
      */
     fun armReady(context: Context) {
         val v = vibrator(context) ?: return
         if (!hasVibrator(context)) return
         runCatching {
-            if (Build.VERSION.SDK_INT >= 30) {
-                v.vibrate(
-                    VibrationEffect.startComposition()
-                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f)
-                        .compose(),
-                )
-            } else {
-                v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-            }
+            v.vibrate(VibrationEffect.createOneShot(ARM_MS, 255))
+        }.onFailure {
+            // 个别机型对 amplitude 参数挑剔，退回最轻的一档，别让手感整条断掉
+            tick(context)
         }
     }
 
