@@ -23,7 +23,23 @@ echo " 凝结 · 装到主力机"
 echo " 代码版本：0.1.$COUNT$([ -n "$DIRTY" ] && echo '  (有未提交改动)')"
 echo "────────────────────────────────"
 
-# 1) 编译
+# 1) 编内核（.so）
+#
+# **gradle 不认识 Rust**：Cargo workspace 和 Android 工程是两套构建，
+# libcondense_android.so 只是躺在 jniLibs 里的一个文件。跳过这一步，装上去的就是
+# 上次留下的旧内核——「代码明明改了，手机上还是老行为」最隐蔽的一种。
+# 2026-12-03 实际踩到：这个 .so 停在 11-11，中间二十多天的内核改动全没进包。
+echo ""
+echo "▶ 编内核（Rust → .so）…"
+if ! ./scripts/build-core-so.sh 2>&1 | grep -E "已生成|error\[|error:" ; then
+    echo "✗ 内核编译失败（上面有报错）"
+    read -n 1 -p "按任意键关闭…"; exit 1
+fi
+SO="app/src/main/jniLibs/arm64-v8a/libcondense_android.so"
+[ -f "$SO" ] || { echo "✗ 没找到 $SO"; read -n 1 -p "按任意键关闭…"; exit 1; }
+echo "  内核：$(date -r "$SO" '+%m-%d %H:%M')"
+
+# 2) 编译
 echo ""
 echo "▶ 编译中…"
 if ! "$GRADLE_BIN" :app:assembleDebug --offline 2>&1 | grep -E "^e: |BUILD (FAILED|SUCCESSFUL)" ; then
