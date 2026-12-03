@@ -27,6 +27,13 @@ data class ExtractTally(
     val skipped: Int = 0,
     /** 已经存在、被去重掉的边。 */
     val dupEdges: Int = 0,
+    /**
+     * S165：被本节点自己的关系说明覆盖、因而没有入库的陈述。
+     *
+     * 不是丢数据（同一条信息在关系里），但**必须说出来**：用户看到「模型写了两句、
+     * 库里只剩一句」时，第一反应是「吞了」。
+     */
+    val redundant: Int = 0,
     val doneNames: List<String> = emptyList(),
     val failed: List<String> = emptyList(),
 ) {
@@ -46,6 +53,7 @@ data class ExtractTally(
         dangling = dangling + st.danglingEdges.size,
         skipped = skipped + st.skipped.size,
         dupEdges = dupEdges + st.dupEdges,
+        redundant = redundant + st.redundant.size,
         doneNames = doneNames + name,
     )
 
@@ -161,6 +169,8 @@ fun extractSummary(t: ExtractTally, cancelled: Boolean): String {
             append("（另有 ${t.dangling} 条因找不到源节点被丢弃）")
         }
         append("，涉及 ${t.statements} 条陈述")
+        // 被关系说清的那几条没有入库：说清楚「去哪了」，否则看起来像被吞了
+        if (t.redundant > 0) append("（另 ${t.redundant} 条已在关系里，没有重复存）")
         if (t.inferred > 0) append("；其中 ${t.inferred} 条无引文（进待审）")
         if (t.citeWarn > 0) append("；${t.citeWarn} 条引文对不上原文（请核对）")
         if (t.failed.isNotEmpty()) append("。失败 ${t.failed.size} 篇：${t.failed.first()}")

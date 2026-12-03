@@ -502,4 +502,25 @@ class ExtractReportTest {
     fun `与断连无关的失败不给白名单建议`() {
         assertEquals(null, batteryCutHint("404 not found", ignoringBatteryOptimizations = false))
     }
+
+    @Test
+    fun `被关系覆盖的陈述要说清去哪了`() {
+        // S165：那几条没有入库，但信息在关系里。不报出来，用户只会当作「吞了」
+        val t = ExtractTally().plus(
+            "a.md",
+            CoreOps.ExtractResult(
+                nodes = 2,
+                newNodes = 2,
+                statements = 1,
+                inferred = 0,
+                citationErrors = emptyList(),
+                redundant = listOf(
+                    CoreOps.RedundantStmt(node = "USB线", text = "需要用转接线。", coveredBy = "需经转接线。", ratio = 1.0),
+                ),
+            ),
+        )
+        val s = extractSummary(t, cancelled = false)
+        assertTrue("要说清省掉几条：$s", s.contains("另 1 条已在关系里"))
+        assertFalse("不许把这些算成失败或丢失：$s", s.contains("失败"))
+    }
 }

@@ -148,6 +148,12 @@ internal fun DataSettingsSheet(
                 onCheckedChange = onToggleExitConfirm,
             )
 
+            // ── 复制 Markdown（S166）──
+            // 同一组也出现在「长按节点 → 复制为 Markdown → 齿轮」那个小抽屉里，
+            // 两个入口共用 [CopyMarkdownGroup]：改一处，两处同时变。
+            GroupTitle("复制 Markdown")
+            CopyMarkdownGroup()
+
             // ── 开发者（只有打开调试才出现）──
             GroupTitle("开发者")
             SwitchRow(
@@ -239,7 +245,7 @@ private fun SettingRow(
 }
 
 @Composable
-private fun SwitchRow(
+internal fun SwitchRow(
     title: String,
     desc: String,
     checked: Boolean,

@@ -106,6 +106,20 @@ pub fn extract_apply(
         if i > 0 { out.push(','); }
         out.push_str(&jstr(n));
     }
+    // S165：被本节点关系说明覆盖、因而没有入库的陈述。
+    // 它不是「丢了」——信息在关系说明里；但必须报出来，否则「模型明明写了却没进库」查不清。
+    // 字段：node（挂在谁身上）/ text（原文）/ coveredBy（被哪条关系覆盖）/ ratio（诊断用）
+    out.push_str("],\"redundant\":[");
+    for (i, r) in st.redundant.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str("{\"node\":");
+        out.push_str(&jstr(&r.node));
+        out.push_str(",\"text\":");
+        out.push_str(&jstr(&r.text));
+        out.push_str(",\"coveredBy\":");
+        out.push_str(&jstr(&r.covered_by));
+        out.push_str(&format!(",\"ratio\":{:.2}}}", r.ratio));
+    }
     out.push_str("]}");
     Ok(out)
 }

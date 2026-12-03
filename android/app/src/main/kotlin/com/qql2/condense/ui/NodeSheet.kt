@@ -236,6 +236,14 @@ fun NodeSheet(
     openProgress: Float? = null,
     /** 交给 Agent（S125）：从节点对话那一屏带上下文跳到 Agent Tab。 */
     onHandoffToAgent: (String) -> Unit = {},
+    /**
+     * 标题行的「⋯」= 更多菜单（S166）。
+     *
+     * 与**长按节点**打开的是同一个抽屉。放在这里是因为「已经点进详情了，
+     * 还想对这个节点整体做点什么」是真实路径：看完内容才想起来要复制走。
+     * 传 null 时不画这枚按钮（抽屉之外没有入口的场景不必留个死键）。
+     */
+    onMore: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current.density
     val view = LocalView.current
@@ -614,6 +622,27 @@ fun NodeSheet(
                             }
                         },
                     )
+                    Spacer(Modifier.width(4.dp))
+                }
+                if (onMore != null) {
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                Haptics.segmentTick(view)
+                                onMore()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // 三个点用字符而不是图形：它在这个字号下就是三个点，
+                        // 画 canvas 反而要调三行位置才对齐
+                        Text(
+                            "⋯",
+                            style = Ty.row(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Spacer(Modifier.width(4.dp))
                 }
                 ActionPill(

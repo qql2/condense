@@ -8,6 +8,7 @@
  *   dialogue   —— 对话·费曼：节点上下文 + 教练/整理两份提示词 + 调模型（P1-2）
  *   compare    —— D20 摄入后比对报告：倒排召回候选 + 提案解析（质检台的数据源）
  *   extract    —— P0-3 图谱构建流水线：原材料 → 模型提取 → 同名合并 → 引文校验
+ *   redundancy —— S165 陈述/关系冗余判定：关系里说清的，陈述不再抄一遍
  *   goals      —— D27 学习目标：目标 × 节点 → 记忆权重（3 核心 / 2 相关 / 1 了解）
  *   edge_types —— D21a 边类型受控词表（词表是数据，词表外类型进质检台提名）
  *   data_mgmt  —— 数据自助管理：归档式清空 / 导入原材料 / 概况盘点（P2-3，D11）
@@ -37,6 +38,7 @@ pub mod materials;
 pub mod node_file;
 pub mod obslog;
 pub mod quiz;
+pub mod redundancy;
 pub mod session;
 pub mod snapshot;
 pub mod sync_guide;

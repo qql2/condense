@@ -38,6 +38,8 @@ object AppPrefs {
     private const val K_REVIEW_ORDER = "review_order"
     private const val K_HANDEDNESS = "handedness"
     private const val K_FINE_DRAFT = "fine_draft"
+    private const val K_COPY_SOURCE = "copy_with_source"
+    private const val K_COPY_HISTORY = "copy_with_history"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -204,5 +206,30 @@ object AppPrefs {
 
     fun setAnimSpeed(ctx: Context, speed: AnimSpeed) {
         p(ctx).edit().putString(K_ANIM_SPEED, speed.name).apply()
+    }
+
+    /* ── 复制 Markdown（S166） ── */
+
+    /**
+     * 复制节点时带不带**陈述的原文**（引文逐字 + 《文件:行》）。
+     *
+     * 默认带：原文是「这句话凭什么这么说」的唯一凭据，复制出去最常就是拿去核对的。
+     */
+    fun copyWithSource(ctx: Context): Boolean = p(ctx).getBoolean(K_COPY_SOURCE, true)
+
+    fun setCopyWithSource(ctx: Context, on: Boolean) {
+        p(ctx).edit().putBoolean(K_COPY_SOURCE, on).apply()
+    }
+
+    /**
+     * 复制节点时带不带**构建历史**（谁在什么时候用什么模型、从哪份材料建的）。
+     *
+     * 默认不带：账本是给自己查的，贴给人看时多数是噪声。要看时一次打开就够，
+     * 不需要每次复制都带着。
+     */
+    fun copyWithHistory(ctx: Context): Boolean = p(ctx).getBoolean(K_COPY_HISTORY, false)
+
+    fun setCopyWithHistory(ctx: Context, on: Boolean) {
+        p(ctx).edit().putBoolean(K_COPY_HISTORY, on).apply()
     }
 }

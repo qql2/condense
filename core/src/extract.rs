@@ -84,6 +84,11 @@ pub const EXTRACTION_SYSTEM_PROMPT: &str = r#"你是知识图谱编译引擎（�
    - 一个节点只装一个概念：它的全部陈述必须关于同一件事。发现「其实在讲 A 和 B 两件事」，就把 B 拆出去单建节点。
    - 一条陈述只讲一件事：不许用「并且 / 同时 / 此外 / 也可以」把两个事实缝成一句，缝了就拆成两条。
    - 关系里的另一个概念要建节点：一条陈述若在讲「本概念 与 X」是什么关系，X 必须单独成节点（要有它自己的陈述），本节点只留「本概念本身是什么 / 怎么样」，两者关系写进 edges 的 note。不许把跨概念的关系堆在本节点的陈述里。
+   - **关系优先，同一件事只存一处**：与别的概念的关系只写进 edges 的 note；本节点的陈述只留「本概念本身是什么 / 怎么样」。
+     同一个信息不许同时出现在本节点的陈述和本节点某条关系的 note 里——note 已经说清的，陈述里就不要再抄一遍。
+     · 正例：本节点与 X 的关系写进 note；本节点只留「本节点自己是什么 / 怎么样」。
+     · 反例：note 写「需经 USB 转串口转换线才能实现 Console 功能」，陈述又写一遍「需要用 USB 转串口的转换线才能实现 Console 功能」——同一句话说两遍，冗余。
+     · 只有 edges 里**没有**这条关系时，才把「本概念与 X 的关系」写进陈述——同时要在 edges 里补上这条关系。
    - 每个节点 1-5 条陈述。超过 5 条 = 混进了别的概念，那就**拆**（拆不是删：拆走的每一条都必须在它自己的新节点里出现，不许为了减少条数而省略材料里的事实）。
    - 别碎成渣：拆出来的节点必须能独立成立（写得出「X 是什么 / 怎么样」）。纯参数名、枚举值、属性清单不单建节点，留在所属概念的陈述里，但一条陈述只讲一个。
    - 孤立可读（硬要求）：把节点标题和它的陈述单独抽出来、**不参照任何其他节点**，读者也必须看得懂。
@@ -757,6 +762,12 @@ pub struct MergeNote {
     pub edges_applied: usize,
     /// 本次真的挂上节点的边（from, type, to）。撤销某份材料时要按它反查（S109）。
     pub applied_edges: Vec<(String, String, String)>,
+    /// **被关系说明覆盖而没有入库**的陈述（S165）。
+    ///
+    /// 冗余不是「丢了」：同一条信息已经在本节点自己的关系说明（edge note）里，
+    /// 陈述再抄一遍只是增加冗余度。这份账要报出来——用户得看见「这次省掉了什么、
+    /// 为什么省」，否则「模型明明写了却没进库」就成了查不清的玄学。
+    pub redundant: Vec<crate::redundancy::Covered>,
 }
 
 pub struct NodeStore {
@@ -765,11 +776,17 @@ pub struct NodeStore {
     pub notes: MergeNote,
     /// S129：本轮提取用的模型，给 AI 建边事件当 model 用（老调用路径不设 = 不写该字段）。
     pub edge_model: Option<String>,
+    /// 本篇模型提的节点标题（还没建节点时用）。
+    ///
+    /// 冗余判定要在节点建起来**之前**知道「这条边是不是指向本节点」，
+    /// 而那时节点还不在 `nodes` 里。单独记一份标题清单，判据与
+    /// [`NodeStore::resolve_owner`] 同源（归一化精确 → 去括号补充唯一命中）。
+    pub raw_titles: Vec<String>,
 }
 
 impl NodeStore {
     pub fn new() -> Self {
-        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0, skipped_contrib: Vec::new(), edges_applied: 0, applied_edges: Vec::new() }, edge_model: None }
+        NodeStore { nodes: BTreeMap::new(), raw_edges: Vec::new(), notes: MergeNote { merged_titles: Vec::new(), dangling_edges: Vec::new(), dup_edges: 0, skipped_contrib: Vec::new(), edges_applied: 0, applied_edges: Vec::new(), redundant: Vec::new() }, edge_model: None, raw_titles: Vec::new() }
     }
 
     pub fn load_dir(&mut self, dir: &Path) -> Result<(), String> {
@@ -797,6 +814,70 @@ impl NodeStore {
         out
     }
 
+    /// 冗余判定：这条边的 `from` 是不是指向「本节点」。
+    ///
+    /// 判据与 [`NodeStore::resolve_owner`] 同源（归一化精确命中 → 去括号补充唯一命中），
+    /// 只是**候选集合多了本篇还没建起来的节点**（`raw_titles`）——
+    /// 判定发生在建节点之前，那时节点还不在 `nodes` 里。
+    ///
+    /// 故意**不改** `resolve_owner` 本身：`apply_edges` 用它决定边挂到哪个节点，
+    /// 往里塞「还不存在的节点」会让边挂到一个空 key 上被静默丢掉。
+    fn resolve_dedup_owner(&self, from: &str) -> Option<String> {
+        let k = normalize_name(from);
+        if self.nodes.contains_key(&k) {
+            return Some(k);
+        }
+        if self.raw_titles.iter().any(|t| normalize_name(t) == k) {
+            return Some(k);
+        }
+        let target = normalize_name(strip_paren_suffix(from));
+        if target.is_empty() {
+            return None;
+        }
+        let mut hits: Vec<String> = Vec::new();
+        for (key, n) in self.nodes.iter() {
+            if normalize_name(strip_paren_suffix(&n.title)) == target {
+                hits.push(key.clone());
+            }
+        }
+        for t in self.raw_titles.iter() {
+            let tk = normalize_name(t);
+            if normalize_name(strip_paren_suffix(t)) == target && !hits.contains(&tk) {
+                hits.push(tk);
+            }
+        }
+        if hits.len() == 1 { hits.pop() } else { None }
+    }
+
+    /// 本节点自己的关系说明（冗余判定的对照材料）。
+    ///
+    /// 两个来源都要算：
+    /// - **库里已有的关系**：这个节点以前就有的边（上一份材料提的）。
+    /// - **本篇新提的关系**：边还没落到节点上（`apply_edges` 在落盘那一步才做），
+    ///   但模型这次已经给了——「关系里已经有了」正是要判的那件事。
+    ///
+    /// 只取**指向本节点**的边（`from` 落到本节点）。别人指向本节点的边不算：
+    /// 那条边写在别人的文件里，是别人的关系说明。
+    fn relations_of(&self, keys: &[String]) -> Vec<crate::redundancy::Relation> {
+        let mut out = Vec::new();
+        for key in keys {
+            if let Some(n) = self.nodes.get(key) {
+                for e in &n.edges {
+                    out.push(crate::redundancy::Relation::new(e.to.clone(), e.note_text.clone()));
+                }
+            }
+        }
+        for e in self.raw_edges.iter() {
+            let owner = self.resolve_dedup_owner(&e.from);
+            if let Some(o) = owner {
+                if keys.iter().any(|k| *k == o) {
+                    out.push(crate::redundancy::Relation::new(e.to.clone(), e.note.clone()));
+                }
+            }
+        }
+        out
+    }
+
     /// 同名合并核心：归一化后同 key 即同一节点（D6=A）。返回是否发生合并。
     ///
     /// `allow_recontrib`：是否允许同一份材料对同一节点**重复贡献**。默认 false——
@@ -811,7 +892,9 @@ impl NodeStore {
         at: &str,
         allow_recontrib: bool,
     ) -> Result<bool, String> {
-        let mut key = normalize_name(&raw.title);
+        let mut raw = raw;
+        let raw_key = normalize_name(&raw.title);
+        let mut key = raw_key.clone();
         // D20 别名闭环：精确归一化不中时查已有节点的 aliases——同一物的另一种称呼
         // 撞上别名即合并进宿主节点，并把本次的新称呼自动扩充为该节点的别名
         let mut new_title_is_alias = false;
@@ -838,6 +921,31 @@ impl NodeStore {
                 self.notes.skipped_contrib.push(format!("{via_src} → {title}"));
                 return Ok(false);
             }
+        }
+        // ★ S165 冗余剔除：同一份信息已经写进**本节点自己的关系说明**里了，
+        //   陈述就别再抄一遍。判据在 `redundancy` 模块（机器可判定、宁可漏判不要错删）。
+        //
+        //   放在幂等检查**之后**：材料级重跑时这次贡献整体被跳过，
+        //   若在这里记账就会凭空多出一条 `extract_dedup` 事件——幂等就破了。
+        //
+        //   `keys` 给了两个：合并后的真实 key，和本篇的原始标题 key
+        //   （别名合并时两者不同，两边都认，判据才不漏）。
+        let relation_keys: Vec<String> = if key == raw_key {
+            vec![key.clone()]
+        } else {
+            vec![key.clone(), raw_key.clone()]
+        };
+        let relations = self.relations_of(&relation_keys);
+        let mut dropped: Vec<crate::redundancy::Covered> = Vec::new();
+        if !relations.is_empty() {
+            let mut kept: Vec<RawStatement> = Vec::new();
+            for st in raw.statements.drain(..) {
+                match crate::redundancy::find_covered(&raw.title, &st.content, &relations) {
+                    Some(c) => dropped.push(c),
+                    None => kept.push(st),
+                }
+            }
+            raw.statements = kept;
         }
         // 续号：陈述脚注 {base}-sN / 边脚注 e-N，都取现有最大号往后排
         let mut next_st = match self.nodes.get(&key) {
@@ -896,6 +1004,25 @@ impl NodeStore {
             .src(via_src)
             .actor(Actor::Ai)
             .entry();
+        // ★ S165：被判定冗余（已由关系说明覆盖）的陈述**不许凭空消失**。
+        //   它们没有进库（没有脚注、没有陈述行），但必须留痕：
+        //   `before` 记原文、`after` 记条数，`src` 记是哪份材料提的。
+        //   这样「模型明明写了却没进库」查得到出处，也不用编造历史。
+        let dedup_event = if dropped.is_empty() {
+            None
+        } else {
+            let texts: Vec<String> = dropped.iter().map(|d| d.text.clone()).collect();
+            Some(
+                Event::new("ai", "extract_dedup")
+                    .model(model)
+                    .at(at)
+                    .src(via_src)
+                    .before(texts.join("；"))
+                    .after(format!("{} 条陈述已由本节点的关系说明覆盖，未入库", dropped.len()))
+                    .actor(Actor::Ai)
+                    .entry(),
+            )
+        };
         if let Some(existing) = self.nodes.get_mut(&key) {
             if new_title_is_alias
                 && !existing
@@ -908,10 +1035,14 @@ impl NodeStore {
             existing.statements.extend(statements);
             existing.footnotes.extend(new_footnotes);
             existing.built.push(built);
+            if let Some(ev) = dedup_event {
+                existing.built.push(ev);
+            }
             self.notes.merged_titles.push(existing.title.clone());
+            self.notes.redundant.extend(dropped);
             return Ok(true);
         }
-        self.nodes.insert(key, CondenseNode {
+        let mut node = CondenseNode {
             title: raw.title,
             status: "候选".into(),
             srs: Srs::fresh(),
@@ -922,7 +1053,12 @@ impl NodeStore {
             built: vec![built],
             statements,
             footnotes: new_footnotes,
-        });
+        };
+        if let Some(ev) = dedup_event {
+            node.built.push(ev);
+        }
+        self.notes.redundant.extend(dropped);
+        self.nodes.insert(key, node);
         Ok(false)
     }
 
@@ -1176,6 +1312,14 @@ pub fn process_content(
     let (nodes, edges, skipped) = parse_extraction(llm_content, src_name)?;
     store.edge_model = Some(model.to_string());
     for s in &skipped { eprintln!("[skip] {s}"); }
+    // ★ S165：冗余判定要在**建节点之前**知道「这条边是不是指向本节点」，
+    //   所以本篇的边与节点标题先入册：
+    //   - `raw_edges` 提前入册（原先在合并循环之后）：冗余判定要拿本篇新提的
+    //     关系说明当对照材料——「关系里已经有了」正是要判的那件事。
+    //     `apply_edges` 仍在落盘那一步统一执行，行为不变。
+    //   - `raw_titles` 记本篇的节点标题（还没建节点，判定时要在候选集合里）。
+    store.raw_titles = nodes.iter().map(|n| n.title.clone()).collect();
+    store.raw_edges.extend(edges);
     let mut titles = Vec::new();
     let mut count = 0;
     for n in nodes {
@@ -1189,7 +1333,7 @@ pub fn process_content(
             titles.push(title);
         }
     }
-    store.raw_edges.extend(edges);
+    store.raw_titles.clear();
     Ok(Processed { nodes: count, titles, skipped })
 }
 
@@ -1347,6 +1491,11 @@ pub struct ApplyStats {
     /// 以前只 `eprintln!` 到 stderr，而 vivo 屏蔽第三方 logcat —— 等于没记。
     /// 现在传出去，界面能说「这次跳过了 N 个条目」。
     pub skipped: Vec<String>,
+    /// **被关系说明覆盖而没有入库**的陈述（S165）。
+    ///
+    /// 不是「丢了」——信息在本节点自己的关系说明里，这里只是不重复存一遍。
+    /// 但必须报出来（数量 + 原文），否则「模型明明写了却没进库」查不清。
+    pub redundant: Vec<crate::redundancy::Covered>,
 }
 
 /// 把模型返回的一段内容落到库里（一篇材料）。
@@ -1460,6 +1609,7 @@ pub fn apply_extraction(
         nodes, new_nodes, statements, inferred, written, renamed, citation_errors,
         edges: notes.edges_applied, dangling_edges: notes.dangling_edges, dup_edges: notes.dup_edges,
         skipped: processed.skipped,
+        redundant: notes.redundant,
     })
 }
 

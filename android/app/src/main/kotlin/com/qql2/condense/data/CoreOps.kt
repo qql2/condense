@@ -273,6 +273,14 @@ object CoreOps {
          * 用户看到「一条关系都没有」。现在必须把实物报到界面上。
          */
         val skipped: List<String> = emptyList(),
+        /**
+         * S165：被本节点**自己的关系说明**覆盖、因而没有入库的陈述。
+         *
+         * 这不是「模型白写了」：同一条信息已经在关系里，存两遍只是抬高冗余度。
+         * 但必须报到界面——否则用户看到「模型明明写了两句，库里只有一句」，
+         * 只会当成丢数据。
+         */
+        val redundant: List<RedundantStmt> = emptyList(),
     ) {
         val mergedNodes: Int get() = (nodes - newNodes).coerceAtLeast(0)
     }
@@ -296,6 +304,17 @@ object CoreOps {
         val dupEdges: Int = 0,
         val dangling: List<String> = emptyList(),
         val skipped: List<String> = emptyList(),
+        /** S165：被本节点关系说明覆盖、没有入库的陈述（不是丢失，是不重复存）。 */
+        val redundant: List<RedundantStmt> = emptyList(),
+    )
+
+    /** 一条「关系里已经说清」的陈述。 */
+    @Serializable
+    data class RedundantStmt(
+        val node: String = "",
+        val text: String = "",
+        val coveredBy: String = "",
+        val ratio: Double = 0.0,
     )
 
     /**
@@ -334,7 +353,7 @@ object CoreOps {
         return Result.success(
             ExtractResult(
                 r.nodes, r.newNodes, r.statements, r.inferred, r.citationErrors,
-                r.edges, r.dangling, r.dupEdges, r.skipped,
+                r.edges, r.dangling, r.dupEdges, r.skipped, r.redundant,
             ),
         )
     }

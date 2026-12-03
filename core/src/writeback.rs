@@ -92,6 +92,9 @@ fn one_line(s: impl Into<String>) -> String {
 pub const KNOWN_VIAS: &[&str] = &[
     "extract",
     "extract_edge",
+    // S165：提取时把「已由本节点关系说明覆盖」的陈述剔掉——那条陈述没进库，
+    // 但账要留：before 记原文，after 记条数。界面文案待补（先原样显示 via）。
+    "extract_dedup",
     "speak",
     "absorb",
     "reflow",

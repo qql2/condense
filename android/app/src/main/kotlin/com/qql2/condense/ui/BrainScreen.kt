@@ -281,6 +281,15 @@ fun BrainScreen(
      * 拖动期间进度直接由手指给（见手势段），松手置回 null 让动画接着走。
      */
     var sheetPull by remember { mutableStateOf<Float?>(null) }
+    /**
+     * 「更多菜单」抽屉的节点（S166）。
+     *
+     * 与详情抽屉并存：从详情里点「⋯」时，详情留在下面不动——菜单是盖在它上面的一层，
+     * 关掉就回到刚才那一屏。所以这里是**独立的一份状态**，不借用 `sheetNode`。
+     */
+    var actionNode by remember { mutableStateOf<CondenseNode?>(null) }
+    /** 齿轮点开的「复制 Markdown」设置小抽屉（S166）。 */
+    var showCopySettings by remember { mutableStateOf(false) }
     /** 搜索面板（S40）：孤立节点在图上永远画不出来，只能靠它落到 */
     var showSearch by remember { mutableStateOf(false) }
     // 改名后要打开的节点名。改名那一刻快照里还没有新名字，只能记下来等 reload 完成。
@@ -363,6 +372,9 @@ fun BrainScreen(
             pendingOpen = null
         }
         sheetNode = sheetNode?.let { old -> nodes.firstOrNull { it.title == old.title } }
+        // 菜单里挂着的那一份也要换绑：否则认可/改名之后，「复制为 Markdown」
+        // 复制出去还是改之前的旧内容
+        actionNode = actionNode?.let { old -> nodes.firstOrNull { it.title == old.title } }
         // 中心节点没了（改名、或数据被换过）→ 退回枢纽节点。
         // 不兜这一下的话，改名后 center 还指着旧名字，画面上是一个空图。
         if (nodes.isNotEmpty() && nodes.none { it.title == center }) {
@@ -909,13 +921,14 @@ fun BrainScreen(
                                 }
                                 return@awaitEachGesture
                             }
-                            // 长按 = 直接看这个节点的详情，**不用先飞过去再点中心**。
-                            // 手势语义：点=导航（飞过去），长按=看内容（开抽屉）——
-                            // 两者不抢同一个动作，所以不会「分不清自己触发了哪个」。
+                            // 长按 = 对这个节点做一件事（更多菜单，S166）。
+                            // 手势语义：点=导航（飞过去），长按=操作菜单；中心点一下=详情。
+                            // 长按以前是直接开详情——详情很重（三屏 + 可编辑陈述），
+                            // 而「想复制走 / 想看详情」在一屏菜单里就能选，不必先落进详情。
                             val held = last.uptimeMillis - down.uptimeMillis
                             if (held >= longMs) {
                                 Haptics.confirm(view)
-                                openSheet(nodes.firstOrNull { it.title == title })
+                                actionNode = nodes.firstOrNull { it.title == title }
                                 return@awaitEachGesture
                             }
                             if (title == center) {
@@ -1679,6 +1692,8 @@ fun BrainScreen(
                         ),
                         allNodes = nodes,
                         onHandoffToAgent = onHandoffToAgent,
+                        // 详情里的「⋯」与长按节点打开同一个菜单（S166）
+                        onMore = { actionNode = sn },
                         onJumpToNode = { title ->
                             // 只有全库里真有这个节点才跳：关系可能指向一个还没生成的占位名。
                             if (nodes.any { it.title == title }) {
@@ -1695,6 +1710,26 @@ fun BrainScreen(
                         },
                     )
                 }
+            }
+
+            // 更多菜单（S166）。它是 Dialog 宿主（见 CondenseSheet），
+            // 所以放在详情抽屉之后就能盖在它上面——关掉一层回到上一层，层级自然。
+            val an = actionNode
+            if (an != null) {
+                NodeActionSheet(
+                    node = an,
+                    relations = relationsOf(an, nodes),
+                    onDismiss = { actionNode = null },
+                    onOpenDetail = {
+                        actionNode = null
+                        // 优先用快照里的那一个：菜单可能开着很久，节点已经被改过
+                        openSheet(nodes.firstOrNull { it.title == an.title } ?: an)
+                    },
+                    onOpenCopySettings = { showCopySettings = true },
+                )
+            }
+            if (showCopySettings) {
+                CopySettingsSheet(onDismiss = { showCopySettings = false })
             }
         }
     }
