@@ -17,7 +17,11 @@ val corpusDir: String? =
 
 android {
     namespace = "com.qql2.condense"
+    // compileSdk 37.2：Compose 1.13.1（ui-android / foundation 等）硬要求「编译 against ≥ 37.1」，
+    // 停在 37.0 会在 mergeDebugJavaResource 直接失败。AGP 9.4.1 用 compileSdkMinor 表达小版本。
+    // 这不是 targetSdk 行为变更，只是让编译器看得见新 API。
     compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         // 测试包名后缀：`-PappIdSuffix=m3` → com.qql2.condense.m3

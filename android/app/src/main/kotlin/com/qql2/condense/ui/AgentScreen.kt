@@ -1,15 +1,13 @@
 package com.qql2.condense.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,47 +19,35 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.qql2.condense.chat.AgentCompact
 import com.qql2.condense.chat.AgentLoop
 import com.qql2.condense.chat.AgentMemory
@@ -483,7 +469,9 @@ fun AgentScreen(
         // 存档失败必须说出来：对话还在屏幕上，用户以为存住了，重开却是空的
         saveErr?.let { NoticeLine(it, error = true) }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        // 顶栏与消息区之间的分隔线：M3 HorizontalDivider（1dp + outlineVariant 实色），
+        // 原来是 outlineVariant 叠 40% 半透明——静态分层走角色，不走 alpha
+        Hairline()
 
         // ── 消息 ──
         // 「第几条用户消息」一次算好：引用标签要它，逐个 item 回扫列表是白花力气
@@ -506,7 +494,7 @@ fun AgentScreen(
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     state = listState,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    contentPadding = PaddingValues(
                         start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -558,7 +546,9 @@ fun AgentScreen(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    // 计划模式收尾条是一条「条状物」：走容器角色 Surface2.bar()（surfaceContainer 实色），
+                    // 原来是 surfaceVariant 叠 60% 半透明——半透明叠在消息上，动态取色一换层次就乱
+                    .background(Surface2.bar())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -606,8 +596,10 @@ fun AgentScreen(
         //
         // 一条基线，三个圆角件：新对话（＋）/ 输入框 / 发送（↑）。
         // 不放第四件：方案折叠到「长按发送」，开启时才在输入框上方出现一行提示。
-        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-            Hairline(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        // 输入区是一条「条状物」：走容器角色 Surface2.bar()（surfaceContainer 实色），
+        // 原来是直接铺 surface——它和上面的消息区是两层，容器角色由主题保证对比度
+        Column(Modifier.fillMaxWidth().background(Surface2.bar())) {
+            Hairline()
             if (planFirst) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -619,14 +611,19 @@ fun AgentScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        "关闭",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clickable { planFirst = false }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
+                    // 「关闭」是动作：M3 TextButton（48dp 最小点击目标 + 状态层），
+                    // 原来是一行 Text + clickable，命中区只有字那么宽
+                    TextButton(
+                        onClick = { planFirst = false },
+                        shape = Rd.pill,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            "关闭",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             ChatComposer(
@@ -647,19 +644,21 @@ fun AgentScreen(
                     // 三个同色块并排会没有主次，而且文字胶囊比文字本身多占 20dp，
                     // 正好把输入框挤到占位文案被截断（真机验收时看到的）。
                     // 不用「＋」图标：聊天输入区里的 ＋ 惯例是附件，误触代价是清空当前会话。
-                    Box(
-                        Modifier
+                    //
+                    // M3 重构：自绘 Box + clickable → M3 TextButton（48dp 命中区、role、状态层由规范给）。
+                    // 仍是纯文字、48dp 高、左右各 8dp（contentPadding 显式给，不吃 Button 的默认内边距，
+                    // 否则又把输入框挤窄）；字色不再叠 85% 半透明——Ty.caption() 已经捆好 onSurfaceVariant。
+                    TextButton(
+                        onClick = { newSession() },
+                        shape = Rd.inner,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier
                             .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { newSession() }
-                            .padding(horizontal = 8.dp)
                             .semantics { contentDescription = "新对话" },
-                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             "新对话",
                             style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -721,16 +720,22 @@ private fun AgentBubble(
                 )
             }
             Box(tap) {
-                SelectionContainer {
-                    Text(
-                        turn.text,
-                        style = Ty.row(),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier
-                            .widthIn(max = 300.dp)
-                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                // 气泡 = M3 Surface：圆角走 Rd.inner（M3 medium），底色/字色走 primary + onPrimary，
+                // 原来是 background(primary, RoundedCornerShape(14.dp)) + 手写 onPrimary
+                Surface(
+                    modifier = Modifier.widthIn(max = 300.dp),
+                    shape = Rd.inner,
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ) {
+                    SelectionContainer {
+                        Text(
+                            turn.text,
+                            style = Ty.row(),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
                 }
             }
             if (expanded) {
@@ -821,40 +826,51 @@ private fun BubbleActions(
 ) {
     Row(
         Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f))
+            .clip(Rd.small)
+            // 临时操作条浮在内容之上：走浮层角色 Surface2.raised()（surfaceContainerHighest 实色），
+            // 原来是 surfaceVariant 叠 75% 半透明——半透明叠在消息上，动态取色一换层次就乱
+            .background(Surface2.raised())
             .padding(horizontal = 10.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            if (quoted) "取消引用" else "引用",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = if (quoted) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onQuote)
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-        )
-        Text(
-            "复制",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onCopy)
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-        )
-        Text(
-            "收起",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onDismiss)
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-        )
+        // 三个动作都是 M3 TextButton：原来 Text + clickable 的命中区只有字那么高，
+        // 现在由规范补到 48dp 的最小点击目标；文案与字色一个都没动。
+        // 字号也不再手写 copy(fontSize = 11.sp)——主题里 labelSmall 就是 11sp。
+        TextButton(
+            onClick = onQuote,
+            shape = Rd.small,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+        ) {
+            Text(
+                if (quoted) "取消引用" else "引用",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (quoted) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        TextButton(
+            onClick = onCopy,
+            shape = Rd.small,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+        ) {
+            Text(
+                "复制",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        TextButton(
+            onClick = onDismiss,
+            shape = Rd.small,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+        ) {
+            Text(
+                "收起",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -879,36 +895,31 @@ private fun QuoteChips(
     ) {
         shown.forEach { q ->
             val on = QuoteBasket.has(q.key)
-            Box(
-                Modifier
-                    .padding(end = 4.dp)
-                    .pillSurface(
-                        if (on) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant
-                    )
-                    .clickable { onToggle(q) }
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
-            ) {
-                Text(
-                    "${QuoteKind.label(q.kind)} · ${q.label.ifBlank { q.node }}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (on) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 180.dp),
-                )
-            }
+            // M3 重构：自绘 Box + pillSurface + clickable → ChoiceChip（底层 FilterChip）。
+            // 命中区由规范补到 48dp、读屏能听到「已选中」——「这条在不在引用篮里」是状态，
+            // 原来只是一个换了底色的自绘块。宽度上限仍压在 180dp，长标签照样省略号。
+            ChoiceChip(
+                label = "${QuoteKind.label(q.kind)} · ${q.label.ifBlank { q.node }}",
+                selected = on,
+                onClick = { onToggle(q) },
+                modifier = Modifier.padding(end = 4.dp).widthIn(max = 180.dp),
+            )
         }
         if (quotes.size > 3) {
-            Text(
-                if (expanded) "收起" else "+${quotes.size - 3}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 4.dp, vertical = 3.dp),
-            )
+            // 「+N」本身就是展开开关，不另设按钮（S137 的原设计）——但要满足 48dp 命中区，
+            // 原来 Text + clickable 只有字那么高。M3 TextButton 补齐，contentPadding 压到最小。
+            TextButton(
+                onClick = { expanded = !expanded },
+                shape = Rd.pill,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    if (expanded) "收起" else "+${quotes.size - 3}",
+                    style = MaterialTheme.typography.labelSmall,
+                    // 不再叠 70% 半透明：labelSmall 这一档的灰由主题给
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -917,32 +928,36 @@ private fun QuoteChips(
 @Composable
 internal fun StepStrip(steps: List<AgentStep>) {
     var open by remember(steps.size) { mutableStateOf(false) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), Rd.inner)
-            .clickable { open = !open }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+    // M3 重构：可点的一整块 → Surface(onClick=)（命中区/涟漪/role 由规范给）。
+    // 底色从 surfaceVariant 叠 55% 半透明改成容器角色 Surface2.inset()（surfaceContainerHigh 实色）：
+    // 步骤条压在消息流上，动态取色一换，半透明叠出来的层次就不成立了。
+    Surface(
+        onClick = { open = !open },
+        modifier = Modifier.fillMaxWidth(),
+        shape = Rd.inner,
+        color = Surface2.inset(),
     ) {
-        Text(
-            "工具 ${steps.size} 次 · ${if (open) "收起" else "展开看过程"}",
-            style = Ty.caption(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (open) {
-            Spacer(Modifier.height(6.dp))
-            steps.forEach { s ->
-                Text(
-                    "· ${s.summary}",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    s.result.lineSequence().take(6).joinToString("\n"),
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
-                )
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(
+                "工具 ${steps.size} 次 · ${if (open) "收起" else "展开看过程"}",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (open) {
+                Spacer(Modifier.height(6.dp))
+                steps.forEach { s ->
+                    Text(
+                        "· ${s.summary}",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        s.result.lineSequence().take(6).joinToString("\n"),
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
+                    )
+                }
             }
         }
     }
@@ -952,46 +967,55 @@ internal fun StepStrip(steps: List<AgentStep>) {
 @Composable
 internal fun PendingCard(p: AgentPending, onConfirm: () -> Unit, onSkip: () -> Unit) {
     val done = p.state != PendingState.WAITING
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(
-                if (p.state == PendingState.FAILED) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
-                else MaterialTheme.colorScheme.surfaceVariant,
-                Rd.card,
-            )
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    val failed = p.state == PendingState.FAILED
+    // M3 重构：整张提案卡 → Surface（不可点，容器角色分层）。
+    // 失败态底色从 errorContainer 叠 50% 半透明改成 errorContainer 实色，
+    // 正常态从 surfaceVariant 改成 Surface2.card()——半透明叠在对话流上，动态取色一换层次就乱。
+    // 「失败要红」是信息不是装饰；实色 errorContainer 配 onErrorContainer，
+    // 这一对由主题保证对比度（error 配 errorContainer 不是规范配对，实色底上会不够）。
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = Rd.card,
+        color = if (failed) MaterialTheme.colorScheme.errorContainer else Surface2.card(),
+        contentColor = if (failed) MaterialTheme.colorScheme.onErrorContainer
+        else MaterialTheme.colorScheme.onSurface,
     ) {
-        Text(
-            p.proposal.headline,
-            style = Ty.row(),
-            fontWeight = FontWeight.Medium,
-        )
-        if (p.proposal.why.isNotBlank()) {
-            Text("为什么：" + p.proposal.why, style = Ty.caption())
-        }
-        Text(p.proposal.detail, style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (done) {
+        Column(
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text(
-                when (p.state) {
-                    PendingState.PLANNED -> "计划中 · 解冻方案后可确认"
-                    PendingState.DONE -> "✓ ${p.result}"
-                    PendingState.SKIPPED -> "已跳过"
-                    PendingState.FAILED -> "✗ ${p.result}"
-                    else -> ""
-                },
-                style = Ty.caption(),
-                color = when (p.state) {
-                    PendingState.FAILED -> MaterialTheme.colorScheme.error
-                    PendingState.PLANNED -> MaterialTheme.colorScheme.onSurfaceVariant
-                    else -> MaterialTheme.colorScheme.primary
-                },
+                p.proposal.headline,
+                style = Ty.row(),
+                fontWeight = FontWeight.Medium,
             )
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionPill(text = "确认执行", tone = PillTone.PRIMARY, onClick = onConfirm)
-                ActionPill(text = "跳过", onClick = onSkip)
+            if (p.proposal.why.isNotBlank()) {
+                Text("为什么：" + p.proposal.why, style = Ty.caption())
+            }
+            Text(p.proposal.detail, style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (done) {
+                Text(
+                    when (p.state) {
+                        PendingState.PLANNED -> "计划中 · 解冻方案后可确认"
+                        PendingState.DONE -> "✓ ${p.result}"
+                        PendingState.SKIPPED -> "已跳过"
+                        PendingState.FAILED -> "✗ ${p.result}"
+                        else -> ""
+                    },
+                    style = Ty.caption(),
+                    color = when (p.state) {
+                        // 失败行在实色 errorContainer 上：配 onErrorContainer（error 配 errorContainer
+                        // 不是 M3 的规范配对，实色底上对比度不够）
+                        PendingState.FAILED -> MaterialTheme.colorScheme.onErrorContainer
+                        PendingState.PLANNED -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.primary
+                    },
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionPill(text = "确认执行", tone = PillTone.PRIMARY, onClick = onConfirm)
+                    ActionPill(text = "跳过", onClick = onSkip)
+                }
             }
         }
     }
@@ -1018,14 +1042,13 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
         Spacer(Modifier.height(6.dp))
         Text("试试", style = Ty.caption(), color = MaterialTheme.colorScheme.primary)
         samples.forEach { (label, _) ->
-            Text(
-                label,
-                style = Ty.row(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant, Rd.inner)
-                    .clickable { onPick(label) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            // M3 重构：自绘 Text + background + clickable → ListItem（RowItem 基元）。
+            // 命中区由规范补到 48dp；底色走容器角色 Surface2.inset()，不再直铺 surfaceVariant。
+            RowItem(
+                title = label,
+                onClick = { onPick(label) },
+                containerColor = Surface2.inset(),
+                modifier = Modifier.clip(Rd.inner),
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -1047,18 +1070,24 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
 
 @Composable
 private fun NoticeLine(text: String, error: Boolean = false) {
-    Text(
-        text,
-        style = Ty.caption(),
-        color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                if (error) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-            )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+    // M3 重构：提示条 → Surface + 容器角色实色。
+    // 原来 errorContainer 叠 40% / surfaceVariant 叠 60%：半透明叠在内容上，动态取色一换层次就乱。
+    // 报错要红这件事不变，只是底色改成主题保证对比度的实色角色，
+    // 前景配 onErrorContainer（error 配 errorContainer 不是规范配对，深色下几乎看不见）。
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = if (error) MaterialTheme.colorScheme.errorContainer else Surface2.inset(),
+        contentColor = if (error) MaterialTheme.colorScheme.onErrorContainer
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Text(
+            text,
+            style = Ty.caption(),
+            color = if (error) MaterialTheme.colorScheme.onErrorContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
 }
 
 /**
@@ -1142,76 +1171,64 @@ private fun AgentHistorySheet(
             shown.forEach { s ->
                 val current = s.id == currentId
                 if (editingId == s.id) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant, Rd.inner)
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(Sp.sm),
+                    // M3 重构：改名编辑块 → Surface + 容器角色实色，不再直铺 surfaceVariant
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = Rd.inner,
+                        color = Surface2.inset(),
                     ) {
-                        OutlinedTextField(
-                            value = editText,
-                            onValueChange = { editText = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            textStyle = Ty.row(),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(Sp.sm)) {
-                            ActionPill("保存", tone = PillTone.PRIMARY, onClick = {
-                                onRename(s.id, editText)
-                                editingId = null
-                            })
-                            ActionPill("取消", onClick = { editingId = null })
+                        Column(
+                            Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(Sp.sm),
+                        ) {
+                            OutlinedTextField(
+                                value = editText,
+                                onValueChange = { editText = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                textStyle = Ty.row(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(Sp.sm)) {
+                                ActionPill("保存", tone = PillTone.PRIMARY, onClick = {
+                                    onRename(s.id, editText)
+                                    editingId = null
+                                })
+                                ActionPill("取消", onClick = { editingId = null })
+                            }
                         }
                     }
                     return@forEach
                 }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(
-                            if (current) MaterialTheme.colorScheme.surfaceVariant
-                            else MaterialTheme.colorScheme.surface,
-                            Rd.inner,
-                        )
-                        .clickable { onOpen(s) }
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                // 轨迹回放（S123）：会话里存了每一步工具调用，历史列表先把它报出来，
+                // 用户点进去展开步骤条就能复盘"它当时到底看了什么"
+                val toolSteps = s.turns.sumOf { t ->
+                    t.steps.count { it.name != "思考" && it.name != "格式" }
+                }
+                // M3 重构：自绘 Row + background + clickable → ListItem（RowItem 基元）。
+                // 「当前这一条」原来只是底色不同，读屏听不出来；现在补上 selected 语义，
+                // 底色走容器角色（Surface2.accent 选中 / 透明未选），不再 surfaceVariant 直铺。
+                RowItem(
+                    title = (if (current) "· " else "") + s.title,
+                    hint = AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
+                        (if (toolSteps > 0) " · ${toolSteps} 次工具" else "") +
+                        (if (s.summary.isNotBlank()) " · 已压缩" else ""),
+                    onClick = { onOpen(s) },
+                    selected = current,
+                    containerColor = if (current) Surface2.accent() else Color.Transparent,
+                    modifier = Modifier.clip(Rd.inner),
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            (if (current) "· " else "") + s.title,
-                            style = Ty.row(),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        // 轨迹回放（S123）：会话里存了每一步工具调用，历史列表先把它报出来，
-                        // 用户点进去展开步骤条就能复盘"它当时到底看了什么"
-                        val toolSteps = s.turns.sumOf { t ->
-                            t.steps.count { it.name != "思考" && it.name != "格式" }
-                        }
-                        Text(
-                            AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
-                                (if (toolSteps > 0) " · ${toolSteps} 次工具" else "") +
-                                (if (s.summary.isNotBlank()) " · 已压缩" else ""),
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    // 「改名」是动作：M3 TextButton（48dp 命中区 + 状态层），
+                    // 原来 Text + clickable 的命中区只有字那么宽
+                    TextButton(
+                        onClick = {
+                            editingId = s.id
+                            editText = s.title
+                        },
+                        shape = Rd.pill,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("改名", style = Ty.caption(), color = MaterialTheme.colorScheme.primary)
                     }
-                    Text(
-                        "改名",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clickable {
-                                editingId = s.id
-                                editText = s.title
-                            }
-                            .padding(4.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
                     // 删除用两下确认：会话是用户和 Agent 的对话记录，删了没有回收站
                     ConfirmAction(
                         label = "删除",
