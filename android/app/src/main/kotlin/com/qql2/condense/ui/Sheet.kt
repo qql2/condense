@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -55,7 +54,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -173,7 +171,7 @@ fun CondenseSheet(
                     // 进场：从屏幕外弹上来（和节点抽屉同一套物理，不再用透明度冒充）
                     .slideUpFrom({ enter.value }, { sheetPx })
                     .offset { IntOffset(0, dragDy.roundToInt()) },
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                shape = Rd.sheetTop,
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 3.dp,
                 shadowElevation = 12.dp,
@@ -215,8 +213,9 @@ fun CondenseSheet(
                                 Modifier
                                     .width(38.dp)
                                     .height(4.dp)
+                                    // 抓握条：静态分层用描边角色，不用半透明叠
                                     .background(
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                        MaterialTheme.colorScheme.outlineVariant,
                                         CircleShape,
                                     ),
                             )
@@ -228,16 +227,11 @@ fun CondenseSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Text(title, style = Ty.sheetTitle())
                                 if (subtitle != null) {
                                     Text(
                                         subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = Ty.caption(),
                                         // 单行 + 省略：副标题是"一句话说明现在的处境"，
                                         // 折成两行会顶到右侧的「收起」，节点名长的时候尤其难看
                                         maxLines = 1,

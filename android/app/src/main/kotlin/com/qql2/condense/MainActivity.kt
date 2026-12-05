@@ -53,8 +53,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -66,10 +72,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -90,9 +92,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
@@ -120,13 +120,16 @@ import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.ExtractRunner
 import com.qql2.condense.ui.GoalsSheet
 import com.qql2.condense.ui.HapticsLab
+import com.qql2.condense.ui.LoadingBlock
 import com.qql2.condense.ui.NodeSheet
 import com.qql2.condense.ui.NodeSheetActions
 import com.qql2.condense.ui.QualityScreen
 import com.qql2.condense.ui.Rd
 import com.qql2.condense.ui.ReviewScreen
+import com.qql2.condense.ui.Sp
 import com.qql2.condense.ui.Surface2
 import com.qql2.condense.ui.ThemeMode
+import com.qql2.condense.ui.Ty
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
@@ -282,81 +285,23 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * 底部导航的图标（S65）——**用 Canvas 画，不引 material-icons**。
+ * 底部导航的图标。
  *
- * 项目的路线是「能不引就不引」（MiniMd、YamlMini 都是手写的）。material-icons-core
- * 只为 5 个图标进来，还要跟着 compose 版本走；而这几笔线条加起来不到 40 行，
- * 也更贴合「脑图/复习/质检/知识库/手感」这个自定义的语义（官方图标里没有「手感」）。
+ * 以前这六个图标是 Canvas 手绘的（S65 时的理由是「能不引就不引」）。M3 规范里图标是**标准件**：
+ * 手绘的代价是读屏听不到名字、尺寸不跟规范走，而 `material-icons-extended` 已经引入。
+ * 换成语义贴切的标准图标：脑图=Hub、复习=Autorenew（循环）、质检=FactCheck、
+ * 知识库=MenuBook、Agent=AutoAwesome（它在替你动手）、手感=Vibration。
  *
- * 颜色由调用方给（S74 起不再靠 `LocalContentColor`：那条线是 `NavigationBarItem`
- * 承诺的，我们把导航栏自己接管了，颜色就得自己传，否则永远画成默认灰）。
+ * 颜色仍由调用方给（S74 起不靠 `LocalContentColor`：那条线是 `NavigationBarItem` 承诺的，
+ * 我们把导航栏自己接管了，颜色就得自己传，否则永远画成默认灰）。
  */
-@Composable
-private fun TabGlyph(s: Screen, tint: Color, glyphSize: Dp = 22.dp) {
-    val stroke = 1.8.dp
-    androidx.compose.foundation.Canvas(Modifier.size(glyphSize)) {
-        val w = size.width
-        val h = size.height
-        val sw = stroke.toPx()
-        when (s) {
-            // 脑图：三个点 + 两条连线（图的结构）
-            Screen.BRAIN -> {
-                val top = Offset(w * 0.5f, h * 0.24f)
-                val l = Offset(w * 0.2f, h * 0.76f)
-                val r = Offset(w * 0.8f, h * 0.76f)
-                drawLine(tint, top, l, sw)
-                drawLine(tint, top, r, sw)
-                drawCircle(tint, w * 0.13f, top)
-                drawCircle(tint, w * 0.13f, l)
-                drawCircle(tint, w * 0.13f, r)
-            }
-            // 复习：环形箭头（循环）
-            Screen.REVIEW -> {
-                drawArc(
-                    color = tint,
-                    startAngle = 40f,
-                    sweepAngle = 285f,
-                    useCenter = false,
-                    topLeft = Offset(w * 0.14f, h * 0.14f),
-                    size = Size(w * 0.72f, h * 0.72f),
-                    style = Stroke(sw, cap = StrokeCap.Round),
-                )
-                drawLine(tint, Offset(w * 0.70f, h * 0.16f), Offset(w * 0.88f, h * 0.30f), sw)
-                drawLine(tint, Offset(w * 0.70f, h * 0.16f), Offset(w * 0.58f, h * 0.34f), sw)
-            }
-            // 质检：对勾
-            Screen.QUALITY -> {
-                drawLine(tint, Offset(w * 0.16f, h * 0.52f), Offset(w * 0.42f, h * 0.78f), sw)
-                drawLine(tint, Offset(w * 0.42f, h * 0.78f), Offset(w * 0.86f, h * 0.22f), sw)
-            }
-            // Agent（S120）：四角星 + 中心点——"它在替你动手"，不是又一张清单。
-            // 画法用两条对角线交叉出星形，比写实机器人图标更贴这套手绘线条。
-            Screen.AGENT -> {
-                val c = Offset(w * 0.5f, h * 0.5f)
-                drawLine(tint, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.5f, h * 0.88f), sw)
-                drawLine(tint, Offset(w * 0.12f, h * 0.5f), Offset(w * 0.88f, h * 0.5f), sw)
-                drawLine(tint, Offset(w * 0.24f, h * 0.24f), Offset(w * 0.76f, h * 0.76f), sw * 0.75f)
-                drawLine(tint, Offset(w * 0.76f, h * 0.24f), Offset(w * 0.24f, h * 0.76f), sw * 0.75f)
-                drawCircle(tint, w * 0.13f, c)
-            }
-            // 知识库：三条清单
-            Screen.DATA -> {
-                listOf(0.26f, 0.5f, 0.74f).forEach { y ->
-                    drawLine(tint, Offset(w * 0.16f, h * y), Offset(w * 0.84f, h * y), sw)
-                }
-            }
-            // 手感：两圈涟漪
-            Screen.HAPTICS -> {
-                drawCircle(tint, w * 0.14f, Offset(w * 0.5f, h * 0.5f), style = Stroke(sw))
-                drawCircle(
-                    tint.copy(alpha = 0.45f),
-                    w * 0.34f,
-                    Offset(w * 0.5f, h * 0.5f),
-                    style = Stroke(sw * 0.7f),
-                )
-            }
-        }
-    }
+private fun Screen.tabIcon(): androidx.compose.ui.graphics.vector.ImageVector = when (this) {
+    Screen.BRAIN -> Icons.Filled.Hub
+    Screen.REVIEW -> Icons.Filled.Autorenew
+    Screen.QUALITY -> Icons.AutoMirrored.Filled.FactCheck
+    Screen.DATA -> Icons.AutoMirrored.Filled.MenuBook
+    Screen.AGENT -> Icons.Filled.AutoAwesome
+    Screen.HAPTICS -> Icons.Filled.Vibration
 }
 
 /**
@@ -390,16 +335,15 @@ private enum class Screen(val label: String) {
 }
 
 /**
- * 底部导航栏的高度（S74）。
+ * 底部导航栏的高度（S74）现在是 [Sp.navBar]。
  *
  * **为什么不用 M3 的 `NavigationBar`**：它是写死的 80dp——图标容器 32 + 标签 16 + 上下留白 32。
  * 真机（1440×3168 @640dpi）量出来正好 320px = 80dp，等于屏高的 **1/10** 常年给一排图标。
  * 用户的原话是「占用的高度太高了，浪费了太多空间」。
  *
  * 52dp 的分配：图标药丸 24 + 间距 2 + 标签 13 + 上下各 6.5。
- * 仍然高于 48dp 的最小点击目标，手指不用瞄。
+ * 仍然高于 48dp 的最小点击目标，手指不用瞄。撤销条与退出提示条的偏移都从这一条算。
  */
-private val NAV_HEIGHT = 52.dp
 
 /**
  * 底部导航（S74 自绘）。系统 `NavigationBar` 的 80dp 高度是它的规格，不是我们的，
@@ -418,12 +362,14 @@ private fun CondenseNavBar(
         Modifier
             .fillMaxWidth()
             // 背景先铺、内边距后加：手势力条那块地方也要是导航栏的底色，
-            // 否则底下漏出一条页面底色，看起来像导航栏被削掉一截
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+            // 否则底下漏出一条页面底色，看起来像导航栏被削掉一截。
+            // 底色用 M3 的 surfaceContainer 实色（Surface2.bar()）：以前是 surfaceVariant 叠 0.7 透明度，
+            // 脑图抽屉从半透明导航栏底下透出来，层次就乱了
+            .background(Surface2.bar())
             .navigationBarsPadding(),
     ) {
         Row(
-            Modifier.fillMaxWidth().height(NAV_HEIGHT),
+            Modifier.fillMaxWidth().height(Sp.navBar),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 顺序**不跟手别走**（S126b）：左手时也保持 脑图/复习/质检/知识库/Agent/手感。
@@ -464,7 +410,7 @@ private fun NavItem(
         modifier
             // 高度吃满整条导航栏，点击区就是整格——不留死角，也不靠"点到字上才算"
             .fillMaxHeight()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Rd.inner)
             .clickable(onClick = onClick)
             // 自己排的导航就没有 NavigationBarItem 给的语义了，这两条得补上：
             // 读屏用户听到的应该是「知识库，标签页，已选中」，而不是一串无名按钮
@@ -482,13 +428,16 @@ private fun NavItem(
                 .background(pill, Rd.pill),
             contentAlignment = Alignment.Center,
         ) {
-            TabGlyph(tab, tint)
+            // contentDescription 故意给 null：整格可点、下面那行标签已经把名字说出来了，
+            // 再给图标一个名字，读屏会念两遍「知识库」
+            Icon(
+                tab.tabIcon(),
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(22.dp),
+            )
         }
-        Text(
-            tab.label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-            color = tint,
-        )
+        Text(tab.label, style = Ty.navLabel(), color = tint)
     }
 }
 
@@ -878,7 +827,11 @@ private fun AppRoot(
                 when (visibleScreens[page]) {
                 Screen.BRAIN -> {
                     val s = snapshot
-                    if (s == null) Loading(migrateMsg) else if (s.nodes.isEmpty()) Empty() else {
+                    if (s == null) {
+                        LoadingBlock(migrateMsg, Modifier.fillMaxSize())
+                    } else if (s.nodes.isEmpty()) {
+                        Empty()
+                    } else {
                         val dir = KnowledgeStore.nodesDir(context)
                         BrainScreen(
                             nodes = s.nodes,
@@ -1048,7 +1001,9 @@ private fun AppRoot(
                 }
                 Screen.REVIEW -> {
                     val s = snapshot
-                    if (s == null) Loading(migrateMsg) else ReviewScreen(
+                    if (s == null) {
+                        LoadingBlock(migrateMsg, Modifier.fillMaxSize())
+                    } else ReviewScreen(
                         nodes = s.nodes,
                         onReview = { title, item, rating ->
                             val dir = KnowledgeStore.nodesDir(context)
@@ -1201,14 +1156,14 @@ private fun AppRoot(
     }
 
     // 撤销条（S41）：比退出提示高一点，两条同时出现时不叠在一起。
-    // 偏移量跟着 [NAV_HEIGHT] 算（S74）：导航栏缩了 28dp，这里如果还写死 118，
+    // 偏移量跟着 [Sp.navBar] 算（S74）：导航栏缩了 28dp，这里如果还写死 118，
     // 条子就会从导航栏上方飘到半空里去
     UndoHost(
         controller = undo,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
-            .padding(bottom = NAV_HEIGHT + 38.dp),
+            .padding(bottom = Sp.navBar + 38.dp),
     )
     }
     // 退出提示条（S33）：从底部升起来的一小条，两秒后自己走。
@@ -1222,14 +1177,16 @@ private fun AppRoot(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
-            // 抬到导航栏上方 12dp（S74 起跟着 [NAV_HEIGHT] 算）。原来写死 92dp 是按
+            // 抬到导航栏上方 12dp（S74 起跟着 [Sp.navBar] 算）。原来写死 92dp 是按
             // 80dp 的导航栏配的，导航栏缩了之后不跟着改就会压在笔记区的字上
-            .padding(bottom = NAV_HEIGHT + 12.dp),
+            .padding(bottom = Sp.navBar + 12.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            // 与撤销条同一套 M3 提示角色（inverseSurface / inverseOnSurface）：
+            // 两条都是「从底部升起来的一小条」，形态必须一样，否则用户以为是两种东西
+            shape = Rd.pill,
+            color = MaterialTheme.colorScheme.inverseSurface,
+            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
             tonalElevation = 3.dp,
             shadowElevation = 8.dp,
         ) {
@@ -1244,29 +1201,12 @@ private fun AppRoot(
 }
 
 @Composable
-private fun Loading(hint: String? = null) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator()
-            // 迁移可能持续几分钟（模拟器上写 /sdcard 极慢），这时光转圈等于「卡死」。
-            // 把当前在做什么写出来，人就知道该等而不是该杀进程。
-            Text(
-                hint ?: "读取本地知识库…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 12.dp, start = 32.dp, end = 32.dp),
-            )
-        }
-    }
-}
-
-@Composable
 private fun Empty() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
             "还没有数据，去「知识库」页看看怎么推进来",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(24.dp),
+            style = Ty.caption(),
+            modifier = Modifier.padding(Sp.xl),
         )
     }
 }
