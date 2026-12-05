@@ -1,139 +1,160 @@
 package com.qql2.condense.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarData
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /**
- * 撤销条（S41）。
+ * 全局反馈条（M3 重构）。
  *
- * ## 为什么先做「撤销」而不是「确认」
+ * ## 为什么从自绘 Surface 换成真 [Snackbar]
  *
- * 用户要的是「没有危险操作，就算做危险操作也可以 Undo」。这两句话里，
- * **Undo 是更便宜也更有效的那一半**：
+ * 原来这里是自绘的 `Surface(inverseSurface) + Row + TextButton`：配色照抄 M3 snackbar 的角色，
+ * 但**行为和语义对不上**——
  *
- * - 确认框是**事前拦**：它让每次正常操作都多一次点击，而对真正的误触只能拦一次；
- * - 撤销是**事后救**：正常路径零成本，误触了也能回去。
+ *  1. 带 action 的条子 6 秒自己走了。M3 规范明确写着「带 action 的 snackbar 不该自动消失」：
+ *     它得留到用户点了动作、或主动关掉。自动消失的「撤销」等于给了一个够不着的后悔药。
+ *  2. 两条（撤销 / 再按一次退出）同时出现时靠手写偏移错开叠放。M3 规定**一次只一条**，
+ *     连续的排队出现。叠放的两条用户得分开读，还各自占一截屏幕。
+ *  3. 没有 `liveRegion`：读屏用户根本不知道屏幕底部冒出了一条消息。
+ *  4. 形状是 `Rd.pill`（999dp）。M3 snackbar 是 4dp 圆角——它是个「条」不是「药丸」。
  *
- * 业界早就收敛到这条（Gmail 的「已归档 · 撤销」、Material 的 snackbar action）。
- * 所以本轮的策略是：**能撤销的就不弹确认**，只有不可撤销的才拦。
+ * ## 「后一个顶掉前一个」是刻意的，不是排队
  *
- * ## 为什么只有 6 秒
+ * [offer] 先 `dismiss()` 当前那条再 show。M3 允许这样做（"a snackbar with updated
+ * information can immediately replace an outdated snackbar"），而这里必须这样：
+ * 排队的撤销条会让用户面对「我到底撤的是哪一次」，那比不给撤销更糟。
  *
- * 短是刻意的：这一条占着屏幕底部，久留就是噪音。
- * 6 秒足够「哦不对」——真过了 6 秒，多半也不是误触了。
+ * ## 无 action 的提示
  *
- * ## 只支持一层
- *
- * 不排队。连续两个可撤销操作时，后一个顶掉前一个——
- * 排队的撤销条会让用户面对"我到底撤的是哪一次"，那比不给撤销更糟。
+ * [notify] 走 `SnackbarDuration.Short`（4 秒，M3 规定的下限）。原来手写的是 2 秒，
+ * 低于规范下限——读屏念完一句话都要 2 秒以上，2 秒等于没给读屏用户留时间。
  */
-class UndoController {
+class UndoController(private val scope: CoroutineScope) {
 
-    internal data class Pending(val label: String, val undo: () -> Unit)
+    internal val hostState = SnackbarHostState()
 
-    internal var pending by mutableStateOf<Pending?>(null)
-        private set
-
-    /** 提交一个可撤销的动作。**调用方负责已经把事情做完**，这里只管"还能不能回去"。 */
+    /**
+     * 提交一个可撤销的动作。**调用方负责已经把事情做完**，这里只管"还能不能回去"。
+     *
+     * 带 action 的 snackbar 走 [SnackbarDuration.Indefinite]：留到用户点「撤销」或关掉。
+     */
     fun offer(label: String, undo: () -> Unit) {
-        pending = Pending(label, undo)
+        scope.launch {
+            // 顶掉前一条，不排队（见类注释）
+            hostState.currentSnackbarData?.dismiss()
+            val r = hostState.showSnackbar(
+                message = label,
+                actionLabel = "撤销",
+                withDismissAction = true,
+                duration = SnackbarDuration.Indefinite,
+            )
+            if (r == SnackbarResult.ActionPerformed) undo()
+        }
     }
 
-    fun perform() {
-        val p = pending ?: return
-        pending = null
-        p.undo()
+    /** 一句不带动作的反馈（成功/失败都走这里）。4 秒，M3 规定的下限。 */
+    fun notify(message: String) {
+        scope.launch {
+            hostState.currentSnackbarData?.dismiss()
+            hostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
+        }
     }
 
+    /** 立刻收掉当前这条（切页、关抽屉这类「上下文没了」的时刻）。 */
     fun dismiss() {
-        pending = null
+        scope.launch { hostState.currentSnackbarData?.dismiss() }
     }
 }
 
-val LocalUndo = compositionLocalOf { UndoController() }
+val LocalUndo = compositionLocalOf<UndoController> {
+    error("LocalUndo 没有被 provide——它必须挂在 AppRoot 上")
+}
 
 /**
  * 挂在 AppRoot 上的那一条。
  *
- * 和「再按一次退出」的提示条同一种形态（底部浮起、圆角、6 秒自己走），
- * 但它是**可点的**：右边那个「撤销」是整条的重点。
+ * 颜色、形状、动作按钮的配色全部由 [Snackbar] 的默认值给（inverseSurface /
+ * inverseOnSurface / inversePrimary）——不再手写，也就不再和主题漂移。
+ * `liveRegion = Polite`：M3 要求 snackbar 出现时读屏**礼貌播报但不抢焦点**。
  */
 @Composable
 fun UndoHost(controller: UndoController, modifier: Modifier = Modifier) {
-    val p = controller.pending
-    LaunchedEffect(p) {
-        if (p != null) {
-            delay(6_000)
-            controller.dismiss()
-        }
-    }
-    AnimatedVisibility(
-        visible = p != null,
-        enter = fadeIn(tween(Motion.FAST, easing = Motion.EASE)) +
-            slideInVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
-        exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
-            slideOutVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
+    SnackbarHost(
+        hostState = controller.hostState,
         modifier = modifier,
-    ) {
-        // 撤销条按 M3 snackbar 的视觉规范走：容器 inverseSurface + 文字 inverseOnSurface +
-        // 动作 inversePrimary，颜色全部来自 scheme，深色自然成立。
-        // 形状仍是 Rd.pill——它和 MainActivity 里那条「再按一次退出」是同一种形态，
-        // 要换成 Snackbar 组件（默认小圆角）就得连那条一起改，不在这一轮的范围里。
-        Surface(
-            shape = Rd.pill,
-            color = MaterialTheme.colorScheme.inverseSurface,
-            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-            tonalElevation = 4.dp,
-            shadowElevation = 10.dp,
-        ) {
-            Row(
-                Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(p?.label.orEmpty(), style = MaterialTheme.typography.labelMedium)
-                Spacer(Modifier.width(10.dp))
-                // 「撤销」是整条的重点，所以用 M3 TextButton 而不是裸 Text + clickable：
-                // 命中区从字那么宽补到 48dp 的最小点击目标，role/状态层也由规范给
+    ) { data: SnackbarData ->
+        // 用「自定义 action + content」这个重载（另一个重载 Snackbar(snackbarData) 已内置 action，
+        // 两个重载互斥，不能同时给）。自定义只为了把「撤销」的命中区压到 48dp 并加粗，
+        // 颜色仍走 snackbar 的 inversePrimary。
+        Snackbar(
+            // M3 要求 snackbar 的消息被 polite 播报：出现在屏幕上，但不打断用户正在做的事
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            action = {
+                // 「撤销」是整条的重点：M3 TextButton（48dp 命中区 + 状态层）
                 TextButton(
-                    onClick = { controller.perform() },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { data.performAction() },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.inversePrimary,
                     ),
                 ) {
                     Text(
-                        "撤销",
-                        style = MaterialTheme.typography.labelMedium,
+                        data.visuals.actionLabel.orEmpty(),
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-            }
+            },
+            dismissAction = if (data.visuals.withDismissAction) {
+                {
+                    // 关闭入口：M3 规定带 action 的 snackbar 不该自动消失，
+                    // 所以必须给一个「我不想管它」的出口
+                    TextButton(
+                        onClick = { data.dismiss() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        ),
+                    ) { Text("关闭", style = MaterialTheme.typography.labelLarge) }
+                }
+            } else null,
+        ) {
+            // M3 规定 snackbar 最多两行，超出省略
+            Text(
+                data.visuals.message,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
+}
+
+/** 建一个 [UndoController]（AppRoot 用）。scope 必须是进程级的，否则切页会取消。 */
+@Composable
+fun rememberUndoController(): UndoController {
+    val scope = rememberCoroutineScope()
+    return remember(scope) { UndoController(scope) }
 }

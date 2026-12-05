@@ -86,6 +86,8 @@ fun ConflictScreen(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val nodesDir = remember(context) { KnowledgeStore.nodesDir(context) }
+    // 操作结果走全局 snackbar（M3）；错误仍留内联，见 onConfirm 里的注释
+    val undo = LocalUndo.current
 
     var waiting by remember { mutableStateOf(true) }
     var pendings by remember { mutableStateOf<List<ConflictResolver.Pending>>(emptyList()) }
@@ -184,10 +186,15 @@ fun ConflictScreen(
                                     try {
                                         val out = onResolve(target, decisions)
                                         Haptics.confirm(view)
-                                        isErr = false
-                                        msg = "已合并「${target.title}」" +
-                                            (out.archived?.let { " · 副本已归档" } ?: "") +
-                                            (if (out.remaining > 0) " · 还剩 ${out.remaining} 份同节点副本" else "")
+                                        // M3 重构：成功是**瞬时操作结果** → 走 snackbar（undo.notify），
+                                        // 不再占详情页一截内联文字。M3 规范：操作结果用 snackbar 报，
+                                        // 且它不打断用户——合并完直接进下一份，条子在底部自己走。
+                                        undo.notify(
+                                            "已合并「${target.title}」" +
+                                                (out.archived?.let { " · 副本已归档" } ?: "") +
+                                                (if (out.remaining > 0) " · 还剩 ${out.remaining} 份同节点副本" else ""),
+                                        )
+                                        msg = null
                                         // 同一节点还有别的副本就直接进下一份：不然要回列表再找一遍，
                                         // 而「同一个节点反复冲突」正是副本多于一份的场景
                                         val next = pendings.firstOrNull {
@@ -199,7 +206,9 @@ fun ConflictScreen(
                                     } catch (e: Exception) {
                                         Haptics.reject(view)
                                         isErr = true
-                                        // 错误留在详情页（不跳回列表）：人正看着这份内容
+                                        // 错误**留在详情页**（不跳回列表、不进 snackbar）：人正看着这份内容，
+                                        // 而 M3 要求自动消失的信息必须同时有内联反馈——错误恰好是那种
+                                        // 「不能只靠 4 秒的条子」的信息。
                                         msg = "合并失败：${e.message ?: e.javaClass.simpleName}"
                                     } finally {
                                         busy = false

@@ -896,6 +896,8 @@ private fun SyncCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val nodesDir = remember(context) { KnowledgeStore.nodesDir(context) }
+    // 操作结果走全局 snackbar（M3）；失败仍留内联
+    val undo = LocalUndo.current
     var baseline by remember { mutableStateOf<SyncBaseline?>(null) }
     var changes by remember { mutableStateOf<ChangeSet?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -979,10 +981,13 @@ private fun SyncCard() {
                             val r = withContext(Dispatchers.IO) {
                                 runCatching { Sync.writeBaseline(context, nodesDir) }
                             }
-                            // 失败必须看得见：静默等于「点了没反应」
+                            // M3 分流：**成功是瞬时操作结果 → snackbar**（undo.notify），
+                            // 失败留内联——错误不能只靠 4 秒的条子，M3 要求自动消失的信息
+                            // 必须同时有内联反馈。
                             r.onSuccess {
                                 isErr = false
-                                msg = "已把当前状态记为同步起点（${it.at}）"
+                                msg = null
+                                undo.notify("已把当前状态记为同步起点（${it.at}）")
                             }.onFailure {
                                 isErr = true
                                 msg = "标记失败：${it.message ?: it.javaClass.simpleName}"
@@ -1005,11 +1010,14 @@ private fun SyncCard() {
                             val r = withContext(Dispatchers.IO) {
                                 runCatching { Sync.exportChanges(context, nodesDir, c2!!) }
                             }
-                            r.onSuccess { msg = "已导出：${it.absolutePath}" }
-                                .onFailure {
-                                    isErr = true
-                                    msg = "导出失败：${it.message ?: it.javaClass.simpleName}"
-                                }
+                            // M3 分流：成功 → snackbar；失败 → 内联（见上面「标记已同步」的同一条理由）
+                            r.onSuccess {
+                                msg = null
+                                undo.notify("已导出：${it.absolutePath}")
+                            }.onFailure {
+                                isErr = true
+                                msg = "导出失败：${it.message ?: it.javaClass.simpleName}"
+                            }
                             busy = false
                         }
                     },
@@ -2216,8 +2224,15 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                         else "已移除「${m.name}」",
                                     ) {
                                         val back = Materials.unarchive(ctx, m.name)
-                                        msg = if (back == null) "已恢复「${m.name}」" else "撤销失败：$back"
-                                        isErr = back != null
+                                        // M3 分流：撤销成功是瞬时结果 → snackbar；失败留内联
+                                        if (back == null) {
+                                            msg = null
+                                            isErr = false
+                                            undo.notify("已恢复「${m.name}」")
+                                        } else {
+                                            msg = "撤销失败：$back"
+                                            isErr = true
+                                        }
                                         refresh()
                                     }
                                 } else {

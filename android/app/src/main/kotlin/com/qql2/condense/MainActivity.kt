@@ -1,7 +1,7 @@
 package com.qql2.condense
 
 import com.qql2.condense.ui.UndoHost
-import com.qql2.condense.ui.UndoController
+import com.qql2.condense.ui.rememberUndoController
 import com.qql2.condense.ui.LocalUndo
 import androidx.compose.runtime.CompositionLocalProvider
 import android.app.Activity
@@ -26,7 +26,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.qql2.condense.ui.Motion
-import kotlinx.coroutines.delay
 import android.content.Intent
 import android.os.Bundle
 import java.io.File
@@ -683,10 +682,12 @@ private fun AppRoot(
     // 这一层是**最外层**的 BackHandler：抽屉/冲突页先注册、后注册的优先，
     // 所以它们开着时返回键仍然是「关掉它」，落不到这里。
     // 全局撤销（S41）：任何页面都能 offer 一个可撤销动作，条子挂在这一层。
-    val undo = remember { UndoController() }
+    // M3 重构后它是一个真 SnackbarHostState：带 action 的条子留到用户点「撤销」或关掉
+    // （M3 规定带 action 的不该自动消失），无 action 的 4 秒自己走。两条共用一个 host，
+    // 所以不再需要手写偏移把两条错开——M3 本来就规定一次只一条。
+    val undo = rememberUndoController()
 
     var exitConfirm by remember { mutableStateOf(AppPrefs.exitConfirm(context)) }
-    var exitArmed by remember { mutableStateOf(false) }
     // 上一次「架起来」的时刻。**故意用普通数组而不是 State**：
     // 返回键可能连按两下而中间没有一次重组（真机上少见，但连点/长按自动重复会出现），
     // 读 State 会读到旧值，于是两次都被当成「第一次」。这里要的是立即生效的读写。
@@ -698,15 +699,11 @@ private fun AppRoot(
             act?.finish()
         } else {
             lastBackAt[0] = now
-            exitArmed = true
+            // M3 重构：「再按一次退出」从自绘 Surface 换成真 snackbar（undo.notify）。
+            // 好处是它和撤销条共用一个 host，天然满足 M3「一次只一条、连续的排队」——
+            // 原来两条同时出现要靠手写偏移错开叠放，用户得分开读，还各自占一截屏幕。
+            undo.notify("再按一次退出")
             Haptics.tick(context)
-        }
-    }
-    // 两秒内没有再按就算撤回。时间到自动收掉，不留一个「随时等着你按」的提示。
-    LaunchedEffect(exitArmed) {
-        if (exitArmed) {
-            delay(2_000)
-            exitArmed = false
         }
     }
 
@@ -1054,8 +1051,8 @@ private fun AppRoot(
                     onToggleExitConfirm = { on ->
                         AppPrefs.setExitConfirm(context, on)
                         exitConfirm = on
-                        // 关掉时立刻撤回已经架着的那次「再按一次」，否则要等两秒才失效
-                        if (!on) exitArmed = false
+                        // 关掉时立刻撤回已经架着的那次「再按一次」，否则要等它自己走才失效
+                        if (!on) undo.dismiss()
                     },
                     // 用户去系统设置开完权限切回来：搬一次再重扫，不然界面还停在旧路径
                     onAccessGranted = {
@@ -1155,47 +1152,21 @@ private fun AppRoot(
         }
     }
 
-    // 撤销条（S41）：比退出提示高一点，两条同时出现时不叠在一起。
+    // 全局反馈条（S41 / M3 重构）：撤销与「再按一次退出」共用这一个 SnackbarHost。
+    //
     // 偏移量跟着 [Sp.navBar] 算（S74）：导航栏缩了 28dp，这里如果还写死 118，
-    // 条子就会从导航栏上方飘到半空里去
+    // 条子就会从导航栏上方飘到半空里去。
+    //
+    // M3 规定 snackbar **不能压在底部导航上**（"should not appear in front of
+    // navigation or other important UI elements"），所以抬到导航栏上方；一次只一条，
+    // 两条共用一个 host 就不必再手写错开偏移——那是自绘时代才需要的。
     UndoHost(
         controller = undo,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
-            .padding(bottom = Sp.navBar + 38.dp),
-    )
-    }
-    // 退出提示条（S33）：从底部升起来的一小条，两秒后自己走。
-    // 它不是在问「要不要退出」——问句会逼人回答；它只是把「刚才那下按到了返回」说清楚。
-    AnimatedVisibility(
-        visible = exitArmed,
-        enter = fadeIn(tween(Motion.FAST, easing = Motion.EASE)) +
-            slideInVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
-        exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
-            slideOutVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .navigationBarsPadding()
-            // 抬到导航栏上方 12dp（S74 起跟着 [Sp.navBar] 算）。原来写死 92dp 是按
-            // 80dp 的导航栏配的，导航栏缩了之后不跟着改就会压在笔记区的字上
             .padding(bottom = Sp.navBar + 12.dp),
-    ) {
-        Surface(
-            // 与撤销条同一套 M3 提示角色（inverseSurface / inverseOnSurface）：
-            // 两条都是「从底部升起来的一小条」，形态必须一样，否则用户以为是两种东西
-            shape = Rd.pill,
-            color = MaterialTheme.colorScheme.inverseSurface,
-            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-            tonalElevation = 3.dp,
-            shadowElevation = 8.dp,
-        ) {
-            Text(
-                "再按一次退出",
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-            )
-        }
+    )
     }
     }
 }
