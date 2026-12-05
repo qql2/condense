@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -1911,7 +1912,12 @@ private fun EdgeList(
  */
 @Composable
 private fun EdgeTypeChips(selected: String?, onPick: (String) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    // 五个 chip 一行放不下（M3 的 FilterChip 比手绘胶囊宽）：FlowRow 换行，
+    // 不再出现「第五个被裁掉半截」的横向溢出。
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         EDGE_TYPES.forEach { t ->
             val on = t == selected
             val c = relationColor(t)
