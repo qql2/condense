@@ -3,7 +3,6 @@ package com.qql2.condense.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -434,7 +433,9 @@ private fun OptionRow(tag: String, body: String, selected: Boolean, onClick: () 
     // 快速点几下会读成「界面在闪」。lerp 出来的那一段才让人看清「我选中了它」。
     val sel by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(Motion.FAST, easing = Motion.EASE),
+        // 这条 lerp 出来的是**容器底色**（surface → primaryContainer），属效果量：走 effects 档，
+        // 阻尼 1 不回弹。颜色回弹会像「没做完又弹回来」。
+        animationSpec = Motion.fastEffects(),
         label = "optionSel",
     )
     // 可点行 → M3 ListItem（原来是 Row + 手写 clickable）：56dp 最小高度、

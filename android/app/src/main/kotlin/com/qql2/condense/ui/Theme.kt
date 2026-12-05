@@ -9,7 +9,6 @@ import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -24,9 +23,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import com.qql2.condense.data.NodeStatus
 
 /**
@@ -154,34 +150,26 @@ private val DarkScheme = darkColorScheme(
     surfaceContainerLowest = Color(0xFF0E0E13),
 )
 
-/* ────────────────── M3 字阶（中文行高） ────────────────── */
+/* ────────────────── 字阶 / 形状：不覆盖，走 M3 规范默认 ────────────────── */
 
 /**
- * M3 字阶。字号完全照规范（display 57/45/36、headline 32/28/24、title 22/16/14、
- * body 16/14/12、label 14/12/11），只把**行高按中文放大**：M3 默认行高是给拉丁字母的
- * （1.2~1.4），中文密排会糊成一片，看不清行与行的分界。
+ * 字阶**不覆盖**（2026-12-06 用户裁定）。
  *
- * 字距统一清零：M3 给英文留了 0.1~0.5sp 的字距，中文加了反而松散。
+ * 原来这里有一份 `CondenseTypography`：字号照规范，但把行高按中文放大（bodyLarge 16/26、
+ * bodyMedium 14/22…），并把 title 三档字重抬到 SemiBold、字距清零。理由是「M3 默认行高
+ * 是给拉丁字母的，中文密排会糊」。这个理由本身成立，但它让整套字阶**不再落在 M3 的基线节奏上**：
+ * 组件是 M3 的、尺度是自己的，视觉上就是「像 MD3 又不完全是」。
+ *
+ * 现在删掉覆盖，`MaterialExpressiveTheme` 用规范默认 `Typography`，
+ * `Ty.*`（305 处调用）因为是 `MaterialTheme.typography.X.copy(...)`，**自动跟着回默认**，调用点零改动。
+ *
+ * 代价（已知，不是没想过）：
+ *  - 行高回到 M3 的 1.2~1.4 比例，中文长段落会比现在紧；
+ *  - 字距回到 M3 给拉丁字母留的 0.1~0.5sp，中文会略微松散。
+ * 真机看过之后如果某几档确实读不下去，再**单点**在 `Ty` 里补 lineHeight，不回到整表覆盖。
  */
-private val CondenseTypography = Typography(
-    displayLarge = TextStyle(fontSize = 57.sp, lineHeight = 72.sp, fontWeight = FontWeight.Normal),
-    displayMedium = TextStyle(fontSize = 45.sp, lineHeight = 58.sp, fontWeight = FontWeight.Normal),
-    displaySmall = TextStyle(fontSize = 36.sp, lineHeight = 48.sp, fontWeight = FontWeight.Normal),
-    headlineLarge = TextStyle(fontSize = 32.sp, lineHeight = 44.sp, fontWeight = FontWeight.Normal),
-    headlineMedium = TextStyle(fontSize = 28.sp, lineHeight = 38.sp, fontWeight = FontWeight.Normal),
-    headlineSmall = TextStyle(fontSize = 24.sp, lineHeight = 34.sp, fontWeight = FontWeight.Normal),
-    titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
-    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 26.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
-    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-)
 
-/** M3 形状阶：extraSmall 4 / small 8 / medium 12 / large 16 / extraLarge 28。 */
+/** 形状也不覆盖：`Shapes()` 就是 M3 默认（extraSmall 4 / small 8 / medium 12 / large 16 / extraLarge 28）。 */
 private val CondenseShapes = Shapes()
 
 /**
@@ -219,7 +207,7 @@ fun CondenseTheme(
             colorScheme = scheme,
             motionScheme = MotionScheme.expressive(),
             shapes = CondenseShapes,
-            typography = CondenseTypography,
+            // typography 不传：走 M3 规范默认字阶（见上面「字阶不覆盖」的说明）
             content = content,
         )
     }

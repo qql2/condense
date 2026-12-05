@@ -50,7 +50,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -414,7 +413,8 @@ fun ReviewScreen(
                     // 序号也要滚：换卡时它是「第几张」这件事唯一连续的证据
                     val pos by animateIntAsState(
                         targetValue = idx + 1,
-                        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+                        // 序号是计数（效果量），走 effects 档不回弹。
+                        animationSpec = Motion.baseEffects(),
                         label = "cardPos",
                     )
                     Text(
@@ -437,7 +437,9 @@ fun ReviewScreen(
                 val target = if (queue.isEmpty()) 0f else (idx + if (handled.isNotEmpty()) 0.5f else 0f) / queue.size
                 val prog by animateFloatAsState(
                     targetValue = target,
-                    animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
+                    // 进度条的填充是尺寸变化 → 空间量。M3 自己的 LinearProgressIndicator
+                    // 用的也是 spatial 档（带一点回弹），跟它对齐。
+                    animationSpec = Motion.slowSpatial(),
                     label = "sessionProgress",
                 )
                 LinearProgressIndicator(
@@ -628,7 +630,7 @@ private fun QueuePage(
     // 因为触发它的胶囊现在在底部拇指区、而抽屉本身是浮层，两边不在同一个 run 块里了。
     var showGoals by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay((Motion.STAGGER_MAX * Motion.STAGGER + Motion.FAST).toLong())
+        delay(Motion.STAGGER_SETTLE_MS.toLong())
         settled = true
     }
     // S119：结构从「标题 + 一排选择器 + 列表」改成「标题 + 列表 + 底部拇指区」。
@@ -706,7 +708,6 @@ private fun QueuePage(
                                 key = n.title,
                                 distanceDp = 6f,
                                 enabled = !settled,
-                                durationMs = Motion.FAST,
                             )
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -872,7 +873,7 @@ private fun CardPage(
     // 否则每条都要先透明再淡入（6×20 + 120 = 240ms），滑快半屏全是空的。
     var settled by remember(node.title) { mutableStateOf(false) }
     LaunchedEffect(node.title) {
-        delay((Motion.STAGGER_MAX * Motion.STAGGER + Motion.FAST).toLong())
+        delay(Motion.STAGGER_SETTLE_MS.toLong())
         settled = true
     }
     Box(Modifier.fillMaxSize()) {
@@ -1022,7 +1023,8 @@ private fun QuizPanel(
         // 出题中 → 题目 → 判卷结论，是同一块面板在长内容，淡入淡出比硬切更像"同一处"
         Crossfade(
             targetState = quiz,
-            animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+            // Crossfade 的 animationSpec 是透明度（效果量）→ effects 档。
+            animationSpec = Motion.baseEffects(),
             label = "quizStage",
         ) { state ->
         when (val q = state) {
@@ -1181,7 +1183,9 @@ private fun ReviewItemCard(
     // 瞬间变灰会让人怀疑「是不是没点上」，过渡本身是「已记录」的确认。
     val doneP by animateFloatAsState(
         targetValue = if (done) 1f else 0f,
-        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+        // 这一个值同时驱动 alpha 和 scale（见下面 graphicsLayer）：缩放是空间量，
+        // 走 spatial 档；透明度跟着同一条曲线走，不单独拆一条。
+        animationSpec = Motion.baseSpatial(),
         label = "itemDone",
     )
     // 评完这一下用它染一层档位色（S28）：整行变淡只说清「它退到后面去了」，
@@ -1197,7 +1201,6 @@ private fun ReviewItemCard(
                 key = item.id,
                 distanceDp = 8f,
                 enabled = animate,
-                durationMs = Motion.FAST,
             )
             .washOn(result?.first?.name, washColor)
             .graphicsLayer {
@@ -1276,14 +1279,15 @@ private fun ReviewItemCard(
         // 展开方向从**顶部**长出来（对齐题目那行），收回去也是缩回那一行。
         AnimatedVisibility(
             visible = expanded && !done,
+            // 尺寸展开/收起 → spatial（有回弹）；淡入淡出 → effects（不回弹）。
             enter = expandVertically(
-                animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+                animationSpec = Motion.baseSpatial(),
                 expandFrom = Alignment.Top,
-            ) + fadeIn(tween(Motion.BASE, easing = Motion.EASE)),
+            ) + fadeIn(Motion.baseEffects()),
             exit = shrinkVertically(
-                animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+                animationSpec = Motion.baseSpatial(),
                 shrinkTowards = Alignment.Top,
-            ) + fadeOut(tween(Motion.FAST, easing = Motion.EASE)),
+            ) + fadeOut(Motion.fastEffects()),
         ) {
         Column {
             Spacer(Modifier.height(8.dp))
@@ -1402,8 +1406,8 @@ private fun DonePage(rated: Int, skipped: Int, onFinish: () -> Unit) {
         verticalArrangement = Arrangement.Center,
     ) {
         // 数字滚上去，而不是「啪」地出现：这一页的任务就是把「做了多少」说清楚
-        val ratedAnim by animateIntAsState(rated, tween(Motion.SLOW, easing = Motion.EASE), label = "rated")
-        val skippedAnim by animateIntAsState(skipped, tween(Motion.SLOW, easing = Motion.EASE), label = "skipped")
+        val ratedAnim by animateIntAsState(rated, Motion.slowEffects(), label = "rated")
+        val skippedAnim by animateIntAsState(skipped, Motion.slowEffects(), label = "skipped")
         // 三段错开（S28）：标题 → 数字 → 按钮。这一页只有三个元素，
         // 一起出现像一张静态截图；错开 24ms 就有了「刚结算完」的节奏。
         Text(

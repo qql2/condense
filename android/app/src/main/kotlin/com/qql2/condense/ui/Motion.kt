@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -15,8 +16,11 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,26 +36,43 @@ import kotlinx.coroutines.delay
 /**
  * 动效的**唯一规格表**（S27 立，S28 补齐原语）。
  *
- * 用户的原话是「先有动画，后面再做减法」——所以这一版的目标是把「该有的反馈」
- * 都补上，而不是每个地方各自发明一个时长。时长一散，后面做减法时会发现
- * 每个界面都有自己的手感，减不动。
+ * ## 2026-12-06 用户裁定：规格改从 `MaterialTheme.motionScheme` 取
  *
- * 三个档位足够：
- * - [FAST] 120ms：按压、勾选、开关这种「瞬间回应」
- * - [BASE] 220ms：出现/消失、面板展开这种「一段动作」
- * - [SLOW] 320ms：整块内容进场（抽屉、卡片翻面）
+ * 原来这里是三个写死的时长（[FAST] 120 / [BASE] 220 / [SLOW] 320）+ 一条自定义缓动。
+ * 主题里明明装了 `MotionScheme.expressive()`，但全库 **78 处**引用的都是这张表，
+ * motionScheme 除主题那一行声明外一次都没被读过——等于 Expressive 的动效方案整条被绕开。
+ * 结果就是「组件是 M3E 的、手感是自己的」。
  *
- * 缓动只用一条：起步快、收尾慢。Compose 自带的 linear/ease-in 在短时长里会显得发木。
+ * 现在 `Motion` 只做**分档映射**，规格本身交给主题：
+ *
+ * | 档位 | 空间（位移/缩放/尺寸） | 效果（透明度/颜色/计数） |
+ * |---|---|---|
+ * | fast | [fastSpatial] | [fastEffects] |
+ * | base | [baseSpatial] | [baseEffects] |
+ * | slow | [slowSpatial] | [slowEffects] |
+ *
+ * **空间 vs 效果怎么选**：M3 的规矩是「位置、尺寸、缩放走 spatial；透明度、颜色走 effects」。
+ * 两者都是弹簧，区别在阻尼：spatial 有回弹（Expressive 的"活气"来自这里），
+ * effects 阻尼为 1 不回弹——颜色和透明度回弹会像没做完。
+ *
+ * 泛型 `<T>` 是必须的：同一个档位要喂给 `Float` / `Color` / `Int` / `IntOffset` / `IntSize`
+ * 五种动画目标，`spring<T>` 靠 `TwoWayConverter` 适配，不是只有 Float 能用。
+ *
+ * ## 仍然写死的两处（都有理由）
+ *
+ * 1. [STAGGER] / [STAGGER_MAX] / [STAGGER_SETTLE_MS]：交错进场的**间隔**和「等它播完」的
+ *    delay 预算。motionScheme 是弹簧、没有时长可读，这几个数只能自己给。
+ * 2. [EASE] + `AnimSpeed.ms()`：脑图有用户可调的「慢/标准/快」三档，
+ *    它同时缩放弹簧刚度和 tween 时长（见 [AnimSpeed]）。motionScheme 没有「倍率」这个概念，
+ *    套上去等于把那个设置删掉。所以脑图那 7 处继续用 tween。
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 object Motion {
-    const val FAST = 120
-    const val BASE = 220
-    const val SLOW = 320
 
     /**
      * 交错进场的间隔。列表一次性出现会「糊」成一片，错开一点才看得出「一条一条来的」。
      *
-     * 为什么是 20ms（S29 从 24 调下来）：一屏 6 条走完是 120ms，正好等于 [FAST] 一档。
+     * 为什么是 20ms（S29 从 24 调下来）：一屏 6 条走完是 120ms。
      * 上一版 8 条 × 24ms 加上 220ms 淡入要 412ms——用户的原话是「还没加载出来」。
      */
     const val STAGGER = 20
@@ -62,36 +83,67 @@ object Motion {
      */
     const val STAGGER_MAX = 6
 
-    /** 起步快、收尾慢。短时长里比 Material 默认的更容易读成「动作」而不是「渐变」。 */
-    val EASE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-
-    fun fast() = tween<Float>(FAST, easing = EASE)
-    fun base() = tween<Float>(BASE, easing = EASE)
-    fun slow() = tween<Float>(SLOW, easing = EASE)
-
-    /** 需要一点回弹时用它（抽屉落位、卡片放大）。阻尼偏大，别晃。 */
-    fun springy() = spring<Float>(
-        dampingRatio = Spring.DampingRatioLowBouncy,
-        stiffness = Spring.StiffnessMediumLow,
-    )
+    /**
+     * 一屏交错全部到位的**估算**预算，给「等它播完再干别的」的 `delay` 用。
+     *
+     * 弹簧没有固定时长，这个数是「最慢一档也该收住了」的保守上界，不是精确值。
+     * 原来这里是 `STAGGER_MAX * STAGGER + FAST`（= 140ms），现在弹簧收尾比 120ms 的 tween 长，
+     * 沿用 140 会让「完成页」在最后一条还在飘的时候就出来。
+     */
+    const val STAGGER_SETTLE_MS = STAGGER_MAX * STAGGER + 320
 
     /**
-     * 吸附/落位用：**几乎不回弹**。抽屉换档、进度条追平这类「机械件归位」的动作
-     * 不该有弹性——它不是在被人扔出去，是在找位置。
+     * M3 的标准缓动（`EasingTokens.StandardCubicBezierEasing`）——起步快、收尾慢。
+     *
+     * **只给脑图的 [AnimSpeed] 缩放那几处 tween 用**。其余全部走 motionScheme 的弹簧，
+     * 弹簧自己带缓动，不需要这条。
+     */
+    val EASE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+    // ── 空间：位移 / 缩放 / 尺寸。有回弹。 ──
+
+    @Composable
+    @ReadOnlyComposable
+    fun <T> fastSpatial(): FiniteAnimationSpec<T> = MaterialTheme.motionScheme.fastSpatialSpec()
+
+    @Composable
+    @ReadOnlyComposable
+    fun <T> baseSpatial(): FiniteAnimationSpec<T> = MaterialTheme.motionScheme.defaultSpatialSpec()
+
+    @Composable
+    @ReadOnlyComposable
+    fun <T> slowSpatial(): FiniteAnimationSpec<T> = MaterialTheme.motionScheme.slowSpatialSpec()
+
+    // ── 效果：透明度 / 颜色 / 计数。阻尼 1，不回弹。 ──
+
+    @Composable
+    @ReadOnlyComposable
+    fun <T> fastEffects(): FiniteAnimationSpec<T> = MaterialTheme.motionScheme.fastEffectsSpec()
+
+    @Composable
+    @ReadOnlyComposable
+    fun <T> baseEffects(): FiniteAnimationSpec<T> = MaterialTheme.motionScheme.defaultEffectsSpec()
+
+    @Composable
+    @ReadOnlyComposable
+    fun <T> slowEffects(): FiniteAnimationSpec<T> = MaterialTheme.motionScheme.slowEffectsSpec()
+
+    /**
+     * 「机械件归位」：换档、吸附这类**不该有弹性**的动作。
+     *
+     * **这一档故意不套 motionScheme。** 它的原话是「几乎不回弹——它不是在被人扔出去，
+     * 是在找位置」。motionScheme 的三个 spatial 档阻尼都在 0.8 左右（都有回弹），
+     * 三个 effects 档阻尼是 1（不弹）但语义是给颜色/透明度的，拿来驱动尺寸变化是误用。
+     * 也就是说 M3E **没有**「不反弹的空间归位」这一档。
+     *
+     * 用在节点抽屉的多档切换（`NodeSheet` 的 `height.animateTo`）——那个抽屉的档位判据
+     * 在 `sheet/SheetMath`，是三轮调参调出来的，UI-M3.md 已声明不在迁移范围。
+     * 换成 `baseSpatial` 会给它加上回弹，那是手感变更，不是"回到规范"。
      */
     fun settle() = spring<Float>(
         dampingRatio = 0.9f,
         stiffness = Spring.StiffnessMediumLow,
     )
-
-    /**
-     * 「弹上来」用的弹簧（抽屉进场）。
-     *
-     * 和 [springy] 的区别是刚度：那个是机械件归位（慢、稳），这个是**一整块面板被推上来**。
-     * 刚度 1200 + 阻尼 0.72 大约 190ms 到位，末尾有一下很小的回弹——
-     * 这一下就是「弹」的来源。换成 tween 无论多快都只是「滑」。
-     */
-    fun popUp() = spring<Float>(dampingRatio = 0.72f, stiffness = 1200f)
 }
 
 /**
@@ -110,9 +162,11 @@ fun Modifier.pressScale(
     enabled: Boolean = true,
 ): Modifier = composed {
     val pressed by interactionSource.collectIsPressedAsState()
+    // 缩放是空间量：按下要立刻给反馈（fast），松开让它弹回来（base，带一点回弹）。
+    val spec = if (pressed) Motion.fastSpatial<Float>() else Motion.baseSpatial<Float>()
     val scale by animateFloatAsState(
         targetValue = if (enabled && pressed) pressedScale else 1f,
-        animationSpec = if (pressed) Motion.fast() else Motion.springy(),
+        animationSpec = spec,
         label = "pressScale",
     )
     graphicsLayer {
@@ -126,20 +180,20 @@ fun Modifier.pressScale(
  *
  * `shown` 由调用方在 `LaunchedEffect` 里翻成 true，这样「进场」和「数据到齐」
  * 是两件事——列表项先量好再动，不会一边加载一边抖。
+ *
+ * **时长不再由调用方给**：原来这里有 `durationMs` / `delayMs` 两个参数，
+ * 现在交给 motionScheme 的 base spatial 档。调用方还想调快慢的话，
+ * 调的是 [staggerIn] 的交错层数，不是时长——时长一旦散到各调用点，
+ * 做减法时就没法一键调了（S27 的原话）。
  */
 @Composable
 fun Modifier.enterFrom(
     shown: Boolean,
     distanceDp: Float = 10f,
-    delayMs: Int = 0,
-    durationMs: Int = Motion.BASE,
 ): Modifier {
     val p by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(
-            (durationMs + delayMs).coerceAtMost(520),
-            easing = Motion.EASE,
-        ),
+        animationSpec = Motion.baseSpatial<Float>(),
         label = "enterFrom",
     )
     return graphicsLayer {
@@ -168,7 +222,7 @@ fun Modifier.slideUpFrom(progress: () -> Float, travelPx: () -> Float): Modifier
  * 横向进场：从右侧推进来。给「换了一页同类内容」用（下一张复习卡）。
  *
  * 为什么只有**进场**、没有退场：复习卡的内容来自外层状态（todo / handled / results），
- * 用 `AnimatedContent` 做双向转场时，退场中的旧卡片会在那 220ms 里读到**新卡**的
+ * 用 `AnimatedContent` 做双向转场时，退场中的旧卡片会在那段时间里读到**新卡**的
  * `cardTodo`，于是旧卡瞬间变成新卡的内容再滑出去——看着像闪了一下。
  * 换页本来也只有「下一张」一个方向，进去就够了。
  */
@@ -176,7 +230,7 @@ fun Modifier.slideUpFrom(progress: () -> Float, travelPx: () -> Float): Modifier
 fun Modifier.enterFromX(shown: Boolean, distanceDp: Float = 26f): Modifier {
     val p by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+        animationSpec = Motion.baseSpatial<Float>(),
         label = "enterFromX",
     )
     return graphicsLayer {
@@ -206,7 +260,6 @@ fun Modifier.staggerIn(
     key: Any? = Unit,
     distanceDp: Float = 8f,
     enabled: Boolean = true,
-    durationMs: Int = Motion.BASE,
 ): Modifier {
     // **remember 的 key 必须带上 enabled**（S43）：
     // 只按 key 记的话，`enabled` 从 true 变 false 时 remember 不会重算，
@@ -222,7 +275,7 @@ fun Modifier.staggerIn(
         if (wait > 0) delay(wait.toLong())
         shown = true
     }
-    return enterFrom(shown, distanceDp = distanceDp, durationMs = durationMs)
+    return enterFrom(shown, distanceDp = distanceDp)
 }
 
 /**
@@ -236,7 +289,7 @@ fun Modifier.staggerIn(
 fun Modifier.popIn(shown: Boolean, from: Float = 0.92f): Modifier {
     val p by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
+        animationSpec = Motion.baseSpatial<Float>(),
         label = "popIn",
     )
     return graphicsLayer {
@@ -247,7 +300,7 @@ fun Modifier.popIn(shown: Boolean, from: Float = 0.92f): Modifier {
 }
 
 /**
- * 一次性染色：`trigger` 变成**新值**的那一下铺一层 [color]，然后 500ms 淡掉。
+ * 一次性染色：`trigger` 变成**新值**的那一下铺一层 [color]，然后淡掉。
  *
  * 为什么要这个：评分之后条目会整体变淡（「退到后面去」），但「变淡」只说清了
  * 「它不再是当前项」，说不出「你点的是哪一档」。染的那一下用的是档位色，
@@ -260,15 +313,16 @@ fun Modifier.washOn(
     trigger: Any?,
     color: Color,
     peak: Float = 0.16f,
-    durationMs: Int = 520,
 ): Modifier {
     val a = remember { Animatable(0f) }
     var prev by remember { mutableStateOf(trigger) }
+    // 规格在组合期读好：LaunchedEffect 的块不是 Composable，里面读不到 MaterialTheme。
+    val spec = Motion.slowEffects<Float>()
     LaunchedEffect(trigger) {
         if (prev == trigger) return@LaunchedEffect
         prev = trigger
         a.snapTo(peak)
-        a.animateTo(0f, tween(durationMs, easing = Motion.EASE))
+        a.animateTo(0f, spec)
     }
     return drawBehind {
         val v = a.value
@@ -285,6 +339,11 @@ fun Modifier.washOn(
  *
  * 位移取**屏宽的 1/10**（不是固定 dp）：转场是「换了一页」，位移该随屏幕走；
  * 固定 dp 在大屏上会小到看不出方向。
+ *
+ * **规格只能在这里写死**：`AnimatedContent` 的 `transitionSpec` 是个普通 lambda，
+ * 不是 Composable，读不到 `MaterialTheme.motionScheme`。这一处保留 tween + [Motion.EASE]
+ * （M3 标准缓动），值与 motionScheme 的 default 档对齐。要跟着主题走的话，
+ * 得把调用点改成在组合期先取好 spec 再传进来——目前只有这一处，先不做。
  */
 fun <S> slideFade(
     rank: (S) -> Int,
@@ -293,11 +352,11 @@ fun <S> slideFade(
     val dir = if (forward) 1 else -1
     // 位移的 spec 是 IntOffset（按像素算的），淡入淡出的是 Float——两套不能混用，
     // 类型写错会在编译期报「expected FiniteAnimationSpec<IntOffset>」。
-    val slide = tween<IntOffset>(Motion.BASE, easing = Motion.EASE)
-    val slowSlide = tween<IntOffset>(Motion.FAST, easing = Motion.EASE)
+    val slide = tween<IntOffset>(220, easing = Motion.EASE)
+    val slowSlide = tween<IntOffset>(120, easing = Motion.EASE)
     val enter = slideInHorizontally(slide) { full -> dir * full / 10 } +
-        fadeIn(tween(Motion.BASE, easing = Motion.EASE))
+        fadeIn(tween(220, easing = Motion.EASE))
     val exit = slideOutHorizontally(slowSlide) { full -> -dir * full / 12 } +
-        fadeOut(tween(Motion.FAST, easing = Motion.EASE))
+        fadeOut(tween(120, easing = Motion.EASE))
     enter togetherWith exit
 }

@@ -1,7 +1,6 @@
 package com.qql2.condense.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -236,7 +235,7 @@ fun ActionPill(
     enabled: Boolean = true,
     /** 图标。**不要**把「＋」写进 [text]——字符图标读屏念不出来，也没有 M3 的尺寸规范。 */
     leadingIcon: ImageVector? = null,
-    /** 挂 `pressScale` / `staggerIn` 这类动效修饰符用；药丸自己的 36dp 高度在它之后叠加。 */
+    /** 挂 `pressScale` / `staggerIn` 这类动效修饰符用；药丸自己的高度在它之后叠加。 */
     modifier: Modifier = Modifier,
 ) {
     // S134：药丸按钮内部**永不换行**。底栏变窄时换行会把整条栏顶高一截，
@@ -253,22 +252,24 @@ fun ActionPill(
             overflow = TextOverflow.Ellipsis,
         )
     }
-    // 视觉高度 36dp，但 M3 的 Button 自带 minimumInteractiveComponentSize()：
-    // 命中区仍是 48dp，规则 7 不靠这个高度成立。
+    // 高度**不再压到 36dp**（2026-12-06 用户裁定）：原来为了省底栏空间把 M3 Button 的
+    // 默认 40dp 压到 36dp，命中区靠 `minimumInteractiveComponentSize()` 仍是 48dp 所以合规，
+    // 但整排按钮看起来比规范小一号——「组件是 M3 的、尺度是自己的」就是从这种地方来的。
+    // 现在交回 M3 Button 自己决定高度；底栏要压高度时改的是那一处容器的间距，不是全局按钮。
     when (tone) {
         PillTone.NORMAL -> FilledTonalButton(
             onClick = onClick,
             enabled = enabled,
             shape = Rd.pill,
             contentPadding = ButtonDefaults.ContentPadding,
-            modifier = modifier.height(36.dp),
+            modifier = modifier,
         ) { label() }
 
         PillTone.PRIMARY -> Button(
             onClick = onClick,
             enabled = enabled,
             shape = Rd.pill,
-            modifier = modifier.height(36.dp),
+            modifier = modifier,
         ) { label() }
 
         PillTone.DANGER -> OutlinedButton(
@@ -278,7 +279,7 @@ fun ActionPill(
             colors = ButtonDefaults.outlinedButtonColors(
                 contentColor = MaterialTheme.colorScheme.error,
             ),
-            modifier = modifier.height(36.dp),
+            modifier = modifier,
         ) { label() }
     }
 }
@@ -306,7 +307,9 @@ fun ConfirmAction(
     }
     val color by animateColorAsState(
         if (armed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        tween(Motion.FAST, easing = Motion.EASE),
+        // 颜色 = 效果量，走 effects 档（不回弹）。原来的 tween(120ms) 是「瞬间回应」，
+        // 对应 motionScheme 的 fast 一档。
+        Motion.fastEffects(),
         label = "confirmActionColor",
     )
     TextButton(

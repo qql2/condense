@@ -131,6 +131,23 @@ import kotlinx.coroutines.launch
  *
  * 不同：触感。点击给 `SEGMENT_TICK`，这是原生才有的反馈通道。
  */
+
+/**
+ * 脑图动画的基准时长（毫秒）。
+ *
+ * **这一组故意不套 `MaterialTheme.motionScheme`**（2026-12-06 裁定）。
+ * 脑图有用户可调的「慢 / 标准 / 快」三档（[AnimSpeed]），它同时缩放**弹簧刚度**和
+ * **tween 时长**——「只改 tween 会出现节点慢慢挪、光圈已经亮完了；只改 spring 又会反过来」，
+ * 这是 [AnimSpeed] 自己的文档里写死的理由。motionScheme 是弹簧规格、没有「倍率」这个概念，
+ * 套上去等于把那个设置删掉。
+ *
+ * 所以这里保留 tween + [Motion.EASE]（M3 标准缓动），数值与原来 Motion 的三档一致。
+ * 全库其它 30 处已经改走 motionScheme，只有脑图这 7 处留着。
+ */
+private const val MAP_FAST = 120
+private const val MAP_BASE = 220
+private const val MAP_SLOW = 320
+
 @Composable
 fun BrainScreen(
     nodes: List<CondenseNode>,
@@ -341,7 +358,7 @@ fun BrainScreen(
     // 用「缩小 + 压暗」表达「它退到后面去了」，不撒谎。
     val pushBackAnim by animateFloatAsState(
         targetValue = if (sheetVisible) 1f else 0f,
-        animationSpec = tween(animSpeed.ms(Motion.SLOW), easing = Motion.EASE),
+        animationSpec = tween(animSpeed.ms(MAP_SLOW), easing = Motion.EASE),
         label = "mapPushBack",
     )
     // 手指拉着的时候，地图的退后也跟着手指——否则「抽屉才露一寸，图已经缩到底」，
@@ -355,13 +372,13 @@ fun BrainScreen(
         if (lastZoom == zoom) return@LaunchedEffect
         lastZoom = zoom
         zoomFocus.snapTo(0f)
-        zoomFocus.animateTo(1f, tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE))
+        zoomFocus.animateTo(1f, tween(animSpeed.ms(MAP_BASE), easing = Motion.EASE))
     }
     // 按压光晕：按下快亮、松开慢熄。慢熄是留给「按下即导航」那条路——
     // 节点已经飞走了，光圈还跟着它走一段，才看得出「飞的是我刚点的那个」。
     LaunchedEffect(pressTitle) {
         if (pressTitle != null) pressGlow.snapTo(1f)
-        else pressGlow.animateTo(0f, tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE))
+        else pressGlow.animateTo(0f, tween(animSpeed.ms(MAP_BASE), easing = Motion.EASE))
     }
 
     // 抽屉合上时必须通知外面放开顶部分页——不然「开着抽屉翻到复习页、再想滑回脑图」
@@ -1581,10 +1598,10 @@ fun BrainScreen(
             AnimatedVisibility(
                 // S93：颜色现在也是**节点描边**的语义，所以它是常驻编码，不再跟着线色开关走
                 visible = layers.legend,
-                enter = fadeIn(tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE)) +
-                    expandVertically(tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE)),
-                exit = fadeOut(tween(animSpeed.ms(Motion.FAST), easing = Motion.EASE)) +
-                    shrinkVertically(tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE)),
+                enter = fadeIn(tween(animSpeed.ms(MAP_BASE), easing = Motion.EASE)) +
+                    expandVertically(tween(animSpeed.ms(MAP_BASE), easing = Motion.EASE)),
+                exit = fadeOut(tween(animSpeed.ms(MAP_FAST), easing = Motion.EASE)) +
+                    shrinkVertically(tween(animSpeed.ms(MAP_BASE), easing = Motion.EASE)),
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),

@@ -21,7 +21,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
@@ -1259,7 +1258,8 @@ private fun Stat(label: String, value: String) {
 private fun StatNum(label: String, value: Int) {
     val v by animateIntAsState(
         targetValue = value,
-        animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
+        // 数字滚上去是效果量（没有空间位移），走 effects 档不回弹。
+        animationSpec = Motion.slowEffects(),
         label = "stat_$label",
     )
     Stat(label, "$v")

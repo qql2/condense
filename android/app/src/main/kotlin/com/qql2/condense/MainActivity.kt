@@ -18,7 +18,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.core.tween
 import android.os.Build
 import android.view.WindowManager
 import androidx.compose.foundation.layout.WindowInsets
@@ -395,14 +394,15 @@ private fun NavItem(
 ) {
     val tint by animateColorAsState(
         if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        tween(Motion.FAST, easing = Motion.EASE),
+        // 图标色 / 药丸底色都是效果量 → effects 档，不回弹。
+        Motion.fastEffects(),
         label = "navTint",
     )
     // 选中的药丸只包图标、不包标签：整块高亮会让"当前页"和"按钮"变成同一个形状，
     // 而这一排东西既是按钮又是状态，两个语义得分开画
     val pill by animateColorAsState(
         if (selected) Surface2.accent() else Color.Transparent,
-        tween(Motion.FAST, easing = Motion.EASE),
+        Motion.fastEffects(),
         label = "navPill",
     )
     Column(
@@ -1135,10 +1135,11 @@ private fun AppRoot(
         // 收起之后输入区直接贴住键盘，屏幕也省下一整条给正文。
         AnimatedVisibility(
             visible = !imeVisible,
-            enter = fadeIn(tween(Motion.FAST, easing = Motion.EASE)) +
-                slideInVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
-            exit = fadeOut(tween(Motion.FAST, easing = Motion.EASE)) +
-                slideOutVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
+            // 透明度走 effects（不回弹），位移走 spatial（有回弹）——M3 的分工。
+            enter = fadeIn(Motion.fastEffects()) +
+                slideInVertically(Motion.baseSpatial()) { it },
+            exit = fadeOut(Motion.fastEffects()) +
+                slideOutVertically(Motion.baseSpatial()) { it },
         ) {
             CondenseNavBar(
                 tabs = visibleScreens,

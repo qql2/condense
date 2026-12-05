@@ -62,7 +62,7 @@ fun QualityScreen(
     // 进场窗口（S29）：和复习列表同一条规矩——只给第一屏，划进来的一律直接出现。
     var settled by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay((Motion.STAGGER_MAX * Motion.STAGGER + Motion.FAST).toLong())
+        delay(Motion.STAGGER_SETTLE_MS.toLong())
         settled = true
     }
 
@@ -128,7 +128,7 @@ fun QualityScreen(
                         // 交错进场 + 让位动画（S28）：忽略掉一条之后它是「消失」，
                         // 默认实现让剩下的卡片瞬移补位，看着像列表抖了一下。
                         modifier = Modifier
-                            .staggerIn(i, key = p.id, enabled = !settled, durationMs = Motion.FAST)
+                            .staggerIn(i, key = p.id, enabled = !settled)
                             .animateItem(),
                         onDismiss = { id ->
                             scope.launch {

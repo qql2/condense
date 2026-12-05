@@ -280,6 +280,11 @@ fun NodeSheet(
     // 位移几乎看不见，剩下的就只有透明度变化——用户的原话是「我看抽屉怎么是渐变展现的」。
     // 现在位移 = 抽屉自己的高度 + 24dp 余量，弹簧刚度 1200（约 190ms 到位，末尾一下回弹）。
     val enter = remember { Animatable(0f) }
+    // 规格在组合期读好：`LaunchedEffect` 的块不是 Composable，里面读不到 MaterialTheme。
+    // `enter` 驱动的是 slideUpFrom 的 translationY（整块抽屉的位移）→ 空间量，走 spatial 档。
+    // 进场用 fast（"弹上来"要脆），退场用 base。
+    val enterSpec = Motion.fastSpatial<Float>()
+    val exitSpec = Motion.baseSpatial<Float>()
     LaunchedEffect(visible, openProgress) {
         if (openProgress != null) {
             // 跟手阶段：进度就是手指，snapTo 不产生动画
@@ -287,9 +292,9 @@ fun NodeSheet(
             enter.snapTo(openProgress.coerceIn(0f, 1f))
         } else if (visible) {
             closing = false
-            enter.animateTo(1f, Motion.popUp())
+            enter.animateTo(1f, enterSpec)
         } else {
-            enter.animateTo(0f, tween(Motion.BASE, easing = Motion.EASE))
+            enter.animateTo(0f, exitSpec)
         }
     }
 
@@ -448,6 +453,10 @@ fun NodeSheet(
         }
     }
 
+    // 松手吸附的规格在组合期读好：`onPostFling` 是 suspend 回调、不是 Composable，
+    // 里面读不到 MaterialTheme。**不加进 remember 的 key**——motionScheme 的弹簧参数
+    // 不随主题色变，加进去只会让这个对象每次重组都重建。
+    val flingSettleSpec = Motion.fastSpatial<Float>()
     val contentNested = remember(hs, snap) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -491,13 +500,14 @@ fun NodeSheet(
 
             /**
              * 松手吸附（S23）：滑到一半松手，两栏不能停在半截——那看着像卡住了。
-             * 过半 → 收；不过半 → 露。140ms 走完，比之前的 160ms 略快：
-             * 跟手位移已经把「方向」说清楚了，收尾快一点才不像在等着动画播完。
+             * 过半 → 收；不过半 → 露。跟手位移已经把「方向」说清楚了，
+             * 收尾快一点才不像在等着动画播完 → 用 motionScheme 的 fast spatial 档
+             * （原来是写死的 `tween(140)`）。
              */
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 val target = if (headerCollapse > 0.5f) 1f else 0f
                 if (headerCollapse != target) {
-                    animate(headerCollapse, target, animationSpec = tween(140)) { v, _ ->
+                    animate(headerCollapse, target, animationSpec = flingSettleSpec) { v, _ ->
                         headerCollapse = v
                     }
                 }

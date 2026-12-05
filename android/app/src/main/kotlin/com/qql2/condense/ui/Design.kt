@@ -1,5 +1,6 @@
 package com.qql2.condense.ui
 
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -58,27 +59,38 @@ object Sp {
 }
 
 /**
- * M3 形状阶。取值直接对齐 [androidx.compose.material3.Shapes]：
- * small 8 / medium 12 / large 16 / full 999。
+ * 形状。**不再自己写死 dp**，改成从 [androidx.compose.material3.Shapes] 读（2026-12-06 用户裁定）。
  *
- * 组件层如果能拿到 `MaterialTheme.shapes` 就直接用它；这里给**非 Composable 上下文**
- * （`Modifier` 扩展、Canvas、remember 之外的地方）一个同值的静态出口。
+ * 原来这里是四个写死的 `RoundedCornerShape(16/12/8/999.dp)`，取值「碰巧」等于 M3 的
+ * large / medium / small，但主题一换形状阶（比如开 Expressive 的更圆一档）它们不跟着走——
+ * 全库 `MaterialTheme.shapes` 只被引用了 2 次，等于形状阶整条被绕开了。
+ *
+ * 现在 `Rd` 只是**别名层**：名字留着（83 处调用点不用改），取值来自主题。
+ * 唯一没有对应 token 的是 [pill]：M3 的 `Shapes` 里没有「全圆角」这一档，
+ * 组件自己用的是 `RoundedCornerShape(percent = 50)`，这里跟它对齐。
+ *
+ * 全部是 `@Composable @ReadOnlyComposable` getter：调用点都在 Composable 里（已逐个核过）。
  */
 object Rd {
-    /** 卡片：M3 large */
-    val card = RoundedCornerShape(16.dp)
+    /** 卡片：M3 large（默认 16dp） */
+    val card: CornerBasedShape
+        @Composable @ReadOnlyComposable get() = MaterialTheme.shapes.large
 
-    /** 卡片里的内嵌块：M3 medium */
-    val inner = RoundedCornerShape(12.dp)
+    /** 卡片里的内嵌块：M3 medium（默认 12dp） */
+    val inner: CornerBasedShape
+        @Composable @ReadOnlyComposable get() = MaterialTheme.shapes.medium
 
-    /** 小控件（标签、输入框）：M3 small */
-    val small = RoundedCornerShape(8.dp)
+    /** 小控件（标签、输入框）：M3 small（默认 8dp） */
+    val small: CornerBasedShape
+        @Composable @ReadOnlyComposable get() = MaterialTheme.shapes.small
 
-    /** 药丸：M3 full */
-    val pill = RoundedCornerShape(999.dp)
+    /** 药丸：M3 的 full —— `Shapes` 里没有这一档，组件内部用的是 percent = 50 */
+    val pill: CornerBasedShape
+        @Composable @ReadOnlyComposable get() = RoundedCornerShape(percent = 50)
 
-    /** 底部抽屉：只有上边两个角是圆的（抽屉从底边升起来，下边没有角） */
-    val sheetTop = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    /** 最小一档：M3 extraSmall（默认 4dp），给以前写死 6dp / 8dp 的小圆角用 */
+    val tiny: CornerBasedShape
+        @Composable @ReadOnlyComposable get() = MaterialTheme.shapes.extraSmall
 }
 
 /**
