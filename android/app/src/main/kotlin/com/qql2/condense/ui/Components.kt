@@ -2,28 +2,38 @@ package com.qql2.condense.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.border
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.unit.sp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,29 +44,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.ui.unit.Dp
 
 /**
- * 组件基元（S41）。
+ * 组件基元（M3 重构）。
  *
- * ## 为什么先做这几个
+ * ## 为什么这些是 M3 组件而不是「长得像 M3 的自绘」
  *
- * 改之前：43 个 `Card` 各配各的底色、152 处 `labelSmall`、圆角 10 种。
- * 割裂感不是"设计风格不统一"，是**每一处都在重新决定一次**。
- * 这里把最常用的四种收成全系统唯一的实现，新页面直接拿来用，不再做选择题。
+ * 以前这里是自己排的 `Surface` + `Row` + 手写 `clickable`：外观能对齐，
+ * 但**行为和语义对不齐**——没有 M3 的最小点击目标、没有 role、没有 M3 的状态层
+ * （hover / focus / pressed / dragged 各自的透明度），读屏用户听到的是一串无名按钮。
+ *
+ * 现在每个基元都换成 material3 1.5.0 的真实组件（[Card] / [ListItem] / [Button] /
+ * [FilledTonalButton] / [OutlinedButton] / [FilterChip] / [HorizontalDivider]），
+ * 语义、点击目标、涟漪、禁用态都由规范保证。
+ *
+ * 调用点签名**没变**：17k 行界面不需要为了换底层而改一遍。
  */
 
 /**
  * 卡片。**全系统只有这一种卡片**：一个标题、一句说明、一块内容。
  *
- * - 标题行永远在同一高度（哪怕没有 trailing），一排卡片扫下去标题是对齐的；
- * - 底色固定 [Surface2.card]（比背景亮一点），靠边界分层而不是阴影 —— 深色下阴影是脏的；
- * - 圆角固定 [Rd.card]，内边距固定 [Sp.cardPad]。
+ * - 底色固定 [Surface2.card]（M3 surfaceContainerLow），靠容器角色分层而不是阴影；
+ * - 圆角走 M3 形状阶，内边距固定 [Sp.cardPad]；
+ * - 标题行永远在同一高度（哪怕没有 trailing），一排卡片扫下去标题是对齐的。
  */
 @Composable
 fun SectionCard(
@@ -66,10 +79,11 @@ fun SectionCard(
     trailing: @Composable RowScope.() -> Unit = {},
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-    Surface(
+    Card(
         modifier = modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = Sp.xs),
         shape = Rd.card,
-        color = Surface2.card(),
+        colors = CardDefaults.cardColors(containerColor = Surface2.card()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(Modifier.padding(Sp.cardPad)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -96,8 +110,8 @@ fun SectionCard(
 /**
  * 一行。列表里的最小单位，三处统一：左边标题 + 可选说明，右边一个"动作或状态"。
  *
- * 以前这些行散在 5 个文件里，字号、行高、垂直内边距各不相同，
- * 结果同一屏里出现三种行高——滚起来像两个应用拼在一起。
+ * 底层是 M3 [ListItem]：它自带 56dp 最小高度、headline/supportingText 的字阶和
+ * 容器色——以前这些是每个文件各写一遍的，结果同一屏里出现三种行高。
  */
 @Composable
 fun RowItem(
@@ -107,27 +121,26 @@ fun RowItem(
     onClick: (() -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(vertical = Sp.sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
+    ListItem(
+        headlineContent = {
             Text(title, style = Ty.row(), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (hint != null) {
-                Text(hint, style = Ty.caption(), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        trailing()
-    }
+        },
+        supportingContent = hint?.let {
+            { Text(it, style = Ty.caption(), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        },
+        trailingContent = { Row(verticalAlignment = Alignment.CenterVertically) { trailing() } },
+        // 可点行 = ListItem + clickable：M3 规范里点击语义由 clickable 给，容器自己不带
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }
 
 /**
  * 药丸按钮。全系统所有"小动作"都是它——不要再用裸 Text + clickable。
  *
- * 三种语气：普通（灰底）、主操作（主色底）、危险（错误色描边）。
+ * 三种语气：普通（tonal）、主操作（filled）、危险（error outlined）。
  * 语气不是装饰：**同一个动作在所有页面里必须同一种语气**，
  * 否则用户得每次重新判断"这个红字会不会删东西"。
  */
@@ -140,40 +153,41 @@ fun ActionPill(
     tone: PillTone = PillTone.NORMAL,
     enabled: Boolean = true,
 ) {
-    // 禁用态必须**连底色一起退**（S86）。改之前只把文字降到 50%，
-    // 主色底仍是满饱和——看着就是一个能点的主按钮，点了没反应。
-    val bg = when {
-        !enabled -> when (tone) {
-            PillTone.PRIMARY -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-            PillTone.DANGER -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
-            PillTone.NORMAL -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-        }
-        tone == PillTone.NORMAL -> MaterialTheme.colorScheme.surfaceVariant
-        tone == PillTone.PRIMARY -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.errorContainer
-    }
-    val fg = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-        tone == PillTone.PRIMARY -> MaterialTheme.colorScheme.onPrimary
-        tone == PillTone.DANGER -> MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Box(
-        Modifier
-            .background(bg, Rd.pill)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-    ) {
+    // S134：药丸按钮内部**永不换行**。底栏变窄时换行会把整条栏顶高一截，
+    // 主次位置全乱；宁可用省略号。所有 ActionPill 共用这一道兜底。
+    val label: @Composable () -> Unit = {
         Text(
             text,
-            style = MaterialTheme.typography.labelMedium,
-            color = fg,
-            // S134：药丸按钮内部**永不换行**。底栏变窄时换行会把整条栏顶高一截，
-            // 主次位置全乱；宁可用省略号。所有 ActionPill 共用这一道兜底。
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+    when (tone) {
+        PillTone.NORMAL -> FilledTonalButton(
+            onClick = onClick,
+            enabled = enabled,
+            shape = Rd.pill,
+            contentPadding = ButtonDefaults.ContentPadding,
+            modifier = Modifier.height(36.dp),
+        ) { label() }
+
+        PillTone.PRIMARY -> Button(
+            onClick = onClick,
+            enabled = enabled,
+            shape = Rd.pill,
+            modifier = Modifier.height(36.dp),
+        ) { label() }
+
+        PillTone.DANGER -> OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            shape = Rd.pill,
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = MaterialTheme.colorScheme.error,
+            ),
+            modifier = Modifier.height(36.dp),
+        ) { label() }
     }
 }
 
@@ -203,25 +217,27 @@ fun ConfirmAction(
         tween(Motion.FAST, easing = Motion.EASE),
         label = "confirmActionColor",
     )
-    Text(
-        if (armed) confirmLabel else label,
-        style = MaterialTheme.typography.labelSmall,
-        color = if (!enabled) color.copy(alpha = 0.4f) else color,
-        // S134：两下确认的文案也是按钮内部，同一道不换行兜底。
-        maxLines = 1,
-        softWrap = false,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .clickable(enabled = enabled) {
-                if (armed) {
-                    armed = false
-                    onConfirm()
-                } else {
-                    armed = true
-                }
+    TextButton(
+        onClick = {
+            if (armed) {
+                armed = false
+                onConfirm()
+            } else {
+                armed = true
             }
-            .padding(horizontal = Sp.sm, vertical = Sp.xs),
-    )
+        },
+        enabled = enabled,
+        shape = Rd.pill,
+    ) {
+        Text(
+            if (armed) confirmLabel else label,
+            color = color,
+            // S134：两下确认的文案也是按钮内部，同一道不换行兜底。
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**
@@ -249,18 +265,30 @@ fun StatusStrip(
                 Box(
                     Modifier
                         .size(3.dp)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), Rd.pill),
+                        .pillSurface(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)),
                 )
             }
-            Row(
-                Modifier
-                    .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-                    .padding(vertical = 3.dp, horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(label, style = Ty.caption())
-                Spacer(Modifier.width(3.dp))
-                Text(value, style = Ty.num())
+            // 没点击的段不包按钮：M3 的禁用态会把字降到 38% 透明度，
+            // 而这里的数字是「状态」不是「不可用的动作」，不该看着像坏了
+            if (onClick == null) {
+                Row(
+                    Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, style = Ty.caption())
+                    Spacer(Modifier.width(3.dp))
+                    Text(value, style = Ty.num())
+                }
+            } else {
+                TextButton(
+                    onClick = onClick,
+                    shape = Rd.pill,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text(label, style = Ty.caption())
+                    Spacer(Modifier.width(3.dp))
+                    Text(value, style = Ty.num())
+                }
             }
         }
     }
@@ -283,10 +311,13 @@ fun EmptyState(title: String, hint: String, action: (@Composable () -> Unit)? = 
     }
 }
 
-/** 分隔线：统一 1px、统一缩进。以前有的缩进 14、有的不缩进。 */
+/** 分隔线：M3 [HorizontalDivider]，1dp、outlineVariant。 */
 @Composable
-fun Hairline(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)) {
-    Box(modifier.fillMaxWidth().height(1.dp).background(color))
+fun Hairline(
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.outlineVariant,
+) {
+    HorizontalDivider(modifier = modifier, thickness = 1.dp, color = color)
 }
 
 /**
@@ -321,8 +352,8 @@ fun topSafeInset(): Dp = WindowInsets.safeDrawing.asPaddingValues().calculateTop
  *    不用读字；也正好对上手上的动作：空的就是待填。
  * 2. **一个动作，不分两处**：点一下切换。二元选择再套一层菜单，等于让人为一个「是/否」
  *    点两次。
- * 3. **与「展开」隔 6dp**：点错「展开」只是多段文字，点错归属会改学习计划，
- *    代价不对称，所以要隔开。
+ *
+ * 底层是 M3 [FilterChip]：选中态的容器色、描边、状态层都由规范给。
  *
  * @param inGoal 这条现在在不在目标里
  * @param onToggle 点一下切换（写盘交给调用方，成功后再改 UI）
@@ -333,20 +364,18 @@ fun GoalInGoalChip(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bg = if (inGoal) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent
-    val fg = if (inGoal) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-    val stroke =
-        if (inGoal) Color.Transparent else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
-    Text(
-        if (inGoal) "✓" else "＋",
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-        color = fg,
-        modifier = modifier
-            .clip(Rd.pill)
-            .background(bg)
-            .border(1.dp, stroke, Rd.pill)
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 9.dp, vertical = 6.dp),
+    FilterChip(
+        selected = inGoal,
+        onClick = onToggle,
+        label = { Text(if (inGoal) "✓" else "＋") },
+        modifier = modifier,
+        shape = Rd.pill,
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ),
+        // 在 = 实心淡底无描边；不在 = 空心描边。M3 的 FilterChip 选中态默认就换容器色，
+        // 这里只把未选中的描边压到 outlineVariant，别抢内容的注意力
+        border = if (inGoal) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     )
 }

@@ -46,6 +46,7 @@ object AppPrefs {
     private const val K_AGENT_LIST = "agent_list_limit"
     private const val K_AGENT_OBSERVE = "agent_observe_chars"
     private const val K_AGENT_TOOL_RESULT = "agent_tool_result_chars"
+    private const val K_DYNAMIC_COLOR = "dynamic_color"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -94,6 +95,18 @@ object AppPrefs {
 
     fun setThemeName(ctx: Context, name: String) {
         p(ctx).edit().putString(K_THEME, name).apply()
+    }
+
+    /**
+     * Material You 动态取色（Android 12+）。**默认开**——这是 M3 的规范行为：
+     * 系统壁纸 → 整套色板。语义色（脑图关系色、来源标签）不受它影响。
+     *
+     * 给开关的理由：有人就是认那套品牌紫，动态取色会把界面染成壁纸的颜色。
+     */
+    fun dynamicColor(ctx: Context): Boolean = p(ctx).getBoolean(K_DYNAMIC_COLOR, true)
+
+    fun setDynamicColor(ctx: Context, on: Boolean) {
+        p(ctx).edit().putBoolean(K_DYNAMIC_COLOR, on).apply()
     }
 
     /* ── 读库引擎（S12-4）：kotlin | rust ── */

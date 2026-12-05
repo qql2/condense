@@ -1,13 +1,14 @@
 [versions]
-# 2026-10-28 从 maven-metadata.xml 实测核对过的版本（不是猜的）：
+# 2026-12-05 从 maven-metadata.xml 实测核对过的版本（不是猜的）：
 #   AGP 稳定最新 9.4.1（9.5 还在 rc、9.6 还在 alpha）
-#   Compose BOM 2026.08.00 = Compose 1.12 稳定，要求 AGP ≥ 9.1.1、compileSdk 37
+#   Compose BOM 2026.12.00 = Compose 1.13.1 + material3 1.5.0（Material 3 Expressive 稳定版）
+#   material3 1.6.0 还在 alpha02，不用；1.5.0 是当前稳定最新
 #   Kotlin 2.4.21（2.4 线最新 patch）
 agp = "9.4.1"
 kotlin = "2.4.21"
-composeBom = "2026.08.00"
+composeBom = "2026.12.00"
 activityCompose = "1.13.0"
-lifecycle = "2.11.0"
+lifecycle = "2.11.1"
 coreKtx = "1.19.1"
 coroutines = "1.11.0"
 serialization = "1.12.0"
@@ -26,6 +27,8 @@ androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-toolin
 androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
 androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+# Material Symbols 图标集：M3 规范里的图标是标准件，不再每个都手画
+androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }

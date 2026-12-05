@@ -1,29 +1,57 @@
 package com.qql2.condense.ui
 
+import android.os.Build
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.qql2.condense.data.NodeStatus
 
 /**
- * 主题（S9）：浅色 / 深色 / 跟随系统。
+ * 主题（M3 重构）。
  *
- * 为什么不能只切 `MaterialTheme.colorScheme`：脑图和来源标签用的是**手挑的颜色**
- * （紫=洞察、绿=结论、橙=待定…），这些色在深色背景上饱和度一高就刺眼、一低就分不出。
- * 所以它们单独做一份调色板（[BrainColors] / [ChipColors]），随主题一起换，
- * 而不是让 Material 的通用色糊过去。
+ * ## 这一版和以前的差别
+ *
+ * 以前是「手写一份 `lightColorScheme`/`darkColorScheme` + 自己一套令牌」，颜色角色只填了
+ * 十来个，M3 规范里的 surface 层级（surfaceContainer* / surfaceBright / surfaceDim）、
+ * tertiary、inverse* 全是默认值——所以卡片、弹层、导航栏之间的层次是**碰巧**分开的，
+ * 换一套系统色就塌。
+ *
+ * 现在：
+ *  1. 颜色走 **M3 完整角色集**（含 surface 五档容器、tertiary、inverse、scrim、surfaceTint）；
+ *  2. Android 12+ 默认开 **动态取色**（Material You）：系统壁纸 → 整套色板，
+ *     这是 M3 的规范行为，不再是「只有紫色这一套」；
+ *  3. 字体走 **M3 字阶**（display/headline/title/body/label），行高按中文重排；
+ *  4. 圆角走 **M3 形状阶**；动效走 **M3 Expressive 动效方案**（[MotionScheme.expressive]）；
+ *  5. 主题入口换成 [MaterialExpressiveTheme]（material3 1.5.0 稳定版）。
+ *
+ * ## 一条没变的纪律
+ *
+ * 脑图和来源标签用的是**语义色**（紫=洞察、绿=结论、橙=待定…）：颜色在那里是**信息**，
+ * 不是装饰。动态取色再好看也不能把「这条边是什么关系」洗掉，所以 [BrainColors] /
+ * [ChipColors] 仍然独立成一套调色板，随明暗切换，不跟系统壁纸走。
  */
 
 enum class ThemeMode(val label: String) {
@@ -42,61 +70,167 @@ enum class ThemeMode(val label: String) {
 /** 放在 CompositionLocal 里，避免每个画布函数都多一个参数。 */
 val LocalIsDark = staticCompositionLocalOf { false }
 
+/* ────────────────── M3 色板（品牌种子：凝结的紫） ────────────────── */
+
+/**
+ * 浅色。整份角色集都填满：以前漏掉的 surface 容器档位是「卡片和弹层一个色」的根因。
+ */
 private val LightScheme = lightColorScheme(
     primary = Color(0xFF534AB7),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFE6E1FF),
-    onPrimaryContainer = Color(0xFF1B1440),
+    primaryContainer = Color(0xFFE4DFFF),
+    onPrimaryContainer = Color(0xFF17055E),
+    inversePrimary = Color(0xFFC6BFFF),
     secondary = Color(0xFF5F5B74),
-    background = Color(0xFFFBF9FF),
-    onBackground = Color(0xFF14131A),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF14131A),
-    surfaceVariant = Color(0xFFEDEAF4),
-    onSurfaceVariant = Color(0xFF4A4A55),
-    outline = Color(0xFFD8D4E4),
-    error = Color(0xFFA32D2D),
-    errorContainer = Color(0xFFFFE8E8),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE5DFFD),
+    onSecondaryContainer = Color(0xFF1B192C),
+    tertiary = Color(0xFF7A5267),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFFD8EC),
+    onTertiaryContainer = Color(0xFF301122),
+    error = Color(0xFFBA1A1A),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
+    background = Color(0xFFFCF8FF),
+    onBackground = Color(0xFF1B1B21),
+    surface = Color(0xFFFCF8FF),
+    onSurface = Color(0xFF1B1B21),
+    surfaceVariant = Color(0xFFE4E1EC),
+    onSurfaceVariant = Color(0xFF47464F),
+    surfaceTint = Color(0xFF534AB7),
+    inverseSurface = Color(0xFF303036),
+    inverseOnSurface = Color(0xFFF3EFF7),
+    outline = Color(0xFF787680),
+    outlineVariant = Color(0xFFC8C5D0),
+    scrim = Color(0xFF000000),
+    surfaceBright = Color(0xFFFCF8FF),
+    surfaceDim = Color(0xFFDCD9E0),
+    surfaceContainer = Color(0xFFF0ECF4),
+    surfaceContainerHigh = Color(0xFFEAE7EF),
+    surfaceContainerHighest = Color(0xFFE5E1E9),
+    surfaceContainerLow = Color(0xFFF6F2FA),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
 )
 
+/** 深色。深色下层次靠 surface 容器档位拉开，不靠阴影（阴影在深色里是脏的）。 */
 private val DarkScheme = darkColorScheme(
-    primary = Color(0xFFB9AFFF),
-    onPrimary = Color(0xFF231A54),
-    primaryContainer = Color(0xFF3A2E7A),
-    onPrimaryContainer = Color(0xFFE6E1FF),
-    secondary = Color(0xFFBFBAD4),
-    background = Color(0xFF121016),
-    onBackground = Color(0xFFEDEAF4),
-    surface = Color(0xFF1A1720),
-    onSurface = Color(0xFFEDEAF4),
-    surfaceVariant = Color(0xFF262230),
-    onSurfaceVariant = Color(0xFFB4B0C4),
-    outline = Color(0xFF3B3648),
+    primary = Color(0xFFC6BFFF),
+    onPrimary = Color(0xFF27128C),
+    primaryContainer = Color(0xFF3B2C9E),
+    onPrimaryContainer = Color(0xFFE4DFFF),
+    inversePrimary = Color(0xFF534AB7),
+    secondary = Color(0xFFC9C4E0),
+    onSecondary = Color(0xFF302E42),
+    secondaryContainer = Color(0xFF474459),
+    onSecondaryContainer = Color(0xFFE5DFFD),
+    tertiary = Color(0xFFEBB8D0),
+    onTertiary = Color(0xFF482738),
+    tertiaryContainer = Color(0xFF603D4F),
+    onTertiaryContainer = Color(0xFFFFD8EC),
     error = Color(0xFFFFB4AB),
-    errorContainer = Color(0xFF5C1B1B),
+    onError = Color(0xFF690005),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6),
+    background = Color(0xFF131318),
+    onBackground = Color(0xFFE5E1E9),
+    surface = Color(0xFF131318),
+    onSurface = Color(0xFFE5E1E9),
+    surfaceVariant = Color(0xFF47464F),
+    onSurfaceVariant = Color(0xFFC8C5D0),
+    surfaceTint = Color(0xFFC6BFFF),
+    inverseSurface = Color(0xFFE5E1E9),
+    inverseOnSurface = Color(0xFF303036),
+    outline = Color(0xFF928F9A),
+    outlineVariant = Color(0xFF47464F),
+    scrim = Color(0xFF000000),
+    surfaceBright = Color(0xFF39383F),
+    surfaceDim = Color(0xFF131318),
+    surfaceContainer = Color(0xFF1F1F25),
+    surfaceContainerHigh = Color(0xFF2A2930),
+    surfaceContainerHighest = Color(0xFF35343B),
+    surfaceContainerLow = Color(0xFF1B1B21),
+    surfaceContainerLowest = Color(0xFF0E0E13),
 )
 
+/* ────────────────── M3 字阶（中文行高） ────────────────── */
+
+/**
+ * M3 字阶。字号完全照规范（display 57/45/36、headline 32/28/24、title 22/16/14、
+ * body 16/14/12、label 14/12/11），只把**行高按中文放大**：M3 默认行高是给拉丁字母的
+ * （1.2~1.4），中文密排会糊成一片，看不清行与行的分界。
+ *
+ * 字距统一清零：M3 给英文留了 0.1~0.5sp 的字距，中文加了反而松散。
+ */
+private val CondenseTypography = Typography(
+    displayLarge = TextStyle(fontSize = 57.sp, lineHeight = 72.sp, fontWeight = FontWeight.Normal),
+    displayMedium = TextStyle(fontSize = 45.sp, lineHeight = 58.sp, fontWeight = FontWeight.Normal),
+    displaySmall = TextStyle(fontSize = 36.sp, lineHeight = 48.sp, fontWeight = FontWeight.Normal),
+    headlineLarge = TextStyle(fontSize = 32.sp, lineHeight = 44.sp, fontWeight = FontWeight.Normal),
+    headlineMedium = TextStyle(fontSize = 28.sp, lineHeight = 38.sp, fontWeight = FontWeight.Normal),
+    headlineSmall = TextStyle(fontSize = 24.sp, lineHeight = 34.sp, fontWeight = FontWeight.Normal),
+    titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 26.sp, fontWeight = FontWeight.Normal),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
+    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+)
+
+/** M3 形状阶：extraSmall 4 / small 8 / medium 12 / large 16 / extraLarge 28。 */
+private val CondenseShapes = Shapes()
+
+/**
+ * 应用主题入口。
+ *
+ * @param dynamicColor Android 12+ 用系统壁纸取色（Material You）。默认开——这是 M3 的规范行为；
+ *                     关掉就回到上面的品牌紫。语义色（脑图/来源标签）不受它影响。
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun CondenseTheme(mode: ThemeMode, content: @Composable () -> Unit) {
+fun CondenseTheme(
+    mode: ThemeMode,
+    dynamicColor: Boolean = true,
+    content: @Composable () -> Unit,
+) {
     val dark = when (mode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
+    }
+    val context = LocalContext.current
+    val scheme = when {
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dark -> DarkScheme
+        else -> LightScheme
     }
     CompositionLocalProvider(
         LocalIsDark provides dark,
         LocalBrainColors provides if (dark) DarkBrainColors else LightBrainColors,
         LocalChipColors provides if (dark) DarkChipColors else LightChipColors,
     ) {
-        MaterialTheme(colorScheme = if (dark) DarkScheme else LightScheme, content = content)
+        MaterialExpressiveTheme(
+            colorScheme = scheme,
+            motionScheme = MotionScheme.expressive(),
+            shapes = CondenseShapes,
+            typography = CondenseTypography,
+            content = content,
+        )
     }
 }
 
-/* ────────────────── 脑图调色板 ────────────────── */
+/* ────────────────── 脑图调色板（语义色，不跟动态取色） ────────────────── */
 
 /**
  * 脑图的颜色**不是装饰**：颜色区分「这条边是什么关系」，换主题时不能只剩明度差。
- * 深色版把明度提上来、饱和度压一点，保证在 0xFF121016 上仍然分得清紫/绿/橙/灰。
+ * 深色版把明度提上来、饱和度压一点，保证在深色背景上仍然分得清紫/绿/橙/灰。
+ *
+ * 动态取色（Material You）**不覆盖这里**：壁纸再好看也不能把「这条边是什么关系」洗掉。
  */
 @Immutable
 data class BrainColors(

@@ -56,11 +56,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -366,38 +377,50 @@ fun DataScreen(
                             }
                             libraries.forEach { lib ->
                                 val on = lib.root == currentLibrary
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        (if (on) "✓ " else "   ") + lib.label,
-                                        style = Ty.row(),
-                                        color = if (on) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable {
-                                                pick = false
-                                                if (!on) onSwitchLibrary(lib.root)
-                                            }
-                                            .padding(vertical = 10.dp),
-                                    )
-                                    // 改名：显式入口，不做隐藏手势（长按在对话框里没人会想到）
-                                    Text(
-                                        "改名",
-                                        style = Ty.caption(),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .clickable {
+                                // 可点行 = M3 ListItem（自带 48dp 命中区、role、状态层）：
+                                // 原来是一行裸 Row + 手写 clickable，只包住文字，够不着的空白处点了没反应。
+                                ListItem(
+                                    headlineContent = {
+                                        Text(
+                                            lib.label,
+                                            style = Ty.row(),
+                                            color = if (on) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    leadingContent = {
+                                        // 选中态用 M3 标准图标，不再靠「✓ 」前缀拼字符串
+                                        if (on) {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = "当前库",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        } else {
+                                            Spacer(Modifier.width(24.dp))
+                                        }
+                                    },
+                                    trailingContent = {
+                                        // 改名：显式入口，不做隐藏手势（长按在对话框里没人会想到）
+                                        TextButton(
+                                            onClick = {
                                                 renameTarget = lib
                                                 renameDraft = lib.label
                                                 renameErr = null
                                                 pick = false
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                                    )
-                                }
+                                            },
+                                        ) { Text("改名") }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            pick = false
+                                            if (!on) onSwitchLibrary(lib.root)
+                                        },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                )
                             }
 
                             HorizontalDivider(Modifier.padding(vertical = 10.dp))
@@ -425,26 +448,20 @@ fun DataScreen(
                             }
                             Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                                 Spacer(Modifier.weight(1f))
-                                Text(
-                                    "创建并切换",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (newName.isBlank()) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
+                                // 动作一律走 M3 按钮：禁用态、命中区、涟漪由规范给，
+                                // 不再用「灰色文字 + clickable」假装一个按钮
+                                TextButton(
+                                    onClick = {
+                                        runCatching { onCreateLibrary(newName.trim()) }
+                                            .onSuccess {
+                                                newName = ""
+                                                newErr = null
+                                                pick = false
+                                            }
+                                            .onFailure { newErr = it.message ?: "创建失败" }
                                     },
-                                    modifier = Modifier
-                                        .clickable(enabled = newName.isNotBlank()) {
-                                            runCatching { onCreateLibrary(newName.trim()) }
-                                                .onSuccess {
-                                                    newName = ""
-                                                    newErr = null
-                                                    pick = false
-                                                }
-                                                .onFailure { newErr = it.message ?: "创建失败" }
-                                        }
-                                        .padding(8.dp),
-                                )
+                                    enabled = newName.isNotBlank(),
+                                ) { Text("创建并切换") }
                             }
                         }
                 }
@@ -487,21 +504,16 @@ fun DataScreen(
                             }
                             Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                                 Spacer(Modifier.weight(1f))
-                                Text(
-                                    "确定改名",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .clickable {
-                                            runCatching { onRenameLibrary(lib.root, renameDraft) }
-                                                .onSuccess {
-                                                    renameTarget = null
-                                                    renameErr = null
-                                                }
-                                                .onFailure { renameErr = it.message ?: "改名失败" }
-                                        }
-                                        .padding(8.dp),
-                                )
+                                TextButton(
+                                    onClick = {
+                                        runCatching { onRenameLibrary(lib.root, renameDraft) }
+                                            .onSuccess {
+                                                renameTarget = null
+                                                renameErr = null
+                                            }
+                                            .onFailure { renameErr = it.message ?: "改名失败" }
+                                    },
+                                ) { Text("确定改名") }
                             }
                         }
                 }
@@ -547,17 +559,19 @@ fun DataScreen(
         // 与复习页共用同一份实现。
         run {
             val cur = goals.goals.firstOrNull { it.id == currentGoalId }
+            // 整块可点 = M3 Card(onClick=)：点击语义、状态层、圆角裁剪都由规范给，
+            // 不再是「Card 里套 Row + 手写 clickable」（涟漪会溢出卡片圆角）。
             Card(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                ),
+                onClick = { pickGoal = true },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = Sp.xs),
+                shape = Rd.card,
+                colors = CardDefaults.cardColors(containerColor = Surface2.card()),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             ) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable { pickGoal = true }
-                        .padding(14.dp),
+                        .padding(Sp.cardPad),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -642,46 +656,18 @@ fun DataScreen(
 
     // 删目标要先问一遍：不可撤销（但节点和陈述不受影响，只删这层「学习计划」）
         if (sessions.isNotEmpty()) {
-            Card(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                ),
+            SectionCard(
+                title = "对话记录",
+                trailing = { Text("${sessions.size} 个", style = Ty.caption()) },
             ) {
-                Column(Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "对话记录",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            "${sessions.size} 个",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    sessions.take(5).forEach { m ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = m.node.isNotBlank()) { onOpenNode(m.node) }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                m.node.ifBlank { "（未命名）" },
-                                style = Ty.body(),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                "${m.turns} 条 · ${m.updated.take(16).replace('T', ' ')}",
-                                style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                sessions.take(5).forEach { m ->
+                    // 可点行 → RowItem（底层 M3 ListItem）。没绑定节点的会话不可点：
+                    // 原来用 clickable(enabled = …) 表达，现在直接不给 onClick。
+                    RowItem(
+                        title = m.node.ifBlank { "（未命名）" },
+                        hint = "${m.turns} 条 · ${m.updated.take(16).replace('T', ' ')}",
+                        onClick = if (m.node.isNotBlank()) ({ onOpenNode(m.node) }) else null,
+                    )
                 }
             }
         }
@@ -690,17 +676,24 @@ fun DataScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = 2.dp),
             placeholder = { Text("搜节点：标题或陈述里的字", style = MaterialTheme.typography.bodySmall) },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Search,
+                    // 装饰性图标：旁边的 placeholder 已经把用途说清了，读屏不重复念
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
             singleLine = true,
             trailingIcon = {
                 if (query.isNotEmpty()) {
-                    Text(
-                        "清除",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { query = "" }.padding(horizontal = 10.dp),
-                    )
+                    // 清除 = M3 IconButton（48dp 命中区 + contentDescription），
+                    // 原来是「清除」两个字 + clickable，命中区只有字那么宽
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "清除搜索")
+                    }
                 }
             },
         )
@@ -709,13 +702,14 @@ fun DataScreen(
         // 有哪些状态可筛。选中后即使不打字也会列出来——那是「按状态找」的正当用法。
         if (s != null) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = Sp.xs),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 listOf(null, "候选", "正式", "你的").forEach { st ->
                     androidx.compose.material3.FilterChip(
                         selected = statusFilter == st,
                         onClick = { statusFilter = if (statusFilter == st) null else st },
+                        shape = Rd.pill,
                         label = {
                             Text(
                                 st ?: "全部",
@@ -758,8 +752,15 @@ fun DataScreen(
         // 搜索时不显示设置与状态卡：它们会把结果往下推，而搜索时人只关心结果。
         if (query.isBlank()) {
         if (s == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("读取中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // 读盘进度走 M3 CircularProgressIndicator + 一句说明（原来是光秃秃一行灰字，
+            // 分不清「正在读」还是「读完了但是空」）
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = Sp.xl),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Sp.sm),
+            ) {
+                CircularProgressIndicator()
+                Text("读取中…", style = Ty.caption())
             }
             return@Column
         }
@@ -920,18 +921,12 @@ private fun SyncCard() {
 
     LaunchedEffect(nodesDir) { refresh() }
 
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-    ) {
-        Column(Modifier.padding(14.dp)) {
-            Text("回传到电脑", style = Ty.section(), fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-
+    // 卡片统一走 SectionCard 基元（底层 M3 Card，容器色 surfaceContainerLow）
+    SectionCard(title = "回传到电脑") {
             val b = baseline
             val c = changes
             if (b == null || c == null) {
-                Text("读取中…", style = MaterialTheme.typography.bodySmall)
+                Text("读取中…", style = Ty.caption())
             } else if (b.files.isEmpty()) {
                 Text(
                     "还没标记过同步起点。先点「标记已同步」——它把现在这份当成「和电脑一致」的起点，" +
@@ -1004,7 +999,9 @@ private fun SyncCard() {
 
                 val c2 = changes
                 val canExport = !busy && c2 != null && !c2.isEmpty
-                OutlinedButton(
+                // 主操作（导出）用 FilledTonalButton，次操作（标记起点）用 OutlinedButton：
+                // 同一张卡上两个按钮的语气必须分得开，否则用户得每次重新判断哪个是主路径
+                FilledTonalButton(
                     onClick = {
                         scope.launch {
                             busy = true
@@ -1029,7 +1026,6 @@ private fun SyncCard() {
                     "再决定怎么合——同一个文件两边都改过的情况要人来判断，机械覆盖会丢东西。",
                 style = Ty.caption(),
             )
-        }
     }
 }
 
@@ -1084,11 +1080,13 @@ private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
 
     if (!LibraryRoot.supported()) {
         Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = Sp.xs),
+            shape = Rd.card,
+            colors = CardDefaults.cardColors(containerColor = Surface2.inset()),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("这个系统版本不能放到公共目录", fontWeight = FontWeight.Medium)
+            Column(Modifier.padding(Sp.cardPad), verticalArrangement = Arrangement.spacedBy(Sp.xs)) {
+                Text("这个系统版本不能放到公共目录", style = Ty.row())
                 Text(
                     "Android 11 起才有「所有文件访问」这个权限。当前版本下知识库留在 App 私有目录，" +
                         "微力同步读不到，所以同步用不了——数据本身、改、复习都正常。",
@@ -1104,24 +1102,36 @@ private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
         // 已授权：路径在顶栏，这里只在刚搬完时给一句结果，之后整块消失
         val m = migrateMsg ?: return
         Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = Sp.xs),
+            shape = Rd.card,
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
             Text(
                 m,
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(Sp.cardPad),
                 style = Ty.body(),
             )
         }
         return
     }
 
+    // 需要授权：这张卡唯一的动作就是「去系统设置」，所以整张卡用 tertiaryContainer
+    // 提示「这是个待办」，按钮给 filled 的主操作语气
     Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = Sp.xs),
+        shape = Rd.card,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("要同步，得先把知识库搬到公共目录", fontWeight = FontWeight.Medium, style = MaterialTheme.typography.titleSmall)
+        Column(Modifier.padding(Sp.cardPad), verticalArrangement = Arrangement.spacedBy(Sp.sm)) {
+            Text("要同步，得先把知识库搬到公共目录", style = Ty.section())
             Text(
                 "App 私有目录从 Android 11 起对其它应用完全不可见，微力同步读不到它。" +
                     "授权后知识库会放到 " + LibraryRoot.publicRoot().absolutePath +
@@ -1134,7 +1144,7 @@ private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
                     "本应用只会碰 Condense 这一个子目录，但权限本身收不窄。",
                 style = Ty.caption(),
             )
-            OutlinedButton(onClick = { LibraryRoot.openSettings(context) }) {
+            Button(onClick = { LibraryRoot.openSettings(context) }) {
                 Text("去系统设置授权")
             }
         }

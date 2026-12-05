@@ -1,28 +1,40 @@
 package com.qql2.condense.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import com.qql2.condense.data.AppPrefs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -33,10 +45,14 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,15 +62,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
 import com.qql2.condense.brain.edgeTypeName
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.Quote
@@ -399,8 +420,7 @@ fun ReviewScreen(
                     )
                     Text(
                         "$pos / ${queue.size}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = Ty.num(),
                     )
                     Spacer(Modifier.weight(1f))
                     // 「结束」不再放这里（S119）：它是这一页少数几个"能离开"的动作，
@@ -412,25 +432,21 @@ fun ReviewScreen(
                 //
                 // S28 加了两件事：**底轨**和**圆头**。没有底轨时，2dp 的实心条只能读出
                 // 「现在到哪」，读不出「还剩多少」——那正是这条进度条要回答的问题。
+                //
+                // M3 重构：这两件事现在是 M3 [LinearProgressIndicator] 的规范行为
+                // （轨道 + 圆头 + 末端停止指示点），不再自己拿两个 Box 拼。
                 val target = if (queue.isEmpty()) 0f else (idx + if (handled.isNotEmpty()) 0.5f else 0f) / queue.size
                 val prog by animateFloatAsState(
                     targetValue = target,
                     animationSpec = tween(Motion.SLOW, easing = Motion.EASE),
                     label = "sessionProgress",
                 )
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(prog.coerceIn(0f, 1f))
-                            .height(3.dp)
-                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(999.dp)),
-                    )
-                }
+                LinearProgressIndicator(
+                    progress = { prog.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                )
                 HorizontalDivider()
                 // 换卡：只做进场（理由见 enterFromX 的注释——退场会读到新卡的数据）
                 var cardIn by remember(idx) { mutableStateOf(false) }
@@ -527,49 +543,43 @@ private fun PendingItem.toReviewItem(): ReviewItem =
 /* ────────────────── 队列页 ────────────────── */
 
 
-/** 目标胶囊。选中用 primary 实底，未选中用浅底——和顶部 Tab 同一套视觉语言。 */
+/**
+ * 目标胶囊。选中用 primary 实底，未选中用浅底——和顶部 Tab 同一套视觉语言。
+ *
+ * M3 重构：底层换成 M3 [FilterChip]（自带 48dp 点击目标、role、状态层、选中态容器色）。
+ * S28 那条结论「选中过渡用底色 lerp 而不是换色，两枚胶囊之间切换时中间态让人看出
+ * 是同一排里换了选中项」现在是 FilterChip 自己的实现（容器色/描边/字色都走
+ * `animateColorAsState`），不用再手写 lerp；视觉语言没动：选中 = primary 实底 + onPrimary。
+ */
 @Composable
 private fun GoalChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val ctx = LocalContext.current
-    val src = remember { MutableInteractionSource() }
-    // 选中过渡（S28）：底色 lerp 而不是换色。两枚胶囊之间切换时，
-    // 中间态让人看出「是同一排里换了选中项」，而不是「两个控件各闪了一下」。
-    val sel by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(Motion.BASE, easing = Motion.EASE),
-        label = "goalChip",
-    )
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                lerp(
-                    MaterialTheme.colorScheme.surfaceVariant,
-                    MaterialTheme.colorScheme.primary,
-                    sel,
-                ),
+    FilterChip(
+        selected = selected,
+        onClick = {
+            Haptics.tick(ctx)
+            onClick()
+        },
+        label = {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                // S134：目标胶囊在窄屏上也可能被压，同样不换行。
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
-            .pressScale(src, pressedScale = 0.94f)
-            .clickable(interactionSource = src, indication = null) {
-                Haptics.tick(ctx)
-                onClick()
-            }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            color = lerp(
-                MaterialTheme.colorScheme.onSurfaceVariant,
-                MaterialTheme.colorScheme.onPrimary,
-                sel,
-            ),
-            // S134：目标胶囊在窄屏上也可能被压，同样不换行。
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+        },
+        shape = Rd.pill,
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            selectedContainerColor = MaterialTheme.colorScheme.primary,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+        // 选中态不给描边（实底已经说明问题），未选中用 outlineVariant 压住存在感
+        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    )
 }
 
 @Composable
@@ -631,7 +641,6 @@ private fun QueuePage(
                 if (queue.isEmpty()) "队列是空的" else "本轮 ${queue.size} 张 · " +
                     "${queue.sumOf { com.qql2.condense.review.pendingItems(it.node, today, LocalDateTime.now(), it.allowed).size }} 条要过",
                 style = Ty.row(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             // 排序口径的解释（S117 的 hint）。放只读区而不是紧贴胶囊：
             // 底部那条放不下第二行小字，而这句话是"我为什么看到这个顺序"，读一次就够。

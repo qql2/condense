@@ -20,7 +20,13 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.qql2.condense"
+        // 测试包名后缀：`-PappIdSuffix=m3` → com.qql2.condense.m3
+        //
+        // 为什么需要：手机上已装的是 CI 签名包（0.1.719+），本机 debug 签名覆盖安装会
+        // 直接失败（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。用后缀装成**第二个 App**，
+        // 就不必卸载他正在用的那个，也不会动它的数据。
+        applicationId = "com.qql2.condense" +
+            ((project.findProperty("appIdSuffix") as String?)?.let { ".$it" } ?: "")
         // minSdk 26：Compose 1.12 要求 23+，但 26(Android 8) 以上才覆盖到 95%+ 且有完整
         // 的后台/通知行为。触感的高级能力（envelope）到 API 36 才有，一律运行时分派。
         minSdk = 26
@@ -104,6 +110,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.compose.ui.tooling.preview)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
