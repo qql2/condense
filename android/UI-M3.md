@@ -61,6 +61,11 @@
    底部导航的 6 个 tab 用语义贴切的标准图标，不再手绘 Canvas。
 5. **对话框/抽屉/提示**：一律 `AlertDialog` / `ModalBottomSheet` / `SnackbarHost`，
    不自己搭半屏遮罩。
+   - 例外（**已定案，别改回去**）：`CondenseSheet` 用 `ModalBottomSheet`，但**收起阈值不用规范默认**。
+     规范默认是 56dp / 125dp·s⁻¹，产品要求是 80dp / 900px·s⁻¹——用户原话是
+     「抽屉比弹窗更容易误触收起来，所以要记得保持状态」。这条只能通过 M3 那个
+     **带阈值参数的 `SheetState` 构造器**给（1.5.0 已标 deprecated，新的那个不给阈值）。
+   - 节点抽屉（`NodeSheet`）是**多档**抽屉，判据在 `sheet/SheetMath`，不在本轮迁移范围内。
 6. **进度**：`LoadingIndicator`（M3 Expressive）/ `LinearProgressIndicator` / `CircularProgressIndicator`。
 7. **无障碍**：图标按钮给 `contentDescription`；可点区域不小于 48dp。
 8. **深色**：所有颜色都从 scheme 走，深色自然成立；不要写 `if (LocalIsDark.current) 硬编码色`。

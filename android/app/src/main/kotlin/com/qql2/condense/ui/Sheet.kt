@@ -1,43 +1,31 @@
 package com.qql2.condense.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,18 +38,12 @@ import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /**
  * 通用底部抽屉（S32）。
@@ -73,20 +55,20 @@ import kotlin.math.roundToInt
  * 而改名时要看节点叫什么、切库时要看当前是哪个库，这些都在弹窗后面。
  * 抽屉从底部升起，上面那份上下文仍然露着。
  *
- * ## 为什么不是从头写
+ * ## 现在是 M3 的 ModalBottomSheet
  *
- * 手势判据、档位、跟手这些「有脾气」的部分全在 [com.qql2.condense.sheet.SheetMath] 里，
- * 是三轮调参调出来的。这个组件只做**单档**抽屉（内容多高就多高，封顶 92% 屏高），
- * 用不到那套多档逻辑，但**收起的判据沿用同一条**：拖够 80dp 或甩得够快才收。
+ * 遮罩、返回键、进场/退场、嵌套滚动、键盘避让、命中区全部交给规范；
+ * 这里只保留产品自己「有脾气」的那一条——**收起阈值**。
  *
  * ## 误触
  *
  * 用户另一条要求是「抽屉比弹窗更容易误触收起来，所以要记得保持状态」。
  * 两件事分开做：
- *  1. 这里的收起阈值故意比系统的明显高（80dp ≈ 12mm，且要真的拖动手柄/头部才计数），
- *     内容区的滚动不会带动抽屉；
+ *  1. 收起阈值故意比 M3 默认明显高（80dp ≈ 12mm / 900 px·s⁻¹，M3 默认是 56dp / 125dp·s⁻¹），
+ *     轻拖一下不会把抽屉收走；
  *  2. **状态由调用方用 [SavedSheet] 保住**——收起来只是离开组合，草稿还在。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CondenseSheet(
     title: String,
@@ -101,165 +83,96 @@ fun CondenseSheet(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    var dragDy by remember { mutableStateOf(0f) }
-    var sheetPx by remember { mutableStateOf(0f) }
     var closing by remember { mutableStateOf(false) }
-    val enter = remember { Animatable(0f) }
+
+    // 单档抽屉：不要「半展开」那一档，拖动只在 隐藏 ↔ 展开 之间判。
+    //
+    // 走的是**带阈值参数的那个构造器**（M3 1.5.0 已标 deprecated，换成的新构造器
+    // 不给阈值）。留着它是因为产品要求：收起阈值必须比规范默认高，
+    // 否则「轻拖一下抽屉就没了」，而用户明确说过抽屉比弹窗更容易误触。
+    @Suppress("DEPRECATION")
+    val sheetState = remember(density) {
+        SheetState(
+            skipPartiallyExpanded = true,
+            positionalThreshold = { with(density) { 80.dp.toPx() } },
+            velocityThreshold = { 900f },
+            initialValue = SheetValue.Hidden,
+            confirmValueChange = { true },
+            skipHiddenState = false,
+        )
+    }
 
     fun dismiss() {
         if (closing) return
         closing = true
         Haptics.segmentTick(view)
-        scope.launch {
-            dragDy = 0f
-            enter.animateTo(0f, tween(Motion.BASE, easing = Motion.EASE))
-            onDismiss()
-        }
+        scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
     }
 
-    LaunchedEffect(Unit) { enter.animateTo(1f, Motion.popUp()) }
-    // 返回键 = 收起，而不是退出 App。**不是"关掉"**：状态还在，再拉开就是刚才那一步。
-    BackHandler(enabled = !closing) { dismiss() }
+    LaunchedEffect(Unit) { sheetState.show() }
 
-    // 宿主用 Dialog 的窗口，而不是在调用方的位置铺一层 Box（S32 修）。
-    //
-    // 为什么：抽屉经常是从**可滚动的页面内部**打开的（数据页整页 verticalScroll），
-    // 那里的子节点拿到的高度约束是**无限**——自己铺 Box 会直接崩
-    // （"Vertically scrollable component was measured with an infinity maximum height"）。
-    // Dialog 给的是一个有边界的全屏窗口，遮罩、拖拽、返回键、键盘都正常；
-    // 用户看到的是从底部升起的抽屉，不是居中的方框。
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = { dismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
+        sheetState = sheetState,
+        shape = BottomSheetDefaults.ExpandedShape,
+        containerColor = MaterialTheme.colorScheme.surface,
+        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
+        // 抓握条和标题行一起画：M3 默认的 dragHandle 只有一颗条，
+        // 而这里标题行也是拖动把手的一部分。
+        dragHandle = null,
+        // **底部留白只能用一处**（S69）：safeDrawing 的底部 = max(键盘, 导航条)，
+        // 取一次就正好贴着；外层再叠 navigationBarsPadding 会在键盘弹起时留一条黑缝。
+        contentWindowInsets = { WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom) },
+        modifier = if (fullHeight) Modifier.fillMaxHeight(0.94f) else Modifier,
     ) {
-    // **底部留白只能用 safeDrawing 一处**（S69）。原来外层 imePadding、
-    // 内层再 navigationBarsPadding：键盘弹起时两者叠加，抽屉底和键盘之间
-    // 空出一条导航条高的缝，缝里是 Dialog 的遮罩——用户看到的就是「一条黑边」。
-    // safeDrawing 的底部 = max(键盘, 导航条)，取一次就正好贴着。
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
-    ) {
-        val maxH = maxHeight * 0.92f
-        val dragState = rememberDraggableState { d ->
-            dragDy = (dragDy + d).coerceIn(0f, if (sheetPx > 0f) sheetPx else Float.MAX_VALUE)
-        }
-
-        // 遮罩：跟着抽屉一起淡。点它就是收起——这也是「误触」的主要来源，
-        // 所以下面所有草稿都必须活得比它久。
+        // ── 抓握条 + 标题行 ──
         Box(
+            Modifier.fillMaxWidth().height(22.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .width(38.dp)
+                    .height(4.dp)
+                    // 抓握条：静态分层用描边角色，不用半透明叠
+                    .background(MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            )
+        }
+        Row(
             Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = enter.value }
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { dismiss() },
-        )
-
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (fullHeight) Modifier.fillMaxHeight(0.94f) else Modifier.heightIn(max = maxH))
-                    .onSizeChanged { sheetPx = it.height.toFloat() }
-                    // 进场：从屏幕外弹上来（和节点抽屉同一套物理，不再用透明度冒充）
-                    .slideUpFrom({ enter.value }, { sheetPx })
-                    .offset { IntOffset(0, dragDy.roundToInt()) },
-                shape = Rd.sheetTop,
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 3.dp,
-                shadowElevation = 12.dp,
-            ) {
-                // **不能 fillMaxSize**：非 fullHeight 的抽屉靠内容撑高，
-                // 一 fill 就会顶到 92% 屏高，短表单变成一块大空板。
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .then(if (fullHeight) Modifier.fillMaxHeight() else Modifier),
-                ) {
-                    // ── 抓握条 + 标题行：这两块是「拖动把手」 ──
-                    // 内容区不接竖拖：它自己要滚动，抢过来就变成「想翻页结果抽屉跑了」。
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .draggable(
-                                state = dragState,
-                                orientation = Orientation.Vertical,
-                                onDragStopped = { v ->
-                                    val farEnough = dragDy > with(density) { 80.dp.toPx() }
-                                    if (farEnough || v > 900f) {
-                                        dismiss()
-                                    } else {
-                                        scope.launch {
-                                            animate(dragDy, 0f, animationSpec = Motion.settle()) { x, _ ->
-                                                dragDy = x
-                                            }
-                                        }
-                                    }
-                                },
-                            ),
-                    ) {
-                        Box(
-                            Modifier.fillMaxWidth().height(22.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                Modifier
-                                    .width(38.dp)
-                                    .height(4.dp)
-                                    // 抓握条：静态分层用描边角色，不用半透明叠
-                                    .background(
-                                        MaterialTheme.colorScheme.outlineVariant,
-                                        CircleShape,
-                                    ),
-                            )
-                        }
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(start = 18.dp, end = 8.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(title, style = Ty.sheetTitle())
-                                if (subtitle != null) {
-                                    Text(
-                                        subtitle,
-                                        style = Ty.caption(),
-                                        // 单行 + 省略：副标题是"一句话说明现在的处境"，
-                                        // 折成两行会顶到右侧的「收起」，节点名长的时候尤其难看
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            headerActions()
-                            TextButton(onClick = { dismiss() }, enabled = !closing) { Text("收起") }
-                        }
-                    }
-                    HorizontalDivider()
-                    if (fullHeight) {
-                        Column(Modifier.weight(1f).fillMaxWidth()) { content() }
-                    } else {
-                        // 内容高过屏幕时自己滚：短表单不需要，但「同步指引」那种长文必须能滚。
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                // 底部安全区由外层 safeDrawing 统一处理，这里只留一点呼吸
-                                .padding(bottom = 8.dp),
-                        ) { content() }
-                    }
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 8.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = Ty.sheetTitle())
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        style = Ty.caption(),
+                        // 单行 + 省略：副标题是"一句话说明现在的处境"，
+                        // 折成两行会顶到右侧的「收起」，节点名长的时候尤其难看
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
+            headerActions()
+            TextButton(onClick = { dismiss() }, enabled = !closing) { Text("收起") }
         }
-    }
+        HorizontalDivider()
+        if (fullHeight) {
+            Column(Modifier.weight(1f).fillMaxWidth()) { content() }
+        } else {
+            // 内容高过屏幕时自己滚：短表单不需要，但「同步指引」那种长文必须能滚。
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    // 底部安全区由 contentWindowInsets 统一处理，这里只留一点呼吸
+                    .padding(bottom = 8.dp),
+            ) { content() }
+        }
     }
 }
 
