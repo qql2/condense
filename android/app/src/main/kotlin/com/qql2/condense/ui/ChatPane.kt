@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,7 +38,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -300,7 +300,7 @@ fun ChatPane(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
+                    contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     overscrollEffect = null,
                 ) {
@@ -398,21 +398,29 @@ fun ChatPane(
 
 @Composable
 private fun NoticeBar(text: String, action: String? = null, onAction: (() -> Unit)? = null) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.secondaryContainer)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    // 提示条 = M3 Surface + secondaryContainer 容器角色（底色与 contentColor 一起给）。
+    // 它是页面里的一行内联提示、不是浮层，所以不换成 SnackbarHost：
+    // Snackbar 会自己排队、自己消失，而这里的每一条都绑着上层的状态（online / cfg / storeErr…）。
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
-        Text(
-            text,
-            style = Ty.caption(),
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.weight(1f),
-        )
-        if (action != null && onAction != null) {
-            TextButton(onClick = onAction) { Text(action, style = MaterialTheme.typography.labelSmall) }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text,
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f),
+            )
+            if (action != null && onAction != null) {
+                TextButton(onClick = onAction) { Text(action, style = MaterialTheme.typography.labelSmall) }
+            }
         }
     }
 }
@@ -420,7 +428,9 @@ private fun NoticeBar(text: String, action: String? = null, onAction: (() -> Uni
 @Composable
 private fun EmptyChat(node: CondenseNode) {
     Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("问这个节点", style = Ty.section(), fontWeight = FontWeight.SemiBold)
+        // 文案用 android-dev 的「问这个节点」（S168 起这颗对话是问答引擎，不是教练）；
+        // 也不用再补 fontWeight —— Ty.section() 已经捆了 SemiBold。
+        Text("问这个节点", style = Ty.section())
         Text(
             "它和 Agent 用的是同一个引擎：能查全库，也能改；改动会先给一张卡，点确认才落盘。",
             style = Ty.body(),
@@ -467,26 +477,29 @@ private fun Bubble(
             .enterFrom(inOnce, distanceDp = 6f),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
-        Box(
-            Modifier
-                .widthIn(max = 300.dp)
-                .background(
-                    if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                    RoundedCornerShape(14.dp),
-                )
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+        // 气泡 = M3 Surface：圆角走 Rd.inner（M3 medium），底色走容器角色——
+        // 自己的话 primaryContainer，教练的话 surfaceContainerHigh（原来是 surfaceVariant）。
+        Surface(
+            modifier = Modifier.widthIn(max = 300.dp),
+            shape = Rd.inner,
+            color = if (mine) MaterialTheme.colorScheme.primaryContainer else Surface2.inset(),
+            contentColor = if (mine) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
         ) {
-            Column {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                 // **长按可选、可复制**（S67）。
                 //
                 // 之前这段文字是「死」的：AI 讲了一段想摘一句，只能整屏截图。
                 // SelectionContainer 给的是系统那套选择手柄 + 复制/全选浮条——
                 // 不做自绘工具条，系统的跨 App 习惯比自造的好用。
-                androidx.compose.foundation.text.selection.SelectionContainer {
+                SelectionContainer {
                     // 只有 AI 侧按 markdown 渲染：学生自己打的 `2 * 3`、`max_tokens` 是正常文本，
                     // 按 markdown 解释成强调是纯伤害（PC 端同一条判断）。
                     Text(
-                        if (mine) androidx.compose.ui.text.AnnotatedString(body) else MiniMd.render(body),
+                        if (mine) AnnotatedString(body) else MiniMd.render(body),
                         style = Ty.row(),
                         color = if (mine) {
                             MaterialTheme.colorScheme.onPrimaryContainer
@@ -498,29 +511,33 @@ private fun Bubble(
                 // 写入提案（S68）：AI 已经想好怎么融合，但写盘要人点头。
                 // 按钮上直接写清「会覆盖几条」——不写清楚的确认框，用户只会盲点。
                 proposals.forEach { prop ->
-                    Row(
-                        Modifier
-                            .padding(top = 8.dp)
-                            .fillMaxWidth()
-                            .background(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                RoundedCornerShape(10.dp),
-                            )
-                            .clickable { onApply(prop) }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    // 整块可点 → M3 Card(onClick=)：命中区/涟漪/禁用态由规范给。
+                    // 底色用 primaryContainer 容器角色（原来是 primary 叠 12% 半透明），
+                    // 提案只出现在教练气泡里，容器角色是实色、动态取色下也站得住。
+                    Card(
+                        onClick = { onApply(prop) },
+                        modifier = Modifier.padding(top = Sp.sm).fillMaxWidth(),
+                        shape = Rd.small,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     ) {
-                        Text(
-                            if (prop.absorbs.isEmpty()) "写入正文" else "写入正文 · 覆盖 ${prop.absorbs.size} 条",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            "→",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (prop.absorbs.isEmpty()) "写入正文" else "写入正文 · 覆盖 ${prop.absorbs.size} 条",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            // 装饰性图标：左边的文字已经把动作说清了，读屏不重复念
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+                        }
                     }
                 }
 
@@ -535,53 +552,56 @@ private fun Bubble(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val dim = (if (mine) {
+                    // 「收起」这类次要动作的颜色：气泡里没有第二档 on 色，用容器自己的 on 色，
+                    // 不再叠 55% 半透明（静态分层走角色，不走 alpha）
+                    val dim = if (mine) {
                         MaterialTheme.colorScheme.onPrimaryContainer
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
-                    }).copy(alpha = 0.55f)
+                    }
                     if (!actions) {
-                        Text(
-                            "⋯",
-                            style = Ty.caption(),
-                            color = dim,
-                            modifier = Modifier
-                                .clickable { actions = true }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        IconAction(
+                            icon = Icons.Default.MoreHoriz,
+                            contentDescription = "更多操作",
+                            onClick = { actions = true },
                         )
                     } else {
-                        Text(
-                            "复制",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable {
-                                    actions = false
-                                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(m.text))
-                                    Haptics.tick(ctx)
-                                    onCopied()
-                                }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                        Text(
-                            "引用",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable {
-                                    actions = false
-                                    onQuote(m.text)
-                                }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                        Text(
-                            "收起",
-                            style = Ty.caption(),
-                            color = dim,
-                            modifier = Modifier
-                                .clickable { actions = false }
-                                .padding(start = 6.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
-                        )
+                        // 三个动作都是 M3 TextButton：原来 Text + clickable 的命中区只有字那么高，
+                        // 补到 48dp 的最小点击目标
+                        TextButton(
+                            onClick = {
+                                actions = false
+                                clipboard.setText(AnnotatedString(m.text))
+                                Haptics.tick(ctx)
+                                onCopied()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                "复制",
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                actions = false
+                                onQuote(m.text)
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                "引用",
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        TextButton(
+                            onClick = { actions = false },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("收起", style = Ty.caption(), color = dim)
+                        }
                     }
                 }
             }
@@ -615,21 +635,21 @@ internal fun SettingsDialog(cfg: ChatConfig, onDismiss: () -> Unit, onSave: (Cha
                     onValueChange = { endpoint = it },
                     label = { Text("接口地址") },
                     singleLine = true,
-                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    textStyle = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(
                     value = key,
                     onValueChange = { key = it },
                     label = { Text("API Key") },
                     singleLine = true,
-                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    textStyle = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(
                     value = model,
                     onValueChange = { model = it },
                     label = { Text("模型") },
                     singleLine = true,
-                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    textStyle = MaterialTheme.typography.bodySmall,
                 )
             }
         },

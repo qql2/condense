@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -32,6 +36,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -530,11 +535,29 @@ private sealed interface QuizUi {
 
 /* 关系词表统一走 brain/Relations.edgeTypeName()（S48），原来这里又抄了一份。 */
 
-private fun suggestedLabel(s: String?): String = when (s) {
-    "good" -> "✓ 回答得不错"
-    "hard" -> "△ 部分对，有遗漏"
-    "forgot" -> "✗ 没答上"
-    else -> "未给出"
+/**
+ * AI 建议档位的标签：标准图标 + 一句话。
+ *
+ * M3 重构：原来是文本前缀「✓ / △ / ✗」——三档只靠字形区分，读屏念出来是「对勾 回答得不错」。
+ * 现在换成 M3 标准图标（Check / Warning / Close），三档的形状差异在小字号下仍然分得开。
+ * 图标是装饰性的（旁边那句话已经把结论说清了），所以 contentDescription = null，
+ * 读屏不会重复念一遍。
+ */
+@Composable
+private fun SuggestedBadge(s: String?) {
+    val (icon, text) = when (s) {
+        "good" -> Icons.Default.Check to "回答得不错"
+        "hard" -> Icons.Default.Warning to "部分对，有遗漏"
+        "forgot" -> Icons.Default.Close to "没答上"
+        else -> null to "未给出"
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(text, style = Ty.section(), fontWeight = FontWeight.SemiBold)
+    }
 }
 
 private fun PendingItem.toReviewItem(): ReviewItem =
@@ -706,7 +729,9 @@ private fun QueuePage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    // M3 重构：静态半透明（outlineVariant 0.4）不是动画浓淡，换成共享的
+                    // Hairline（1dp outlineVariant 实色），分层交给容器角色而不是叠 alpha。
+                    Hairline()
                 }
             }
         }
@@ -733,45 +758,39 @@ private fun QueuePage(
                 // 三档一次看全，不用下拉：只有三个选项，展开一次多一步还藏住另外两个
                 ReviewOrder.entries.forEach { o ->
                     val sel = o == order
-                    Box(
-                        Modifier
-                            .background(
-                                if (sel) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant,
-                                Rd.pill,
-                            )
-                            .clickable(enabled = !sel) { onOrder(o) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            o.label,
-                            style = Ty.caption(),
-                            color = if (sel) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    // M3 重构：自绘胶囊 → ChoiceChip（底层 FilterChip）。48dp 命中区、role、
+                    // 选中态容器色/描边、禁用态都由规范给，不再自己铺 surfaceVariant。
+                    // `enabled = !sel` 原样保留：选中项再点不重复触发（原来是 clickable(enabled = !sel)）。
+                    ChoiceChip(
+                        label = o.label,
+                        selected = sel,
+                        onClick = { if (!sel) onOrder(o) },
+                        enabled = !sel,
+                    )
                 }
             }
         }
 
         @Composable
         fun StartButton() {
-            Box(
-                Modifier
-                    .pillSurface(
-                        if (ready) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                    )
-                    .pressScale(startSrc, pressedScale = 0.94f)
-                    .clickable(interactionSource = startSrc, indication = null, enabled = ready) { onStart() }
-                    .padding(horizontal = 18.dp, vertical = 9.dp),
+            // M3 重构：主操作换成 M3 [Button]——48dp 命中区、role、状态层、禁用态的
+            // 容器色/字色都由规范给，不再自己铺 primary/surfaceVariant 再手挂 clickable。
+            // pressScale 仍读外层那一份交互源（startSrc），按压缩放这条反馈不能丢。
+            Button(
+                onClick = onStart,
+                enabled = ready,
+                shape = Rd.pill,
+                interactionSource = startSrc,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp),
+                modifier = Modifier.pressScale(startSrc, pressedScale = 0.94f),
             ) {
                 Text(
                     if (ready) "开始复习" else "队列是空的",
-                    style = Ty.row(),
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (ready) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -889,7 +908,8 @@ private fun CardPage(
                     inGoal = showGoal && inGoalOf(item.id),
                     onToggleGoal = if (showGoal) ({ next: Boolean -> onToggleGoal(item.id, next) }) else null,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                // M3 重构：与队列页同一条——静态半透明换实色 Hairline
+                Hairline()
             }
         }
         // 底部推进区：全部条目处理完才亮（D23：什么时候算过完一张卡，由人决定）
@@ -902,7 +922,9 @@ private fun CardPage(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
+                // M3 重构：推进区是一条「条状物」，用容器角色 Surface2.bar()（surfaceContainer）
+                // 而不是直接铺 surface——它和下面的内容是两层，容器角色由主题保证对比度。
+                .background(Surface2.bar())
                 .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
             val ready = allDone
@@ -932,10 +954,10 @@ private fun CardPage(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 70.dp)
-                    .background(
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-                        RoundedCornerShape(8.dp),
-                    )
+                    // M3 重构：这条错误提示原来靠 surface 叠 0.95 透明度「盖在内容上」，
+                    // 静态半透明换成浮层角色 Surface2.raised()（surfaceContainerHighest，实色），
+                    // 圆角走 M3 形状阶 Rd.small。
+                    .background(Surface2.raised(), Rd.small)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
@@ -954,23 +976,20 @@ private fun CardPage(
  */
 @Composable
 private fun CardNextButton(ready: Boolean, onNext: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier
-            .pillSurface(
-                if (ready) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceVariant,
-            )
-            .clickable(enabled = ready) { onNext() }
-            .padding(vertical = 12.dp),
-        contentAlignment = Alignment.Center,
+    // M3 重构：主推进换成 M3 [Button]——48dp 命中区、role、状态层、禁用态都由规范给，
+    // 不再自己铺 primary/surfaceVariant + clickable。文案本身仍是状态（见上面的注释）。
+    Button(
+        onClick = onNext,
+        enabled = ready,
+        shape = Rd.pill,
+        contentPadding = PaddingValues(vertical = 12.dp),
+        modifier = modifier,
     ) {
         Text(
             // S134：控制在 7 个字，窄屏也不换行——换行会把底栏顶高、主按钮位置跳动。
             if (ready) "下一张" else "过完这一卡再走",
-            style = Ty.row(),
+            style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
-            color = if (ready) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
@@ -1008,19 +1027,14 @@ private fun QuizPanel(
         ) { state ->
         when (val q = state) {
             null -> {
-                Box(
-                    Modifier
-                        .pillSurface(MaterialTheme.colorScheme.primary)
-                        .clickable(enabled = !busy) { onAsk(false) }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        "AI 考我",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                }
+                // M3 重构：自绘胶囊 → ActionPill（底层 M3 Button）。命中区 48dp、role、
+                // 禁用态都由规范给；`enabled = !busy` 原样保留。
+                ActionPill(
+                    text = "AI 考我",
+                    onClick = { onAsk(false) },
+                    tone = PillTone.PRIMARY,
+                    enabled = !busy,
+                )
             }
 
             QuizUi.Asking -> Text(
@@ -1036,14 +1050,16 @@ private fun QuizPanel(
                         style = Ty.caption(),
                     )
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        "换一题",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clickable(enabled = !busy) { onAsk(true) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                    // M3 重构：文本 + clickable → TextButton。原来命中区只有字那么宽，
+                    // 现在是 M3 的 48dp 最小点击目标；`enabled = !busy` 原样保留。
+                    TextButton(
+                        onClick = { onAsk(true) },
+                        enabled = !busy,
+                        shape = Rd.pill,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("换一题", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(q.question, style = Ty.content())
@@ -1057,37 +1073,41 @@ private fun QuizPanel(
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .pillSurface(MaterialTheme.colorScheme.primary)
-                            .clickable(enabled = !busy && draft.isNotBlank()) { onGrade() }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            if (busy) "判卷中…" else "交卷判卷",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "取消",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clickable(enabled = !busy) { onCancel() }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    // M3 重构：自绘胶囊 → ActionPill；`enabled = !busy && draft.isNotBlank()`
+                    // 原样保留（空答案不能交卷）。
+                    ActionPill(
+                        text = if (busy) "判卷中…" else "交卷判卷",
+                        onClick = { onGrade() },
+                        tone = PillTone.PRIMARY,
+                        enabled = !busy && draft.isNotBlank(),
                     )
+                    Spacer(Modifier.width(10.dp))
+                    // 取消保持灰字（onSurfaceVariant）：它和「交卷判卷」同排，
+                    // 两枚都上主色会让用户每次都得重新判断哪个是主操作。
+                    TextButton(
+                        onClick = onCancel,
+                        enabled = !busy,
+                        shape = Rd.pill,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text("取消", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
 
             is QuizUi.Graded -> {
-                Text(
-                    "AI 判卷 · ${suggestedLabel(q.suggested)}",
-                    style = Ty.section(),
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "AI 判卷",
+                        style = Ty.section(),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    SuggestedBadge(q.suggested)
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(q.feedback, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(6.dp))
@@ -1096,14 +1116,14 @@ private fun QuizPanel(
                     style = Ty.caption(),
                 )
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    "收起",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clickable { onCancel() }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
+                // M3 重构：文本 + clickable → TextButton（48dp 命中区）
+                TextButton(
+                    onClick = onCancel,
+                    shape = Rd.pill,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Text("收起", style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
         err?.let {
@@ -1312,10 +1332,10 @@ private fun ReviewItemCard(
                         modifier = Modifier
                             .padding(top = 4.dp)
                             .fillMaxWidth()
-                            .background(
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                RoundedCornerShape(8.dp),
-                            )
+                            // M3 重构：引用块是卡片里的内嵌块，用容器角色 Surface2.inset()
+                            // （surfaceContainerHigh 实色）而不是 surfaceVariant 叠 0.5 透明度；
+                            // 圆角走 M3 形状阶 Rd.small。
+                            .background(Surface2.inset(), Rd.small)
                             .padding(10.dp),
                     )
                 }
@@ -1339,29 +1359,37 @@ private fun ReviewItemCard(
                 Rating.entries.forEach { r ->
                     val c = ratingColor(r)
                     val src = remember { MutableInteractionSource() }
-                    Box(
-                        Modifier
-                            // S133：四档同一基线，不做垂直错位——有序档位的整齐比造型重要。
-                            // 主次不靠位置（四档都常用），靠颜色区分。
-                            // 描边胶囊也要裁：不裁的话按下去是个方块的涟漪
-                            .clip(RoundedCornerShape(999.dp))
-                            .pressScale(src)
-                            .border(1.dp, c, RoundedCornerShape(999.dp))
-                            .clickable(interactionSource = src, indication = null) { onRate(r) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    // M3 重构：描边胶囊 → M3 [OutlinedButton]——形状裁剪、涟漪、48dp 命中区
+                    // 都由规范给，不再手写 clip + border + clickable（手写漏了裁剪，
+                    // 按下去是个方块的涟漪）。**档位色是语义色**（忘/难/好/易 = 红/橙/绿/蓝），
+                    // 换组件不换色：描边和字色仍走 ratingColor(r)。
+                    // pressScale 读同一个 src，按压缩放这条反馈保留。
+                    OutlinedButton(
+                        onClick = { onRate(r) },
+                        shape = Rd.pill,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = c),
+                        border = BorderStroke(1.dp, c),
+                        interactionSource = src,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        // S133：四档同一基线，不做垂直错位——有序档位的整齐比造型重要。
+                        // 主次不靠位置（四档都常用），靠颜色区分。
+                        modifier = Modifier.pressScale(src),
                     ) {
                         Text(r.label, style = MaterialTheme.typography.labelMedium, color = c)
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Text(
-                    "跳过",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clickable { onSkip() }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                )
+                // 跳过保持灰字：它和四档同排，上主色会让人以为它也是一档。
+                TextButton(
+                    onClick = onSkip,
+                    shape = Rd.pill,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text("跳过", style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
         }
@@ -1398,22 +1426,25 @@ private fun DonePage(rated: Int, skipped: Int, onFinish: () -> Unit) {
         )
         Spacer(Modifier.height(28.dp))
         val src = remember { MutableInteractionSource() }
-        Box(
-            Modifier
-                .pillSurface(MaterialTheme.colorScheme.primary)
+        // M3 重构：自绘胶囊 → M3 [Button]（48dp 命中区 + role + 状态层）。
+        // staggerIn 的错开进场、pressScale 的按压缩放、confirm 触感三样都保留：
+        // 交互源仍是这枚 src，交给 Button 自己收集按压态。
+        Button(
+            onClick = {
+                Haptics.confirm(view)
+                onFinish()
+            },
+            shape = Rd.pill,
+            interactionSource = src,
+            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
+            modifier = Modifier
                 .staggerIn(2, distanceDp = 8f)
-                .pressScale(src, pressedScale = 0.94f)
-                .clickable(interactionSource = src, indication = null) {
-                    Haptics.confirm(view)
-                    onFinish()
-                }
-                .padding(horizontal = 28.dp, vertical = 12.dp),
+                .pressScale(src, pressedScale = 0.94f),
         ) {
             Text(
                 "完成",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onPrimary,
             )
         }
     }

@@ -55,7 +55,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -1194,20 +1193,14 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
                     Text("…还有 ${s.conflicts.size - 5} 份", style = MaterialTheme.typography.labelSmall)
                 }
                 Spacer(Modifier.height(6.dp))
-                Box(
-                    Modifier
-                        .pillSurface(MaterialTheme.colorScheme.error)
-                        // clickable 在 padding 之前：整块都是命中区
-                        .clickable { onOpen() }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        "逐份处理",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onError,
-                    )
-                }
+                // 动作走 ActionPill(PillTone.DANGER)：整颗药丸都是命中区（原来靠
+                // 「clickable 在 padding 之前」手动保证），命中区/禁用态/语气由基元统一给；
+                // 危险语气仍是 error 色，不换成通用色。
+                ActionPill(
+                    text = "逐份处理",
+                    onClick = onOpen,
+                    tone = PillTone.DANGER,
+                )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "能自动合的直接合；同一处两边都改了，逐条选保留哪一版。",
@@ -1239,7 +1232,8 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
 private fun StatsCard(s: KnowledgeSnapshot, debug: Boolean) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        // 静态分层用容器角色（surfaceContainerLow），不再直接铺 surfaceVariant
+        colors = CardDefaults.cardColors(containerColor = Surface2.card()),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -1324,7 +1318,8 @@ private fun ErrorCard(s: KnowledgeSnapshot) {
 private fun EmptyHint(s: KnowledgeSnapshot, debug: Boolean) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        // 静态分层用容器角色（surfaceContainerLow），不再直接铺 surfaceVariant
+        colors = CardDefaults.cardColors(containerColor = Surface2.card()),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("这个目录里还没有 md", fontWeight = FontWeight.Medium)
@@ -1362,11 +1357,45 @@ private fun EmptyHint(s: KnowledgeSnapshot, debug: Boolean) {
 private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
     val view = LocalView.current
     val clipboard = LocalClipboardManager.current
-    Row(
-        Modifier
+    // 用「最近一次构建的方式」当副标记：extract / reflow / merge 一眼能看出这节点怎么来的。
+    // 静态分层走容器角色（surfaceContainerHigh）+ M3 形状阶，不再铺 surfaceVariant / 手写圆角。
+    // 没有构建记录时不传 trailingContent：M3 的尾槽自带内边距，空槽会白占一截。
+    val builtBadge: (@Composable () -> Unit)? =
+        if (n.built.isNotEmpty()) ({
+            Box(
+                Modifier
+                    .background(Surface2.inset(), Rd.small)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(n.built.last().via, style = MaterialTheme.typography.labelSmall)
+            }
+        }) else null
+    // 可点行 = M3 ListItem（自带 48dp 命中区、role、状态层）+ 整行手势：
+    // 点=去脑图看它（这一行的下一件事一定是「看内容」），长按=复制标题
+    // （手机上没有「复制节点名」的路子，而引用一个概念最先要的就是名字）
+    ListItem(
+        headlineContent = {
+            Text(
+                n.title,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        supportingContent = {
+            Text(
+                "${n.status.label} · ${n.statements.size} 条陈述" +
+                    if (n.edges.isEmpty()) "" else " · ${n.edges.size} 条边",
+                style = Ty.caption(),
+            )
+        },
+        leadingContent = {
+            // 状态圆点：颜色是**信息**（nodeStatusColor 的语义色），不是装饰——只换容器，不换结构
+            Box(Modifier.size(8.dp).background(nodeStatusColor(n.status), CircleShape))
+        },
+        trailingContent = builtBadge,
+        modifier = Modifier
             .fillMaxWidth()
-            // 点=去脑图看它（这一行的下一件事一定是「看内容」），长按=复制标题
-            // （手机上没有「复制节点名」的路子，而引用一个概念最先要的就是名字）
             .combinedClickable(
                 onClick = {
                     Haptics.confirm(view)
@@ -1376,36 +1405,9 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
                     clipboard.setText(AnnotatedString(n.title))
                     Haptics.confirm(view)
                 },
-            )
-            .padding(horizontal = 20.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(8.dp).background(nodeStatusColor(n.status), CircleShape))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                n.title,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "${n.status.label} · ${n.statements.size} 条陈述" +
-                    if (n.edges.isEmpty()) "" else " · ${n.edges.size} 条边",
-                style = Ty.caption(),
-            )
-        }
-        if (n.built.isNotEmpty()) {
-            // 用「最近一次构建的方式」当副标记：extract / reflow / merge 一眼能看出这节点怎么来的
-            Box(
-                Modifier
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(n.built.last().via, style = MaterialTheme.typography.labelSmall)
-            }
-        }
-    }
+            ),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }
 
 /**
@@ -2197,41 +2199,45 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // 移除（S39）：**两下确认**——第一下把按钮变成「确认移除」，3 秒不动自己撤回。
                         // 不弹确认框：材料列表一行行挨在一起，误触到隔壁行是很正常的手指抖动，
                         // 而这个动作本身可逆（移到 raw/.archive，不删）。
+                        // 动作是 trailingContent 里的真按钮（TextButton）：命中区/禁用态由 M3 给，
+                        // 不再用「灰字 + clickable」——那种命中区只有字那么宽。
                         val pending = confirmRemove == m.name
-                        Text(
-                            if (pending) "确认移除" else "移除",
-                            style = Ty.caption(),
-                            color = if (pending) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .clickable(enabled = !busy) {
-                                    if (!pending) {
-                                        confirmRemove = m.name
-                                        return@clickable
-                                    }
-                                    confirmRemove = null
-                                    val err = Materials.archive(ctx, m.name)
-                                    if (err == null) {
-                                        refresh()
-                                        // 不写「已移除」的静态提示，改成**可撤销的条子**（S41）：
-                                        // 能点回去，比读一句话有用。已提取的补一句「节点仍在」，
-                                        // 否则用户会以为图谱里那批节点也跟着消失了。
-                                        undo.offer(
-                                            if (m.extracted) "已移除「${m.name}」（节点仍在图谱）"
-                                            else "已移除「${m.name}」",
-                                        ) {
-                                            val back = Materials.unarchive(ctx, m.name)
-                                            msg = if (back == null) "已恢复「${m.name}」" else "撤销失败：$back"
-                                            isErr = back != null
-                                            refresh()
-                                        }
-                                    } else {
-                                        msg = "移除失败：$err"
-                                        isErr = true
-                                    }
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                if (!pending) {
+                                    confirmRemove = m.name
+                                    return@TextButton
                                 }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                        )
+                                confirmRemove = null
+                                val err = Materials.archive(ctx, m.name)
+                                if (err == null) {
+                                    refresh()
+                                    // 不写「已移除」的静态提示，改成**可撤销的条子**（S41）：
+                                    // 能点回去，比读一句话有用。已提取的补一句「节点仍在」，
+                                    // 否则用户会以为图谱里那批节点也跟着消失了。
+                                    undo.offer(
+                                        if (m.extracted) "已移除「${m.name}」（节点仍在图谱）"
+                                        else "已移除「${m.name}」",
+                                    ) {
+                                        val back = Materials.unarchive(ctx, m.name)
+                                        msg = if (back == null) "已恢复「${m.name}」" else "撤销失败：$back"
+                                        isErr = back != null
+                                        refresh()
+                                    }
+                                } else {
+                                    msg = "移除失败：$err"
+                                    isErr = true
+                                }
+                            },
+                        ) {
+                            Text(
+                                if (pending) "确认移除" else "移除",
+                                style = Ty.caption(),
+                                color = if (pending) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 val pending = list.filter { !it.extracted }
@@ -2245,15 +2251,17 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     }
                     // 面板收起来时，进度得有个地方能看见、能点回去（S35）。
                     // 不能只靠「提取中…」四个字——那等于又把它藏起来了。
+                    // 可点文字 → M3 TextButton：命中区 48dp、role、状态层由规范给
                     extract?.takeIf { !it.finished }?.let { r ->
-                        Text(
-                            "第 ${(r.index + 1).coerceAtMost(r.total)}/${r.total} 篇 · ${r.stage.label}",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable { showExtract = true }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                        )
+                        TextButton(
+                            onClick = { showExtract = true },
+                        ) {
+                            Text(
+                                "第 ${(r.index + 1).coerceAtMost(r.total)}/${r.total} 篇 · ${r.stage.label}",
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             }
@@ -2277,14 +2285,17 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             // 切库中断后新库可能一篇材料都没有，旧版整行被隐藏，
             // 用户只剩一句紫色状态字（点不动），通知却写着「点开看过程」。
             if (shouldShowReviewEntry(extract, showExtract)) {
-                Text(
-                    "看过程",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clickable { showExtract = true }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                )
+                // 可点文字 → M3 TextButton：命中区 48dp、role、状态层由规范给
+                TextButton(
+                    onClick = { showExtract = true },
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                ) {
+                    Text(
+                        "看过程",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
         }
 
@@ -2628,18 +2639,20 @@ private fun PasteMaterialDialog(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            "撤销",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable {
-                                    undoClipText?.let { text = it }
-                                    clipNote = null
-                                    undoClipText = null
-                                }
-                                .padding(6.dp),
-                        )
+                        // 可点文字 → M3 TextButton：命中区 48dp、role、状态层由规范给
+                        TextButton(
+                            onClick = {
+                                undoClipText?.let { text = it }
+                                clipNote = null
+                                undoClipText = null
+                            },
+                        ) {
+                            Text(
+                                "撤销",
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
                 Row(
@@ -2938,22 +2951,28 @@ private fun CostSheet(onDismiss: () -> Unit) {
 
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                 Spacer(Modifier.weight(1f))
-                Text(
-                    if (askClear) "再点一次清空" else "清空记录",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .clickable {
-                            if (askClear) {
-                                UsageLog.clear(ctx)
-                                askClear = false
-                                reload++
-                            } else {
-                                askClear = true
-                            }
+                // 两下确认（**不自动撤回**：这一条故意留到用户再点一次为止）——
+                // 危险动作走 M3 TextButton + error 语气：命中区/状态层由规范给，
+                // 不再用「红字 + clickable」。
+                TextButton(
+                    onClick = {
+                        if (askClear) {
+                            UsageLog.clear(ctx)
+                            askClear = false
+                            reload++
+                        } else {
+                            askClear = true
                         }
-                        .padding(8.dp),
-                )
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text(
+                        if (askClear) "再点一次清空" else "清空记录",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
         }
     }

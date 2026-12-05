@@ -6,15 +6,17 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -99,6 +101,10 @@ fun UndoHost(controller: UndoController, modifier: Modifier = Modifier) {
             slideOutVertically(tween(Motion.BASE, easing = Motion.EASE)) { it },
         modifier = modifier,
     ) {
+        // 撤销条按 M3 snackbar 的视觉规范走：容器 inverseSurface + 文字 inverseOnSurface +
+        // 动作 inversePrimary，颜色全部来自 scheme，深色自然成立。
+        // 形状仍是 Rd.pill——它和 MainActivity 里那条「再按一次退出」是同一种形态，
+        // 要换成 Snackbar 组件（默认小圆角）就得连那条一起改，不在这一轮的范围里。
         Surface(
             shape = Rd.pill,
             color = MaterialTheme.colorScheme.inverseSurface,
@@ -112,15 +118,21 @@ fun UndoHost(controller: UndoController, modifier: Modifier = Modifier) {
             ) {
                 Text(p?.label.orEmpty(), style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    "撤销",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.inversePrimary,
-                    modifier = Modifier
-                        .clickable { controller.perform() }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                )
+                // 「撤销」是整条的重点，所以用 M3 TextButton 而不是裸 Text + clickable：
+                // 命中区从字那么宽补到 48dp 的最小点击目标，role/状态层也由规范给
+                TextButton(
+                    onClick = { controller.perform() },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.inversePrimary,
+                    ),
+                ) {
+                    Text(
+                        "撤销",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }

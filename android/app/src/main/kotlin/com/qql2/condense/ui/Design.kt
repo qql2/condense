@@ -6,8 +6,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
  * 设计令牌（M3 重构）。
@@ -42,6 +44,17 @@ object Sp {
 
     /** 屏幕左右边距：卡片、分隔线、标题行都对齐到这条线。 */
     val screen = 16.dp
+
+    /**
+     * 底部导航栏高度（S74）。
+     *
+     * 为什么不是 M3 `NavigationBar` 的 80dp：真机（1440×3168 @640dpi）量出来正好 320px = 80dp，
+     * 等于屏高的 1/10 常年给一排图标，用户的原话是「占用的高度太高了，浪费了太多空间」。
+     * 52dp 的分配：图标药丸 24 + 间距 2 + 标签 13 + 上下各 6.5，仍高于 48dp 的最小点击目标。
+     *
+     * 撤销条、退出提示条的底部偏移都从这一条算，别再各自写死数字。
+     */
+    val navBar = 52.dp
 }
 
 /**
@@ -63,6 +76,9 @@ object Rd {
 
     /** 药丸：M3 full */
     val pill = RoundedCornerShape(999.dp)
+
+    /** 底部抽屉：只有上边两个角是圆的（抽屉从底边升起来，下边没有角） */
+    val sheetTop = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
 }
 
 /**
@@ -149,6 +165,35 @@ object Ty {
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurface,
     )
+
+    /**
+     * 等宽小字：日志、提示词、原始输出这类**给人核对**的文本。
+     *
+     * 三处（ChatKit 的实时流、ExtractSheet 的提示词块、Agent 的工具输出）原本各写一遍
+     * `labelSmall + Monospace + 11sp/16sp + onSurfaceVariant`；这里是唯一一份。
+     */
+    @Composable
+    @ReadOnlyComposable
+    fun mono(): TextStyle = MaterialTheme.typography.labelSmall.copy(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    /**
+     * 底部导航的标签（S74）。
+     *
+     * **不捆颜色**：导航标签的颜色是选中态动画出来的（primary ↔ onSurfaceVariant），
+     * 由调用方传，这里只给字号行高。行高压到 13sp 是 52dp 导航栏预算的一部分
+     * （图标药丸 24 + 间距 2 + 标签 13 + 上下各 6.5），改成 labelSmall 默认的 16sp 会把栏顶高。
+     */
+    @Composable
+    @ReadOnlyComposable
+    fun navLabel(): TextStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 11.sp,
+        lineHeight = 13.sp,
+    )
 }
 
 /**
@@ -173,4 +218,19 @@ object Surface2 {
     @Composable
     @ReadOnlyComposable
     fun accent(): Color = MaterialTheme.colorScheme.primaryContainer
+
+    /**
+     * 条状物（底部导航栏、顶部工具条）——M3 surfaceContainer。
+     *
+     * 以前是 `surfaceVariant.copy(alpha = 0.7f)`：半透明叠在内容上，脑图抽屉从底下透出来，
+     * 层次就乱了。容器角色是实色，由主题保证与内容的对比度。
+     */
+    @Composable
+    @ReadOnlyComposable
+    fun bar(): Color = MaterialTheme.colorScheme.surfaceContainer
+
+    /** 浮在内容之上的最高一层（浮层、提示条）——M3 surfaceContainerHighest */
+    @Composable
+    @ReadOnlyComposable
+    fun raised(): Color = MaterialTheme.colorScheme.surfaceContainerHighest
 }

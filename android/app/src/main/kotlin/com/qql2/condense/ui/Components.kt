@@ -25,11 +25,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -43,6 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -77,14 +84,16 @@ fun SectionCard(
     subtitle: String? = null,
     modifier: Modifier = Modifier,
     trailing: @Composable RowScope.() -> Unit = {},
+    /** 整张卡可点时传它：底层换成 M3 的 `Card(onClick=)`，点击目标/涟漪/禁用态由规范给。 */
+    onClick: (() -> Unit)? = null,
+    containerColor: Color = Surface2.card(),
+    // content 必须留在最后：全系统的调用点都是「具名参数 + 尾随 lambda」
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = Sp.xs),
-        shape = Rd.card,
-        colors = CardDefaults.cardColors(containerColor = Surface2.card()),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-    ) {
+    val cardModifier = modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = Sp.xs)
+    val cardColors = CardDefaults.cardColors(containerColor = containerColor)
+    val cardElevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    val cardContent: @Composable ColumnScope.() -> Unit = {
         Column(Modifier.padding(Sp.cardPad)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -105,6 +114,24 @@ fun SectionCard(
             }
         }
     }
+    if (onClick != null) {
+        Card(
+            onClick = onClick,
+            modifier = cardModifier,
+            shape = Rd.card,
+            colors = cardColors,
+            elevation = cardElevation,
+            content = cardContent,
+        )
+    } else {
+        Card(
+            modifier = cardModifier,
+            shape = Rd.card,
+            colors = cardColors,
+            elevation = cardElevation,
+            content = cardContent,
+        )
+    }
 }
 
 /**
@@ -119,6 +146,17 @@ fun RowItem(
     modifier: Modifier = Modifier,
     hint: String? = null,
     onClick: (() -> Unit)? = null,
+    /** 行首的图标/头像。ListItem 的 leadingContent 槽位，别再自己往 Row 里塞。 */
+    leadingContent: (@Composable () -> Unit)? = null,
+    /**
+     * 可选列表里的「这条被选中了」。只补**读屏语义**（`selected`），
+     * 选中底色由调用方通过 [containerColor] 给（推荐 [Surface2.accent]）。
+     */
+    selected: Boolean = false,
+    /** 不可点的行（依赖未就绪之类）传 false，M3 的禁用态由 clickable 给。 */
+    enabled: Boolean = true,
+    containerColor: Color = Color.Transparent,
+    // trailing 必须留在最后：调用点有用「具名参数 + 尾随 lambda」写 trailing 的
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     ListItem(
@@ -128,12 +166,17 @@ fun RowItem(
         supportingContent = hint?.let {
             { Text(it, style = Ty.caption(), maxLines = 2, overflow = TextOverflow.Ellipsis) }
         },
+        leadingContent = leadingContent,
         trailingContent = { Row(verticalAlignment = Alignment.CenterVertically) { trailing() } },
         // 可点行 = ListItem + clickable：M3 规范里点击语义由 clickable 给，容器自己不带
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            .then(
+                if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick)
+                else Modifier,
+            )
+            .then(if (selected) Modifier.semantics { this.selected = true } else Modifier),
+        colors = ListItemDefaults.colors(containerColor = containerColor),
     )
 }
 
@@ -152,6 +195,8 @@ fun ActionPill(
     onClick: () -> Unit,
     tone: PillTone = PillTone.NORMAL,
     enabled: Boolean = true,
+    /** 挂 `pressScale` / `staggerIn` 这类动效修饰符用；药丸自己的 36dp 高度在它之后叠加。 */
+    modifier: Modifier = Modifier,
 ) {
     // S134：药丸按钮内部**永不换行**。底栏变窄时换行会把整条栏顶高一截，
     // 主次位置全乱；宁可用省略号。所有 ActionPill 共用这一道兜底。
@@ -163,20 +208,22 @@ fun ActionPill(
             overflow = TextOverflow.Ellipsis,
         )
     }
+    // 视觉高度 36dp，但 M3 的 Button 自带 minimumInteractiveComponentSize()：
+    // 命中区仍是 48dp，规则 7 不靠这个高度成立。
     when (tone) {
         PillTone.NORMAL -> FilledTonalButton(
             onClick = onClick,
             enabled = enabled,
             shape = Rd.pill,
             contentPadding = ButtonDefaults.ContentPadding,
-            modifier = Modifier.height(36.dp),
+            modifier = modifier.height(36.dp),
         ) { label() }
 
         PillTone.PRIMARY -> Button(
             onClick = onClick,
             enabled = enabled,
             shape = Rd.pill,
-            modifier = Modifier.height(36.dp),
+            modifier = modifier.height(36.dp),
         ) { label() }
 
         PillTone.DANGER -> OutlinedButton(
@@ -186,7 +233,7 @@ fun ActionPill(
             colors = ButtonDefaults.outlinedButtonColors(
                 contentColor = MaterialTheme.colorScheme.error,
             ),
-            modifier = Modifier.height(36.dp),
+            modifier = modifier.height(36.dp),
         ) { label() }
     }
 }
@@ -265,7 +312,8 @@ fun StatusStrip(
                 Box(
                     Modifier
                         .size(3.dp)
-                        .pillSurface(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)),
+                        // 分隔圆点：静态分层用容器/描边角色，不用半透明叠
+                        .pillSurface(MaterialTheme.colorScheme.outlineVariant),
                 )
             }
             // 没点击的段不包按钮：M3 的禁用态会把字降到 38% 透明度，
@@ -378,4 +426,93 @@ fun GoalInGoalChip(
         // 这里只把未选中的描边压到 outlineVariant，别抢内容的注意力
         border = if (inGoal) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     )
+}
+
+/**
+ * 单选/多选胶囊（排序、筛选、档位、类型）。
+ *
+ * ## 为什么不再自绘
+ *
+ * 原来每个文件各画一遍 `Box(background(if (sel) primary else surfaceVariant, Rd.pill).clickable)`：
+ * 外观能对齐，但没有 M3 的最小点击目标、没有状态层、读屏听不到「已选中」。
+ * 底层是 [FilterChip]，选中态的容器色/描边/禁用态都由规范给。
+ *
+ * 与 [GoalInGoalChip] 的分工：那一枚是**二元开关**且全系统只有一枚（文案是 ✓/＋）；
+ * 这里是**一组里挑一个**的通用胶囊。
+ *
+ * @param selected 这一枚现在是不是选中的
+ * @param enabled 选中项再点不该重复触发时传 `false`（调用方自己判），别在 onClick 里吞
+ */
+@Composable
+fun ChoiceChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    leadingIcon: ImageVector? = null,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        enabled = enabled,
+        label = {
+            // S134 的同一条兜底：胶囊内部永不换行，底栏变窄时省略号而不是把整条栏顶高
+            Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        },
+        leadingIcon = leadingIcon?.let { icon -> { Icon(icon, contentDescription = null) } },
+        modifier = modifier,
+        shape = Rd.pill,
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ),
+        // 选中 = 实心淡底无描边；未选中 = 空心描边。描边压到 outlineVariant，别抢内容的注意力
+        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    )
+}
+
+/**
+ * 图标按钮。**全系统唯一的图标动作出口**——不要再写 `Text("×").clickable` 或裸 `IconButton`。
+ *
+ * [contentDescription] 是必填参数不是可选：M3 硬规则里图标按钮必须给读屏一个名字，
+ * 把它做成可空的默认值，等于把「忘了写」变成编译期看不见的事。
+ * [IconButton] 自带 48dp 最小点击目标与 M3 状态层。
+ */
+@Composable
+fun IconAction(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = modifier) {
+        Icon(icon, contentDescription = contentDescription)
+    }
+}
+
+/**
+ * 整屏/整块加载中：M3 Expressive 的 [LoadingIndicator] + 一句「现在在做什么」。
+ *
+ * 为什么不只给一个转圈：迁移、扫描这类等待可能持续几分钟（模拟器上写 /sdcard 极慢），
+ * 光转圈等于「卡死」；把当前在做什么写出来，人就知道该等而不是该杀进程。
+ *
+ * [hint] 传 null 时用默认那句「读取本地知识库…」——这是首屏加载的原文案。
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun LoadingBlock(hint: String? = null, modifier: Modifier = Modifier) {
+    Column(
+        modifier,
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        LoadingIndicator()
+        Text(
+            hint ?: "读取本地知识库…",
+            style = Ty.caption(),
+            modifier = Modifier.padding(top = Sp.md, start = Sp.xxl, end = Sp.xxl),
+        )
+    }
 }
