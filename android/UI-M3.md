@@ -70,6 +70,19 @@
 7. **无障碍**：图标按钮给 `contentDescription`；可点区域不小于 48dp。
 8. **深色**：所有颜色都从 scheme 走，深色自然成立；不要写 `if (LocalIsDark.current) 硬编码色`。
 
+## 已定案的例外（审计会查到，别再改回去）
+
+这几处**看起来**违反上面的硬规则，但都是定案，改回去等于回退需求：
+
+1. **底部导航自绘**（`MainActivity.CondenseNavBar`）：不用 M3 `NavigationBar`。
+   它写死 80dp（真机量出来正好 320px = 屏高 1/10），用户原话是
+   「占用的高度太高了，浪费了太多空间」。自绘版 52dp，补齐了 `role = Role.Tab` + `selected` 语义。
+2. **保留的 6 处 `clickable` / `combinedClickable`**：都是手势语义 M3 组件给不了的——
+   长按引用、单击展开 + 长按选字、发送键长按。`ConflictScreen.OptionRow` 的
+   `selectable(role = RadioButton)` 同理：二选一读屏必须念「单选」，`ListItem(onClick=)` 给的是「按钮」。
+3. **抽屉收起阈值 80dp / 900px·s⁻¹**（见硬规则 5 的例外）。
+4. **节点抽屉的多档手势**（`sheet/SheetMath`）不在迁移范围。
+
 ## 去 UI 味：少字（2026-12-05 用户裁定，优先级高于「把信息说清楚」）
 
 页面的信息度要**单一**：同一个信息尽量只显示一次，不重复，不在页面里留过多文字。
