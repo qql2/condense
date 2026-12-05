@@ -1036,8 +1036,7 @@ private fun RenameDialog(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "会级联改掉全图里指向这个名字的边——不改那些线就断了。" +
-                        "旧名自动进别名，被改动的每个文件都先留一份备份（能在「历史」里退回去）。",
+                    "全图指向旧名的边会一起改；旧名进别名，改动前先备份。",
                     style = Ty.caption(),
                 )
                 error?.let {
@@ -1084,17 +1083,9 @@ private fun HistoryDialog(
         text = {
             Column {
                 if (backups.isEmpty()) {
-                    Text(
-                        "还没有历史版本。\n\n每次改动（认可、改陈述、恢复）之前都会自动留一份，" +
-                            "最多留 5 份。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text("还没有历史版本", style = MaterialTheme.typography.bodySmall)
                 } else {
-                    Text(
-                        "${node.title} · ${backups.size} 份（最新在前）",
-                        style = Ty.caption(),
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(4.dp))
                     backups.forEach { b ->
                         val on = picked?.file == b.file
                         Row(
@@ -1125,7 +1116,7 @@ private fun HistoryDialog(
                     if (p != null) {
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "恢复会用这一份覆盖当前内容（当前版本也会先备一份，能退回来）。",
+                            "会覆盖当前内容（当前版本先备份）",
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -1438,7 +1429,7 @@ private fun StatementList(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "历史 ${f.history.size} 条（改过 ${f.history.count { it.depth == 0 }} 次）",
+                                "历史 ${f.history.size} 条",
                                 style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1482,12 +1473,7 @@ private fun StatementList(
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "旧版会自动进历史（含原引文），可退回",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Spacer(Modifier.weight(1f))
                         Text(
                             "取消",
                             style = MaterialTheme.typography.labelMedium,
@@ -2156,7 +2142,7 @@ private fun AddEdgeDialog(
                         maxLines = 3,
                         textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
                         placeholder = {
-                            Text("这两个节点是什么关系（必填，写不出关系说明说明这条边不成立）",
+                            Text("这两个节点是什么关系",
                                 style = MaterialTheme.typography.bodySmall)
                         },
                     )
@@ -2168,11 +2154,7 @@ private fun AddEdgeDialog(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "新边是「候选」，认可节点时会一起转正",
-                        style = Ty.caption(),
-                    )
+
                 }
             }
         },
@@ -2250,11 +2232,7 @@ private fun GoalNodeChip(
                 enabled = false,
                 text = {
                     Text(
-                        if (marked == 0) {
-                            "这个节点还没有条目进目标（共 $total 条）"
-                        } else {
-                            "已进目标 $marked / $total 条"
-                        },
+                        "已进目标 $marked / $total 条",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

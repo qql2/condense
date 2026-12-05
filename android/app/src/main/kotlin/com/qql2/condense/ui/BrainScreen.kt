@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -1500,17 +1499,13 @@ fun BrainScreen(
                                     .background(MaterialTheme.colorScheme.surfaceVariant, Rd.card)
                                     .padding(12.dp),
                             ) {
+                                // 标题与节点名合成一句（少字原则）：原来「目标内已经没有待审候选了」
+                                // +「「X」（不在当前目标内）」是同一件事说两遍。
                                 Text(
-                                    if (c.outsideGoal) "目标内已经没有待审候选了"
-                                    else "这个候选在另一片知识里",
+                                    if (c.outsideGoal) "「${c.title}」不在当前目标内"
+                                    else "「${c.title}」与这张图不相连",
                                     style = Ty.caption(),
                                     fontWeight = FontWeight.Medium,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    "「${c.title}」" +
-                                        if (c.outsideGoal) "（不在当前目标内）" else "（与这张图不相连）",
-                                    style = Ty.caption(),
                                     maxLines = 2,
                                 )
                                 Spacer(Modifier.height(8.dp))
@@ -1600,12 +1595,8 @@ fun BrainScreen(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        "边框与线色 = 与中心的关系",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // 与类型 chips / 复习卡 / 写盘词表同一份名字（S48），不再抄一份
+                    // 只列色点 + 名字，不写「边框与线色 = 与中心的关系」：
+                    // 图上就那么几种颜色，图例摆出来本身就说明了对应关系。
                     EDGE_TYPES.map { it to edgeTypeName(it) }.forEach { (type, name) ->
                         Box(
                             Modifier
@@ -1632,30 +1623,9 @@ fun BrainScreen(
                 )
             }
 
-            val hidden = layout?.hidden ?: 0
-            // 被裁掉的计数也要能变：从 9 变成 13 时数字滚一下，
-            // 读者才知道「是同一个数在变」而不是「换了一行字」。
-            val hiddenAnim by animateIntAsState(
-                targetValue = hidden,
-                animationSpec = tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE),
-                label = "hiddenCount",
-            )
-            AnimatedVisibility(
-                visible = hidden > 0,
-                enter = fadeIn(tween(animSpeed.ms(Motion.BASE), easing = Motion.EASE)),
-                exit = fadeOut(tween(animSpeed.ms(Motion.FAST), easing = Motion.EASE)),
-            ) {
-                // 诚实的计数：被裁掉的必须说清楚，否则用户会以为「这个节点是孤立的」
-                // 只报数，不再带「缩小看更多」：界面里已经没有"缩小"这个按钮了（S93 并成了
-                // 密度胶囊 + 捏合），留着那三个字只会让人去找一个不存在的东西。
-                // 顺带解决了它太长、被右下角密度胶囊压住的问题。
-                Text(
-                    "还有 $hiddenAnim 个未展开",
-                    style = Ty.caption(),
-                    modifier = Modifier.padding(top = 3.dp),
-                )
-            }
-
+            // 「还有 N 个未展开」删掉（少字原则）：它和右下角密度药丸挤在同一块，
+            // 实际被压住大半；真要问「图上为什么少了节点」，密度药丸上的档位名
+            // （标准/密/疏）已经回答了。裁剪是密度档的直接结果，不是独立信息。
             }
 
             // 右下角：一组图上的操作（S41 重排）。
@@ -2069,7 +2039,6 @@ private fun LayersDialog(
     // 弹窗 → 抽屉（S32）：开关一拨就要看图上变化，弹窗正好把图盖住了一半。
     CondenseSheet(
         title = "图上显示什么",
-        subtitle = "选择存在这台机器上",
         onDismiss = onDismiss,
         headerActions = {
             TextButton(onClick = {
@@ -2135,11 +2104,6 @@ private fun SpeedRow(speed: AnimSpeed, onNext: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text("动画速度", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "切换、落定光晕、云团一起变速；存在这台机器上",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
         Row(
             Modifier

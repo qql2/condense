@@ -1111,11 +1111,6 @@ private fun QuizPanel(
                 Spacer(Modifier.height(6.dp))
                 Text(q.feedback, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    "建议仅供参考，分数以你点的档位为准。",
-                    style = Ty.caption(),
-                )
-                Spacer(Modifier.height(6.dp))
                 // M3 重构：文本 + clickable → TextButton（48dp 命中区）
                 TextButton(
                     onClick = onCancel,

@@ -437,10 +437,7 @@ private fun EmptyChat(node: CondenseNode) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
-        Text(
-            "这个节点有 ${node.statements.size} 条陈述，默认就谈它——要看别处让它自己去查。",
-            style = Ty.caption(),
-        )
+
     }
 }
 

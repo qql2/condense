@@ -1121,7 +1121,6 @@ private fun AgentHistorySheet(
 
     CondenseSheet(
         title = "会话",
-        subtitle = "跟着这个库走；换库就换一批（存在 agent/sessions/）",
         onDismiss = onDismiss,
     ) {
         Column(
@@ -1248,7 +1247,6 @@ private fun AgentMemorySheet(root: File, onDismiss: () -> Unit, onChanged: (Stri
     var note by remember { mutableStateOf<String?>(null) }
     CondenseSheet(
         title = "Agent 记忆",
-        subtitle = "这个库的约定与术语，每次对话都会带上（存在 agent/memory.md）",
         onDismiss = onDismiss,
     ) {
         Column(

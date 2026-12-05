@@ -536,11 +536,7 @@ internal fun GoalsSheet(
             // ── 2. AI（折叠）：重操作，默认收起 ──
             AiHeader(open = aiOpen, onToggle = { aiOpen = !aiOpen })
             if (!aiOpen) {
-                Text(
-                    "说一句想学什么，AI 从全库挑核心节点；你确认才写盘。",
-                    style = Ty.caption(),
-                    modifier = Modifier.padding(top = 2.dp),
-                )
+                Spacer(Modifier.height(2.dp))
             } else {
                 Spacer(Modifier.height(Sp.sm))
                 ModeSwitch(
@@ -601,7 +597,7 @@ internal fun GoalsSheet(
                     Column(Modifier.weight(1f)) {
                         Text("细到每条陈述 / 每条关系", style = Ty.caption())
                         Text(
-                            "打开后逐批把正文读给模型：多几次请求、几分钟，token 约 8 倍",
+                            "几分钟，token 约 8 倍",
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -850,10 +846,7 @@ internal fun GoalsSheet(
             title = { Text("改目标名字") },
             text = {
                 Column {
-                    Text(
-                        "只改这层学习计划的名字，节点、陈述和复习进度都不受影响。",
-                        style = Ty.caption(),
-                    )
+
                     OutlinedTextField(
                         value = renameDraft,
                         onValueChange = {
@@ -1255,7 +1248,7 @@ private fun DraftCard(
                     }
                     if (rows.size > shownItems.size) {
                         Text(
-                            "…还有 ${rows.size - shownItems.size} 条 · 点开看全部",
+                            "…还有 ${rows.size - shownItems.size} 条",
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier

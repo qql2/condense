@@ -179,7 +179,7 @@ fun QuoteTray(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "已引用 ${items.size} 项 · AI 会按这个指代",
+                "已引用 ${items.size} 项",
                 style = Ty.caption(),
                 modifier = Modifier.weight(1f),
             )

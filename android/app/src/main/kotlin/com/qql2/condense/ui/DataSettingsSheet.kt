@@ -77,7 +77,6 @@ internal fun DataSettingsSheet(
     val ctx = LocalContext.current
     CondenseSheet(
         title = "设置",
-        subtitle = "这台机器的偏好，不同步到别的设备",
         onDismiss = onDismiss,
     ) {
         Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 16.dp)) {

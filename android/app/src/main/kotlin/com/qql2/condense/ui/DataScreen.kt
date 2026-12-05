@@ -341,14 +341,16 @@ fun DataScreen(
                 // 状态条（S41）：一屏只此一条，永远在同一位置。
                 // 以前这里是**目录绝对路径**——一条既读不懂也用不上的灰字，
                 // 占着最贵的那行位置。路径挪到设置卡里当元信息。
-                val total = s?.nodes?.size ?: 0
-                val cand = s?.nodes?.count { it.status != com.qql2.condense.data.NodeStatus.FORMAL } ?: 0
+                // 状态条只留「库」：节点数、候选数在下面的统计卡里已经报过一遍，
+                // 同一屏出现两次就是噪声（少字原则）。库名是入口不是统计，必须留。
                 StatusStrip(
-                    segments = buildList {
-                        add(Triple("库", libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认", { pick = true }))
-                        add(Triple("节点", "$total", null))
-                        if (cand > 0) add(Triple("候选", "$cand", null))
-                    },
+                    segments = listOf(
+                        Triple(
+                            "库",
+                            libraries.firstOrNull { it.root == currentLibrary }?.label ?: "默认",
+                            { pick = true },
+                        ),
+                    ),
                 )
             }
         }
@@ -361,18 +363,9 @@ fun DataScreen(
                 // 而用户恰恰要看着它确认自己在哪个库。
                 CondenseSheet(
                     title = "切换知识库",
-                    subtitle = "库的身份就是目录名；换库等于换一整套 nodes/raw",
                     onDismiss = { pick = false },
                 ) {
                         Column(Modifier.padding(horizontal = 18.dp)) {
-                            if (libraries.size <= 1) {
-                                Text(
-                                    "现在只有一个库。新建一个就能在多个库之间切换。",
-                                    style = Ty.caption(),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(bottom = 6.dp),
-                                )
-                            }
                             libraries.forEach { lib ->
                                 val on = lib.root == currentLibrary
                                 // 可点行 = M3 1.5.0 新重载的 onClick 变体（自带 48dp 命中区、role、状态层）：
@@ -472,9 +465,9 @@ fun DataScreen(
                     onDismiss = { renameTarget = null },
                 ) {
                         Column(Modifier.padding(horizontal = 18.dp)) {
+                            // 目录名会一起改是跨设备后果（别的设备看到新库名），属于知情权，留一句。
                             Text(
-                                "会把目录名一起改掉（${lib.root.name} → 新名字）。" +
-                                    "同步到别的设备时，那边看到的是一个新库名。",
+                                "目录名会一起改（${lib.root.name}）。",
                                 style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -591,18 +584,6 @@ fun DataScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        // 空状态不放小字：标题「还没有目标」+ 行尾「新建」已经说完了，
-                        // 「建一个，把它当成一份学习计划」是教人怎么理解 UI 的旁白（AI 味）。
-                        if (cur != null || goals.goals.isNotEmpty()) Text(
-                            when {
-                                cur != null -> "${cur.nodes.size} 个节点 · 复习与筛选只看这些"
-                                else -> "共 ${goals.goals.size} 个目标 · 现在看全部节点"
-                            },
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                     Text(
                         // 空的时候直接写「新建」，不写「管理」——
@@ -673,7 +654,7 @@ fun DataScreen(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = 2.dp),
-            placeholder = { Text("搜节点：标题或陈述里的字", style = MaterialTheme.typography.bodySmall) },
+            placeholder = { Text("搜节点", style = MaterialTheme.typography.bodySmall) },
             leadingIcon = {
                 Icon(
                     Icons.Default.Search,
@@ -729,15 +710,12 @@ fun DataScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                 )
             } else {
-                Text(
-                    if (q.isEmpty()) "${hits.size} 个${statusFilter}" else "${hits.size} 个匹配",
-                    style = Ty.caption(),
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                )
                 hits.forEach { n -> NodeRow(n, onOpenNode) }
+                // 只在真的被截断时说「只显示前 60 个」——有结果时条数由列表自己表达，
+                // 再报一遍「N 个匹配」是同一个信息的第二次出现。
                 if (hits.size >= 60) {
                     Text(
-                        "只显示前 60 个，把条件写具体些",
+                        "只显示前 60 个",
                         style = Ty.caption(),
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
@@ -926,12 +904,7 @@ private fun SyncCard() {
             if (b == null || c == null) {
                 Text("读取中…", style = Ty.caption())
             } else if (b.files.isEmpty()) {
-                Text(
-                    "还没标记过同步起点。先点「标记已同步」——它把现在这份当成「和电脑一致」的起点，" +
-                        "之后导出改动包才说得清改了哪些。",
-                    style = Ty.body(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text("还没标记过同步起点。", style = Ty.body())
             } else {
                 Text(
                     if (c.isEmpty) "和上次同步一致（起点 ${b.at}）"
@@ -1091,12 +1064,7 @@ private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
         ) {
             Column(Modifier.padding(Sp.cardPad), verticalArrangement = Arrangement.spacedBy(Sp.xs)) {
                 Text("这个系统版本不能放到公共目录", style = Ty.row())
-                Text(
-                    "Android 11 起才有「所有文件访问」这个权限。当前版本下知识库留在 App 私有目录，" +
-                        "微力同步读不到，所以同步用不了——数据本身、改、复习都正常。",
-                    style = Ty.body(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text("同步用不了；数据、改、复习都正常。", style = Ty.body())
             }
         }
         return
@@ -1137,15 +1105,14 @@ private fun LocationCard(migrateMsg: String?, onAccessGranted: () -> Unit) {
         Column(Modifier.padding(Sp.cardPad), verticalArrangement = Arrangement.spacedBy(Sp.sm)) {
             Text("要同步，得先把知识库搬到公共目录", style = Ty.section())
             Text(
-                "App 私有目录从 Android 11 起对其它应用完全不可见，微力同步读不到它。" +
-                    "授权后知识库会放到 " + LibraryRoot.publicRoot().absolutePath +
-                    "，微力那边指向同一个目录就行。",
+                "微力同步读不到 App 私有目录。授权后知识库会放到 " +
+                    LibraryRoot.publicRoot().absolutePath + "，微力那边指向同一个目录就行。",
                 style = Ty.body(),
             )
+            // 权限范围是不可逆操作的代价，属于知情权，不算「UI 味」——留。
             Text(
-                "现有数据会被复制过去（旧目录留着当退路，确认无误后你自己删）。" +
-                    "代价要说清楚：这个权限是「所有文件访问」，范围是全机，不是只有这个目录——" +
-                    "本应用只会碰 Condense 这一个子目录，但权限本身收不窄。",
+                "这个权限是「所有文件访问」，范围是全机。本应用只碰 Condense 这一个子目录，" +
+                    "但权限本身收不窄。",
                 style = Ty.caption(),
             )
             Button(onClick = { LibraryRoot.openSettings(context) }) {
@@ -1179,12 +1146,9 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (s.conflicts.isNotEmpty()) {
                 Text("${s.conflicts.size} 份同步冲突副本", fontWeight = FontWeight.Medium)
-                Text(
-                    "同一个文件两边都改过，同步工具没有合并，只把其中一边另存成了副本。" +
-                        "这些副本没有被当成节点（否则会出现两个同名节点），" +
-                        "但里面的改动也还没进来。",
-                    style = Ty.body(),
-                )
+                // 标题已经说了「冲突副本」，下面这句是同义复述（少字原则）。
+                // 真正要留的是「改动还没进来」这个后果——它是用户判断要不要处理的依据。
+                Text("里面的改动还没进图谱。", style = Ty.body())
                 // 只列前 5 份：这一页是验收页，不是日志查看器
                 s.conflicts.take(5).forEach {
                     Text(
@@ -1206,20 +1170,11 @@ private fun ConflictCard(s: KnowledgeSnapshot, onOpen: () -> Unit) {
                     onClick = onOpen,
                     tone = PillTone.DANGER,
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "能自动合的直接合；同一处两边都改了，逐条选保留哪一版。",
-                    style = Ty.caption(),
-                )
             }
             if (s.duplicateTitles.isNotEmpty()) {
                 if (s.conflicts.isNotEmpty()) Spacer(Modifier.height(6.dp))
                 Text("${s.duplicateTitles.size} 组同名节点", fontWeight = FontWeight.Medium)
-                Text(
-                    "两个文件声明了同一个标题。写操作靠标题反推文件名，这时只能命中其中一个，" +
-                        "另一个改不到。",
-                    style = Ty.body(),
-                )
+                Text("写操作只能命中其中一个，另一个改不到。", style = Ty.body())
                 s.duplicateTitles.entries.take(3).forEach { (title, files) ->
                     Text(
                         "「$title」← ${files.joinToString(" / ")}",
@@ -1261,17 +1216,12 @@ private fun StatsCard(s: KnowledgeSnapshot, debug: Boolean) {
                     style = Ty.body(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else if (s.errors.isNotEmpty()) {
-                Text(
-                    "${s.errors.size} 个文件读不出来，展开「调试模式」能看是哪些",
-                    style = Ty.body(),
-                    color = MaterialTheme.colorScheme.error,
-                )
             }
-            // 失败率是「两份实现是否一致」的体温计：一个大于 0 就要查，不能当噪声
+            // 失败率是「两份实现是否一致」的体温计：一个大于 0 就要查，不能当噪声。
+            // 只报一句（少字原则）：原来这里和下面各有一条说同一件事的失败提示。
             if (s.errors.isNotEmpty()) {
                 Text(
-                    "解析失败（这些文件在手机上读不出来，PC 上可能是正常的）",
+                    "${s.errors.size} 个文件读不出来",
                     style = Ty.body(),
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -1331,25 +1281,12 @@ private fun EmptyHint(s: KnowledgeSnapshot, debug: Boolean) {
             // 普通用户的解法是「导入」或等同步；adb push 是开发者才有的手段
             if (debug) {
                 Text(
-                    "把 PC 上的节点目录推进来就行（不需要转格式，md 本身就是真相源）：",
-                    style = Ty.body(),
-                )
-                Text(
                     "adb push <PC 的 nodes 目录>/. ${s.root.absolutePath}/",
                     style = Ty.body(),
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                 )
-                Text(
-                    "推完点右上角「重新读取」。",
-                    style = Ty.body(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             } else {
-                Text(
-                    "两个办法：上面「导入 .md 节点文件」把别处的节点拿进来；" +
-                        "或者配好微力同步，电脑上的知识库会自己同步过来。",
-                    style = Ty.body(),
-                )
+                Text("用「导入」把节点拿进来，或配好微力同步。", style = Ty.body())
             }
         }
     }
@@ -2153,7 +2090,6 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
 
     SectionCard(
         title = "材料",
-        subtitle = "导入 → 提取 → 进图谱",
         trailing = {
             // 两个入口**同级**（S30）：粘一段文字和挑一个文件是同一件事的两种来源。
             // S41 起它们从「卡片第一行的分栏按钮」变成标题右侧的两个药丸：
@@ -2172,13 +2108,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             )
         },
     ) {
-            // 两个入口**同级**（S30）：原来只有「选择文件」，用户每次都要去文件管理器里翻一遍。
-            // 粘一段文字和挑一个文件是同一件事的两种来源，不该一个露在面上、另一个干脆没有。
-            Text(
-                "原文 .md / .txt，或者直接粘一段文字。提取在手机上跑（逐篇调模型，一篇几十秒）；同名不覆盖",
-                style = Ty.caption(),
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
-            )
+            // 不放说明小字（少字原则）：「导入」「粘贴」两个按钮已经说清了怎么进材料，
+            // 「原文 .md / .txt…提取在手机上跑…同名不覆盖」是教用户用 UI 的旁白。
+            // 「同名不覆盖」这类会影响结果的信息，等真的撞名了再在反馈里说。
             // 材料读写只有内核一份实现（S12-6）。内核没加载时列表是空的，
             // 不说清楚就会变成「明明导过材料却一篇都不显示」——静默失败最难查。
             Materials.unavailableReason()?.let { why ->
@@ -2197,7 +2129,19 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 list.forEach { m ->
                     RowItem(
                         title = m.name,
-                        hint = if (m.extracted) "已提取" else "未提取",
+                        // 状态用视觉表达（少字原则）：默认态（未提取）不写小字，
+                        // 只在偏离默认时标一句。20 行全是「未提取」时那 20 句就是噪声。
+                        hint = if (m.extracted) "已提取" else null,
+                        leadingContent = if (m.extracted) null else {
+                            {
+                                // 未提取 = 待办：左侧一个空心点，和已提取的行拉开一眼可辨的差
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .pillSurface(MaterialTheme.colorScheme.outlineVariant),
+                                )
+                            }
+                        },
                     ) {
                         // 移除（S39）：**两下确认**——第一下把按钮变成「确认移除」，3 秒不动自己撤回。
                         // 不弹确认框：材料列表一行行挨在一起，误触到隔壁行是很正常的手指抖动，
@@ -2561,7 +2505,6 @@ private fun PasteMaterialDialog(
     // fullHeight 是因为正文框要吃满剩余高度；误触收起后文字还在（状态由 SavedSheet 保住）。
     CondenseSheet(
         title = "粘贴文字",
-        subtitle = "存成一篇原材料；点「提取」之后才会进图谱",
         onDismiss = { if (!busy) onDismiss() },
         fullHeight = true,
     ) {
@@ -2580,19 +2523,16 @@ private fun PasteMaterialDialog(
                     singleLine = true,
                     enabled = !busy,
                 )
-                // 这一行说清「AI 起名」到底什么时候发生（S31）。不写出来，
-                // 用户会以为框里那个首行名就是最终名，收完发现变了会以为是自己点错。
-                Text(
-                    when {
-                        nameEdited -> "用你改过的这个名字"
-                        !cfg.configured -> "没改名字 → 先用正文第一行（配好模型后这里会改由 AI 起名）"
-                        else -> "没改名字 → 收进时由 AI 起一个（正文够长才跑）"
-                    },
-                    style = Ty.caption(),
-                    color = if (nameEdited) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 0.dp),
-                )
+                // 只在「名字会被改掉」时提示（少字原则）：用户改过名 → 不说；
+                // 没改名且会由 AI 起名 → 说一句，否则收完发现名字变了会以为点错。
+                if (!nameEdited && cfg.configured) {
+                    Text(
+                        "没改名字，收进时由 AI 起一个",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    )
+                }
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = text,
@@ -2605,21 +2545,23 @@ private fun PasteMaterialDialog(
                     placeholder = { Text("把文章 / 笔记整段粘到这里…", style = MaterialTheme.typography.labelSmall) },
                     enabled = !busy,
                 )
-                Text(
-                    err ?: when {
-                        phase == "naming" -> "AI 正在起名…"
-                        phase == "saving" -> "正在写入 raw/…"
-                        text.isBlank() -> "文字不会经过模型，先原样落进 raw/"
-                        else -> "已输入 ${text.length} 字"
-                    },
-                    style = Ty.caption(),
-                    color = when {
-                        err != null -> MaterialTheme.colorScheme.error
-                        phase != null -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                )
+                (err ?: when {
+                    phase == "naming" -> "AI 正在起名…"
+                    phase == "saving" -> "正在写入 raw/…"
+                    text.isBlank() -> null
+                    else -> "已输入 ${text.length} 字"
+                })?.let { line ->
+                    Text(
+                        line,
+                        style = Ty.caption(),
+                        color = when {
+                            err != null -> MaterialTheme.colorScheme.error
+                            phase != null -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
                 // 材料体检（S35）：网页全选复制会带进导航、页脚、脚注、图片标记。
                 // 这里先摊开说清楚——想在导入前自己删掉也来得及。
                 scan?.let { r ->
@@ -2708,7 +2650,6 @@ private fun SyncGuideDialog(
     // 弹窗只能在一个 480dp 的小框里滚。
     CondenseSheet(
         title = "配置微力同步",
-        subtitle = "文案来自内核，和电脑端逐字相同",
         onDismiss = onDismiss,
     ) {
             Column(
@@ -2839,7 +2780,6 @@ private fun CostSheet(onDismiss: () -> Unit) {
 
     CondenseSheet(
         title = "用量与成本",
-        subtitle = "只统计这台手机自己发出的请求；单价可改，金额是估算",
         onDismiss = onDismiss,
     ) {
         Column(Modifier.padding(horizontal = 18.dp)) {
@@ -2880,12 +2820,7 @@ private fun CostSheet(onDismiss: () -> Unit) {
                     }
                 }
             }
-            Text(
-                "判卷由内核直接调模型，用量记不到这一侧，所以不在上表里",
-                style = Ty.caption(),
-                modifier = Modifier.padding(top = 4.dp),
-            )
-
+            // 不解释「判卷为什么不在表里」（少字原则）：表里没有的东西不需要说明它为什么没有。
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
             Text(
                 "单价（元 / 百万 token）",
