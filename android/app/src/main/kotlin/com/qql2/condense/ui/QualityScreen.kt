@@ -89,7 +89,7 @@ fun QualityScreen(
             .fillMaxSize()
             .padding(top = topSafeInset()),
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = Sp.screen)) {
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -109,12 +109,12 @@ fun QualityScreen(
             }
         }
 
-        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Sp.screen)) {
         val list = items
         when {
             list == null -> Text("读取中…", style = Ty.caption())
             list.isEmpty() -> EmptyProposals()
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(Sp.sm)) {
                 item {
                     Text(
                         "${list.size} 条待裁决" + (generatedAt?.let { " · 比对于 $it" } ?: ""),
@@ -142,7 +142,7 @@ fun QualityScreen(
                         },
                     )
                 }
-                item { Spacer(Modifier.height(24.dp)) }
+                item { Spacer(Modifier.height(Sp.xl)) }
             }
         }
         }
@@ -191,7 +191,7 @@ private fun ProposalCard(
             if (p.suggestion.isNotBlank()) {
                 Text("建议：${p.suggestion}", style = Ty.caption())
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.sm)) {
                 ActionPill(
                     text = "新材料侧",
                     onClick = { onOpenNode(p.newTitle) },

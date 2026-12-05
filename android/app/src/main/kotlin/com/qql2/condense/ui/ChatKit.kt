@@ -2,7 +2,6 @@ package com.qql2.condense.ui
 
 import android.os.Handler
 import android.os.Looper
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
@@ -19,12 +18,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,18 +39,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.qql2.condense.chat.ChatDelta
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -207,10 +204,9 @@ fun LiveStreamCard(s: ChatStream.Snapshot) {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 6.dp)
-            .background(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                RoundedCornerShape(10.dp),
-            )
+            // M3 重构：实时流卡片是气泡里的一层内嵌块，走容器角色 Surface2.inset()（实色），
+            // 圆角走 M3 形状阶 Rd.inner；原来是 surfaceVariant 叠 35% 半透明 + 手写 10dp 圆角
+            .background(Surface2.inset(), Rd.inner)
             .padding(12.dp),
     ) {
         Text("模型实时数据流 · ${s.phase.label}", style = Ty.body(), fontWeight = FontWeight.Medium)
@@ -258,12 +254,9 @@ private fun LiveScroll(text: String) {
     SelectionContainer {
         Text(
             text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                lineHeight = 16.sp,
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // M3 重构：等宽小字收成唯一一份 Ty.mono()（labelSmall + Monospace + 11/16sp + onSurfaceVariant），
+            // 不再在这里手拼一份
+            style = Ty.mono(),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 150.dp)
@@ -311,15 +304,17 @@ fun ChatComposer(
             Modifier
                 .weight(1f)
                 .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                // M3 重构：输入框是页面上的控件，走容器角色 Surface2.inset()（实色）；
+                // 形状走 M3 的 Rd.pill —— 这本来就是文档里写的「胶囊输入框」
+                .clip(Rd.pill)
+                .background(Surface2.inset())
                 .padding(horizontal = 14.dp, vertical = 13.dp),
         ) {
             if (value.isEmpty()) {
                 Text(
                     placeholder,
+                    // Ty.caption() 已捆好 onSurfaceVariant，占位不再叠 75% 半透明
                     style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -327,7 +322,8 @@ fun ChatComposer(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                textStyle = Ty.row().copy(color = MaterialTheme.colorScheme.onSurface),
+                // Ty.row() 已经是 bodyMedium + onSurface，不再 copy(color = …)
+                textStyle = Ty.row(),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 maxLines = 4,
                 keyboardOptions = keyboardOptions,
@@ -341,13 +337,18 @@ fun ChatComposer(
         }
         Spacer(Modifier.width(8.dp))
         val canSend = !busy && value.isNotBlank()
+        // M3 重构：这颗按钮保留自绘的圆形命中区，**不换成 IconButton**——
+        // 它带长按（onLongSend 切「先出方案」），而 IconButton 只有 onClick；
+        // 尺寸 48dp、位置、禁用态、整颗可点的语义一个都没动。
+        // 只把禁用态的底色从 surfaceVariant 换成容器角色 Surface2.inset()（实色），
+        // 图标色从「onSurfaceVariant 叠 55% 半透明」换成 onSurfaceVariant。
         Box(
             Modifier
                 .size(48.dp)
                 .clip(CircleShape)
                 .background(
                     if (canSend) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.surfaceVariant
+                    else Surface2.inset()
                 )
                 .then(
                     if (onLongSend != null) {
@@ -363,6 +364,9 @@ fun ChatComposer(
             contentAlignment = Alignment.Center,
         ) {
             if (busy) {
+                // 这里保留 CircularProgressIndicator：按钮里这颗只有 18dp，
+                // 而 LoadingIndicator 的尺寸由规范内部给定（48dp 一档），
+                // 换过去会把整颗按钮撑满——「发送键的尺寸不变」是硬约束，所以不动。
                 CircularProgressIndicator(
                     Modifier.size(18.dp),
                     strokeWidth = 2.dp,
@@ -371,23 +375,31 @@ fun ChatComposer(
             } else {
                 ArrowUpGlyph(
                     color = if (canSend) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
     }
 }
 
-/** 输入区图形（S136）：不引入图标库，线条图形与全系统的手绘风格一致。 */
+/**
+ * 发送键的箭头。
+ *
+ * S136 时这里是自绘的 Canvas 线条（「不引入图标库，线条图形与全系统的手绘风格一致」）。
+ * M3 重构后图标库已随 material-icons-extended 引入，改用标准件 [Icons.Default.ArrowUpward]：
+ * 不再靠三根 drawLine 拼，图标本身由规范保证粗细与栅格对齐。
+ *
+ * 为什么不是 `Icons.AutoMirrored.Filled.ArrowUpward`：**它不存在**——
+ * automirrored 那一组只收 RTL 下会翻向的图标（ArrowLeft / ArrowRight / Send…），
+ * 向上的箭头在 RTL 里不翻转，所以只在 `filled` 里。**签名没变**（color / size），调用点不用动。
+ */
 @Composable
 fun ArrowUpGlyph(color: Color, size: Dp = 18.dp) {
-    Canvas(Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val sw = 1.9.dp.toPx()
-        val mid = w / 2f
-        drawLine(color, Offset(mid, h * 0.82f), Offset(mid, h * 0.2f), sw, StrokeCap.Round)
-        drawLine(color, Offset(mid, h * 0.2f), Offset(w * 0.28f, h * 0.48f), sw, StrokeCap.Round)
-        drawLine(color, Offset(mid, h * 0.2f), Offset(w * 0.72f, h * 0.48f), sw, StrokeCap.Round)
-    }
+    Icon(
+        Icons.Default.ArrowUpward,
+        // 装饰性图标：整颗按钮的 contentDescription（sendDesc）已经给了读屏名字
+        contentDescription = null,
+        tint = color,
+        modifier = Modifier.size(size),
+    )
 }

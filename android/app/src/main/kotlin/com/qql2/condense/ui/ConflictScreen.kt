@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,16 +16,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -41,9 +46,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,6 +71,7 @@ import kotlinx.coroutines.withContext
  * （两边改了同一条陈述时只能留一个），替他选等于丢他的内容。能自动合的时候
  * 也只给一个「合并」按钮，而不是自动执行——动的是他的知识库。
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ConflictScreen(
     conflicts: List<String>,
@@ -133,21 +141,18 @@ fun ConflictScreen(
 
         when {
             waiting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                // M3 Expressive 的 LoadingIndicator（整屏等待用它的默认 48dp 一档）
+                LoadingIndicator()
             }
 
             pendings.isEmpty() && badNames.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("都处理完了", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "冲突副本都进了备份目录（backup/），合错了还能找回。",
-                        style = Ty.body(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    OutlinedButton(onClick = onDone) { Text("回到知识库") }
-                }
+                // 空状态统一走共享基元 EmptyState：一句话 + 一条出路。
+                // 「合错了还能找回」这句结论原样留着——它决定用户敢不敢点合并。
+                EmptyState(
+                    title = "都处理完了",
+                    hint = "冲突副本都进了备份目录（backup/），合错了还能找回。",
+                    action = { OutlinedButton(onClick = onDone) { Text("回到知识库") } },
+                )
             }
 
             else -> {
@@ -218,13 +223,17 @@ private fun ConflictList(
 ) {
     LazyColumn(Modifier.fillMaxSize()) {
         items(pendings, key = { it.conflictName }) { p ->
+            // 可点卡 → M3 Card(onClick=)：命中区/涟漪/role 由规范给，
+            // 原来是 Card + 外挂 clickable（涟漪会画到卡片形状外面）。
+            // 底色分两档：能自动合的走容器角色 Surface2.card()；
+            // 要人定的那份保留 errorContainer —— 那是**语义**（这份需要你处理），不是装饰。
             Card(
-                Modifier
+                onClick = { onOpen(p) },
+                modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 5.dp)
-                    .clickable { onOpen(p) },
+                    .padding(horizontal = 16.dp, vertical = 5.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (p.clean) MaterialTheme.colorScheme.surfaceVariant
+                    containerColor = if (p.clean) Surface2.card()
                     else MaterialTheme.colorScheme.errorContainer,
                 ),
             ) {
@@ -340,28 +349,20 @@ private fun ConflictDetail(
             OutlinedButton(onClick = onCancel, enabled = !busy) { Text("取消") }
             Spacer(Modifier.weight(1f))
             val canGo = !busy && (pending.clean || allDecided)
-            Box(
-                Modifier
-                    .pillSurface(
-                        if (canGo) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                    )
-                    .clickable(enabled = canGo) { onConfirm(decisions.toMap()) }
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    when {
-                        busy -> "合并中…"
-                        pending.clean -> "合并并写回"
-                        allDecided -> "按上面的选择合并"
-                        else -> "还有 ${pending.conflicts.count { it.id() !in decisions.keys }} 处没选"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (canGo) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            // 主操作 → 共享基元 ActionPill(PRIMARY)（原来是 pillSurface + clickable(enabled = canGo)）：
+            // 禁用态的容器色/字色由 M3 Button 给，不再自己铺 primary / surfaceVariant。
+            // 「不能走的时候写清为什么」这条不变：文案仍然报还剩几处没选。
+            ActionPill(
+                text = when {
+                    busy -> "合并中…"
+                    pending.clean -> "合并并写回"
+                    allDecided -> "按上面的选择合并"
+                    else -> "还有 ${pending.conflicts.count { it.id() !in decisions.keys }} 处没选"
+                },
+                onClick = { onConfirm(decisions.toMap()) },
+                tone = PillTone.PRIMARY,
+                enabled = canGo,
+            )
         }
     }
 }
@@ -393,8 +394,10 @@ private fun ConflictRow(
 
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = if (chosen == null) MaterialTheme.colorScheme.surfaceVariant
-            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            // 还没选 = 内嵌一档（Surface2.inset，实色，更"重"）；选完了 = 退成普通卡片档
+            // （Surface2.card）。原来是 surfaceVariant / 它叠 50% 半透明——半透明叠在背景上，
+            // 背景一换（尤其动态取色）层次就没了。
+            containerColor = if (chosen == null) Surface2.inset() else Surface2.card(),
         ),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -420,17 +423,32 @@ private fun ConflictRow(
 private fun OptionRow(tag: String, body: String, selected: Boolean, onClick: () -> Unit) {
     val ctx = LocalContext.current
     val src = remember { MutableInteractionSource() }
-    // 选中过渡（S28）：底色 lerp + 圆点换字。原来是「换一个底色」，两档之间没有中间态，
+    // 选中过渡（S28）：底色 lerp + 圆点换图标。原来是「换一个底色」，两档之间没有中间态，
     // 快速点几下会读成「界面在闪」。lerp 出来的那一段才让人看清「我选中了它」。
     val sel by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = tween(Motion.FAST, easing = Motion.EASE),
         label = "optionSel",
     )
-    Row(
-        Modifier
+    // 可点行 → M3 ListItem（原来是 Row + 手写 clickable）：56dp 最小高度、
+    // headline/supporting 的字阶、48dp 命中区都由规范给。
+    // 点击语义换成 selectable(role = RadioButton)：两版二选一，读屏该听到「单选」而不是「按钮」。
+    ListItem(
+        headlineContent = { Text(tag, style = Ty.caption()) },
+        supportingContent = { Text(body, style = MaterialTheme.typography.bodySmall) },
+        leadingContent = {
+            // 选中指示器用 M3 标准单选图标，不再靠「● / ○」两个字符拼
+            Icon(
+                if (selected) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+                // 装饰性图标：行内的「我这版 / 对方那版」已经把选项说清了
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(Rd.small)
             .background(
                 lerp(
                     MaterialTheme.colorScheme.surface,
@@ -439,26 +457,16 @@ private fun OptionRow(tag: String, body: String, selected: Boolean, onClick: () 
                 ),
             )
             .pressScale(src, pressedScale = 0.985f)
-            // clickable 在 padding 之前：整块都是命中区
-            .clickable(interactionSource = src, indication = null) {
+            // selectable 在内边距之前：整块都是命中区（ListItem 自带内边距，不再手写 padding）
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                interactionSource = src,
+                indication = null,
+            ) {
                 Haptics.tick(ctx)
                 onClick()
-            }
-            .padding(10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Text(
-            if (selected) "●" else "○",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(18.dp),
-        )
-        Column(Modifier.weight(1f)) {
-            Text(
-                tag,
-                style = Ty.caption(),
-            )
-            Text(body, style = MaterialTheme.typography.bodySmall)
-        }
-    }
+            },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }

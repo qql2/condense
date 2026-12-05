@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,7 +75,6 @@ internal fun StatementHistorySheet(
                 Text(
                     "没有更早的版本。这条从写进来就没被改过、也没被融合取代过。",
                     style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 22.dp, top = 6.dp),
                 )
             } else {
@@ -106,7 +104,6 @@ internal fun StatementHistorySheet(
                 Text(
                     "还没有构建事件。",
                     style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 BuildEventList(events)
@@ -139,9 +136,12 @@ private fun HistoryNode(
                 Modifier
                     .padding(top = 3.dp)
                     .clip(CircleShape)
+                    // 导轨两档浓淡改用**描边角色**分层：现在的点 = primary、旧代的点 = outline、
+                    // 轨线 = outlineVariant（原来两档都是 outline 叠 55% / 30% 半透明——
+                    // 半透明叠在动态取色的背景上，层次会跟着壁纸一起漂）
                     .background(
                         if (accent) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                        else MaterialTheme.colorScheme.outline,
                     )
                     .padding(4.dp),
             )
@@ -151,7 +151,7 @@ private fun HistoryNode(
                     .padding(top = 3.dp)
                     .width(1.dp)
                     .height(if (accent) 26.dp else 20.dp)
-                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+                    .background(MaterialTheme.colorScheme.outlineVariant),
             )
         }
         Column(Modifier.weight(1f).padding(bottom = 12.dp)) {
@@ -166,7 +166,7 @@ private fun HistoryNode(
                 KindBadge(kind)
                 at?.takeIf { it.isNotBlank() }?.let {
                     Spacer(Modifier.width(6.dp))
-                    Text(it, style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(it, style = Ty.caption())
                 }
             }
             Spacer(Modifier.height(4.dp))
@@ -185,13 +185,11 @@ private fun HistoryNode(
                 Text(
                     it,
                     style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            RoundedCornerShape(8.dp),
-                        )
+                        // 引文块 = 卡片里的内嵌块：M3 surfaceContainerHigh 实色 + M3 small 形状
+                        // （原来是 surfaceVariant 叠 50% 半透明 + 手写 8dp 圆角）
+                        .background(Surface2.inset(), Rd.small)
                         .padding(8.dp),
                 )
             }

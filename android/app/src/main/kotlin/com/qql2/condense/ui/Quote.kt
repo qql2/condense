@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,12 +14,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -132,6 +136,11 @@ object Quotes {
 /**
  * 「已引用 / 引用」标。长在列表行里，点一下就切换——**取消不需要再长按一次**：
  * 长按是「指」的动作，取消是「收回」的动作，后者应该更轻。
+ *
+ * 底层换成共享的 [ChoiceChip]（M3 FilterChip）：选中态的容器色、描边、48dp 命中区、
+ * 读屏的「已选中」语义都由规范给。原来的自绘胶囊只包住文字，没有最小点击目标，
+ * 未选中态还是 surfaceVariant 叠 60% 半透明；现在未选中走 FilterChip 的空心描边
+ * （outlineVariant），选中仍是 primaryContainer + onPrimaryContainer。
  */
 @Composable
 fun QuoteMark(
@@ -140,25 +149,15 @@ fun QuoteMark(
     onToggle: () -> Unit,
 ) {
     val view = LocalView.current
-    val bg = if (quoted) MaterialTheme.colorScheme.primaryContainer
-    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-    val fg = if (quoted) MaterialTheme.colorScheme.onPrimaryContainer
-    else MaterialTheme.colorScheme.onSurfaceVariant
-    Box(
-        modifier
-            .pillSurface(bg)
-            .clickable {
-                Haptics.segmentTick(view)
-                onToggle()
-            }
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-    ) {
-        Text(
-            if (quoted) "已引用" else "引用",
-            style = MaterialTheme.typography.labelSmall,
-            color = fg,
-        )
-    }
+    ChoiceChip(
+        label = if (quoted) "已引用" else "引用",
+        selected = quoted,
+        onClick = {
+            Haptics.segmentTick(view)
+            onToggle()
+        },
+        modifier = modifier,
+    )
 }
 
 /** Agent 输入框上方的引用条：一颗一颗可以点掉的药丸。 */
@@ -173,7 +172,9 @@ fun QuoteTray(
     Column(
         modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            // 条状物走 M3 容器角色（surfaceContainer 实色）：原来是 surfaceVariant 叠 45% 半透明，
+            // 半透明叠在输入框上、动态取色一换层次就乱
+            .background(Surface2.bar())
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -182,14 +183,19 @@ fun QuoteTray(
                 style = Ty.caption(),
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                "清空",
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .clickable { onClear() }
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
+            // 「清空」是动作：M3 TextButton（命中区/状态层/禁用态由规范给），
+            // 原来是一行 Text + clickable，命中区只有字那么宽
+            TextButton(
+                onClick = onClear,
+                shape = Rd.pill,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    "清空",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
         Spacer(Modifier.height(4.dp))
         // 竖排而不是横滑：引用一般 1~3 条，横滑列表贴着输入框很难被发现，
@@ -237,14 +243,18 @@ fun QuoteTray(
                         }
                     }
                     Spacer(Modifier.width(6.dp))
-                    Text(
-                        "移除",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clickable { onRemove(q) }
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                    )
+                    // 「移除」是动作：M3 TextButton，命中区不靠字宽
+                    TextButton(
+                        onClick = { onRemove(q) },
+                        shape = Rd.pill,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            "移除",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -294,7 +304,12 @@ fun QuoteSheet(
     }
 }
 
-/** 抽屉里的一行动作。比 RowItem 重一点：有主次、有说明。 */
+/**
+ * 抽屉里的一行动作。比 RowItem 重一点：有主次、有说明。
+ *
+ * 底层是 M3 [ListItem]：整行都是命中区（原来只有文字高），主次由
+ * 「标题用 primary 还是 onSurface + 右侧有没有那枚徽标」表达。
+ */
 @Composable
 private fun SheetAction(
     label: String,
@@ -302,36 +317,39 @@ private fun SheetAction(
     primary: Boolean = false,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                label,
-                style = Ty.row(),
-                color = if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            )
-            Text(hint, style = Ty.caption())
-        }
-        if (primary) {
+    // 主操作右侧那枚徽标：底色走 primaryContainer 容器角色（原来是 primary 叠 14% 半透明），
+    // 文字跟着换成 onPrimaryContainer——容器角色是实色，动态取色下也站得住
+    val badge: (@Composable () -> Unit)? = if (primary) {
+        {
             Box(
                 Modifier
-                    .background(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                        RoundedCornerShape(999.dp),
-                    )
+                    .background(Surface2.accent(), Rd.pill)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
                 Text(
                     "→ Agent",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
         }
+    } else {
+        null
     }
+    ListItem(
+        headlineContent = {
+            Text(
+                label,
+                style = Ty.row(),
+                color = if (primary) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        supportingContent = { Text(hint, style = Ty.caption()) },
+        trailingContent = badge,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }

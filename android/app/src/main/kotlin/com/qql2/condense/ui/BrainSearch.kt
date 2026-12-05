@@ -1,7 +1,6 @@
 package com.qql2.condense.ui
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,7 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -117,13 +118,13 @@ fun BrainSearchSheet(
                             )
                         }
                         items(isoAlone) { title ->
-                            RowItem(title, current, null, q, onPick)
+                            SearchHitRow(title, current, null, q, onPick)
                         }
-                        item { HorizontalDivider(Modifier.padding(vertical = 6.dp)) }
+                        item { Hairline(Modifier.padding(vertical = 6.dp)) }
                     }
                     item { SectionHead("全部节点 ${nodes.size} 个", "按名字排") }
                     items(nodes.sortedBy { it.title }) { n ->
-                        RowItem(
+                        SearchHitRow(
                             n.title.ifBlank { "（未命名节点）" },
                             current, null, q, onPick, status = n.status,
                         )
@@ -140,7 +141,7 @@ fun BrainSearchSheet(
                 } else {
                     items(hits) { h ->
                         val n = nodes.firstOrNull { it.title == h.title }
-                        RowItem(
+                        SearchHitRow(
                             title = h.title,
                             current = current,
                             snippet = h.snippet,
@@ -172,8 +173,18 @@ private fun SectionHead(title: String, hint: String) {
     }
 }
 
+/**
+ * 结果列表里的一行。
+ *
+ * 底层是 M3 [ListItem]：整行都是命中区、48dp 最小点击目标、role 与状态层由规范给；
+ * 原来是一行裸 `Row + clickable`，命中区只有文字那么高。
+ *
+ * **不用共享的 `RowItem`**：那一枚的标题槽位是 `String`，而这里要的是字符级染色的
+ * [AnnotatedString]（见 [highlight]），共享版没有这个槽位。所以这里保留一枚私有的行，
+ * 名字也换掉，免得和同包里的共享 `RowItem` 撞名。
+ */
 @Composable
-private fun RowItem(
+private fun SearchHitRow(
     title: String,
     current: String,
     snippet: String?,
@@ -182,42 +193,49 @@ private fun RowItem(
     inTitle: Boolean = true,
     status: NodeStatus? = null,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable { onPick(title) }
-            .padding(vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
+    // 尾槽：没有内容就不传——M3 的尾槽自带内边距，空槽会白占一截、把标题挤短
+    val trailing: (@Composable () -> Unit)? =
+        if (title == current) {
+            {
+                Text(
+                    "现在这里",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        } else if (status != null && status != NodeStatus.FORMAL) {
+            {
+                Text(
+                    status.wire,
+                    style = Ty.caption(),
+                )
+            }
+        } else {
+            null
+        }
+    ListItem(
+        headlineContent = {
             Text(
                 highlight(title, if (inTitle) needle else "", MaterialTheme.colorScheme.primary),
                 style = Ty.row(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (snippet != null) {
+        },
+        supportingContent = snippet?.let {
+            {
                 Text(
-                    "…${snippet.take(60)}",
+                    "…${it.take(60)}",
                     style = Ty.caption(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        if (title == current) {
-            Text(
-                "现在这里",
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.primary,
-            )
-        } else if (status != null && status != NodeStatus.FORMAL) {
-            Text(
-                status.wire,
-                style = Ty.caption(),
-            )
-        }
-    }
+        },
+        trailingContent = trailing,
+        modifier = Modifier.fillMaxWidth().clickable { onPick(title) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }
 
 /**

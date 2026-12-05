@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
@@ -89,7 +88,7 @@ fun Modifier.edgePad(hand: Handedness, inset: Dp = 12.dp): Modifier =
  * 底部拇指区（S119）。
  *
  * 一条通栏、贴页面底部、**不滚动**的操作带：放进去的控件拇指自然够得着。
- * 底色与会话内容区分开（surface + 一条 hairline），不做阴影——深色下阴影是脏的。
+ * 底色与会话内容区分开（容器角色 [Surface2.bar] + 一条 hairline），不做阴影——深色下阴影是脏的。
  *
  * 用法上只有一条纪律：**这个页面里"改变接下来看什么"的控件，全部放进来**。
  * 放一个留一个，用户还是得伸手。
@@ -103,12 +102,15 @@ fun ThumbDock(
     Column(
         modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface),
+            // M3 重构：条状物走容器角色 Surface2.bar()（surfaceContainer，实色），
+            // 不再直接铺 surface —— 层次由主题保证，动态取色下也站得住
+            .background(Surface2.bar()),
         verticalArrangement = Arrangement.spacedBy(Sp.sm),
     ) {
         // 分割线画在 dock 内部顶端：dock 与页面内容是两块东西，
         // 没有这条线时，内容滚到底会看起来像"列表还没结束"
-        Hairline(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        // M3 重构：线色用 Hairline 默认的 outlineVariant，不再叠 50% 半透明（静态分层走角色）
+        Hairline()
         Column(
             Modifier
                 .fillMaxWidth()

@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -132,7 +131,9 @@ fun HapticsLab(onReload: () -> Unit = {}) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                // M3 重构：静态半透明叠底换成容器角色（原来是 surfaceVariant 叠 40%），
+                // 实色由主题保证与背景的对比度
+                containerColor = Surface2.card(),
             ),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -211,7 +212,9 @@ fun HapticsLab(onReload: () -> Unit = {}) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(260.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp)),
+                // M3 重构：拖拽舞台是「卡片后面的一层」，走内嵌容器角色 Surface2.inset()，
+                // 圆角走 M3 形状阶 Rd.card（原来是直接铺 surfaceVariant + 手写 16dp）
+                .background(Surface2.inset(), Rd.card),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Card(

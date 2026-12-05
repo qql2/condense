@@ -1,7 +1,6 @@
 package com.qql2.condense.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,13 +12,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -33,12 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.qql2.condense.data.TextNoise
 import kotlinx.coroutines.delay
 
@@ -234,7 +228,6 @@ fun ExtractSheet(
                 Text(
                     run.holdNote,
                     style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 10.dp),
                 )
             }
@@ -247,13 +240,11 @@ fun ExtractSheet(
                     Text(
                         "网关逐帧发回的原文。",
                         style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (!run.hasThinking) {
                         Text(
                             "这个网关这次没有返回思考帧。",
                             style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
@@ -313,18 +304,25 @@ fun ExtractSheet(
                                 .weight(1f)
                                 .height(6.dp)
                                 .background(
+                                    // 五态是**信息**不是装饰：只换色、不换结构（换成
+                                    // LinearProgressIndicator 会丢掉「失败要红」和按篇的粒度）。
                                     when (steps.getOrElse(i) { StepState.TODO }) {
                                         StepState.DONE -> MaterialTheme.colorScheme.primary
                                         StepState.FAILED -> MaterialTheme.colorScheme.error
                                         // 被叫停的格子用中性色：不是失败，不该涂成报错的红。
-                                        StepState.STOPPED ->
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                        // M3 重构：原来是 onSurface 叠 38% 半透明，静态分层换成
+                                        // 描边角色 outline（实色，两套主题下都是「中等重量的灰」）。
+                                        StepState.STOPPED -> MaterialTheme.colorScheme.outline
+                                        // 正在跑这一篇：比「已完成」淡一档的紫。M3 没有
+                                        // 「primary 的中间档」角色，而这一档浓淡**就是状态**
+                                        // （夹在 done 与 todo 之间），不是静态分层，所以保留 alpha。
                                         StepState.CURRENT ->
                                             MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                                         // 未开始的格子必须在深色主题下也看得见：
-                                        // 用 surfaceVariant 时它和背景几乎同色，整条进度看着像只有一格
-                                        StepState.TODO ->
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                                        // 用 surfaceVariant 时它和背景几乎同色，整条进度看着像只有一格。
+                                        // M3 重构：换成容器角色 surfaceContainerHighest（Surface2.raised），
+                                        // 同样是「比背景亮一点」，但对比度由主题保证。
+                                        StepState.TODO -> Surface2.raised()
                                     },
                                     RoundedCornerShape(3.dp),
                                 ),
@@ -339,7 +337,6 @@ fun ExtractSheet(
                 Text(
                     run.name.ifBlank { "…" },
                     style = Ty.row(),
-                    fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -353,7 +350,7 @@ fun ExtractSheet(
                 StageBar(run.stage)
             }
 
-            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            Hairline(Modifier.padding(vertical = 10.dp))
 
             // ── 这次发出去的东西（事前可见） ──
             Section(
@@ -395,7 +392,6 @@ fun ExtractSheet(
                             Text(
                                 "  第 ${h.line} 行 · ${h.text.take(28)}",
                                 style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -404,7 +400,6 @@ fun ExtractSheet(
                             Text(
                                 "  …还有 ${noise.hits.size - 12} 行",
                                 style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -431,7 +426,6 @@ fun ExtractSheet(
                         Text(
                             it,
                             style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 1.dp),
                         )
                     }
@@ -523,10 +517,15 @@ private fun StageBar(stage: ExtractStage) {
                         .fillMaxWidth()
                         .height(4.dp)
                         .background(
+                            // 与总进度同一条纪律：只换色、不换结构（阶段是事实，不是进度百分比）。
                             when {
                                 done -> MaterialTheme.colorScheme.primary
+                                // 当前这段：比「已过」淡一档的紫。这一档浓淡**就是状态**，
+                                // M3 没有「primary 的中间档」角色，所以保留 alpha。
                                 current -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                                // 还没到的段：静态分层换成容器角色 surfaceContainerHighest
+                                // （原来是 onSurface 叠 14% 半透明）
+                                else -> Surface2.raised()
                             },
                             RoundedCornerShape(2.dp),
                         ),
@@ -553,29 +552,27 @@ private fun Section(
 ) {
     var open by remember { mutableStateOf(defaultOpen) }
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Row(
-            Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // 可点行 → 共享 RowItem（底层 M3 ListItem）：48dp 命中区、role、状态层由规范给，
+        // 原来 Row + clickable 的命中区只有文字那么高。整行都是点击区，
+        // 右侧的「收起 / 展开」只是状态文字，没有嵌套 clickable。
+        RowItem(
+            title = head,
+            hint = hint,
+            onClick = { open = !open },
+            leadingContent = {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .background(
+                            // 展开 = 主色圆点；收起 = 描边角色 outlineVariant
+                            // （原来是 onSurfaceVariant 叠 50% 半透明，静态分层不叠 alpha）
+                            if (open) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outlineVariant,
+                            CircleShape,
+                        ),
+                )
+            },
         ) {
-            Box(
-                Modifier
-                    .size(6.dp)
-                    .background(
-                        if (open) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        CircleShape,
-                    ),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(head, style = Ty.body(), fontWeight = FontWeight.Medium)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                hint,
-                style = Ty.caption(),
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
             Text(
                 if (open) "收起" else "展开",
                 style = Ty.caption(),
@@ -599,19 +596,18 @@ private fun LiveBlock(text: String) {
         scroll.scrollTo(scroll.maxValue)
     }
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        shape = RoundedCornerShape(8.dp),
+        // 卡片里的内嵌块 → 容器角色 surfaceContainerHigh（Surface2.inset），实色；
+        // 原来是 surfaceVariant 叠 50% 半透明。圆角走 M3 形状阶 Rd.small。
+        color = Surface2.inset(),
+        shape = Rd.small,
         modifier = Modifier.fillMaxWidth(),
     ) {
         SelectionContainer {
             Text(
                 text,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // 等宽小字走唯一的 Ty.mono()（labelSmall + Monospace + 11sp/16sp + onSurfaceVariant），
+                // 不再在这里手拼一份
+                style = Ty.mono(),
                 modifier = Modifier
                     .heightIn(max = 150.dp)
                     .verticalScroll(scroll)
@@ -625,19 +621,15 @@ private fun LiveBlock(text: String) {
 @Composable
 private fun MonoBlock(text: String) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        shape = RoundedCornerShape(8.dp),
+        // 与 LiveBlock 同一档容器角色（原来是 surfaceVariant 叠 50% 半透明）
+        color = Surface2.inset(),
+        shape = Rd.small,
         modifier = Modifier.fillMaxWidth(),
     ) {
         SelectionContainer {
             Text(
                 text,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.mono(),
                 modifier = Modifier
                     .heightIn(max = 300.dp)
                     .verticalScroll(rememberScrollState())

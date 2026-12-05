@@ -3,7 +3,6 @@ package com.qql2.condense.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -11,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -21,10 +22,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.chat.AgentLimits
@@ -150,7 +151,6 @@ internal fun DataSettingsSheet(
                 Text(
                     it,
                     style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 4.dp),
@@ -174,7 +174,6 @@ internal fun DataSettingsSheet(
             Text(
                 "换手后：抽屉里的操作条换到另一侧，主操作贴着拇指。",
                 style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
             )
             SwitchRow(
@@ -210,7 +209,6 @@ internal fun DataSettingsSheet(
                         Text(
                             line,
                             style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 2.dp, top = 2.dp),
                         )
                     }
@@ -218,7 +216,6 @@ internal fun DataSettingsSheet(
                         Text(
                             it,
                             style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 2.dp, top = 6.dp, bottom = 4.dp),
                         )
                     }
@@ -279,12 +276,17 @@ private fun GroupTitle(text: String) {
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(bottom = 2.dp),
     )
-    HorizontalDivider(Modifier.padding(bottom = 2.dp))
+    // 分隔线走共享的 Hairline（底层 M3 HorizontalDivider，1dp + outlineVariant）
+    Hairline(Modifier.padding(bottom = 2.dp))
 }
 
 /**
  * 一行设置。`detail` 在右侧当「当前值 / 会发生什么」——
  * 设置项最怕的是「点进去才知道现在是什么」，所以当前值必须写在行上。
+ *
+ * 底层是 M3 [ListItem]：整行都是命中区、48dp 最小点击目标、role 与状态层由规范给；
+ * 原来是一行裸 `Row + clickable`，命中区只有文字那么高。
+ * `enabled` 原样搬进 `clickable(enabled = …)`，行不可点时标题降一档灰。
  */
 @Composable
 private fun SettingRow(
@@ -294,34 +296,38 @@ private fun SettingRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled) { onClick() }
-            .padding(vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            title,
-            style = Ty.row(),
-            color = if (enabled) MaterialTheme.colorScheme.onSurface
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        if (detail != null) {
-            Spacer(Modifier.width(10.dp))
+    ListItem(
+        headlineContent = {
             Text(
-                detail,
-                style = Ty.caption(),
-                color = if (detailAccent) MaterialTheme.colorScheme.primary
+                title,
+                style = Ty.row(),
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
+        },
+        trailingContent = detail?.let {
+            {
+                Text(
+                    it,
+                    style = Ty.caption(),
+                    color = if (detailAccent) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onClick() },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }
 
+/**
+ * 开关行。**只有开关本身可点**（原来就是这样）：整行不接 clickable，
+ * 免得用户在行上误触把「调试模式」这类开关翻了。
+ */
 @Composable
 internal fun SwitchRow(
     title: String,
@@ -329,18 +335,10 @@ internal fun SwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                desc,
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
+    ListItem(
+        headlineContent = { Text(title, style = Ty.row()) },
+        supportingContent = { Text(desc, style = Ty.caption()) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }

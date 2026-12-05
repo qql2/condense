@@ -8,13 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.data.Actor
 import com.qql2.condense.data.BuiltEntry
@@ -52,7 +50,6 @@ internal fun BuildChainSheet(
                 Text(
                     "这条还没有改动记录。",
                     style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 BuildEventList(events)
@@ -77,7 +74,6 @@ internal fun BuildEventList(events: List<BuiltEntry>) {
             Text(
                 b.at,
                 style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Spacer(Modifier.height(3.dp))
@@ -88,12 +84,12 @@ internal fun BuildEventList(events: List<BuiltEntry>) {
                     b.before?.let { "改前：$it" },
                     b.after?.let { "改后：$it" },
                 ).joinToString("\n"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = Ty.caption(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    // 内嵌块走 M3 容器角色（surfaceContainerHigh 实色）+ M3 small 形状：
+                    // 原来是 surfaceVariant 叠 45% 半透明 + 手写 8dp 圆角
+                    .background(Surface2.inset(), Rd.small)
                     .padding(8.dp),
             )
             Spacer(Modifier.height(3.dp))
@@ -104,7 +100,7 @@ internal fun BuildEventList(events: List<BuiltEntry>) {
             b.by.takeIf { it.isNotBlank() }?.let { "落款：$it" },
         ).joinToString(" · ")
         if (detail.isNotBlank()) {
-            Text(detail, style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(detail, style = Ty.caption())
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -125,7 +121,8 @@ private fun ActorBadge(actor: Actor?) {
         )
         else -> Triple(
             "未标记",
-            MaterialTheme.colorScheme.surfaceVariant,
+            // 中性档走 M3 容器角色（surfaceContainerHigh），不再直接铺 surfaceVariant
+            Surface2.inset(),
             MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -134,8 +131,7 @@ private fun ActorBadge(actor: Actor?) {
         style = Ty.caption(),
         color = fg,
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
+            .background(bg, Rd.small)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
