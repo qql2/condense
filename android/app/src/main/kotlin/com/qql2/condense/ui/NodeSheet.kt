@@ -31,7 +31,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -1693,10 +1695,26 @@ private fun EdgeList(
                                 modifier = Modifier.width(52.dp),
                             )
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    r.target + if (r.dir == "in") "  ←" else "",
-                                    style = Ty.row(),
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        r.target,
+                                        style = Ty.row(),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (r.dir == "in") {
+                                        Spacer(Modifier.width(4.dp))
+                                        // 入边方向标：真图标而不是拼在名字后面的「←」字符——
+                                        // 字符跟文件名连成一体，读起来像名字的一部分。
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "入边：对方指向这里",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
                                 if (r.note.isNotBlank()) {
                                     Text(
                                         r.note,
@@ -1708,7 +1726,7 @@ private fun EdgeList(
                                 }
                                 // 入边这里原来还有一句「写在「X」里，去那边改」（S66 去掉）。
                                 // 理由：每条入边都挂一句同样的话，一屏里全是这行灰字，
-                                // 把真正有用的「关系是什么」淹掉了；而「←」已经说明了方向，
+                                // 把真正有用的「关系是什么」淹掉了；方向图标已经说明了方向，
                                 // 想过去改点开这颗关系就有「跳到「X」」——该说的话在那一步说。
                             }
                             // 这条关系说明在目标里的档位（S75）。入边的说明写在对面那个节点里，
@@ -1756,7 +1774,11 @@ private fun EdgeList(
                                     onJumpToNode(r.target)
                                 },
                                 trailingContent = {
-                                    Text("→", style = MaterialTheme.typography.labelMedium)
+                                    Icon(
+                                        Icons.Default.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
                                 },
                                 colors = ListItemDefaults.colors(
                                     containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),

@@ -578,7 +578,13 @@ internal fun GoalsSheet(
                             }
                         },
                         trailingContent = {
-                            Text("→", style = Ty.caption(), color = MaterialTheme.colorScheme.primary)
+                            // 列表项尾部的「进入」指示用 M3 标准图标，不用字符箭头：
+                            // 字符的粗细/基线跟着字阶走，和旁边文字挤在一起；图标有固定的 24dp 视觉框。
+                            Icon(
+                                Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
                         },
                         colors = ListItemDefaults.colors(containerColor = Surface2.inset()),
                         modifier = Modifier.padding(top = Sp.sm).clip(Rd.inner),

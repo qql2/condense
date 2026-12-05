@@ -55,8 +55,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -915,16 +918,29 @@ private fun SyncCard() {
                 )
                 if (!c.isEmpty) {
                     Spacer(Modifier.height(6.dp))
-                    // 只列前 6 个：手机屏小，剩下的是「还有 N 个」
-                    val preview = (c.added.map { "＋ $it" } + c.modified.map { "～ $it" } + c.deleted.map { "－ $it" })
-                    preview.take(6).forEach {
-                        Text(
-                            it,
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    // 只列前 6 个：手机屏小，剩下的是「还有 N 个」。
+                    // 增/改/删用 M3 图标而不是「＋/～/－」字符：字符和文件名连在一起读起来像
+                    // 文件名的一部分，图标有固定视觉框，一眼能分出「这是什么」和「这是哪个文件」。
+                    val preview = c.added.map { Icons.Default.Add to it } +
+                        c.modified.map { Icons.Default.Edit to it } +
+                        c.deleted.map { Icons.Default.Remove to it }
+                    preview.take(6).forEach { (icon, name) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                name,
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     if (preview.size > 6) {
                         Text(

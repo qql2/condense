@@ -12,8 +12,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -321,13 +325,23 @@ private fun SheetAction(
     // 文字跟着换成 onPrimaryContainer——容器角色是实色，动态取色下也站得住
     val badge: (@Composable () -> Unit)? = if (primary) {
         {
-            Box(
+            Row(
                 Modifier
                     .background(Surface2.accent(), Rd.pill)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                // 「发给 Agent」用图标 + 文字：徽标里那句「→ Agent」里的箭头是字符，
+                // 和文字挤在一条基线上；图标有固定视觉框，一眼认出是动作而不是标签。
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(3.dp))
                 Text(
-                    "→ Agent",
+                    "Agent",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )

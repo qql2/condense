@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -996,23 +999,42 @@ internal fun PendingCard(p: AgentPending, onConfirm: () -> Unit, onSkip: () -> U
             }
             Text(p.proposal.detail, style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (done) {
-                Text(
-                    when (p.state) {
-                        PendingState.PLANNED -> "计划中 · 解冻方案后可确认"
-                        PendingState.DONE -> "✓ ${p.result}"
-                        PendingState.SKIPPED -> "已跳过"
-                        PendingState.FAILED -> "✗ ${p.result}"
-                        else -> ""
-                    },
-                    style = Ty.caption(),
-                    color = when (p.state) {
-                        // 失败行在实色 errorContainer 上：配 onErrorContainer（error 配 errorContainer
-                        // 不是 M3 的规范配对，实色底上对比度不够）
-                        PendingState.FAILED -> MaterialTheme.colorScheme.onErrorContainer
-                        PendingState.PLANNED -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> MaterialTheme.colorScheme.primary
-                    },
-                )
+                // 结果行：状态图标 + 文字。字符「✓/✗」跟着字阶走，放在句首像正文的一部分；
+                // 真图标有固定视觉框，读屏也会念出状态名而不是跳过一个符号。
+                val stateIcon = when (p.state) {
+                    PendingState.DONE -> Icons.Default.Check
+                    PendingState.FAILED -> Icons.Default.Close
+                    else -> null
+                }
+                val stateColor = when (p.state) {
+                    // 失败行在实色 errorContainer 上：配 onErrorContainer（error 配 errorContainer
+                    // 不是 M3 的规范配对，实色底上对比度不够）
+                    PendingState.FAILED -> MaterialTheme.colorScheme.onErrorContainer
+                    PendingState.PLANNED -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (stateIcon != null) {
+                        Icon(
+                            stateIcon,
+                            contentDescription = if (p.state == PendingState.DONE) "已完成" else "失败",
+                            tint = stateColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        when (p.state) {
+                            PendingState.PLANNED -> "计划中 · 解冻方案后可确认"
+                            PendingState.DONE -> p.result
+                            PendingState.SKIPPED -> "已跳过"
+                            PendingState.FAILED -> p.result
+                            else -> ""
+                        },
+                        style = Ty.caption(),
+                        color = stateColor,
+                    )
+                }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ActionPill(text = "确认执行", tone = PillTone.PRIMARY, onClick = onConfirm)
