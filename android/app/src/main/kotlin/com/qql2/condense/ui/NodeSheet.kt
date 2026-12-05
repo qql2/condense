@@ -1,18 +1,12 @@
 package com.qql2.condense.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -36,17 +30,27 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.draw.clip
 import androidx.compose.animation.core.animate
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -421,42 +425,19 @@ fun NodeSheet(
                 Haptics.segmentTick(v)
             }
         }
-        Row(
+        SingleChoiceSegmentedButtonRow(
             Modifier
                 .fillMaxWidth()
                 // 横滑归自己，竖拖交给抽屉（S19 定的分工）
                 .swipeTabs(tab, SHEET_TABS.size)
-                .then(dragArea())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .then(dragArea()),
         ) {
             SHEET_TABS.forEachIndexed { i, label ->
-                val on = tab.value == i
-                // 选中过渡：颜色渐变 + 轻微放大。标签从 A 跳到 B 时，中间态能让人
-                // 看清「是同一个控件换了选中项」，而不是「两段文字各闪了一下」。
-                val sel by animateFloatAsState(
-                    targetValue = if (on) 1f else 0f,
-                    animationSpec = tween(Motion.BASE, easing = Motion.EASE),
-                    label = "tabSel",
-                )
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                    color = lerp(
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                        MaterialTheme.colorScheme.primary,
-                        sel,
-                    ),
-                    // clickable **在 padding 之前**：内边距要算进命中区域（14sp 的字只有十几像素宽）
-                    modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = 0.96f + 0.04f * sel
-                            scaleY = 0.96f + 0.04f * sel
-                        }
-                        .clickable { tab.value = i }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                )
+                SegmentedButton(
+                    selected = tab.value == i,
+                    onClick = { tab.value = i },
+                    shape = SegmentedButtonDefaults.itemShape(i, SHEET_TABS.size),
+                ) { Text(label, style = MaterialTheme.typography.labelLarge) }
             }
         }
     }
@@ -847,61 +828,55 @@ private fun ApproveBar(
         val secondary: @Composable () -> Unit = {
             // 引用整个节点（S128）：脑图上长按已经是「看内容」，不再抢那个手势。
             // 引用节点传的是**身份**不是正文：8 条陈述全塞进上下文没必要，让 AI 自己 node.read 更省。
-            Text(
-                if (nodeQuoted) "已引用" else "引用",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (nodeQuoted) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clickable(enabled = !busy) {
-                        val now = QuoteBasket.toggle(nodeQuote)
-                        Haptics.confirm(view)
-                        isError = false
-                        msg = if (now) "已引用整个节点 · 去 Agent 说「把它改成…」" else "已取消引用"
+            TextButton(
+                onClick = {
+                    val now = QuoteBasket.toggle(nodeQuote)
+                    Haptics.confirm(view)
+                    isError = false
+                    msg = if (now) "已引用整个节点 · 去 Agent 说「把它改成…」" else "已取消引用"
+                },
+                enabled = !busy,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = if (nodeQuoted) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            ) { Text(if (nodeQuoted) "已引用" else "引用", style = MaterialTheme.typography.labelMedium) }
+            TextButton(
+                onClick = {
+                    scope.launch {
+                        backups = runCatching { actions.listBackups(node) }.getOrDefault(emptyList())
+                        showHistory = true
                     }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-            Text(
-                "历史${backups?.let { if (it.isEmpty()) "" else " ${it.size}" } ?: ""}",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clickable(enabled = !busy) {
-                        scope.launch {
-                            backups = runCatching { actions.listBackups(node) }.getOrDefault(emptyList())
-                            showHistory = true
-                        }
-                    }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-            Text(
-                "改名",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clickable(enabled = !busy) {
-                        renameErr = null
-                        showRename = true
-                    }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            )
+                },
+                enabled = !busy,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            ) {
+                Text(
+                    "历史${backups?.let { if (it.isEmpty()) "" else " ${it.size}" } ?: ""}",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            TextButton(
+                onClick = {
+                    renameErr = null
+                    showRename = true
+                },
+                enabled = !busy,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            ) { Text("改名", style = MaterialTheme.typography.labelMedium) }
         }
         val primary: @Composable () -> Unit = {
             if (status == NodeStatus.CANDIDATE) {
-                Box(
-                    Modifier
-                        .pillSurface(MaterialTheme.colorScheme.primary)
-                        // clickable **在 padding 之前**：内边距算进命中区
-                        .clickable(enabled = !busy) { fire() }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        if (busy) "认可中…" else "认可",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                }
+                ActionPill(
+                    text = if (busy) "认可中…" else "认可",
+                    onClick = { fire() },
+                    tone = PillTone.PRIMARY,
+                    enabled = !busy,
+                )
             } else {
                 Text(
                     if (status == NodeStatus.YOURS) "你的" else "已认可",
@@ -1051,14 +1026,9 @@ private fun RenameDialog(
         },
         confirmButton = {
             val ok = name.trim().isNotEmpty() && name.trim() != current && !busy
-            Text(
-                if (busy) "改…" else "确认改名",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clickable(enabled = ok) { onConfirm(name) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+            TextButton(onClick = { onConfirm(name) }, enabled = ok) {
+                Text(if (busy) "改…" else "确认改名")
+            }
         },
     )
 }
@@ -1088,28 +1058,23 @@ private fun HistoryDialog(
                     Spacer(Modifier.height(4.dp))
                     backups.forEach { b ->
                         val on = picked?.file == b.file
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .pillSurface(
-                                    if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                    RoundedCornerShape(6.dp),
+                        ListItem(
+                            selected = on,
+                            onClick = { picked = if (on) null else b },
+                            trailingContent = {
+                                Text(
+                                    "${b.size} 字节",
+                                    style = Ty.caption(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                // clickable 在 padding 之前：内边距算命中区
-                                .clickable { picked = if (on) null else b }
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            },
+                            colors = ListItemDefaults.colors(
+                                containerColor = if (on) MaterialTheme.colorScheme.primaryContainer
+                                else Color.Transparent,
+                            ),
+                            modifier = Modifier.clip(Rd.inner),
                         ) {
-                            Text(
-                                prettyStamp(b.stamp) + if (b.stamp.length > 15) " (2)" else "",
-                                style = Ty.row(),
-                            )
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                "${b.size} 字节",
-                                style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text(prettyStamp(b.stamp) + if (b.stamp.length > 15) " (2)" else "", style = Ty.row())
                         }
                     }
                     val p = picked
@@ -1127,23 +1092,14 @@ private fun HistoryDialog(
         confirmButton = {
             val p = picked
             if (p != null) {
-                Text(
-                    "确认恢复",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .clickable { onRestore(p) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
+                TextButton(
+                    onClick = { onRestore(p) },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) { Text("确认恢复") }
             } else {
-                Text(
-                    "关闭",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clickable { onDismiss() }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
+                TextButton(onClick = onDismiss) { Text("关闭") }
             }
         },
     )
@@ -1418,42 +1374,27 @@ private fun StatementList(
                         }
                     }
                     if (f?.history?.isNotEmpty() == true) {
-                        Spacer(Modifier.height(6.dp))
                         // 只给数字等于「说了有，却不给看」（S69）。这里直接当成入口：
                         // 点开是时间轴，能看到每一代是谁写的、什么时候、依据哪份材料。
-                        Row(
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { historyId = st.footnoteId }
-                                .padding(vertical = 4.dp, horizontal = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        TextButton(
+                            onClick = { historyId = st.footnoteId },
+                            contentPadding = ButtonDefaults.TextButtonContentPadding,
                         ) {
                             Text(
-                                "历史 ${f.history.size} 条",
-                                style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "查看",
+                                "历史 ${f.history.size} 条 · 查看",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
                             )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        "改成我的话",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clickable {
-                                editingId = st.footnoteId
-                                draft = shown
-                                msg = null
-                            }
-                            .padding(vertical = 6.dp, horizontal = 2.dp),
-                    )
+                    TextButton(
+                        onClick = {
+                            editingId = st.footnoteId
+                            draft = shown
+                            msg = null
+                        },
+                        contentPadding = ButtonDefaults.TextButtonContentPadding,
+                    ) { Text("改成我的话", style = MaterialTheme.typography.labelMedium) }
                 }
 
                 // 编辑态
@@ -1474,31 +1415,15 @@ private fun StatementList(
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Spacer(Modifier.weight(1f))
-                        Text(
-                            "取消",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .clickable { editingId = null }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                        Box(
-                            Modifier
-                                .background(
-                                    if (draft.isNotBlank() && !busy) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant,
-                                    RoundedCornerShape(999.dp),
-                                )
-                                .clickable(enabled = draft.isNotBlank() && !busy) { save(st.footnoteId) }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                if (busy) "保存中…" else "保存",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (draft.isNotBlank() && !busy) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        TextButton(onClick = { editingId = null }) {
+                            Text("取消", style = MaterialTheme.typography.labelMedium)
                         }
+                        ActionPill(
+                            text = if (busy) "保存中…" else "保存",
+                            onClick = { save(st.footnoteId) },
+                            tone = PillTone.PRIMARY,
+                            enabled = draft.isNotBlank() && !busy,
+                        )
                     }
                 }
             }
@@ -1821,72 +1746,57 @@ private fun EdgeList(
                         // 真要过去得再点下面那颗「跳到…」——两次独立的意图，误触代价为零。
                         if (open && !editing) {
                             Spacer(Modifier.height(6.dp))
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                    )
-                                    .clickable {
-                                        Haptics.confirm(view)
-                                        onJumpToNode(r.target)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            ListItem(
+                                onClick = {
+                                    Haptics.confirm(view)
+                                    onJumpToNode(r.target)
+                                },
+                                trailingContent = {
+                                    Text("→", style = MaterialTheme.typography.labelMedium)
+                                },
+                                colors = ListItemDefaults.colors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    trailingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                                modifier = Modifier.clip(Rd.inner),
                             ) {
                                 Text(
                                     "跳到「${r.target}」",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    "→",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                             }
                             // 出边才归本节点管：入边写在别人的文件里，这里不给改不给删
                             if (editable) {
                                 Spacer(Modifier.height(2.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        "改说明",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .clickable {
-                                                editingKey = key
-                                                draft = r.note
-                                                draftType = r.type
-                                                msg = null
-                                            }
-                                            .padding(vertical = 6.dp, horizontal = 2.dp),
-                                    )
-                                    Text(
-                                        "改动历史",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .clickable { buildChainId = r.noteId }
-                                            .padding(vertical = 6.dp, horizontal = 2.dp),
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            editingKey = key
+                                            draft = r.note
+                                            draftType = r.type
+                                            msg = null
+                                        },
+                                    ) { Text("改说明", style = MaterialTheme.typography.labelMedium) }
+                                    TextButton(onClick = { buildChainId = r.noteId }) {
+                                        Text("改动历史", style = MaterialTheme.typography.labelMedium)
+                                    }
                                     Spacer(Modifier.weight(1f))
-                                    Text(
-                                        if (busy) "删除中…" else "删掉",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier
-                                            .clickable(enabled = !busy) {
-                                                val nid = r.noteId ?: return@clickable
+                                    TextButton(
+                                        onClick = {
+                                            val nid = r.noteId
+                                            if (nid != null) {
                                                 run("已删掉这条关系") {
                                                     actions.removeEdge(node, nid)
                                                 }
                                             }
-                                            .padding(vertical = 6.dp, horizontal = 2.dp),
-                                    )
+                                        },
+                                        enabled = !busy,
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error,
+                                        ),
+                                    ) { Text(if (busy) "删除中…" else "删掉", style = MaterialTheme.typography.labelMedium) }
                                 }
                             }
                         }
@@ -1914,37 +1824,23 @@ private fun EdgeList(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Text(
-                                    "取消",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .clickable { editingKey = null }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                                Box(
-                                    Modifier
-                                        .background(
-                                            if (draft.isNotBlank() && !busy) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surfaceVariant,
-                                            RoundedCornerShape(999.dp),
-                                        )
-                                        .clickable(enabled = draft.isNotBlank() && !busy) {
-                                            val nid = r.noteId ?: return@clickable
+                                TextButton(onClick = { editingKey = null }) {
+                                    Text("取消", style = MaterialTheme.typography.labelMedium)
+                                }
+                                ActionPill(
+                                    text = if (busy) "保存中…" else "保存",
+                                    onClick = {
+                                        val nid = r.noteId
+                                        if (nid != null) {
                                             run("改好了") {
                                                 actions.editEdge(node, nid, draftType, draft)
                                                 editingKey = null
                                             }
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                                ) {
-                                    Text(
-                                        if (busy) "保存中…" else "保存",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (draft.isNotBlank() && !busy) MaterialTheme.colorScheme.onPrimary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                    },
+                                    tone = PillTone.PRIMARY,
+                                    enabled = draft.isNotBlank() && !busy,
+                                )
                             }
                         }
                     }
@@ -1978,22 +1874,17 @@ private fun EdgeList(
                 Spacer(Modifier.height(8.dp))
             }
             val fabSrc = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-            Box(
-                Modifier
-                    .pillSurface(MaterialTheme.colorScheme.primary)
-                    .pressScale(fabSrc, pressedScale = 0.94f)
-                    .clickable(interactionSource = fabSrc, indication = null) {
-                        Haptics.segmentTick(view)
-                        showAdd = true
-                    }
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+            ExtendedFloatingActionButton(
+                onClick = {
+                    Haptics.segmentTick(view)
+                    showAdd = true
+                },
+                interactionSource = fabSrc,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.pressScale(fabSrc, pressedScale = 0.94f),
             ) {
-                Text(
-                    "＋ 加一条关系",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
+                Text("＋ 加一条关系", style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -2024,23 +1915,27 @@ private fun EdgeTypeChips(selected: String?, onPick: (String) -> Unit) {
         EDGE_TYPES.forEach { t ->
             val on = t == selected
             val c = relationColor(t)
-            val shape = RoundedCornerShape(999.dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .background(if (on) c.copy(alpha = 0.20f) else Color.Transparent, shape)
-                    .border(1.dp, if (on) c else MaterialTheme.colorScheme.outlineVariant, shape)
-                    .clickable { onPick(t) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Box(Modifier.size(6.dp).background(c, CircleShape))
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    edgeTypeName(t),
-                    style = Ty.caption(),
-                    color = if (on) c else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            FilterChip(
+                selected = on,
+                onClick = { onPick(t) },
+                label = { Text(edgeTypeName(t), style = Ty.caption()) },
+                leadingIcon = { Box(Modifier.size(6.dp).background(c, CircleShape)) },
+                shape = Rd.pill,
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = Color.Transparent,
+                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    iconColor = c,
+                    selectedContainerColor = c.copy(alpha = 0.20f),
+                    selectedLabelColor = c,
+                    selectedLeadingIconColor = c,
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = on,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    selectedBorderColor = c,
+                ),
+            )
         }
     }
 }
@@ -2104,27 +1999,25 @@ private fun AddEdgeDialog(
                     } else {
                         LazyColumn(Modifier.weight(1f)) {
                             items(candidates, key = { it.title }) { n ->
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            picked = n.title
-                                            note = ""
-                                        }
-                                        .padding(vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                ListItem(
+                                    onClick = {
+                                        picked = n.title
+                                        note = ""
+                                    },
+                                    trailingContent = {
+                                        Text(
+                                            n.status.label,
+                                            style = Ty.caption(),
+                                            color = nodeStatusColor(n.status),
+                                        )
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                 ) {
                                     Text(
                                         n.title,
                                         style = Ty.row(),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        n.status.label,
-                                        style = Ty.caption(),
-                                        color = nodeStatusColor(n.status),
                                     )
                                 }
                             }
@@ -2160,24 +2053,12 @@ private fun AddEdgeDialog(
         },
         confirmButton = {
             if (picked == null) {
-                Text(
-                    "关闭",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clickable { onDismiss() }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
+                TextButton(onClick = onDismiss) { Text("关闭") }
             } else {
-                Text(
-                    if (busy) "加…" else "加到图里",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (note.isNotBlank() && !busy) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clickable(enabled = note.isNotBlank() && !busy) { onAdd(picked!!, type, note) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
+                TextButton(
+                    onClick = { onAdd(picked!!, type, note) },
+                    enabled = note.isNotBlank() && !busy,
+                ) { Text(if (busy) "加…" else "加到图里") }
             }
         },
     )
@@ -2213,19 +2094,16 @@ private fun GoalNodeChip(
     var open by remember { mutableStateOf(false) }
     val label = if (marked == 0) "＋目标" else "$marked / $total 条"
     Box {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (marked == 0) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(
-                    if (marked == 0) MaterialTheme.colorScheme.surfaceVariant
-                    else MaterialTheme.colorScheme.primaryContainer,
-                )
-                .clickable { if (marked == 0) onPick(true) else open = true }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+        SuggestionChip(
+            onClick = { if (marked == 0) onPick(true) else open = true },
+            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+            shape = Rd.pill,
+            colors = SuggestionChipDefaults.suggestionChipColors(
+                containerColor = if (marked == 0) MaterialTheme.colorScheme.surfaceVariant
+                else MaterialTheme.colorScheme.primaryContainer,
+                labelColor = if (marked == 0) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(
