@@ -126,27 +126,19 @@ import kotlinx.coroutines.withContext
  *    也不会丢一致性：磁盘是真相源，下次进队列自然反映。
  */
 /**
- * 四档评分的颜色：**语义固定**（忘/难/好/易 = 红/橙/绿/蓝），只调明度不换色相。
- * 深色下必须提亮——`0xFFD64545` 那种深红放在 `0xFF121016` 上像块污渍，
- * 而不是「你又忘了」这个信号。
+ * 四档评分的颜色走 [LocalRatingColors]（语义色调色板，不受动态取色影响）。
+ * 颜色定义在 Theme.kt，和 [LocalChipColors] 放在一起——语义色只有一个入口。
  */
-private val RATING_LIGHT = mapOf(
-    Rating.FORGOT to Color(0xFFD64545),
-    Rating.HARD to Color(0xFFD98A1F),
-    Rating.GOOD to Color(0xFF2E9E5B),
-    Rating.EASY to Color(0xFF1F7AE0),
-)
-
-private val RATING_DARK = mapOf(
-    Rating.FORGOT to Color(0xFFFF9A93),
-    Rating.HARD to Color(0xFFE8B364),
-    Rating.GOOD to Color(0xFF6FD39A),
-    Rating.EASY to Color(0xFF6DB3FF),
-)
-
 @Composable
-private fun ratingColor(r: Rating): Color =
-    (if (LocalIsDark.current) RATING_DARK else RATING_LIGHT)[r] ?: MaterialTheme.colorScheme.primary
+private fun ratingColor(r: Rating): Color {
+    val c = LocalRatingColors.current
+    return when (r) {
+        Rating.FORGOT -> c.forgot
+        Rating.HARD -> c.hard
+        Rating.GOOD -> c.good
+        Rating.EASY -> c.easy
+    }
+}
 
 @Composable
 fun ReviewScreen(

@@ -213,6 +213,7 @@ fun CondenseTheme(
         LocalIsDark provides dark,
         LocalBrainColors provides if (dark) DarkBrainColors else LightBrainColors,
         LocalChipColors provides if (dark) DarkChipColors else LightChipColors,
+        LocalRatingColors provides if (dark) DarkRatingColors else LightRatingColors,
     ) {
         MaterialExpressiveTheme(
             colorScheme = scheme,
@@ -407,6 +408,40 @@ val DarkChipColors = ChipColors(
 )
 
 val LocalChipColors = staticCompositionLocalOf { LightChipColors }
+
+/* ────────────────── 四档评分的颜色 ────────────────── */
+
+/**
+ * 四档评分的颜色：**语义固定**（忘/难/好/易 = 红/橙/绿/蓝），只调明度不换色相。
+ * 深色下必须提亮——`0xFFD64545` 那种深红放在 `0xFF121016` 上像块污渍，
+ * 而不是「你又忘了」这个信号。
+ *
+ * 和 [LocalChipColors] 一样是**语义色调色板**，不受 Material You 动态取色影响：
+ * 「忘了是红的」这件事不能因为壁纸换成蓝色就变成蓝的。
+ */
+@Immutable
+data class RatingColors(
+    val forgot: Color,
+    val hard: Color,
+    val good: Color,
+    val easy: Color,
+)
+
+val LightRatingColors = RatingColors(
+    forgot = Color(0xFFD64545),
+    hard = Color(0xFFD98A1F),
+    good = Color(0xFF2E9E5B),
+    easy = Color(0xFF1F7AE0),
+)
+
+val DarkRatingColors = RatingColors(
+    forgot = Color(0xFFFF9A93),
+    hard = Color(0xFFE8B364),
+    good = Color(0xFF6FD39A),
+    easy = Color(0xFF6DB3FF),
+)
+
+val LocalRatingColors = staticCompositionLocalOf { LightRatingColors }
 
 /* ────────────────── 圆角可点区域的底 ────────────────── */
 
