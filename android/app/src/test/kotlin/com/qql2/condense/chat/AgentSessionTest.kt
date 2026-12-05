@@ -34,6 +34,33 @@ class AgentSessionTest {
         )
 
     @Test
+    fun `节点会话读回来时把旧版本写进去的工具标记藏掉`() {
+        // S172：旧版本把 DSML 标记原样写进了 turn.text。只修解析器对已存下的那几轮没用，
+        // 用户重新打开节点还会看到那一屏。user 那侧不许动。
+        val r = root()
+        val stray = "<\uFF5C\uFF5CDSML\uFF5C\uFF5C calls>\n" +
+            "<\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke name=\"graph.neighbors\">\n" +
+            "<\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter name=\"title\" string=\"false\">三层交换机" +
+            "</\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter>\n" +
+            "</\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke>\n</\uFF5C\uFF5CDSML\uFF5C\uFF5C calls>"
+        val s = AgentSessionFile(
+            title = "三层交换机",
+            turns = listOf(
+                AgentTurn(1, "user", "这里是不是提到了 ASIC？"),
+                AgentTurn(2, "agent", stray),
+                AgentTurn(3, "agent", "我查一下。\n\n" + stray + "\n\n稍等。"),
+            ),
+        )
+        assertTrue(AgentSessionStore.saveNode(r, "三层交换机", s))
+
+        val back = AgentSessionStore.loadNode(r, "三层交换机")!!
+        assertEquals("这里是不是提到了 ASIC？", back.turns[0].text)
+        assertFalse("标记不能露出来", back.turns[1].text.contains("DSML"))
+        assertTrue("不能让气泡空着", back.turns[1].text.isNotBlank())
+        assertEquals("我查一下。\n\n稍等。", back.turns[2].text)
+    }
+
+    @Test
     fun `存了能原样读回来`() {
         val r = root()
         val s = session(

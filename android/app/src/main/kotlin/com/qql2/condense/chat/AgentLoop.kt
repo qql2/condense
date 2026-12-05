@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 
 /**
@@ -81,23 +82,43 @@ object AgentProtocol {
      * 是整轮静默失败：`calls` 为空 → 直接收尾；正文里还留一坨控制标记，用户看不懂。
      * 真机上表现为「AI 说它在读，但什么都没发生，连点三次继续都一样」。
      *
-     * **竖线是全角的**（U+FF5C）：真机会话原文是 `<｜DSML｜ calls>`，截图上看像 ASCII。
+     * **竖线是全角的**（U+FF5C）：真机会话原文是 `<｜｜DSML｜｜ calls>`，截图上看像 ASCII。
      * 只匹配 ASCII 等于没修——这是从落盘 JSON 里逐字节对出来的，不是照截图猜的。
+     *
+     * 竖线的**条数也会漂**：S154 那批是单条，2026-12-05 这一轮是两条
+     * （`<` + `｜｜` + `DSML` + `｜｜` + 空格 + `calls`），而且参数不是 JSON 而是原生
+     * `<parameter name="title" string="false">`。见 [DSML_BAR] 与 [nativeJson]。
+     *
+     * 认一条不算修完：换端点/换版本后写法还会漂，所以 [DSML_BAR] 按 1~3 条匹配，
+     * 标签名前的空格也一律可选。
      */
+    private const val DSML_BAR = "[|\\uFF5C]{1,3}"
+
     private val DSML_CALLS = Regex(
-        "<[|\\uFF5C]DSML[|\\uFF5C]\\s*calls\\s*>(.*?)(?:</[|\\uFF5C]DSML[|\\uFF5C]\\s*calls\\s*>|\\z)",
+        "<$DSML_BAR\\s*DSML\\s*$DSML_BAR\\s*calls\\s*>(.*?)" +
+            "(?:</$DSML_BAR\\s*DSML\\s*$DSML_BAR\\s*calls\\s*>|\\z)",
         setOf(RegexOption.DOT_MATCHES_ALL),
     )
+
+    /** 第 1 组 = invoke 自己的属性（`name="…"`），第 2 组 = 内容。 */
     private val DSML_INVOKE = Regex(
-        "<[|\\uFF5C]DSML[|\\uFF5C]\\s*invoke[^>]*>(.*?)(?:</[|\\uFF5C]DSML[|\\uFF5C]\\s*invoke\\s*>|\\z)",
+        "<$DSML_BAR\\s*DSML\\s*$DSML_BAR\\s*invoke([^>]*)>(.*?)" +
+            "(?:</$DSML_BAR\\s*DSML\\s*$DSML_BAR\\s*invoke\\s*>|\\z)",
+        setOf(RegexOption.DOT_MATCHES_ALL),
+    )
+
+    /** 原生参数：`<… parameter name="title" string="false">值</… parameter>`。 */
+    private val DSML_PARAM = Regex(
+        "<$DSML_BAR\\s*DSML\\s*$DSML_BAR\\s*parameter([^>]*)>(.*?)" +
+            "(?:</$DSML_BAR\\s*DSML\\s*$DSML_BAR\\s*parameter\\s*>|\\z)",
         setOf(RegexOption.DOT_MATCHES_ALL),
     )
 
     /** 任何 DSML 标签本身（开/闭、parameter/calls/invoke）。残留一律从正文抹掉。 */
-    internal val DSML_TAG = Regex("</?[|\\uFF5C]DSML[|\\uFF5C]?[^>]*>")
+    internal val DSML_TAG = Regex("</?\\s*$DSML_BAR\\s*DSML\\s*[|\\uFF5C]{0,3}\\s*[^>]*>")
 
-    /** 是否出现过 DSML 标记。别用 contains("<|DSML|")——竖线可能是全角。 */
-    private val DSML_HEAD = Regex("<[|\\uFF5C]DSML")
+    /** 是否出现过 DSML 标记。别用 contains("<|DSML|")——竖线可能是全角，也可能两条。 */
+    private val DSML_HEAD = Regex("<\\s*$DSML_BAR\\s*DSML")
 
     /**
      * 第三种写法：XML 风格的 `<condense>{...}</condense>`（S154 真机第二轮实测）。
@@ -150,7 +171,12 @@ object AgentProtocol {
         if (!DSML_HEAD.containsMatchIn(reply)) return reply to emptyList()
         val found = mutableListOf<Pair<String, ToolCall?>>()
 
-        fun take(inner: String) {
+        fun take(attrs: String, inner: String) {
+            // 先按"原生 XML 参数"解释；认不出再落回"块里是 JSON"的老写法（S172）
+            nativeJson(attrs, inner)?.let { js ->
+                found += js to parseCall(js)
+                return
+            }
             val raw = DSML_TAG.replace(inner, "").trim()
             if (raw.isEmpty()) return
             found += raw to parseCall(jsonSlice(raw))
@@ -159,15 +185,81 @@ object AgentProtocol {
         val body = DSML_CALLS.replace(reply) { m ->
             val inner = m.groupValues[1]
             val invokes = DSML_INVOKE.findAll(inner).toList()
-            if (invokes.isEmpty()) take(inner) else invokes.forEach { take(it.groupValues[1]) }
+            if (invokes.isEmpty()) {
+                take("", inner)
+            } else {
+                invokes.forEach { take(it.groupValues[1], it.groupValues[2]) }
+            }
             ""
         }
         val rest = DSML_INVOKE.replace(body) { m ->
-            take(m.groupValues[1])
+            take(m.groupValues[1], m.groupValues[2])
             ""
         }
         return rest to found
     }
+
+    /** `name="x"` 这类属性。只认双引号：模型写单引号的情况还没见过，不猜。 */
+    private val ATTR = Regex("([A-Za-z_:][\\w:.-]*)\\s*=\\s*\"([^\"]*)\"")
+
+    private fun attrsOf(src: String): Map<String, String> =
+        ATTR.findAll(src).associate { it.groupValues[1] to it.groupValues[2] }
+
+    /**
+     * 原生 invoke → 同形 JSON（S172）。
+     *
+     * 模型这一轮没把参数写成 JSON，而是 DeepSeek 原生那套：
+     *
+     * ```
+     * <｜｜DSML｜｜ invoke name="graph.neighbors">
+     * <｜｜DSML｜｜ parameter name="title" string="false">三层交换机</｜｜DSML｜｜ parameter>
+     * </… invoke>
+     * ```
+     *
+     * 旧实现只认 `name="condense"` + JSON 正文。这种块即使标记认得出来，也会被当成
+     * "格式不对"丢掉：工具一步都没跑，用户看到的是 AI 说"我查一下"然后什么都没发生。
+     * 转成 JSON 再交给 [parseCall]，校验、工具名归一、why 提取全部复用同一条路。
+     *
+     * @return 同形 JSON 文本；null = 不是这种写法（交给老路解析）
+     */
+    internal fun nativeJson(attrs: String, inner: String): String? {
+        val name = attrsOf(attrs)["name"]?.trim().orEmpty()
+        // `name="condense"` 是 S154 那套"外壳名"，正文才是 JSON——不能当工具名用
+        if (name.isEmpty() || name == "condense") return null
+        val params = DSML_PARAM.findAll(inner).toList()
+        // 没有参数标签、块里却有正文 → 那是老写法，不能按原生解释
+        if (params.isEmpty() && DSML_TAG.replace(inner, "").isNotBlank()) return null
+
+        val args = buildJsonObject {
+            for (m in params) {
+                val a = attrsOf(m.groupValues[1])
+                val key = a["name"]?.trim().orEmpty()
+                if (key.isEmpty()) continue
+                val text = m.groupValues[2].trim()
+                // string="false" 是模型自己标的"这不是字符串"。按字面量认（数字/布尔/null）；
+                // 认不出就退回字符串——宁可让内核按类型报错，也不要丢参数。
+                put(
+                    key,
+                    if (a["string"].equals("false", ignoreCase = true)) {
+                        literal(text)
+                    } else {
+                        JsonPrimitive(text)
+                    },
+                )
+            }
+        }
+        return buildJsonObject {
+            put("op", JsonPrimitive("tool"))
+            put("name", JsonPrimitive(name))
+            put("args", args)
+        }.toString()
+    }
+
+    /** `"0.6"` → 数字、`"true"` → 布尔；认不出就当字符串（不抛）。 */
+    private fun literal(text: String): JsonElement =
+        runCatching { Json.parseToJsonElement(text) }.getOrNull()
+            ?.takeIf { it !is JsonObject && it !is JsonArray }
+            ?: JsonPrimitive(text)
 
     /**
      * 从一块文本里切出 JSON 本体：模型常在前后加一句人话（"参数如下："），
@@ -182,6 +274,24 @@ object AgentProtocol {
     /** 正文收尾：DSML 标签即使没配成块也不能露给用户；顺手收掉多余空行。 */
     private fun sanitize(text: String): String =
         DSML_TAG.replace(text, "").replace(Regex("\n{3,}"), "\n\n").trim()
+
+    /**
+     * 已经落盘的旧正文兜底（S172）。
+     *
+     * 修完解析器只保证**新的一轮**不再漏标记；会话文件里那几轮是坏版本写进去的，
+     * 用户重新打开同一个节点还会原样看到它。所以读盘时过一道：
+     * 整块标记（连里面的参数值）一起拿掉，剩下的才是人话。
+     *
+     * 只抹标记不乱改文字：正文里本来有说明的，一个字不动；整轮只有标记的，
+     * 换一句如实说明——空气泡会让人以为 AI 没说话。
+     */
+    fun historyText(raw: String): String {
+        if (!DSML_HEAD.containsMatchIn(raw)) return raw
+        val kept = DSML_TAG.replace(DSML_INVOKE.replace(DSML_CALLS.replace(raw, ""), ""), "")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+        return kept.ifBlank { "（这一轮的回复只有工具标记，没有正文；标记已隐藏）" }
+    }
 
     /**
      * 格式没通过解析时的回灌提示（S154）。

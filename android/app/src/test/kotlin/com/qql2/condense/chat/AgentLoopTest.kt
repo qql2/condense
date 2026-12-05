@@ -194,6 +194,49 @@ class AgentLoopTest {
         assertEquals("graph.lint", r.calls[0].name)
     }
 
+    /**
+     * 真机 2026-12-05 那一轮的原文（逐字取自
+     * `repos/网络工程三/agent/node-sessions/三层交换机-76cbebc3.json`）。
+     * 与 S154 的样本有两处不同，任何一处都足以让旧正则整段失效：
+     * ① 竖线是**两条**（`<` + `｜｜` + `DSML` + `｜｜` + 空格）；② 参数是原生 `<parameter>` 标签。
+     */
+    private val dsmlDoublePipe = "<\uFF5C\uFF5CDSML\uFF5C\uFF5C calls>\n" +
+        "<\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke name=\"graph.neighbors\">\n" +
+        "<\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter name=\"title\" string=\"false\">三层交换机" +
+        "</\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter>\n" +
+        "</\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke>\n" +
+        "<\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke name=\"graph.edges\">\n" +
+        "</\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke>\n" +
+        "</\uFF5C\uFF5CDSML\uFF5C\uFF5C calls>"
+
+    @Test
+    fun `解析_DSML 双竖线且参数是原生标签_真机 2026-12-05 那轮原文`() {
+        // 用户在节点「三层交换机」的对话页看到的，是一整屏控制标记糊在气泡里。
+        // 失效的后果不是"少一次调用"，是标记原样给用户看——正是截图里那一屏。
+        val r = AgentProtocol.parse(dsmlDoublePipe)
+        assertFalse("控制标记不能漏给用户（实际：${r.visible}）", r.visible.contains("DSML"))
+        assertFalse("标记尾巴也不能留（实际：${r.visible}）", r.visible.contains("calls>"))
+        assertEquals("两个 invoke 都要变成调用", 2, r.calls.size)
+        assertEquals("graph.neighbors", r.calls[0].name)
+        assertEquals("三层交换机", r.calls[0].args["title"])
+        assertEquals("graph.edges", r.calls[1].name)
+        assertTrue("能认出来的块不算格式错（实际：${r.broken}）", r.broken.isEmpty())
+    }
+
+    @Test
+    fun `读盘兜底_旧轮里的标记不留_人话一个字不动`() {
+        // 整轮只有标记：不能留空气泡，也不能把参数值「三层交换机」当成 AI 说的话
+        assertEquals(
+            "（这一轮的回复只有工具标记，没有正文；标记已隐藏）",
+            AgentProtocol.historyText(dsmlDoublePipe),
+        )
+        // 前后有人话：人话照原样留着
+        val mixed = "我查一下。\n\n" + dsmlDoublePipe + "\n\n稍等。"
+        assertEquals("我查一下。\n\n稍等。", AgentProtocol.historyText(mixed))
+        // 干净的正文原样返回——兜底不是顺手改写
+        assertEquals("没有标记的话", AgentProtocol.historyText("没有标记的话"))
+    }
+
     @Test
     fun `解析_XML 风格围栏也认_真机第二轮写法`() {
         // 真机第二轮：模型把围栏写成 <condense>…</condense>，整段 JSON 糊在正文里

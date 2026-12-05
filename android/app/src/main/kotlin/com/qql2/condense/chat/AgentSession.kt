@@ -137,7 +137,9 @@ object AgentSessionStore {
     fun load(root: File, id: String): AgentSessionFile? {
         val f = file(root, id)
         if (!f.isFile) return null
-        return runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull()
+        return runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }
+            .getOrNull()
+            ?.let(::hideStrayMarkup)
     }
 
     /** 全量覆盖写。失败返回 false（调用方要显示出来，不能静默丢）。 */
@@ -177,8 +179,24 @@ object AgentSessionStore {
     fun loadNode(root: File, title: String): AgentSessionFile? {
         val f = nodeFile(root, title)
         if (!f.isFile) return null
-        return runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull()
+        return runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }
+            .getOrNull()
+            ?.let(::hideStrayMarkup)
     }
+
+    /**
+     * 读盘兜底（S172）：旧版本把 DSML 工具标记**原样写进了 turn.text**，
+     * 只修解析器对已经存下来的那几轮毫无作用——用户重新打开节点还是那一屏标记。
+     *
+     * 只动 agent 那侧：user 的原文一个字都不许改（那是他自己的话）。
+     * 磁盘上不动，下次正常落盘时自然写成干净的（[AgentTurn] 是不可变数据类，这里只是换了一份）。
+     */
+    private fun hideStrayMarkup(s: AgentSessionFile): AgentSessionFile =
+        s.copy(
+            turns = s.turns.map { t ->
+                if (t.role == "agent") t.copy(text = AgentProtocol.historyText(t.text)) else t
+            },
+        )
 
     fun saveNode(root: File, title: String, s: AgentSessionFile): Boolean = runCatching {
         val f = nodeFile(root, title)
