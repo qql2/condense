@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Warning
@@ -69,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -575,7 +577,12 @@ private fun PendingItem.toReviewItem(): ReviewItem =
  * `animateColorAsState`），不用再手写 lerp；视觉语言没动：选中 = primary 实底 + onPrimary。
  */
 @Composable
-private fun GoalChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun GoalChip(
+    label: String,
+    selected: Boolean,
+    leadingIcon: ImageVector? = null,
+    onClick: () -> Unit,
+) {
     val ctx = LocalContext.current
     FilterChip(
         selected = selected,
@@ -583,6 +590,7 @@ private fun GoalChip(label: String, selected: Boolean, onClick: () -> Unit) {
             Haptics.tick(ctx)
             onClick()
         },
+        leadingIcon = leadingIcon?.let { icon -> { Icon(icon, contentDescription = null) } },
         label = {
             Text(
                 label,
@@ -809,9 +817,9 @@ private fun QueuePage(
                     val label = if (g.title.length > 12) g.title.take(12) + "…" else g.title
                     GoalChip(label, selected = g.id == activeGoal?.id) { onSelectGoal(g.id) }
                 }
-                // 文案固定写「＋ 新建」，不随状态变：只有一枚「＋」时，
+                // 文案固定写「新建」，不随状态变：只有一枚「＋」时，
                 // 用户得先猜它是「新建」还是「更多」——而这一枚恰恰是唯一的功能入口。
-                GoalChip("＋ 新建", selected = false) { showGoals = true }
+                GoalChip("新建", selected = false, leadingIcon = Icons.Default.Add) { showGoals = true }
                 // S132：排序口径比「开始」次要，沿弧线抬到上面这一行；
                 // 主行只留主操作，它才落得到拇指弧的最低点。
                 Spacer(Modifier.width(6.dp))

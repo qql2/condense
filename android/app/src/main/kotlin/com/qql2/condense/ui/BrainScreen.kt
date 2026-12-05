@@ -1497,7 +1497,7 @@ fun BrainScreen(
                                 Modifier
                                     .padding(bottom = 8.dp)
                                     .widthIn(max = 268.dp)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant, Rd.card)
+                                    .background(Surface2.card(), Rd.card)
                                     .padding(12.dp),
                             ) {
                                 // 标题与节点名合成一句（少字原则）：原来「目标内已经没有待审候选了」
@@ -2097,7 +2097,7 @@ private fun SpeedRow(speed: AnimSpeed, onNext: () -> Unit) {
             Row(
                 Modifier
                     .clip(Rd.pill)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .background(Surface2.inset())
                     .padding(horizontal = 11.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),

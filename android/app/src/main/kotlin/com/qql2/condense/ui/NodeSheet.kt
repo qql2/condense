@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -38,6 +40,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.SegmentedButton
@@ -1885,7 +1888,9 @@ private fun EdgeList(
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.pressScale(fabSrc, pressedScale = 0.94f),
             ) {
-                Text("＋ 加一条关系", style = MaterialTheme.typography.labelLarge)
+                Icon(Icons.Default.Add, contentDescription = null)
+                Spacer(Modifier.width(Sp.xs))
+                Text("加一条关系", style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -2098,11 +2103,24 @@ private fun GoalNodeChip(
     onPick: (Boolean) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    val label = if (marked == 0) "＋目标" else "$marked / $total 条"
     Box {
         SuggestionChip(
             onClick = { if (marked == 0) onPick(true) else open = true },
-            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+            label = {
+                Text(
+                    if (marked == 0) "目标" else "$marked / $total 条",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            },
+            icon = {
+                if (marked == 0) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = null,
+                        Modifier.size(SuggestionChipDefaults.IconSize),
+                    )
+                }
+            },
             shape = Rd.pill,
             colors = SuggestionChipDefaults.suggestionChipColors(
                 containerColor = if (marked == 0) MaterialTheme.colorScheme.surfaceVariant

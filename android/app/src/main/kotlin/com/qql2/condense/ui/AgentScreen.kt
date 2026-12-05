@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -1132,7 +1134,12 @@ private fun AgentHistorySheet(
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(Sp.sm),
         ) {
-            ActionPill(text = "＋ 新对话", tone = PillTone.PRIMARY, onClick = onNew)
+            ActionPill(
+                text = "新对话",
+                tone = PillTone.PRIMARY,
+                onClick = onNew,
+                leadingIcon = Icons.Default.Add,
+            )
             // 方案模式的可发现入口（S136）：输入区保持干净，开关放这里。
             // 长按发送是快捷方式，但长按不可发现，得有这个明面入口。
             Row(verticalAlignment = Alignment.CenterVertically) {

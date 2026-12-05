@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
@@ -1177,15 +1179,15 @@ private fun DraftCard(
                             Modifier.padding(start = 20.dp, top = 1.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            Text(
-                                if (r.inGoal) "✓" else "✗",
-                                style = Ty.caption(),
-                                color = if (r.inGoal) {
+                            Icon(
+                                if (r.inGoal) Icons.Default.Check else Icons.Default.Close,
+                                contentDescription = if (r.inGoal) "在目标里" else "不在目标里",
+                                tint = if (r.inGoal) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                                 },
-                                modifier = Modifier.width(18.dp),
+                                modifier = Modifier.size(14.dp),
                             )
                             Text(
                                 r.label,

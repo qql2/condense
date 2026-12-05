@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -231,12 +234,18 @@ fun ActionPill(
     onClick: () -> Unit,
     tone: PillTone = PillTone.NORMAL,
     enabled: Boolean = true,
+    /** 图标。**不要**把「＋」写进 [text]——字符图标读屏念不出来，也没有 M3 的尺寸规范。 */
+    leadingIcon: ImageVector? = null,
     /** 挂 `pressScale` / `staggerIn` 这类动效修饰符用；药丸自己的 36dp 高度在它之后叠加。 */
     modifier: Modifier = Modifier,
 ) {
     // S134：药丸按钮内部**永不换行**。底栏变窄时换行会把整条栏顶高一截，
     // 主次位置全乱；宁可用省略号。所有 ActionPill 共用这一道兜底。
     val label: @Composable () -> Unit = {
+        if (leadingIcon != null) {
+            Icon(leadingIcon, contentDescription = null, Modifier.size(18.dp))
+            Spacer(Modifier.width(Sp.xs))
+        }
         Text(
             text,
             maxLines = 1,
@@ -451,7 +460,16 @@ fun GoalInGoalChip(
     FilterChip(
         selected = inGoal,
         onClick = onToggle,
-        label = { Text(if (inGoal) "✓" else "＋") },
+        // 文案原来是「✓ / ＋」两个字符：读屏念出来是「对勾 / 加号」，等于没给名字。
+        // 换成真图标 + contentDescription，念出来才是这件事的名字。
+        label = {},
+        leadingIcon = {
+            Icon(
+                if (inGoal) Icons.Default.Check else Icons.Default.Add,
+                contentDescription = if (inGoal) "已在目标里，点一下移出" else "加进目标",
+                modifier = Modifier.size(FilterChipDefaults.IconSize),
+            )
+        },
         modifier = modifier,
         shape = Rd.pill,
         colors = FilterChipDefaults.filterChipColors(
