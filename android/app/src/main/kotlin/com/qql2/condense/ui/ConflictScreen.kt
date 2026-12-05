@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,7 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -442,8 +440,11 @@ private fun OptionRow(tag: String, body: String, selected: Boolean, onClick: () 
     // 可点行 → M3 ListItem（原来是 Row + 手写 clickable）：56dp 最小高度、
     // headline/supporting 的字阶、48dp 命中区都由规范给。
     // 点击语义换成 selectable(role = RadioButton)：两版二选一，读屏该听到「单选」而不是「按钮」。
+    //
+    // 为什么不迁到带 onClick/selected 的新重载：那一档的点击语义是 clickable（读屏念「按钮」），
+    // 二选一在这里必须是「单选」。所以保留静态重载 + 外挂 selectable，
+    // 但把 headlineContent 从具名参数换成尾随 content —— 具名那档在 1.5.0 已弃用。
     ListItem(
-        headlineContent = { Text(tag, style = Ty.caption()) },
         supportingContent = { Text(body, style = MaterialTheme.typography.bodySmall) },
         leadingContent = {
             // 选中指示器用 M3 标准单选图标，不再靠「● / ○」两个字符拼
@@ -458,13 +459,6 @@ private fun OptionRow(tag: String, body: String, selected: Boolean, onClick: () 
         modifier = Modifier
             .fillMaxWidth()
             .clip(Rd.small)
-            .background(
-                lerp(
-                    MaterialTheme.colorScheme.surface,
-                    MaterialTheme.colorScheme.primaryContainer,
-                    sel,
-                ),
-            )
             .pressScale(src, pressedScale = 0.985f)
             // selectable 在内边距之前：整块都是命中区（ListItem 自带内边距，不再手写 padding）
             .selectable(
@@ -476,6 +470,16 @@ private fun OptionRow(tag: String, body: String, selected: Boolean, onClick: () 
                 Haptics.tick(ctx)
                 onClick()
             },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
+        // 选中态的容器色交给 ListItem 自己的 colors，而不是在外面手铺一层 background：
+        // 组件内部的容器色会跟着它的形状裁，状态层/涟漪也不会溢出圆角。
+        colors = ListItemDefaults.colors(
+            containerColor = lerp(
+                MaterialTheme.colorScheme.surface,
+                MaterialTheme.colorScheme.primaryContainer,
+                sel,
+            ),
+        ),
+    ) {
+        Text(tag, style = Ty.caption())
+    }
 }
