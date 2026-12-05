@@ -336,20 +336,20 @@ private fun SheetAction(
     } else {
         null
     }
+    // M3 1.5.0 新重载自带 onClick：命中区/role/状态层由规范给，不再外挂 clickable。
+    // 旧重载（headlineContent 具名参数）已弃用。
     ListItem(
-        headlineContent = {
-            Text(
-                label,
-                style = Ty.row(),
-                color = if (primary) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface,
-            )
-        },
+        onClick = onClick,
         supportingContent = { Text(hint, style = Ty.caption()) },
         trailingContent = badge,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
+    ) {
+        Text(
+            label,
+            style = Ty.row(),
+            color = if (primary) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }

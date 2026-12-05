@@ -3,7 +3,6 @@ package com.qql2.condense.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,8 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -137,8 +134,13 @@ fun SectionCard(
 /**
  * 一行。列表里的最小单位，三处统一：左边标题 + 可选说明，右边一个"动作或状态"。
  *
- * 底层是 M3 [ListItem]：它自带 56dp 最小高度、headline/supportingText 的字阶和
- * 容器色——以前这些是每个文件各写一遍的，结果同一屏里出现三种行高。
+ * 底层是 M3 [ListItem] **1.5.0 的新重载**（旧重载已弃用）：它自带 56dp 最小高度、
+ * headline/supportingText 的字阶和容器色——以前这些是每个文件各写一遍的，
+ * 结果同一屏里出现三种行高。
+ *
+ * 新重载还把点击语义收进了组件自己：`onClick` / `onLongClick` / `selected` 都是它的参数，
+ * 命中区、role、状态层、长按的读屏标签全部由规范给。所以**不再外挂 `clickable`**——
+ * 外挂的 clickable 抢走状态层，却给不出 M3 的 role。
  */
 @Composable
 fun RowItem(
@@ -149,35 +151,69 @@ fun RowItem(
     /** 行首的图标/头像。ListItem 的 leadingContent 槽位，别再自己往 Row 里塞。 */
     leadingContent: (@Composable () -> Unit)? = null,
     /**
-     * 可选列表里的「这条被选中了」。只补**读屏语义**（`selected`），
+     * 可选列表里的「这条被选中了」。新重载的 `selected` 参数直接给读屏语义；
      * 选中底色由调用方通过 [containerColor] 给（推荐 [Surface2.accent]）。
      */
     selected: Boolean = false,
-    /** 不可点的行（依赖未就绪之类）传 false，M3 的禁用态由 clickable 给。 */
+    /** 不可点的行（依赖未就绪之类）传 false，M3 的禁用态由 ListItem 自己给。 */
     enabled: Boolean = true,
     containerColor: Color = Color.Transparent,
+    /** 长按动作。新重载自带 onLongClick + onLongClickLabel（读屏能听到「双击并按住」）。 */
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     // trailing 必须留在最后：调用点有用「具名参数 + 尾随 lambda」写 trailing 的
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    ListItem(
-        headlineContent = {
-            Text(title, style = Ty.row(), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        },
-        supportingContent = hint?.let {
-            { Text(it, style = Ty.caption(), maxLines = 2, overflow = TextOverflow.Ellipsis) }
-        },
-        leadingContent = leadingContent,
-        trailingContent = { Row(verticalAlignment = Alignment.CenterVertically) { trailing() } },
-        // 可点行 = ListItem + clickable：M3 规范里点击语义由 clickable 给，容器自己不带
-        modifier = modifier
-            .fillMaxWidth()
-            .then(
-                if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick)
-                else Modifier,
-            )
-            .then(if (selected) Modifier.semantics { this.selected = true } else Modifier),
-        colors = ListItemDefaults.colors(containerColor = containerColor),
-    )
+    val content: @Composable () -> Unit = {
+        Text(title, style = Ty.row(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    val supporting: (@Composable () -> Unit)? = hint?.let {
+        { Text(it, style = Ty.caption(), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+    }
+    val trailingSlot: (@Composable () -> Unit)? =
+        if (trailing === {}) null else { { Row(verticalAlignment = Alignment.CenterVertically) { trailing() } } }
+    val colors = ListItemDefaults.colors(containerColor = containerColor)
+    val m = modifier.fillMaxWidth()
+    // M3 1.5.0 的重载分布：**selected 只存在于带 onClick 的变体**（静态变体没有这个参数）。
+    // 所以「不可点但要读屏知道选中」这一档只能走交互变体 + enabled=false。
+    // 这不是绕路：M3 的语义就是「选中是可选列表里的一个状态」，而可选列表的项本来就该可点。
+    when {
+        onClick != null || onLongClick != null -> ListItem(
+            selected = selected,
+            onClick = onClick ?: {},
+            modifier = m,
+            enabled = enabled,
+            leadingContent = leadingContent,
+            trailingContent = trailingSlot,
+            supportingContent = supporting,
+            onLongClick = onLongClick,
+            onLongClickLabel = onLongClickLabel,
+            colors = colors,
+            content = content,
+        )
+        // 不可点且不需要 selected → 静态变体
+        !selected -> ListItem(
+            modifier = m,
+            enabled = enabled,
+            leadingContent = leadingContent,
+            trailingContent = trailingSlot,
+            supportingContent = supporting,
+            colors = colors,
+            content = content,
+        )
+        // 不可点但要读屏知道「选中了」→ 交互变体 + enabled=false（禁用态由规范给）
+        else -> ListItem(
+            selected = true,
+            onClick = {},
+            modifier = m,
+            enabled = false,
+            leadingContent = leadingContent,
+            trailingContent = trailingSlot,
+            supportingContent = supporting,
+            colors = colors,
+            content = content,
+        )
+    }
 }
 
 /**

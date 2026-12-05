@@ -28,7 +28,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
@@ -376,18 +375,12 @@ fun DataScreen(
                             }
                             libraries.forEach { lib ->
                                 val on = lib.root == currentLibrary
-                                // 可点行 = M3 ListItem（自带 48dp 命中区、role、状态层）：
+                                // 可点行 = M3 1.5.0 新重载的 onClick 变体（自带 48dp 命中区、role、状态层）：
                                 // 原来是一行裸 Row + 手写 clickable，只包住文字，够不着的空白处点了没反应。
                                 ListItem(
-                                    headlineContent = {
-                                        Text(
-                                            lib.label,
-                                            style = Ty.row(),
-                                            color = if (on) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                    onClick = {
+                                        pick = false
+                                        if (!on) onSwitchLibrary(lib.root)
                                     },
                                     leadingContent = {
                                         // 选中态用 M3 标准图标，不再靠「✓ 」前缀拼字符串
@@ -412,14 +405,18 @@ fun DataScreen(
                                             },
                                         ) { Text("改名") }
                                     },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            pick = false
-                                            if (!on) onSwitchLibrary(lib.root)
-                                        },
+                                    modifier = Modifier.fillMaxWidth(),
                                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                )
+                                ) {
+                                    Text(
+                                        lib.label,
+                                        style = Ty.row(),
+                                        color = if (on) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
 
                             HorizontalDivider(Modifier.padding(vertical = 10.dp))
@@ -1370,18 +1367,20 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
                 Text(n.built.last().via, style = MaterialTheme.typography.labelSmall)
             }
         }) else null
-    // 可点行 = M3 ListItem（自带 48dp 命中区、role、状态层）+ 整行手势：
+    // 可点行 = M3 1.5.0 新重载的 onClick + onLongClick 变体：
     // 点=去脑图看它（这一行的下一件事一定是「看内容」），长按=复制标题
-    // （手机上没有「复制节点名」的路子，而引用一个概念最先要的就是名字）
+    // （手机上没有「复制节点名」的路子，而引用一个概念最先要的就是名字）。
+    // 命中区、role、状态层、长按的读屏标签全部由规范给，不再外挂 combinedClickable。
     ListItem(
-        headlineContent = {
-            Text(
-                n.title,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        onClick = {
+            Haptics.confirm(view)
+            onOpen(n.title)
         },
+        onLongClick = {
+            clipboard.setText(AnnotatedString(n.title))
+            Haptics.confirm(view)
+        },
+        onLongClickLabel = "复制标题",
         supportingContent = {
             Text(
                 "${n.status.label} · ${n.statements.size} 条陈述" +
@@ -1394,20 +1393,16 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
             Box(Modifier.size(8.dp).background(nodeStatusColor(n.status), CircleShape))
         },
         trailingContent = builtBadge,
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = {
-                    Haptics.confirm(view)
-                    onOpen(n.title)
-                },
-                onLongClick = {
-                    clipboard.setText(AnnotatedString(n.title))
-                    Haptics.confirm(view)
-                },
-            ),
+        modifier = Modifier.fillMaxWidth(),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
+    ) {
+        Text(
+            n.title,
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**

@@ -213,15 +213,11 @@ private fun SearchHitRow(
         } else {
             null
         }
+    // M3 1.5.0 的新重载自带点击语义（onClick 变体）：命中区、role、状态层都由规范给，
+    // 不再需要外挂 clickable。headlineContent 变成尾随 content lambda。
+    // 旧重载已弃用（编译器警告），这一处迁到新重载。
     ListItem(
-        headlineContent = {
-            Text(
-                highlight(title, if (inTitle) needle else "", MaterialTheme.colorScheme.primary),
-                style = Ty.row(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
+        onClick = { onPick(title) },
         supportingContent = snippet?.let {
             {
                 Text(
@@ -233,9 +229,16 @@ private fun SearchHitRow(
             }
         },
         trailingContent = trailing,
-        modifier = Modifier.fillMaxWidth().clickable { onPick(title) },
+        modifier = Modifier.fillMaxWidth(),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
+    ) {
+        Text(
+            highlight(title, if (inTitle) needle else "", MaterialTheme.colorScheme.primary),
+            style = Ty.row(),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**

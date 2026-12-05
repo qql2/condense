@@ -296,15 +296,11 @@ private fun SettingRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    // M3 1.5.0 新重载的 onClick 变体：整行都是命中区、48dp 最小点击目标、role 与状态层由规范给。
+    // `enabled` 直接交给 ListItem（禁用态由规范给），不再自己判 clickable(enabled = …)。
     ListItem(
-        headlineContent = {
-            Text(
-                title,
-                style = Ty.row(),
-                color = if (enabled) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        },
+        onClick = onClick,
+        enabled = enabled,
         trailingContent = detail?.let {
             {
                 Text(
@@ -317,11 +313,16 @@ private fun SettingRow(
                 )
             }
         },
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled) { onClick() },
+        modifier = Modifier.fillMaxWidth(),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
+    ) {
+        Text(
+            title,
+            style = Ty.row(),
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 /**
@@ -336,9 +337,8 @@ internal fun SwitchRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     ListItem(
-        headlineContent = { Text(title, style = Ty.row()) },
         supportingContent = { Text(desc, style = Ty.caption()) },
         trailingContent = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
+    ) { Text(title, style = Ty.row()) }
 }
