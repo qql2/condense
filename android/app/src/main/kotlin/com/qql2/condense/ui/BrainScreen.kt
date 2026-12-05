@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -25,12 +24,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,7 +45,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +86,6 @@ import androidx.compose.ui.unit.sp
 import com.qql2.condense.brain.BrainConst
 import com.qql2.condense.brain.BrainEdge
 import com.qql2.condense.brain.BrainLayout
-import com.qql2.condense.brain.Bucket
 import com.qql2.condense.brain.Pt
 import com.qql2.condense.brain.ViewLevel
 import com.qql2.condense.brain.TextWidth
@@ -102,15 +106,12 @@ import com.qql2.condense.brain.edgeLabel
 import com.qql2.condense.brain.placeEdgeLabels
 import com.qql2.condense.brain.edgeTypeName
 import com.qql2.condense.brain.relationsOf
-import com.qql2.condense.brain.layoutBrain
-import com.qql2.condense.data.ApproveOutcome
 import com.qql2.condense.brain.BrainZoom
 import com.qql2.condense.data.BrainLayers
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.EDGE_TYPES
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.haptic.Haptics
-import kotlin.math.hypot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -1509,30 +1510,24 @@ fun BrainScreen(
                                     maxLines = 2,
                                 )
                                 Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(
-                                        "跳过去",
-                                        style = Ty.caption(),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier
-                                            .clickable {
-                                                Haptics.tick(hapticCtx)
-                                                confirmPick = null
-                                                from = center
-                                                prevCenter = center
-                                                center = c.title
-                                            }
-                                            .padding(vertical = 4.dp, horizontal = 2.dp),
-                                    )
-                                    Text(
-                                        "留在这",
-                                        style = Ty.caption(),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .clickable { confirmPick = null }
-                                            .padding(vertical = 4.dp, horizontal = 2.dp),
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            Haptics.tick(hapticCtx)
+                                            confirmPick = null
+                                            from = center
+                                            prevCenter = center
+                                            center = c.title
+                                        },
+                                        contentPadding = ButtonDefaults.TextButtonContentPadding,
+                                    ) { Text("跳过去", style = Ty.caption(), fontWeight = FontWeight.Medium) }
+                                    TextButton(
+                                        onClick = { confirmPick = null },
+                                        contentPadding = ButtonDefaults.TextButtonContentPadding,
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        ),
+                                    ) { Text("留在这", style = Ty.caption()) }
                                 }
                             }
                         }
@@ -1950,8 +1945,7 @@ private fun GoalRail(
                         g.title.let { if (it.length > 10) it.take(10) + "…" else it },
                         selected = g.id == goalId,
                     ) { pick(g.id) }
-                }
-            }
+                }            }
             if (more.value) {
                 // 外层 matchParentSize：**不参与父盒子的测量**。
                 // 直接给渐变块写 fillMaxHeight 会被当成"无限高"，把整行撑成一屏（真踩到）。
@@ -1985,40 +1979,42 @@ private fun GoalPickChip(
     tone: Color? = null,
     onClick: () -> Unit,
 ) {
-    val fg = when {
-        tone != null -> tone
-        selected -> MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val chipBg = when {
-        selected -> MaterialTheme.colorScheme.primaryContainer
-        // 未选中不再用实心 surfaceVariant：一整行实心块会把这一条横带压得很重，
-        // 像工具栏。描边在这个位置更准——它是「可选项」，不是「按钮」
-        else -> Color.Transparent
-    }
-    val stroke = if (selected) {
-        Color.Transparent
+    // 未选中不再用实心 surfaceVariant：一整行实心块会把这一条横带压得很重，
+    // 像工具栏。描边在这个位置更准——它是「可选项」，不是「按钮」。
+    //
+    // 边色用 onSurfaceVariant 而不是 outline：outline 在两套主题里差得太远
+    // （深色 #3B3648 / 浅色 #D8D4E4），浅色下那圈边几乎看不见。
+    val stroke = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
+    if (tone != null) {
+        // 「管理…」是一枚按钮（会弹出抽屉），不是筛选项：一排 chip 里保持同一个骨架，
+        // 只靠字色（主色）区分「这是动作，不是目标」。
+        AssistChip(
+            onClick = onClick,
+            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+            shape = Rd.pill,
+            colors = AssistChipDefaults.assistChipColors(labelColor = tone),
+            border = AssistChipDefaults.assistChipBorder(enabled = true, borderColor = stroke),
+        )
     } else {
-        // 「管理…」也走描边：它是一枚按钮（会弹出抽屉），在一排 chip 里保持同一个骨架，
-        // 只靠字色（主色）区分「这是动作，不是目标」。整排只有它没有边，会显得像散落的文字。
-        //
-        // 用 onSurfaceVariant 而不是 outline：outline 在两套主题里差得太远
-        // （深色 #3B3648 / 浅色 #D8D4E4），浅色下那圈边几乎看不见。
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
+        FilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+            shape = Rd.pill,
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = Color.Transparent,
+                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selected,
+                borderColor = stroke,
+                selectedBorderColor = Color.Transparent,
+            ),
+        )
     }
-    Text(
-        label,
-        style = MaterialTheme.typography.labelMedium,
-        color = fg,
-        modifier = Modifier
-            .clip(Rd.pill)
-            .background(chipBg)
-            .border(1.dp, stroke, Rd.pill)
-            .clickable(onClick = onClick)
-            // 28dp 高（13sp 字 + 6dp×2 内边距 + 边框）：这一行的目标名是高频点击目标，
-            // 比旧胶囊（22dp）给足了一点，又不至于让整条导轨变厚
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-    )
 }
 
 /**
@@ -2092,44 +2088,41 @@ private fun LayersDialog(
 @Composable
 private fun SpeedRow(speed: AnimSpeed, onNext: () -> Unit) {
     val ctx = LocalContext.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable {
-                Haptics.tick(ctx)
-                onNext()
+    ListItem(
+        onClick = {
+            Haptics.tick(ctx)
+            onNext()
+        },
+        trailingContent = {
+            Row(
+                Modifier
+                    .clip(Rd.pill)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                AnimSpeed.entries.forEach { s ->
+                    Box(
+                        Modifier
+                            .size(4.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (s == speed) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                                },
+                            ),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(speed.label, style = Ty.caption())
             }
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("动画速度", style = MaterialTheme.typography.bodyMedium)
-        }
-        Row(
-            Modifier
-                .clip(Rd.pill)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(horizontal = 11.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            AnimSpeed.entries.forEach { s ->
-                Box(
-                    Modifier
-                        .size(4.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (s == speed) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                            },
-                        ),
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            Text(speed.label, style = Ty.caption())
-        }
+        Text("动画速度", style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -2141,25 +2134,23 @@ private fun LayerRow(
     onToggle: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable {
-                Haptics.tick(ctx)
-                onToggle(!on)
-            }
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
+    ListItem(
+        checked = on,
+        onCheckedChange = {
+            Haptics.tick(ctx)
+            onToggle(it)
+        },
+        trailingContent = { Switch(checked = on, onCheckedChange = null) },
+        supportingContent = {
             Text(
                 desc,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
-        Switch(checked = on, onCheckedChange = onToggle)
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -2175,35 +2166,37 @@ private fun LayerRow(
  */
 @Composable
 private fun LevelPill(level: ViewLevel, debug: Boolean = false, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .clip(Rd.pill)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(onClick = onClick)
-            // 高度给到 40dp：它现在是一个人扛下整个「看多远」，热区要够
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    Surface(
+        onClick = onClick,
+        shape = Rd.pill,
+        color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
-        ViewLevel.visible(debug).forEach { l ->
-            val on = l == level
-            Box(
-                Modifier
-                    .width(if (on) 12.dp else 4.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                            .copy(alpha = if (on) 0.85f else 0.28f),
-                    ),
+        Row(
+            // 高度给到 40dp：它现在是一个人扛下整个「看多远」，热区要够
+            Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            ViewLevel.visible(debug).forEach { l ->
+                val on = l == level
+                Box(
+                    Modifier
+                        .width(if (on) 12.dp else 4.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                                .copy(alpha = if (on) 0.85f else 0.28f),
+                        ),
+                )
+            }
+            Spacer(Modifier.width(7.dp))
+            Text(
+                level.label,
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Spacer(Modifier.width(7.dp))
-        Text(
-            level.label,
-            style = Ty.caption(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
