@@ -51,6 +51,15 @@
 
 ## M3 硬规则（评审会按这几条查）
 
+0. **尺度必须来自主题，不许在调用点或令牌层写死**（2026-12-06 用户裁定）。
+   组件是 M3 的、尺度是自己的，视觉上就是「像 MD3 又不完全是」——这一条是这轮重构的起因。
+   - **形状**：`MaterialTheme.shapes`（`Rd` 只是别名层，`Rd.card/inner/small` 读的就是
+     large/medium/small；`Rd.pill` 走 `RoundedCornerShape(percent = 50)`）。
+   - **字阶**：用主题的 `Typography`，**不许整表覆盖**。`Ty.*` 是 `typography.X.copy(...)`，
+     主题换了它自动跟着换。
+   - **动效**：`MaterialTheme.motionScheme`（`Motion` 只是分档映射）。
+     **位移/缩放/尺寸走 spatial（有回弹），透明度/颜色/计数走 effects（阻尼 1 不回弹）**。
+   - **组件尺寸**：不压 M3 默认值。`ActionPill` 原来把 Button 压到 36dp，现在交回 40dp。
 1. **不自绘可点行**：列表行、设置项、卡片点击一律 `ListItem` / `Card(onClick=)` / `Surface(onClick=)`，
    不用 `Row + clickable`。M3 组件自带 48dp 最小点击目标、role、状态层。
 2. **不写死颜色**：不许出现 `Color(0xFF…)`（语义色调色板除外）。
@@ -59,6 +68,8 @@
 4. **图标**：`androidx.compose.material.icons.Icons`（已引 `material-icons-extended`），
    常规动作（搜索/关闭/更多/返回/刷新/删除/设置/添加/勾）用标准图标；
    底部导航的 6 个 tab 用语义贴切的标准图标，不再手绘 Canvas。
+   **不许用字符当图标**（`＋ ✓ ✗ → ← ～ － ⋯ ▾ ▸`）——字符跟着字阶走、没有 24dp 视觉框，
+   读屏也念不出动作名。
 5. **对话框/抽屉/提示**：一律 `AlertDialog` / `ModalBottomSheet` / `SnackbarHost`，
    不自己搭半屏遮罩。
    - 例外（**已定案，别改回去**）：`CondenseSheet` 用 `ModalBottomSheet`，但**收起阈值不用规范默认**。
@@ -82,6 +93,16 @@
    `selectable(role = RadioButton)` 同理：二选一读屏必须念「单选」，`ListItem(onClick=)` 给的是「按钮」。
 3. **抽屉收起阈值 80dp / 900px·s⁻¹**（见硬规则 5 的例外）。
 4. **节点抽屉的多档手势**（`sheet/SheetMath`）不在迁移范围。
+5. **`Motion.settle()` 不套 motionScheme**：节点抽屉换档归位要求「几乎不回弹」，
+   而 motionScheme 的三个 spatial 档阻尼都在 0.8 左右（都有回弹），三个 effects 档阻尼是 1
+   但语义是给颜色/透明度的。**M3E 没有「不反弹的空间归位」这一档**，
+   换成 `baseSpatial` 会给那个三轮调参调出来的抽屉加上回弹——那是手感变更，不是回到规范。
+6. **脑图 7 处 tween 保留**（`BrainScreen` 的 `MAP_FAST/MAP_BASE/MAP_SLOW`）：
+   `AnimSpeed` 是用户可调的「慢/标准/快」三档，它同时缩放**弹簧刚度**和 **tween 时长**
+   （只改一边会出现「节点慢慢挪、光圈已经亮完了」）。motionScheme 没有「倍率」这个概念，
+   套上去等于把那个设置删掉。
+7. **`slideFade` 保留 tween**：`AnimatedContent` 的 `transitionSpec` 是普通 lambda、不是 Composable，
+   读不到 `MaterialTheme.motionScheme`。全库只有这一处，值与 default 档对齐。
 
 ## 去 UI 味：少字（2026-12-05 用户裁定，优先级高于「把信息说清楚」）
 
