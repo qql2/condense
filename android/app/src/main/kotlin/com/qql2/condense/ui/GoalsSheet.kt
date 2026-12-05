@@ -2,10 +2,10 @@ package com.qql2.condense.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,13 +15,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,10 +57,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.qql2.condense.data.Goal
 
@@ -552,27 +569,23 @@ internal fun GoalsSheet(
                 checkpoint?.let { cp ->
                     val total = com.qql2.condense.chat.GoalDraftItems.plan(cp.cores).batches.size
                     val finished = cp.done.size
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = Sp.sm)
-                            .clip(Rd.inner)
-                            .background(Surface2.inset())
-                            .clickable {
-                                if (fineProgress == null) {
-                                    runFineGrain(com.qql2.condense.chat.DraftGoal(cp.title, cp.cores))
-                                }
+                    ListItem(
+                        onClick = {
+                            if (fineProgress == null) {
+                                runFineGrain(com.qql2.condense.chat.DraftGoal(cp.title, cp.cores))
                             }
-                            .padding(horizontal = Sp.sm, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        },
+                        trailingContent = {
+                            Text("→", style = Ty.caption(), color = MaterialTheme.colorScheme.primary)
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Surface2.inset()),
+                        modifier = Modifier.padding(top = Sp.sm).clip(Rd.inner),
                     ) {
                         Text(
                             "上次起草「${cp.title}」跑到 $finished/$total 批 · 继续",
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
                         )
-                        Text("→", style = Ty.caption(), color = MaterialTheme.colorScheme.primary)
                     }
                 }
 
@@ -582,26 +595,24 @@ internal fun GoalsSheet(
                 // ── 细粒度开关（S158）──
                 // 放在按钮下面而不是折叠里：它改的是「这一次按哪个粒度挑」，
                 // 用户点之前就该看见，点完再解释就晚了。
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = Sp.sm)
-                        .clickable {
-                            fineGrain = !fineGrain
-                            com.qql2.condense.data.AppPrefs.setFineGrainDraft(ctx, fineGrain)
-                        },
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    CheckSquare(fineGrain)
-                    Spacer(Modifier.width(Sp.xs))
-                    Column(Modifier.weight(1f)) {
-                        Text("细到每条陈述 / 每条关系", style = Ty.caption())
+                ListItem(
+                    checked = fineGrain,
+                    onCheckedChange = {
+                        fineGrain = it
+                        com.qql2.condense.data.AppPrefs.setFineGrainDraft(ctx, fineGrain)
+                    },
+                    leadingContent = { Checkbox(checked = fineGrain, onCheckedChange = null) },
+                    supportingContent = {
                         Text(
                             "几分钟，token 约 8 倍",
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.padding(top = Sp.sm),
+                ) {
+                    Text("细到每条陈述 / 每条关系", style = Ty.caption())
                 }
 
                 }
@@ -613,25 +624,26 @@ internal fun GoalsSheet(
                         Text("补进", style = Ty.caption())
                         Spacer(Modifier.width(Sp.sm))
                         Box {
-                            Row(
-                                Modifier
-                                    .widthIn(max = 200.dp)
-                                    .clip(Rd.pill)
-                                    .background(Surface2.inset())
-                                    .clickable { goalMenuOpen = true }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    goalName,
-                                    style = Ty.caption().copy(color = MaterialTheme.colorScheme.onSurface),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Spacer(Modifier.width(Sp.xs))
-                                Text("▾", style = Ty.caption())
-                            }
+                            AssistChip(
+                                onClick = { goalMenuOpen = true },
+                                label = {
+                                    Text(
+                                        goalName,
+                                        style = Ty.caption(),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                trailingIcon = {
+                                    Icon(
+                                        Icons.Default.ArrowDropDown,
+                                        contentDescription = null,
+                                        Modifier.size(AssistChipDefaults.IconSize),
+                                    )
+                                },
+                                shape = Rd.pill,
+                                modifier = Modifier.widthIn(max = 200.dp),
+                            )
                             DropdownMenu(
                                 expanded = goalMenuOpen,
                                 onDismissRequest = { goalMenuOpen = false },
@@ -821,19 +833,18 @@ internal fun GoalsSheet(
                 )
             },
             confirmButton = {
-                Text(
-                    "删除",
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .clickable {
-                            pendingDelete = null
-                            onDelete(g.id)
-                        }
-                        .padding(8.dp),
-                )
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        onDelete(g.id)
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) { Text("删除") }
             },
             dismissButton = {
-                Text("取消", modifier = Modifier.clickable { pendingDelete = null }.padding(8.dp))
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
             },
         )
     }
@@ -869,33 +880,28 @@ internal fun GoalsSheet(
                 }
             },
             confirmButton = {
-                Text(
-                    "保存",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clickable {
-                            val name = renameDraft.text.trim()
-                            if (name == g.title) {
-                                // 一个字没改：直接关框，不写盘也不弹「已改名」这种假反馈
-                                pendingRename = null
-                            } else {
-                                runCatching { onRename(g.id, name) }
-                                    .onSuccess {
-                                        // 调用方的 renameGoal 已经 reload，这里不重复重扫
-                                        pendingRename = null
-                                        renameErr = null
-                                        err = null
-                                        hint = "已改名为「$name」"
-                                    }
-                                    .onFailure { renameErr = it.message ?: "改名失败" }
-                            }
+                TextButton(
+                    onClick = {
+                        val name = renameDraft.text.trim()
+                        if (name == g.title) {
+                            // 一个字没改：直接关框，不写盘也不弹「已改名」这种假反馈
+                            pendingRename = null
+                        } else {
+                            runCatching { onRename(g.id, name) }
+                                .onSuccess {
+                                    // 调用方的 renameGoal 已经 reload，这里不重复重扫
+                                    pendingRename = null
+                                    renameErr = null
+                                    err = null
+                                    hint = "已改名为「$name」"
+                                }
+                                .onFailure { renameErr = it.message ?: "改名失败" }
                         }
-                        .padding(8.dp),
-                )
+                    },
+                ) { Text("保存") }
             },
             dismissButton = {
-                Text("取消", modifier = Modifier.clickable { pendingRename = null }.padding(8.dp))
+                TextButton(onClick = { pendingRename = null }) { Text("取消") }
             },
         )
     }
@@ -921,56 +927,52 @@ private fun GoalRow(
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(Rd.inner)
-            .background(if (selected) Surface2.accent() else Color.Transparent)
-            .clickable { onSelect() }
-            .padding(start = Sp.md, end = Sp.xs, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    ListItem(
+        selected = selected,
+        onClick = onSelect,
+        leadingContent = {
+            // 选择点：圆环 / 实心点表达「现在看的是它」，不靠读字
+            Box(
+                Modifier
+                    .size(16.dp)
+                    .border(
+                        1.5.dp,
+                        if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                    )
+                }
+            }
+        },
+        trailingContent = {
+            if (onRename != null || onDelete != null) {
+                RowOverflowMenu(onRename = onRename, onDelete = onDelete)
+            }
+        },
+        supportingContent = detail?.let {
+            { Text(it, style = Ty.caption(), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        },
+        colors = ListItemDefaults.colors(
+            containerColor = if (selected) Surface2.accent() else Color.Transparent,
+        ),
+        modifier = Modifier.clip(Rd.inner),
     ) {
-        Box(
-            Modifier
-                .size(16.dp)
-                .border(
-                    1.5.dp,
-                    if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                    CircleShape,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .background(MaterialTheme.colorScheme.primary, CircleShape),
-                )
-            }
-        }
-        Spacer(Modifier.width(Sp.md))
-        Column(Modifier.weight(1f)) {
-            Text(
-                label,
-                style = Ty.row(),
-                color = if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (detail != null) {
-                Text(detail, style = Ty.caption(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (onRename != null || onDelete != null) {
-            RowOverflowMenu(
-                onRename = onRename,
-                onDelete = onDelete,
-            )
-        } else {
-            Spacer(Modifier.width(Sp.sm))
-        }
+        Text(
+            label,
+            style = Ty.row(),
+            color = if (selected) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -979,17 +981,11 @@ private fun GoalRow(
 private fun RowOverflowMenu(onRename: (() -> Unit)?, onDelete: (() -> Unit)?) {
     var open by remember { mutableStateOf(false) }
     Box(contentAlignment = Alignment.Center) {
-        Box(
-            Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .clickable { open = true },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                "⋯",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        IconButton(onClick = { open = true }) {
+            Icon(
+                Icons.Default.MoreVert,
+                contentDescription = "更多操作",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -1020,89 +1016,51 @@ private fun RowOverflowMenu(onRename: (() -> Unit)?, onDelete: (() -> Unit)?) {
 /** 「＋ 新建目标」：一个描边按钮。点开才换成输入框，不再常驻抢位。 */
 @Composable
 private fun AddGoalButton(onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(Rd.inner)
-            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), Rd.inner)
-            .clickable { onClick() }
-            .padding(vertical = Sp.md),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+    OutlinedButton(
+        onClick = onClick,
+        shape = Rd.inner,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Text("＋", style = Ty.row(), color = MaterialTheme.colorScheme.primary)
+        Icon(Icons.Default.Add, contentDescription = null, Modifier.size(18.dp))
         Spacer(Modifier.width(Sp.xs))
-        Text("新建目标", style = Ty.row(), color = MaterialTheme.colorScheme.primary)
+        Text("新建目标", style = Ty.row())
     }
 }
 
 /** AI 区标题行：整行可点，右侧一个箭头。 */
 @Composable
 private fun AiHeader(open: Boolean, onToggle: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(Rd.inner)
-            .clickable { onToggle() }
-            .padding(vertical = Sp.sm),
-        verticalAlignment = Alignment.CenterVertically,
+    ListItem(
+        onClick = onToggle,
+        trailingContent = {
+            Icon(
+                if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (open) "收起" else "展开",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     ) {
-        Text("让 AI 挑节点", style = Ty.section(), modifier = Modifier.weight(1f))
-        Text(
-            if (open) "▴" else "▾",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = Sp.xs),
-        )
+        Text("让 AI 挑节点", style = Ty.section())
     }
 }
 
 /**
- * 两模式分段控件。改之前是两枚裸文字只变颜色——**看起来像说明，不像能点的控件**。
- * 现在有容器、有底色、等宽两格，切换关系一眼可见。
+ * 两模式分段控件。M3 的分段按钮就是干这个的：选中态、命中区、读屏角色全由规范给，
+ * 不用自己画「两枚裸文字只变颜色」。
  */
 @Composable
 private fun ModeSwitch(maintain: Boolean, canMaintain: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(Rd.pill)
-            .background(Surface2.inset())
-            .padding(3.dp),
-    ) {
-        Segment("起草新目标", selected = !maintain, Modifier.weight(1f)) { onChange(false) }
-        Segment("补齐已有目标", selected = maintain, Modifier.weight(1f), enabled = canMaintain) {
-            onChange(true)
+    val labels = listOf("起草新目标", "补齐已有目标")
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        labels.forEachIndexed { i, text ->
+            SegmentedButton(
+                selected = if (i == 0) !maintain else maintain,
+                onClick = { onChange(i == 1) },
+                enabled = if (i == 0) true else canMaintain,
+                shape = SegmentedButtonDefaults.itemShape(i, labels.size),
+            ) { Text(text, style = MaterialTheme.typography.labelMedium) }
         }
-    }
-}
-
-@Composable
-private fun Segment(
-    text: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier
-            .clip(Rd.pill)
-            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = when {
-                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                selected -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            textAlign = TextAlign.Center,
-        )
     }
 }
 
@@ -1157,32 +1115,27 @@ private fun DraftCard(
         shown.forEach { c ->
             val open = openNode == c
             val picked = picks?.get(c)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(Rd.inner)
-                    .clickable { openNode = if (open) null else c }
-                    .padding(vertical = 5.dp, horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            ListItem(
+                onClick = { openNode = if (open) null else c },
+                leadingContent = {
+                    Icon(
+                        if (open) Icons.Default.ExpandLess else Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingContent = {
+                    Text(
+                        if (picked != null) "${picked.size} 条" else "整节点",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
             ) {
-                Text(
-                    if (open) "▾" else "▸",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(Sp.xs))
-                Text(
-                    c,
-                    style = Ty.caption(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    if (picked != null) "${picked.size} 条" else "整节点",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(c, style = Ty.caption(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (open) {
                 val n = nodes.firstOrNull { it.title == c }
@@ -1247,23 +1200,17 @@ private fun DraftCard(
                         }
                     }
                     if (rows.size > shownItems.size) {
-                        Text(
-                            "…还有 ${rows.size - shownItems.size} 条",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable { showAllItems = true }
-                                .padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
-                        )
+                        TextButton(
+                            onClick = { showAllItems = true },
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                            modifier = Modifier.padding(start = 20.dp),
+                        ) { Text("…还有 ${rows.size - shownItems.size} 条", style = Ty.caption()) }
                     } else if (showAllItems && rows.size > DRAFT_NODE_PREVIEW_ITEMS) {
-                        Text(
-                            "收起",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable { showAllItems = false }
-                                .padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
-                        )
+                        TextButton(
+                            onClick = { showAllItems = false },
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                            modifier = Modifier.padding(start = 20.dp),
+                        ) { Text("收起", style = Ty.caption()) }
                     } else {
                         Spacer(Modifier.height(4.dp))
                     }
@@ -1271,14 +1218,15 @@ private fun DraftCard(
             }
         }
         if (cores.size > DRAFT_PREVIEW_CORES) {
-            Text(
-                if (showAll) "收起" else "…还有 ${cores.size - DRAFT_PREVIEW_CORES} 个 · 点开看全部",
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .clickable { showAll = !showAll }
-                    .padding(vertical = 4.dp, horizontal = 2.dp),
-            )
+            TextButton(
+                onClick = { showAll = !showAll },
+                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    if (showAll) "收起" else "…还有 ${cores.size - DRAFT_PREVIEW_CORES} 个 · 点开看全部",
+                    style = Ty.caption(),
+                )
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(top = Sp.sm),
@@ -1404,14 +1352,12 @@ private fun AddSuggestionCard(
                 Modifier.fillMaxWidth().padding(top = Sp.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    if (selected.size == adds.size) "全不选" else "全选",
-                    style = Ty.caption(),
-                    modifier = Modifier
-                        .clip(Rd.pill)
-                        .clickable { onAll(selected.size != adds.size) }
-                        .padding(horizontal = Sp.sm, vertical = 6.dp),
-                )
+                TextButton(
+                    onClick = { onAll(selected.size != adds.size) },
+                    shape = Rd.pill,
+                ) {
+                    Text(if (selected.size == adds.size) "全不选" else "全选", style = Ty.caption())
+                }
                 Spacer(Modifier.weight(1f))
                 ActionPill(
                     if (applying) "加入中…" else "加入 ${selected.size} 个",
@@ -1427,57 +1373,18 @@ private fun AddSuggestionCard(
 /** 卡片标题行右侧的「清掉」：丢掉这次 AI 的结果，不写盘。 */
 @Composable
 private fun ClearChip(onClick: () -> Unit) {
-    Text(
-        "清掉",
-        style = Ty.caption(),
-        modifier = Modifier
-            .clip(Rd.pill)
-            .clickable { onClick() }
-            .padding(horizontal = Sp.sm, vertical = Sp.xs),
-    )
+    TextButton(onClick = onClick) { Text("清掉", style = Ty.caption()) }
 }
 
-/** 18dp 方框勾选态。抽出来是为了让「细粒度开关」和「建议行」长得一模一样。 */
-@Composable
-private fun CheckSquare(on: Boolean) {
-    Box(
-        Modifier
-            .size(18.dp)
-            .background(
-                if (on) MaterialTheme.colorScheme.primary else Color.Transparent,
-                RoundedCornerShape(5.dp),
-            )
-            .border(
-                1.5.dp,
-                if (on) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                RoundedCornerShape(5.dp),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (on) {
-            Text(
-                "✓",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 11.sp),
-                color = MaterialTheme.colorScheme.onPrimary,
-            )
-        }
-    }
-}
-
-/** 一条可勾选的建议。整行可点，勾选框是真的方框——不靠字符猜状态。 */
+/** 一条可勾选的建议。整行可点，勾选框是真的 M3 Checkbox——不靠字符猜状态。 */
 @Composable
 private fun AddCheckRow(text: String, checked: Boolean, onToggle: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(Rd.inner)
-            .clickable(onClick = onToggle)
-            .padding(vertical = 7.dp, horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    ListItem(
+        checked = checked,
+        onCheckedChange = { onToggle() },
+        leadingContent = { Checkbox(checked = checked, onCheckedChange = null) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     ) {
-        CheckSquare(checked)
-        Spacer(Modifier.width(Sp.sm))
         Text(text, style = Ty.row(), maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
