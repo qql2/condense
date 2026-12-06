@@ -66,5 +66,18 @@
             android:name=".ExtractService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 对话导出成 .md 后交给系统分享面板（S173）。
+             只暴露 cacheDir/exports 一个子目录，不导出整个 cache：
+             导出的是用户自己选的对话，不是应用内部产生的任何文件。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

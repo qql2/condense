@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.NodeSearch
 import com.qql2.condense.data.NodeStatus
 
@@ -51,8 +53,10 @@ import com.qql2.condense.data.NodeStatus
  *
  * ## 空查询时给什么
  *
- * 给「孤立节点」+「全部节点」。前者是上面那个洞的直接答案（这些节点平时在图上看不到），
- * 后者让这个抽屉兼作**索引**——不想搜、只想翻的时候也能用。
+ * 给「最近访问」+「孤立节点」+「全部节点」三档：
+ * - 最近访问（S173）回答「我刚才在看哪儿」——离开一个节点后想回去，靠回忆比靠搜索慢；
+ * - 孤立节点是上面那个洞的直接答案（这些节点平时在图上看不到）；
+ * - 全部节点让这个抽屉兼作**索引**——不想搜、只想翻的时候也能用。
  *
  * ## 为什么正文也进索引
  *
@@ -70,6 +74,15 @@ fun BrainSearchSheet(
     var q by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val context = LocalContext.current
+
+    // 最近访问（S173）：只留**这个库里还真是节点**的标题——节点被删/改名后，
+    // 历史里那一条点进去就是空图，不如不显示。取的时候现读一次，
+    // 抽屉每次打开都是一次新的组合，不会把上一轮的列表带进来。
+    val recent = remember(nodes) {
+        val exists = nodes.mapTo(HashSet()) { it.title }
+        AppPrefs.recentNodes(context).filter { it in exists }
+    }
 
     // 打开就能打字：搜索面板最烦的是「先点一下输入框」
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
@@ -109,6 +122,21 @@ fun BrainSearchSheet(
 
             LazyColumn(Modifier.fillMaxWidth()) {
                 if (q.isBlank()) {
+                    // ── 最近访问 ──
+                    // 放在最上面：它是「接着上次看」的入口，比"全部节点"更接近当下那件事。
+                    if (recent.isNotEmpty()) {
+                        item {
+                            SectionHead(
+                                "最近访问 ${recent.size} 个",
+                                "按访问顺序",
+                            )
+                        }
+                        items(recent) { title ->
+                            val n = nodes.firstOrNull { it.title == title }
+                            SearchHitRow(title, current, null, "", onPick, status = n?.status)
+                        }
+                        item { Hairline(Modifier.padding(vertical = 6.dp)) }
+                    }
                     // ── 孤立节点 ──
                     if (isoAlone.isNotEmpty()) {
                         item {

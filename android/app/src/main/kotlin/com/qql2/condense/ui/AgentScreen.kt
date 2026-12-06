@@ -2,6 +2,7 @@ package com.qql2.condense.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +33,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -118,6 +123,8 @@ fun AgentScreen(
     prefill: String? = null,
     /** 每次交接自增：同一个节点连点两次也能触发（值没变就不会重组）。 */
     prefillSeq: Int = 0,
+    /** 「对话」Tab 里点某段节点记录 → 去脑图看那个节点（S173）。默认什么都不做。 */
+    onOpenNodeChat: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -159,6 +166,20 @@ fun AgentScreen(
      */
     var planFirst by remember { mutableStateOf(false) }
 
+    // ── 两个 Tab（S173）──
+    // 0 = 任务（现在这一轮作业），1 = 对话（所有说过的话，含节点里的）。
+    // 用 Tab 而不是再加一枚「历史」药丸：历史与会话列表是同一件事，
+    // 原来它藏在抽屉里，节点里的对话则根本没有入口。
+    var chatTab by remember { mutableStateOf(0) }
+    var nodeSessions by remember { mutableStateOf(listOf<AgentSessionFile>()) }
+    /** 从「节点里的对话」点进来的那一段：只读回放，不接管当前会话。 */
+    var transcript by remember { mutableStateOf<AgentSessionFile?>(null) }
+
+    /** 多选导出（S173）：跟着会话重置——换了会话还勾着上一段的消息 id 就会串。 */
+    val selection = rememberChatSelection(sessionId)
+    /** 正在「选字」的那一条：显式开关，长按才还给系统选择器（见 ChatExport 的注释）。 */
+    var selectTextId by remember(sessionId) { mutableStateOf<Long?>(null) }
+
     /** 把界面状态打包成一个可落盘的会话。 */
     fun snapshot(): AgentSessionFile = AgentSessionFile(
         id = sessionId,
@@ -186,6 +207,25 @@ fun AgentScreen(
         summarized = s.summarized
         summary = s.summary
         turns = s.turns.map { t -> t.copy(id = AgentRunner.newTurnId()) }
+    }
+
+    /**
+     * 对话 Tab（S173）：进来才读节点会话。
+     *
+     * 不在启动时读：几百个节点里可能存着几十份会话，App 一开就扫盘是在为
+     * 「用户可能永远不点的那一页」付启动成本。切回任务 Tab 也不清空——
+     * 再来一次时列表先有内容、再有刷新，不会闪一下白屏。
+     */
+    LaunchedEffect(chatTab, libraryRoot) {
+        if (chatTab == 1) {
+            // 顺手刷新全局会话：用户在任务里聊完再切过来，列表必须是新的，
+            // 而不是"下次打开历史才更新"。
+            val loaded = withContext(Dispatchers.IO) {
+                AgentSessionStore.list(libraryRoot) to AgentSessionStore.listNodeSessions(libraryRoot)
+            }
+            sessions = loaded.first
+            nodeSessions = loaded.second
+        }
     }
 
     // 自动保存：turns / 提案状态变化后落盘。防抖 400ms——一轮循环里 turns 只变两次，
@@ -276,6 +316,19 @@ fun AgentScreen(
             root = libraryRoot,
             onDismiss = { showMemory = false },
             onChanged = { memoryText = it },
+        )
+    }
+
+    // 节点对话的回放（S173）：只读，不接管当前会话——用户点开一段旧记录，
+    // 不该把正在说的这件事顶掉。
+    transcript?.let { s ->
+        NodeTranscriptSheet(
+            session = s,
+            onDismiss = { transcript = null },
+            onOpenNode = { title ->
+                transcript = null
+                onOpenNodeChat(title)
+            },
         )
     }
 
@@ -433,6 +486,29 @@ fun AgentScreen(
         }
     }
 
+    /**
+     * 导出勾选的那几条（S173）。
+     *
+     * 走系统分享面板而不是直接落盘：Android 11 起往公共目录写 `.md` 要么绕 MediaStore
+     * （没有合适的 collection），要么要整机存储权限。分享面板让用户自己决定存哪儿。
+     */
+    fun exportSelected() {
+        val picked = turns.filter { it.id in selection.selected }
+        if (picked.isEmpty()) return
+        val title = sessionTitle.ifBlank { AgentSessionStore.titleOf(turns) }
+        ChatExport.share(
+            ctx,
+            ChatExport.fileName(title),
+            ChatExport.markdown(title, "Agent 会话", picked),
+        ).fold(
+            onSuccess = {
+                selection.exit()
+                actionsFor = null
+            },
+            onFailure = { err = "导出失败：${it.message ?: it.javaClass.simpleName}" },
+        )
+    }
+
     Column(Modifier.fillMaxSize().padding(top = topSafeInset())) {
         // ── 顶栏 ──
         Row(
@@ -444,25 +520,69 @@ fun AgentScreen(
                 Text(
                     // 副标题只留库名。「能查也能改，改动逐条确认」是 Agent 的自我宣传——
                     // 确认这道门由提案卡本身把守，写在标题里是同一信息说两遍。
-                    libraryLabel,
+                    if (chatTab == 0) libraryLabel else "所有对话，含节点里的",
                     style = Ty.caption(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            ActionPill(text = "记忆", onClick = {
-                memoryText = AgentMemory.read(libraryRoot)
-                showMemory = true
-            })
-            Spacer(Modifier.width(6.dp))
-            // 历史里带「新对话」：会话管理是一件事，不该在顶栏占两个位置。
-            // 顶栏三个 pill 会把标题挤成一截，而标题是这一页唯一的方向感。
-            ActionPill(text = "历史", onClick = {
-                AiJobs.scope.launch {
-                    sessions = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
-                }
-                showHistory = true
-            })
+            // 记忆/历史是「任务」这一侧的入口：对话 Tab 里它们本身就是内容，
+            // 再并排三枚药丸会把标题挤成一截，而且点进去会看到同一个列表两次。
+            if (chatTab == 0) {
+                ActionPill(text = "记忆", onClick = {
+                    memoryText = AgentMemory.read(libraryRoot)
+                    showMemory = true
+                })
+                Spacer(Modifier.width(6.dp))
+                // 历史里带「新对话」：会话管理是一件事，不该在顶栏占两个位置。
+                // 顶栏三个 pill 会把标题挤成一截，而标题是这一页唯一的方向感。
+                ActionPill(text = "历史", onClick = {
+                    AiJobs.scope.launch {
+                        sessions = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
+                    }
+                    showHistory = true
+                })
+            } else {
+                ActionPill(text = "新对话", tone = PillTone.PRIMARY, onClick = {
+                    newSession()
+                    chatTab = 0
+                })
+            }
+        }
+
+        // ── 任务 / 对话 ──
+        // 两档是两种**看同一份数据的方式**：任务 = 接着上次那件事说下去，
+        // 对话 = 回头翻所有说过的话（包括散在节点里的那些）。
+        val tabLabels = listOf("任务", "对话")
+        SingleChoiceSegmentedButtonRow(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+        ) {
+            tabLabels.forEachIndexed { i, label ->
+                SegmentedButton(
+                    selected = chatTab == i,
+                    onClick = { chatTab = i },
+                    shape = SegmentedButtonDefaults.itemShape(i, tabLabels.size),
+                ) { Text(label, style = MaterialTheme.typography.labelLarge) }
+            }
+        }
+
+        // ── 对话 Tab：只读的一页 ──
+        // 提前返回而不是把下面整段包进 if：任务那一侧有二十几个变量、七个区块，
+        // 包一层会让缩进把 diff 糊成整页；这里只关心「显示另一个东西」这一件事。
+        if (chatTab == 1) {
+            ConversationTab(
+                sessions = sessions,
+                nodeSessions = nodeSessions,
+                currentId = sessionId,
+                onNew = { newSession(); chatTab = 0 },
+                onOpenSession = { s ->
+                    openSession(s)
+                    chatTab = 0
+                },
+                onOpenNode = { s -> transcript = s },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            return@Column
         }
 
         if (!isOnline(ctx)) {
@@ -533,6 +653,17 @@ fun AgentScreen(
                                 actionsFor = if (actionsFor == t.id) null else t.id
                             },
                             onDone = { actionsFor = null },
+                            // ── 多选导出（S173）──
+                            // 长按进多选；多选态下单击 = 勾选/取消，不再展开操作条。
+                            selectionActive = selection.active,
+                            selected = t.id in selection.selected,
+                            onLongPress = { actionsFor = null; selection.start(t.id) },
+                            onToggleSelect = { selection.toggle(t.id) },
+                            // 「选字」是显式开关：那一条才挂 SelectionContainer，长按还给系统
+                            selectText = selectTextId == t.id,
+                            onSelectText = {
+                                selectTextId = if (selectTextId == t.id) null else t.id
+                            },
                         )
                     }
                     if (busy) {
@@ -584,6 +715,19 @@ fun AgentScreen(
                             )
                         }
                     },
+                )
+            }
+        }
+
+        // ── 多选导出条（S173）──
+        // 贴着输入区：多选时不打字，这一条正好占那块位置；跟着列表滚会滑出屏幕。
+        if (selection.active) {
+            Column(Modifier.fillMaxWidth().background(Surface2.bar())) {
+                Hairline()
+                ChatSelectionBar(
+                    selection = selection,
+                    allIds = turns.map { it.id },
+                    onExport = { exportSelected() },
                 )
             }
         }
@@ -699,13 +843,25 @@ private fun AgentBubble(
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     onDone: () -> Unit,
+    // ── 多选导出（S173）──
+    selectionActive: Boolean = false,
+    selected: Boolean = false,
+    onLongPress: () -> Unit = {},
+    onToggleSelect: () -> Unit = {},
+    /** 这一条是否处于「选字」模式：只有这时才把长按还给系统选择器。 */
+    selectText: Boolean = false,
+    onSelectText: () -> Unit = {},
 ) {
-    // 单击展开、长按选字。用 **indication = null** 的纯 clickable：不带涟漪，
-    // 也不注册 onLongClick——长按要完整留给内层 SelectionContainer。
-    val tap = Modifier.clickable(
+    // 单击展开、长按进入多选（S173）。
+    //
+    // 长按原来完整留给 `SelectionContainer`（选一句话）。多选必须占这个手势，
+    // 所以选字改成显式开关：点「⋯」→「选字」，那一条才挂选择器，长按才选中文字。
+    // 两条路各有一个明确入口，比"长按看运气"可靠。
+    val tap = Modifier.combinedClickable(
         interactionSource = remember { MutableInteractionSource() },
         indication = null,
-        onClick = onToggleExpand,
+        onClick = { if (selectionActive) onToggleSelect() else onToggleExpand() },
+        onLongClick = { if (selectionActive) onToggleSelect() else onLongPress() },
     )
     if (turn.role == "user") {
         Column(
@@ -724,22 +880,31 @@ private fun AgentBubble(
                     onToggle = onToggleQuote,
                 )
             }
-            Box(tap) {
-                // 气泡 = M3 Surface：圆角走 Rd.inner（M3 medium），底色/字色走 primary + onPrimary，
-                // 原来是 background(primary, RoundedCornerShape(14.dp)) + 手写 onPrimary
-                Surface(
-                    modifier = Modifier.widthIn(max = 300.dp),
-                    shape = Rd.inner,
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ) {
-                    SelectionContainer {
-                        Text(
-                            turn.text,
-                            style = Ty.row(),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
+            val bubbleText: @Composable () -> Unit = {
+                Text(
+                    turn.text,
+                    style = Ty.row(),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                // 多选态下勾选框放在气泡**外侧**：气泡是右对齐的，放在左侧不会把
+                // 气泡的右边缘推离屏边，手指扫下来勾选的位置也一直是一条竖线。
+                if (selectionActive) SelectionSlot(selected, onToggleSelect)
+                Box(tap) {
+                    // 气泡 = M3 Surface：圆角走 Rd.inner（M3 medium），底色/字色走 primary + onPrimary，
+                    // 原来是 background(primary, RoundedCornerShape(14.dp)) + 手写 onPrimary
+                    Surface(
+                        modifier = Modifier.widthIn(max = 300.dp),
+                        shape = Rd.inner,
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        if (selectText) SelectionContainer { bubbleText() } else bubbleText()
                     }
                 }
             }
@@ -752,6 +917,8 @@ private fun AgentBubble(
                     },
                     onCopy = { onCopy(turn.text); onDone() },
                     onDismiss = onDone,
+                    selectText = selectText,
+                    onSelectText = onSelectText,
                 )
             }
         }
@@ -763,9 +930,17 @@ private fun AgentBubble(
         // S137：AI 的回答必须能选中——要拿它去核对、去粘到别处、去当下一轮的引用原文。
         // 单独包一层（而不是整列）：下面的提案卡里全是按钮，选中手势会和它们打架。
         if (turn.text.isNotBlank()) {
-            Box(tap) {
-                SelectionContainer {
-                    Text(turn.text, style = Ty.body())
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (selectionActive) SelectionSlot(selected, onToggleSelect)
+                Box(tap) {
+                    if (selectText) {
+                        SelectionContainer { Text(turn.text, style = Ty.body()) }
+                    } else {
+                        Text(turn.text, style = Ty.body())
+                    }
                 }
             }
             if (expanded) {
@@ -778,6 +953,8 @@ private fun AgentBubble(
                     },
                     onCopy = { onCopy(turn.text); onDone() },
                     onDismiss = onDone,
+                    selectText = selectText,
+                    onSelectText = onSelectText,
                 )
             }
         }
@@ -828,6 +1005,8 @@ private fun BubbleActions(
     onQuote: () -> Unit,
     onCopy: () -> Unit,
     onDismiss: () -> Unit,
+    selectText: Boolean = false,
+    onSelectText: () -> Unit = {},
 ) {
     Row(
         Modifier
@@ -863,6 +1042,20 @@ private fun BubbleActions(
                 "复制",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        // 选字（S173）：长按改归多选之后，选一句话的入口挪到这里。
+        // 它是开关而不是一次性动作——开着的时候长按由系统选择器接管，
+        // 关掉才恢复"长按 = 多选"。
+        TextButton(
+            onClick = { onSelectText(); onDismiss() },
+            shape = Rd.small,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+        ) {
+            Text(
+                if (selectText) "退出选字" else "选字",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         TextButton(
@@ -1317,6 +1510,213 @@ private fun AgentMemorySheet(root: File, onDismiss: () -> Unit, onChanged: (Stri
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/* ────────────────── 对话 Tab（S173） ────────────────── */
+
+/**
+ * 「对话」Tab：把这台库里**所有说过的话**收进一处。
+ *
+ * 两段列表，口径不同：
+ * - **Agent 会话**：`agent/sessions/` 下的作业记录，点开接回任务 Tab 继续；
+ * - **节点里的对话**：`agent/node-sessions/` 下的记录，一行就是"某个节点里聊过什么"，
+ *   所以标题必须是**节点名**、副文案必须写「来自节点」——这正是原来手机端完全看不到的那部分
+ *   （数据页的"对话记录"是 Web 那套 `sessions/`，不是 Agent 引擎的）。
+ *
+ * 只读：点节点会话先回放，不切换当前会话。
+ */
+@Composable
+private fun ConversationTab(
+    sessions: List<AgentSessionFile>,
+    nodeSessions: List<AgentSessionFile>,
+    currentId: String,
+    onNew: () -> Unit,
+    onOpenSession: (AgentSessionFile) -> Unit,
+    onOpenNode: (AgentSessionFile) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var q by remember { mutableStateOf("") }
+    val key = q.trim()
+    val hits = remember(sessions, nodeSessions, key) {
+        fun match(s: AgentSessionFile) =
+            key.isEmpty() || AgentSessionStore.searchText(s).contains(key, ignoreCase = true)
+        sessions.filter(::match) to nodeSessions.filter(::match)
+    }
+
+    Column(modifier) {
+        Hairline()
+        // 搜的是正文与工具轨迹，不只标题：用户往往只记得"那次它扫出了重复"。
+        // 一条都没有时不画输入框——空列表上放一个搜索框等于让人搜空气。
+        if (sessions.isNotEmpty() || nodeSessions.isNotEmpty()) {
+            OutlinedTextField(
+                value = q,
+                onValueChange = { q = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                placeholder = { Text("搜对话内容或节点名", style = Ty.caption()) },
+                singleLine = true,
+                textStyle = Ty.row(),
+            )
+        }
+
+        if (hits.first.isEmpty() && hits.second.isEmpty()) {
+            EmptyState(
+                title = if (key.isEmpty()) "还没有对话" else "没有命中「$key」",
+                hint = if (key.isEmpty()) {
+                    "在任务 Tab 问它一件事，或在某个节点的「对话」里聊一句，都会出现在这里。"
+                } else {
+                    "换个说法，或只留节点名试试。"
+                },
+                action = if (key.isEmpty()) {
+                    { ActionPill("去问一件事", tone = PillTone.PRIMARY, onClick = onNew) }
+                } else {
+                    null
+                },
+            )
+            return@Column
+        }
+
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 16.dp),
+        ) {
+            if (hits.first.isNotEmpty()) {
+                item { ConversationSection("Agent 会话 ${hits.first.size} 个", "接着上次那件事说") }
+                items(hits.first, key = { "s-${it.id}" }) { s ->
+                    val current = s.id == currentId
+                    RowItem(
+                        title = s.title.ifBlank { "新会话" },
+                        hint = AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
+                            if (current) " · 当前" else "",
+                        onClick = { onOpenSession(s) },
+                        selected = current,
+                        containerColor = if (current) Surface2.accent() else Color.Transparent,
+                        modifier = Modifier.clip(Rd.inner),
+                    )
+                }
+            }
+            if (hits.second.isNotEmpty()) {
+                item { ConversationSection("节点里的对话 ${hits.second.size} 个", "标题就是它所在的节点") }
+                items(hits.second, key = { "n-${it.title}" }) { s ->
+                    // 「来自节点」四个字必须留在副文案里：这一段的标题是节点名，
+                    // 但用户看到一行字不会自动想到"这是那个节点里的聊天"，得说一次。
+                    RowItem(
+                        title = s.title.ifBlank { "（未命名节点）" },
+                        hint = "来自节点 · ${s.turns.size} 条 · " +
+                            AgentSessionStore.humanTime(s.updatedAt),
+                        onClick = { onOpenNode(s) },
+                        modifier = Modifier.clip(Rd.inner),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationSection(title: String, hint: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 6.dp, top = 10.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(6.dp))
+        Text(hint, style = Ty.caption())
+    }
+}
+
+/**
+ * 一段节点对话的回放。
+ *
+ * 只画「谁说了什么 + 工具用了几次 + 提案标题」：这是回看时需要的全部。
+ * 思考链与工具原文留在会话文件里，不往这一屏搬——回放的目标是**想起当时聊了什么**，
+ * 不是重新读一遍日志。
+ */
+@Composable
+private fun NodeTranscriptSheet(
+    session: AgentSessionFile,
+    onDismiss: () -> Unit,
+    onOpenNode: (String) -> Unit,
+) {
+    val ctx = LocalContext.current
+    var note by remember { mutableStateOf<String?>(null) }
+    val name = session.title.ifBlank { "节点对话" }
+
+    CondenseSheet(
+        title = name,
+        subtitle = "来自节点 · ${session.turns.size} 条 · ${AgentSessionStore.humanTime(session.updatedAt)}",
+        onDismiss = onDismiss,
+        fullHeight = true,
+        headerActions = {
+            // 导出整段：复用 ChatExport，和气泡里多选导出是同一份排版器。
+            TextButton(onClick = {
+                ChatExport.share(
+                    ctx,
+                    ChatExport.fileName(name),
+                    ChatExport.markdown(name, "节点 · $name", session.turns),
+                ).fold(
+                    onSuccess = { note = "已生成 Markdown 文件" },
+                    onFailure = { note = "导出失败：${it.message ?: it.javaClass.simpleName}" },
+                )
+            }) { Text("导出", style = Ty.caption()) }
+        },
+    ) {
+        note?.let {
+            Text(
+                it,
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+            )
+        }
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            itemsIndexed(session.turns) { _, t ->
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        if (t.role == "user") "你" else "Agent",
+                        style = Ty.caption(),
+                        color = if (t.role == "user") MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.primary,
+                    )
+                    if (t.text.isNotBlank()) Text(t.text, style = Ty.body())
+                    val tools = t.steps.count { it.name != "思考" && it.name != "格式" }
+                    if (tools > 0) {
+                        Text("工具 $tools 次", style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    t.pendings.forEach { p ->
+                        Text(
+                            "提案：${p.proposal.headline}" +
+                                when (p.state) {
+                                    PendingState.DONE -> "（已执行）"
+                                    PendingState.SKIPPED -> "（已跳过）"
+                                    PendingState.FAILED -> "（失败）"
+                                    PendingState.PLANNED -> "（计划中）"
+                                    else -> "（待确认）"
+                                },
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ActionPill(
+                text = "去这个节点",
+                onClick = { onOpenNode(session.title) },
+                enabled = session.title.isNotBlank(),
+            )
+            ActionPill(text = "关闭", onClick = onDismiss)
         }
     }
 }

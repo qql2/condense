@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -130,6 +131,32 @@ fun ChatPane(
     var summarized by remember(node.title) { mutableStateOf(0) }
     var storeErr by remember(node.title) { mutableStateOf<String?>(null) }
     var loaded by remember(node.title) { mutableStateOf(false) }
+    /** 这一段对话第一次落盘的时间。会话列表按 updatedAt 排，必须是真的时间戳。 */
+    var createdAt by remember(node.title) { mutableStateOf(0L) }
+
+    /** 多选导出（S173）：同一个节点里换会话不会换 selection，所以 key 用节点名。 */
+    val selection = rememberChatSelection(node.title)
+    var selectTextId by remember(node.title) { mutableStateOf<Long?>(null) }
+
+    /**
+     * 导出勾选的几条。排版器与 Agent 页共用 [ChatExport]：两边的消息模型本来就是同一个
+     * [AgentTurn]，只有气泡长得不一样。
+     */
+    fun exportSelected() {
+        val picked = turns.filter { it.id in selection.selected }
+        if (picked.isEmpty()) return
+        ChatExport.share(
+            ctx,
+            ChatExport.fileName(node.title),
+            ChatExport.markdown(node.title, "节点 · ${node.title}", picked),
+        ).fold(
+            onSuccess = {
+                selection.exit()
+                selectTextId = null
+            },
+            onFailure = { lastError = "导出失败：${it.message ?: it.javaClass.simpleName}" },
+        )
+    }
 
     val listState = rememberLazyListState()
 
@@ -139,6 +166,7 @@ fun ChatPane(
         turns = s?.turns.orEmpty()
         summary = s?.summary.orEmpty()
         summarized = s?.summarized ?: 0
+        createdAt = s?.createdAt ?: 0L
         loaded = true
     }
     LaunchedEffect(Unit) { online = isOnline(ctx) }
@@ -147,12 +175,18 @@ fun ChatPane(
     LaunchedEffect(turns, summary, summarized) {
         if (!loaded) return@LaunchedEffect
         delay(400)
+        val now = System.currentTimeMillis()
+        if (createdAt == 0L) createdAt = now
         val ok = withContext(Dispatchers.IO) {
             AgentSessionStore.saveNode(
                 root,
                 node.title,
                 AgentSessionFile(
                     title = node.title,
+                    createdAt = createdAt,
+                    // S173：没有时间戳的会话在「对话」Tab 里排不出先后、
+                    // 显示成 1970 年——存的时候就得是真实的这一轮时间。
+                    updatedAt = now,
                     turns = turns,
                     summary = summary,
                     summarized = summarized,
@@ -318,6 +352,14 @@ fun ChatPane(
                                     }
                                 },
                                 onApply = {},
+                                selectionActive = selection.active,
+                                selected = t.id in selection.selected,
+                                onLongPress = { selection.start(t.id) },
+                                onToggleSelect = { selection.toggle(t.id) },
+                                selectText = selectTextId == t.id,
+                                onSelectText = {
+                                    selectTextId = if (selectTextId == t.id) null else t.id
+                                },
                             )
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -334,6 +376,14 @@ fun ChatPane(
                                         draft = "> " + q.replace("\n", "\n> ") + "\n\n"
                                     },
                                     onApply = {},
+                                    selectionActive = selection.active,
+                                    selected = t.id in selection.selected,
+                                    onLongPress = { selection.start(t.id) },
+                                    onToggleSelect = { selection.toggle(t.id) },
+                                    selectText = selectTextId == t.id,
+                                    onSelectText = {
+                                        selectTextId = if (selectTextId == t.id) null else t.id
+                                    },
                                 )
                                 if (t.steps.isNotEmpty()) StepStrip(t.steps)
                                 t.pendings.forEachIndexed { i, p ->
@@ -365,6 +415,18 @@ fun ChatPane(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = { lastError = null }) { Text("知道了") }
+            }
+        }
+
+        // 多选导出条（S173）：贴输入区，和 Agent 页同一条（共用 ChatSelectionBar）。
+        if (selection.active) {
+            Column(Modifier.fillMaxWidth().background(Surface2.bar())) {
+                Hairline()
+                ChatSelectionBar(
+                    selection = selection,
+                    allIds = turns.map { it.id },
+                    onExport = { exportSelected() },
+                )
             }
         }
 
@@ -455,6 +517,13 @@ private fun Bubble(
     onCopied: () -> Unit,
     onQuote: (String) -> Unit,
     onApply: (com.qql2.condense.chat.WriteProposal) -> Unit,
+    // ── 多选导出（S173）：与 Agent 页同一套手势与勾选框 ──
+    selectionActive: Boolean = false,
+    selected: Boolean = false,
+    onLongPress: () -> Unit = {},
+    onToggleSelect: () -> Unit = {},
+    selectText: Boolean = false,
+    onSelectText: () -> Unit = {},
 ) {
     val mine = m.role == "user"
     val ctx = LocalContext.current
@@ -465,16 +534,26 @@ private fun Bubble(
     // 否则每次重组（比如打字导致的状态变化）都会重放一次进场动画。
     var inOnce by remember(m) { mutableStateOf(false) }
     LaunchedEffect(m) { inOnce = true }
+    // 长按：不在多选态时进入多选；已经多选时切换这一条（S173）。
+    // 选字改成「⋯」里的显式开关，理由见 ChatExport 顶部注释。
+    val tap = Modifier.combinedClickable(
+        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+        indication = null,
+        onClick = { if (selectionActive) onToggleSelect() },
+        onLongClick = { if (selectionActive) onToggleSelect() else onLongPress() },
+    )
     Row(
         Modifier
             .fillMaxWidth()
             .enterFrom(inOnce, distanceDp = 6f),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionActive) SelectionSlot(selected, onToggleSelect)
         // 气泡 = M3 Surface：圆角走 Rd.inner（M3 medium），底色走容器角色——
         // 自己的话 primaryContainer，教练的话 surfaceContainerHigh（原来是 surfaceVariant）。
         Surface(
-            modifier = Modifier.widthIn(max = 300.dp),
+            modifier = Modifier.widthIn(max = 300.dp).then(tap),
             shape = Rd.inner,
             color = if (mine) MaterialTheme.colorScheme.primaryContainer else Surface2.inset(),
             contentColor = if (mine) {
@@ -489,7 +568,10 @@ private fun Bubble(
                 // 之前这段文字是「死」的：AI 讲了一段想摘一句，只能整屏截图。
                 // SelectionContainer 给的是系统那套选择手柄 + 复制/全选浮条——
                 // 不做自绘工具条，系统的跨 App 习惯比自造的好用。
-                SelectionContainer {
+                //
+                // S173 起长按改归多选导出，选择器只在「⋯」→「选字」打开的那一条上挂：
+                // 同一个像素不能让给两个手势，而多选是这个功能的入口。
+                val text: @Composable () -> Unit = {
                     // 只有 AI 侧按 markdown 渲染：学生自己打的 `2 * 3`、`max_tokens` 是正常文本，
                     // 按 markdown 解释成强调是纯伤害（PC 端同一条判断）。
                     Text(
@@ -502,6 +584,7 @@ private fun Bubble(
                         },
                     )
                 }
+                if (selectText) SelectionContainer { text() } else text()
                 // 写入提案（S68）：AI 已经想好怎么融合，但写盘要人点头。
                 // 按钮上直接写清「会覆盖几条」——不写清楚的确认框，用户只会盲点。
                 proposals.forEach { prop ->
@@ -588,6 +671,19 @@ private fun Bubble(
                                 "引用",
                                 style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                actions = false
+                                onSelectText()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                if (selectText) "退出选字" else "选字",
+                                style = Ty.caption(),
+                                color = dim,
                             )
                         }
                         TextButton(

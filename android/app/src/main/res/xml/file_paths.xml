@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 只放导出的 Markdown。见 ChatExport.share()：文件写在 cacheDir/exports，
+         分享面板负责把它落到用户选的位置。不暴露 cacheDir 根目录。 -->
+    <cache-path name="exports" path="exports/" />
+</paths>

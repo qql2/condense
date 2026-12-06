@@ -185,6 +185,39 @@ object AgentSessionStore {
     }
 
     /**
+     * 全部节点会话（S173）：Agent 页的「对话」Tab 要把散在几百个节点里的记录收进一处。
+     *
+     * 节点名从会话自己的 `title` 取——`saveNode` 写的就是节点标题（见 [ChatPane]）；
+     * 老文件若 title 空着，退回文件名前缀（`三层交换机-76cbebc3` → `三层交换机`）。
+     * 不做索引文件：索引和正文两份真相迟早不一致，而这里最多几十个 JSON。
+     */
+    fun listNodeSessions(root: File, limit: Int = 40): List<AgentSessionFile> {
+        val files = nodeDir(root).listFiles { f -> f.isFile && f.name.endsWith(".json") }
+            ?: return emptyList()
+        return files
+            .mapNotNull { f ->
+                runCatching { f to json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull()
+            }
+            .map { (f, s) ->
+                s.copy(
+                    title = s.title.ifBlank { nodeTitleOf(f.name) },
+                    // 老版本没写 updatedAt（那时节点会话不参与排序）：用文件时间兜底，
+                    // 否则这些记录会全部挤在列表末尾、时间显示成空白。
+                    updatedAt = if (s.updatedAt > 0) s.updatedAt else f.lastModified(),
+                )
+            }
+            // 空会话不列：打开只有一片空白，等于列表里多了一条点不动的东西
+            .filter { it.turns.isNotEmpty() }
+            .sortedByDescending { it.updatedAt }
+            .take(limit)
+            .map(::hideStrayMarkup)
+    }
+
+    /** 文件名 → 节点名：去掉 `.json` 与尾部哈希（[nodeFile] 生成时补的 `-hex`）。 */
+    fun nodeTitleOf(fileName: String): String =
+        fileName.removeSuffix(".json").substringBeforeLast('-', fileName.removeSuffix(".json"))
+
+    /**
      * 读盘兜底（S172）：旧版本把 DSML 工具标记**原样写进了 turn.text**，
      * 只修解析器对已经存下来的那几轮毫无作用——用户重新打开节点还是那一屏标记。
      *

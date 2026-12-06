@@ -843,7 +843,13 @@ private fun AppRoot(
                             onSelectGoal = switchGoal,
                             onManageGoals = { showGoals = true },
                             startCenter = AppPrefs.lastCenter(context),
-                            onCenterChange = { title -> AppPrefs.setLastCenter(context, title) },
+                            onCenterChange = { title ->
+                                AppPrefs.setLastCenter(context, title)
+                                // 最近访问（S173）：脑图中心的每一次变化都是一次「到达」。
+                                // 记在这里而不是散在搜索/邻居点击各一处——入口会越加越多，
+                                // 只有中心这一个状态是所有入口的共同终点。
+                                AppPrefs.recordVisit(context, title)
+                            },
                             focus = brainFocus,
                             onFocusConsumed = { brainFocus = null },
                             // 抽屉开着 → 锁住顶部分页的手指滑动（见 pagerScrollEnabled）
@@ -1119,6 +1125,12 @@ private fun AppRoot(
                     onReload = { reload() },
                     prefill = agentPrefill,
                     prefillSeq = agentPrefillSeq,
+                    // 「对话」Tab 里的节点记录 → 回脑图看那个节点。与数据页同一个跳法：
+                    // 先记请求再切页，否则切过去时 BrainScreen 还没重组，请求会被丢掉。
+                    onOpenNodeChat = { title ->
+                        brainFocus = title
+                        screen = Screen.BRAIN
+                    },
                 )
                 Screen.HAPTICS -> HapticsLab(onReload = { reload() })
                 }

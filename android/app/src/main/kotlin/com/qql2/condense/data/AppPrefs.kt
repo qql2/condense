@@ -47,6 +47,7 @@ object AppPrefs {
     private const val K_AGENT_OBSERVE = "agent_observe_chars"
     private const val K_AGENT_TOOL_RESULT = "agent_tool_result_chars"
     private const val K_DYNAMIC_COLOR = "dynamic_color"
+    private const val K_RECENT_NODES = "recent_nodes"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -86,6 +87,24 @@ object AppPrefs {
     /** 空串表示「用户把中心留空过」，与「没记录」区分开；调用方按需处理。 */
     fun setLastCenter(ctx: Context, title: String) {
         p(ctx).edit().putString(K_CENTER, title).apply()
+    }
+
+    /* ── 最近访问的节点（S173） ── */
+
+    /**
+     * 搜面板空着时要先回答的那个问题：「我刚才在看哪儿」。
+     *
+     * 存在本机、不跟着库同步：这是**这台手机的浏览历史**，与节点内容无关。
+     * 编解码与去重口径在 [RecentNodes]（纯函数、有单测），这里只管存取。
+     */
+    fun recentNodes(ctx: Context): List<String> =
+        RecentNodes.decode(p(ctx).getString(K_RECENT_NODES, null))
+
+    fun recordVisit(ctx: Context, title: String) {
+        val current = recentNodes(ctx)
+        val next = RecentNodes.push(current, title)
+        if (next == current) return
+        p(ctx).edit().putString(K_RECENT_NODES, RecentNodes.encode(next)).apply()
     }
 
     /* ── 外观 ── */
