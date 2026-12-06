@@ -4,13 +4,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,14 +20,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.brain.Relation
 import com.qql2.condense.data.AppPrefs
@@ -104,17 +105,17 @@ internal fun NodeActionSheet(
                 // 齿轮贴着复制选项：改「复制成什么样」的入口就该在复制旁边，
                 // 而不是让人先去知识库页翻设置再回来
                 trailing = {
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                Haptics.segmentTick(view)
-                                onOpenCopySettings()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        GlyphIcon(Glyph.GEAR)
+                    // M3 IconButton：48dp 命中区 + role + 状态层。原来是自己画一个 36dp 的
+                    // Box 加 clickable（命中区比规范小一号，且没有 role）。
+                    IconButton(onClick = {
+                        Haptics.segmentTick(view)
+                        onOpenCopySettings()
+                    }) {
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = "复制设置",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 },
             )
@@ -183,37 +184,38 @@ internal fun CopySettingsSheet(onDismiss: () -> Unit) {
 /**
  * 菜单里的一行。
  *
- * 不复用 [RowItem]：那一行是知识库/清单里的「列表项」，行高偏紧；
- * 菜单行需要更大的点击面（这里是拇指操作，不是阅读）。语义不同就分开写。
+ * 换成 M3 [ListItem]（2026-12-06 合并时统一）：原来是 `Row + clickable + 手写 padding`，
+ * 那是 M2 写法——命中区靠自己算（12dp 纵向内边距 → 48dp 要靠字号凑），
+ * 也没有 role 和状态层。ListItem 自带 56dp 最小高度、role、涟漪。
+ *
+ * 原来那条「不复用 RowItem」的理由仍然成立（菜单行要比列表行更高的点击面），
+ * 所以这里直接用 ListItem 而不是 RowItem，行高由规范给。
  */
 @Composable
 private fun ActionRow(
     title: String,
     hint: String?,
     onClick: () -> Unit,
-    trailing: @Composable () -> Unit = {},
+    trailing: (@Composable () -> Unit)? = null,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp)
-            .padding(end = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = Ty.row())
-            if (hint != null) {
+    // 用带 onClick 的新重载：headline 是尾随 content 而不是具名 headlineContent
+    // （具名那一档在 material3 1.5.0 已弃用，也没有 onClick）。
+    ListItem(
+        onClick = onClick,
+        supportingContent = hint?.let {
+            {
                 Text(
-                    hint,
+                    it,
                     style = Ty.caption(),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        Spacer(Modifier.width(8.dp))
-        trailing()
+        },
+        trailingContent = trailing,
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clip(Rd.inner),
+    ) {
+        Text(title, style = Ty.row())
     }
 }
