@@ -55,7 +55,6 @@ import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.draw.clip
-import androidx.compose.animation.core.animate
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -169,6 +168,15 @@ data class NodeSheetActions(
 
 /** 抽屉里的三屏。标签行与标题行两处手势共用，下标上界只有一处定义。 */
 private val SHEET_TABS = listOf("陈述", "关系", "对话")
+
+/**
+ * 操作条收起/放出的触发距离（dp）。
+ *
+ * 为什么不是 0：手指一碰列表就有 1~2px 的抖动，0 阈值会让操作条在点击时闪一下。
+ * 为什么这么小：用户的判据是「滑到一个像素值就执行」——这是「一滑就有反应」，
+ * 不是「滑够三分之一才反应」，所以取一个刚能滤掉抖动、人又察觉不到的距离。
+ */
+private const val HEADER_SWITCH_DP = 8
 
 /**
  * 横滑切抽屉内三屏（标签行、标题行共用一份判据）。
@@ -309,20 +317,34 @@ fun NodeSheet(
     val tab = remember { mutableStateOf(0) }
 
     /**
-     * 操作条 + 标签行的**收起比例**（S23）：0 = 全露，1 = 全收，中间是跟手状态。
+     * 操作条 + 标签行的**收起比例**（S23；S176 改判为「过阈值立即执行」）。
      *
-     * 上一版是「方向触发 + 160ms 动画」，也就是 0/1 两个状态。用户否了：
-     * 「太突兀，我要跟手——滑多少收多少」。所以改成把滚动位移直接映射成比例：
-     * 手指滑过的像素 = 两栏收起的像素，松手再按过半与否吸附到 0 或 1。
+     * 历史两次改判都记在这里，别再改回去：
+     *  1. 第一版是「方向触发 + 160ms 动画」（0/1 两态），用户当时否了：「太突兀，我要跟手」；
+     *  2. 于是改成把滚动位移映射成比例，**松手再按过半与否吸附**。用户现在又否了这一条：
+     *     「手指往上滑到一个像素值，它就执行收回……不要松手触发」。
+     *     原因很实在：松手才收 = 手势末尾还要多一段等待，滑到一半停住时两栏卡在半截，
+     *     既不是露也不是收。
      *
-     * 为什么映射到「滚过的像素」而不是「滚了多少条」：像素是连续的，
-     * 手指动一毫米两栏就动一毫米，这才是「跟手」；按条数会一跳一跳。
+     * 现在的口径：
+     *  - **方向 + 阈值**：上滑累计过 [HEADER_SWITCH_DP] 就收、下滑同样像素就放，全程不等抬手；
+     *  - 一旦判定就**立刻播完**（fast spatial 档），不再停在中间态——中间态只存在于动画里；
+     *  - 用 [headerTarget] 去重，避免同一个方向每帧重启动画。
      */
-    var headerCollapse by remember { mutableStateOf(0f) }
+    val headerCollapse = remember { Animatable(0f) }
+    /** 收起要去的目标（0/1）。判方向时比的是它，不是动画中的瞬时值。 */
+    var headerTarget by remember { mutableStateOf(0f) }
+    /** 这一程同方向累计滚过多少像素（换方向清零）。 */
+    var headerAccum by remember { mutableStateOf(0f) }
     /** 两栏的自然高度（px）。第一次测量前是 0，那时不裁剪，避免闪一下。 */
     var headerBasePx by remember { mutableStateOf(0f) }
     // 抽屉改档时把两栏放出来：换了高度，用户多半要重新看内容结构
-    LaunchedEffect(snap) { headerCollapse = 0f }
+    LaunchedEffect(snap) {
+        headerTarget = 0f
+        headerAccum = 0f
+        headerCollapse.snapTo(0f)
+    }
+    val headerSwitchPx = with(LocalDensity.current) { HEADER_SWITCH_DP.dp.toPx() }
 
     LaunchedEffect(hs) {
         height.snapTo(hs[snap])
@@ -478,13 +500,37 @@ fun NodeSheet(
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
 
-                // Edge 式跟手收起（S23）：**只认 consumed**，也就是「列表自己真的滚了」。
-                // available 是列表吃不下、要交给抽屉的那部分，那是改高度，不是滚动。
+                // 操作条收起/放出（S176）：**方向 + 阈值，不等抬手**。
                 //
-                // 映射：手指往上滑过的像素 = 两栏收起的像素，除以自然高度就是比例。
-                // consumed.y < 0（内容上移）→ 比例增大；> 0 → 比例减小。中间态是真的中间态。
+                // 手指往上滑（consumed.y < 0）= 想收；往下滑 = 想放。同方向累计到
+                // HEADER_SWITCH_DP 就立刻判定，随后由动画把这一程播完——
+                // 中间态只存在于 140ms 的动画里，不会再"卡在半截等松手"。
+                //
+                // 只认 consumed：`available` 是列表吃不下、要交给抽屉改高度的部分，
+                // 那是拉抽屉，不是滚动（S23 踩过的坑，注释还留在下面）。
                 if (consumed.y != 0f && headerBasePx > 0f) {
-                    headerCollapse = (headerCollapse - consumed.y / headerBasePx).coerceIn(0f, 1f)
+                    val up = -consumed.y // >0 = 上滑（收），<0 = 下滑（放）
+                    val settled = (up > 0f && headerTarget >= 1f) || (up < 0f && headerTarget <= 0f)
+                    if (settled) {
+                        // 已经在目标态：这一程不再累计，否则反向第一帧就会被"余量"触发
+                        headerAccum = 0f
+                    } else {
+                        // 换方向就清零：上滑 5dp 再下滑 5dp 不该凑出一次判定
+                        if (headerAccum != 0f && (headerAccum > 0f) != (up > 0f)) headerAccum = 0f
+                        headerAccum += up
+                        val target = when {
+                            headerAccum >= headerSwitchPx -> 1f
+                            headerAccum <= -headerSwitchPx -> 0f
+                            else -> null
+                        }
+                        if (target != null) {
+                            headerAccum = 0f
+                            headerTarget = target
+                            scope.launch {
+                                headerCollapse.animateTo(target, flingSettleSpec)
+                            }
+                        }
+                    }
                 }
                 // **只认 available**。`available` 的语义是「子列表吃剩下的位移」，
                 // 它本身已经减过 consumed 了。
@@ -502,18 +548,13 @@ fun NodeSheet(
             }
 
             /**
-             * 松手吸附（S23）：滑到一半松手，两栏不能停在半截——那看着像卡住了。
-             * 过半 → 收；不过半 → 露。跟手位移已经把「方向」说清楚了，
-             * 收尾快一点才不像在等着动画播完 → 用 motionScheme 的 fast spatial 档
-             * （原来是写死的 `tween(140)`）。
+             * 收尾（S23 → S176）。
+             *
+             * 收起/放出现在由滚动中的阈值判定，**不再在这里按过半与否吸附**：
+             * 判完那一刻动画已经在跑，抬手再判一次只会把目标算反
+             * （动画走到 0.4 时抬手，过半判据会说"放"，而用户其实想收）。
              */
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                val target = if (headerCollapse > 0.5f) 1f else 0f
-                if (headerCollapse != target) {
-                    animate(headerCollapse, target, animationSpec = flingSettleSpec) { v, _ ->
-                        headerCollapse = v
-                    }
-                }
                 return Velocity.Zero
             }
 
@@ -658,15 +699,21 @@ fun NodeSheet(
 
             Spacer(Modifier.height(6.dp))
             HorizontalDivider()
-            // 操作条 + 标签行：**一个**可裁剪的容器，按 headerCollapse 连续收起（S23）。
+            // 操作条 + 标签行：**一个**可裁剪的容器，按 headerCollapse（0..1）收起（S23/S176）。
             //
             // 两个细节，缺一个就看着不对：
             //  1) 外层高度按比例缩 → 列表同步变高（只是把内容往左推、空间没还回去，等于没做成）；
             //  2) 内层整体上移相同像素 + clipToBounds → 是「滑出去」，而不是被压扁。
             // 内层用 wrapContentHeight(unbounded = true) 量自己的自然高度，
             // 否则外层一缩，内层被约束跟着缩，量出来的「自然高度」也会缩，比例就乱了。
+            //
+            // S176 起这个比例只在动画里出现（0↔1 之间），滚动中不再按像素跟手。
             val headerHeightMod = if (headerBasePx > 0f) {
-                Modifier.height(with(LocalDensity.current) { (headerBasePx * (1f - headerCollapse)).toDp() })
+                Modifier.height(
+                    with(LocalDensity.current) {
+                        (headerBasePx * (1f - headerCollapse.value)).toDp()
+                    },
+                )
             } else {
                 Modifier
             }
@@ -681,12 +728,12 @@ fun NodeSheet(
                         .fillMaxWidth()
                         .wrapContentHeight(unbounded = true)
                         .graphicsLayer {
-                            translationY = -headerBasePx * headerCollapse
+                            translationY = -headerBasePx * headerCollapse.value
                             // 跟着淡一点：只裁不淡的话，折叠到一半会留下一条被切开的文字边，
                             // 读起来像界面坏了。
                             // **必须与高度同速**（1 - collapse，不带放大系数）：淡得比高度快，
                             // 剩下的那段就是一条空带——「跟手时出现空白区域」就是这么来的。
-                            alpha = (1f - headerCollapse).coerceIn(0f, 1f)
+                            alpha = (1f - headerCollapse.value).coerceIn(0f, 1f)
                         }
                         .onSizeChanged { if (headerBasePx <= 0f) headerBasePx = it.height.toFloat() },
                 ) {
@@ -709,7 +756,15 @@ fun NodeSheet(
                     allNodes = allNodes,
                     tabState = tab,
                     onJumpToNode = onJumpToNode,
-                    onShortPage = { if (headerCollapse > 0f) headerCollapse = 0f },
+                    onShortPage = {
+                        // 这一屏根本滚不动（内容比一屏短）：操作条不该停在收起的位置，
+                        // 否则用户没有任何办法把它弄回来。
+                        if (headerTarget != 0f) {
+                            headerTarget = 0f
+                            headerAccum = 0f
+                            scope.launch { headerCollapse.animateTo(0f, flingSettleSpec) }
+                        }
+                    },
                     // 目标粒度（S75）：逐条标注的入口在陈述页和关系页的行上
                     goalId = goalId,
                     goalItemIds = goalItemIds,
