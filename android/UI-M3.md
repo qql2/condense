@@ -80,6 +80,13 @@
 6. **进度**：`LoadingIndicator`（M3 Expressive）/ `LinearProgressIndicator` / `CircularProgressIndicator`。
 7. **无障碍**：图标按钮给 `contentDescription`；可点区域不小于 48dp。
 8. **深色**：所有颜色都从 scheme 走，深色自然成立；不要写 `if (LocalIsDark.current) 硬编码色`。
+9. **抽屉（`CondenseSheet`）的底色是「一层」，不是页面底色**（S179）。
+   `containerColor = BottomSheetDefaults.ContainerColor`（= `surfaceContainerLow`）。
+   写 `colorScheme.surface` 在深色下与页面同值，抽屉只剩一条分隔线，读起来像页面被裁了一块。
+   抽屉里「收起」走中性色（`onSurfaceVariant`）；primary 留给这个抽屉真正的动作（恢复默认、新对话这类）。
+10. **带开关的列表行不用 `ListItem` 的 checkable 重载**（S179）。它会给"打开"的行铺一层整行底色
+   （深色下是一块发灰的圆角板），列表看起来像一排灰砖。用静态 `ListItem` +
+   `Modifier.toggleable(value, role = Role.Switch)`，开关状态由 `Switch` 表达，行只负责命中区和读屏语义。
 
 ## 已定案的例外（审计会查到，别再改回去）
 

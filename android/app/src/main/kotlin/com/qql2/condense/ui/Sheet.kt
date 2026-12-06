@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -115,7 +116,11 @@ fun CondenseSheet(
         onDismissRequest = { dismiss() },
         sheetState = sheetState,
         shape = BottomSheetDefaults.ExpandedShape,
-        containerColor = MaterialTheme.colorScheme.surface,
+        // 底色走 M3 抽屉的**容器角色**，不是页面底色（S179）。
+        // 原来写 colorScheme.surface：深色下和页面背景同一个值，抽屉边缘只剩一条
+        // 几乎看不见的分隔线，读起来像"页面被裁掉一块"，而不是浮起来的一层。
+        // BottomSheetDefaults.ContainerColor = surfaceContainerLow，正是 M3 给 level-1 抽屉的色。
+        containerColor = BottomSheetDefaults.ContainerColor,
         scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
         // 抓握条和标题行一起画：M3 默认的 dragHandle 只有一颗条，
         // 而这里标题行也是拖动把手的一部分。
@@ -158,7 +163,15 @@ fun CondenseSheet(
                 }
             }
             headerActions()
-            TextButton(onClick = { dismiss() }, enabled = !closing) { Text("收起") }
+            // 「收起」是关闭，不是这个抽屉的动作（S179）。用 primary 的话它和
+            // 抽屉里的真动作（如「恢复默认」）同色并列，主次就没了；M3 的收起/关闭走中性色。
+            TextButton(
+                onClick = { dismiss() },
+                enabled = !closing,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            ) { Text("收起") }
         }
         HorizontalDivider()
         if (fullHeight) {

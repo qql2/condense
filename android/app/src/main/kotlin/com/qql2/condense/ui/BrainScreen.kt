@@ -13,6 +13,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.background
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.width
@@ -2165,12 +2167,22 @@ private fun LayerRow(
     onToggle: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
+    // 用 toggleable + 静态 ListItem，而不是 ListItem 的 checkable 重载（S179）。
+    //
+    // 那个重载会给"打开"的行铺一层**整行底色**（深色下是一块发灰的圆角板），
+    // 抽屉背景本来就和页面同色，于是整页读起来是"黑底上几块灰砖"，不是 M3 的列表。
+    // M3 的带开关列表项本来也不需要换底色：状态由 Switch 表达，行只负责命中区与读屏语义。
+    // toggleable(value, role = Switch) 把「这一行是个开关」的语义补齐，
+    // Switch 自己 onCheckedChange = null（不抢点击），整行只有一个目标。
     ListItem(
-        checked = on,
-        onCheckedChange = {
-            Haptics.tick(ctx)
-            onToggle(it)
-        },
+        modifier = Modifier.toggleable(
+            value = on,
+            role = Role.Switch,
+            onValueChange = {
+                Haptics.tick(ctx)
+                onToggle(it)
+            },
+        ),
         trailingContent = { Switch(checked = on, onCheckedChange = null) },
         supportingContent = {
             Text(
