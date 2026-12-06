@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -239,18 +238,10 @@ private fun AgentLimitRow(title: String, initial: Int, onSave: (Int) -> Unit) {
     )
     if (editing) {
         var text by remember { mutableStateOf(if (value <= 0) "" else value.toString()) }
-        AlertDialog(
+        // 数字输入也走 ImeSafeAlertDialog（S165）：数字键盘同样会把普通对话框顶出去
+        ImeSafeAlertDialog(
             onDismissRequest = { editing = false },
-            title = { Text(title) },
-            text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it.filter(Char::isDigit).take(6) },
-                    singleLine = true,
-                    label = { Text("0 = 不限") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-            },
+            title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
             confirmButton = {
                 TextButton(onClick = {
                     val v = text.toIntOrNull() ?: 0
@@ -262,7 +253,15 @@ private fun AgentLimitRow(title: String, initial: Int, onSave: (Int) -> Unit) {
             dismissButton = {
                 TextButton(onClick = { editing = false }) { Text("取消") }
             },
-        )
+        ) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.filter(Char::isDigit).take(6) },
+                singleLine = true,
+                label = { Text("0 = 不限") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        }
     }
 }
 

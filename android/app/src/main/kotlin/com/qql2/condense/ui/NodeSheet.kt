@@ -1006,41 +1006,42 @@ internal fun RenameDialog(
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf(current) }
-    AlertDialog(
+    // 带输入框：走 ImeSafeAlertDialog（S165），键盘弹起时输入框和「确认改名」都在键盘上方
+    ImeSafeAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("改名") },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
-                    label = { Text("新名字", style = MaterialTheme.typography.labelSmall) },
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "全图指向旧名的边会一起改；旧名进别名，改动前先备份。",
-                    style = Ty.caption(),
-                )
-                error?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        it,
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
+        title = { Text("改名", style = MaterialTheme.typography.headlineSmall) },
         confirmButton = {
             val ok = name.trim().isNotEmpty() && name.trim() != current && !busy
             TextButton(onClick = { onConfirm(name) }, enabled = ok) {
                 Text(if (busy) "改…" else "确认改名")
             }
         },
-    )
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                label = { Text("新名字", style = MaterialTheme.typography.labelSmall) },
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "全图指向旧名的边会一起改；旧名进别名，改动前先备份。",
+                style = Ty.caption(),
+            )
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    it,
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -2020,85 +2021,16 @@ private fun AddEdgeDialog(
             .toList()
     }
 
-    AlertDialog(
+    ImeSafeAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (picked == null) "连到哪个节点" else "关系类型与说明") },
-        text = {
-            // **不要写死高度**：键盘弹起时 AlertDialog 会被压缩，固定 420dp 的内容区
-            // 会把「加到图里」挤出屏幕——实测点了没反应，因为按钮其实在键盘底下。
-            // heightIn(max) 让内容自适应，键盘来了就矮下去，按钮区始终可见。
-            Column(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
-                if (picked == null) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
-                        placeholder = { Text("搜节点名…", style = MaterialTheme.typography.bodySmall) },
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    if (candidates.isEmpty()) {
-                        Text(
-                            "没有匹配的节点（或都已经连过了）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        LazyColumn(Modifier.weight(1f)) {
-                            items(candidates, key = { it.title }) { n ->
-                                ListItem(
-                                    onClick = {
-                                        picked = n.title
-                                        note = ""
-                                    },
-                                    trailingContent = {
-                                        Text(
-                                            n.status.label,
-                                            style = Ty.caption(),
-                                            color = nodeStatusColor(n.status),
-                                        )
-                                    },
-                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                ) {
-                                    Text(
-                                        n.title,
-                                        style = Ty.row(),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    Text(picked!!, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(10.dp))
-                    EdgeTypeChips(selected = type) { type = it }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = note,
-                        onValueChange = { note = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        maxLines = 3,
-                        textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
-                        placeholder = {
-                            Text("这两个节点是什么关系",
-                                style = MaterialTheme.typography.bodySmall)
-                        },
-                    )
-                    error?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            it,
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-
-                }
-            }
+        title = {
+            Text(
+                if (picked == null) "连到哪个节点" else "关系类型与说明",
+                style = MaterialTheme.typography.headlineSmall,
+            )
         },
+        // 内容里有 LazyColumn，自己管滚动（S165）
+        scrollable = false,
         confirmButton = {
             if (picked == null) {
                 TextButton(onClick = onDismiss) { Text("关闭") }
@@ -2109,7 +2041,82 @@ private fun AddEdgeDialog(
                 ) { Text(if (busy) "加…" else "加到图里") }
             }
         },
-    )
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    ) {
+        // 键盘弹起时外层（ImeSafeAlertDialog）会按 safeDrawing 收矮，这里的 380dp
+        // 只是设计上限；两者取小，所以按钮区永远不会掉到键盘下面。
+        Column(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+            if (picked == null) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                    placeholder = { Text("搜节点名…", style = MaterialTheme.typography.bodySmall) },
+                )
+                Spacer(Modifier.height(6.dp))
+                if (candidates.isEmpty()) {
+                    Text(
+                        "没有匹配的节点（或都已经连过了）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(Modifier.weight(1f)) {
+                        items(candidates, key = { it.title }) { n ->
+                            ListItem(
+                                onClick = {
+                                    picked = n.title
+                                    note = ""
+                                },
+                                trailingContent = {
+                                    Text(
+                                        n.status.label,
+                                        style = Ty.caption(),
+                                        color = nodeStatusColor(n.status),
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            ) {
+                                Text(
+                                    n.title,
+                                    style = Ty.row(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(picked!!, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                EdgeTypeChips(selected = type) { type = it }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                    textStyle = TextStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize),
+                    placeholder = {
+                        Text("这两个节点是什么关系",
+                            style = MaterialTheme.typography.bodySmall)
+                    },
+                )
+                error?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        it,
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+            }
+        }
+    }
 }
 
 

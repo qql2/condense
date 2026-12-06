@@ -33,7 +33,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -710,42 +709,42 @@ internal fun SettingsDialog(cfg: ChatConfig, onDismiss: () -> Unit, onSave: (Cha
     var endpoint by remember { mutableStateOf(cfg.endpoint) }
     var key by remember { mutableStateOf(cfg.apiKey) }
     var model by remember { mutableStateOf(cfg.model) }
-    AlertDialog(
+    // 三个输入框：走 ImeSafeAlertDialog，键盘弹起时整体留在键盘上方（S165）
+    ImeSafeAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("模型设置") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "提取、对话、AI 起名都走这个 Key。只存在这台手机上，不经过任何服务器 —— " +
-                        "手机直连模型网关，电脑关机也能用。",
-                    style = Ty.caption(),
-                )
-                OutlinedTextField(
-                    value = endpoint,
-                    onValueChange = { endpoint = it },
-                    label = { Text("接口地址") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedTextField(
-                    value = key,
-                    onValueChange = { key = it },
-                    label = { Text("API Key") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it },
-                    label = { Text("模型") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall,
-                )
-            }
-        },
+        title = { Text("模型设置", style = MaterialTheme.typography.headlineSmall) },
         confirmButton = {
             TextButton(onClick = { onSave(ChatConfig(endpoint, key, model)) }) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "提取、对话、AI 起名都走这个 Key。只存在这台手机上，不经过任何服务器 —— " +
+                    "手机直连模型网关，电脑关机也能用。",
+                style = Ty.caption(),
+            )
+            OutlinedTextField(
+                value = endpoint,
+                onValueChange = { endpoint = it },
+                label = { Text("接口地址") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(
+                value = key,
+                onValueChange = { key = it },
+                label = { Text("API Key") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(
+                value = model,
+                onValueChange = { model = it },
+                label = { Text("模型") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
 }

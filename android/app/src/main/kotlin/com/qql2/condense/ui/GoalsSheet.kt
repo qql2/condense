@@ -860,33 +860,10 @@ internal fun GoalsSheet(
     // 改名（S84）：短表单，预填原名并全选，直接打字就是替换。
     // **失败不关框**——空名/重名的原因要留在输入框下面，关掉就得从头再点一次。
     pendingRename?.let { g ->
-        AlertDialog(
+        // 短表单：走 ImeSafeAlertDialog，键盘弹起时输入框与「保存」都在键盘上方（S165）
+        ImeSafeAlertDialog(
             onDismissRequest = { pendingRename = null },
-            title = { Text("改目标名字") },
-            text = {
-                Column {
-
-                    OutlinedTextField(
-                        value = renameDraft,
-                        onValueChange = {
-                            renameDraft = it
-                            renameErr = null
-                        },
-                        label = { Text("目标名字", style = MaterialTheme.typography.labelSmall) },
-                        singleLine = true,
-                        isError = renameErr != null,
-                        modifier = Modifier.fillMaxWidth().padding(top = Sp.sm),
-                    )
-                    renameErr?.let {
-                        Text(
-                            it,
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = Sp.xs),
-                        )
-                    }
-                }
-            },
+            title = { Text("改目标名字", style = MaterialTheme.typography.headlineSmall) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -911,7 +888,29 @@ internal fun GoalsSheet(
             dismissButton = {
                 TextButton(onClick = { pendingRename = null }) { Text("取消") }
             },
-        )
+        ) {
+            Column {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = {
+                        renameDraft = it
+                        renameErr = null
+                    },
+                    label = { Text("目标名字", style = MaterialTheme.typography.labelSmall) },
+                    singleLine = true,
+                    isError = renameErr != null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                renameErr?.let {
+                    Text(
+                        it,
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = Sp.xs),
+                    )
+                }
+            }
+        }
     }
 }
 

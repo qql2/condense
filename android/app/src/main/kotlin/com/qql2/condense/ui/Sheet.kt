@@ -1,23 +1,30 @@
 package com.qql2.condense.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
@@ -27,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,8 +51,87 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.launch
+
+/**
+ * 带输入框的对话框（S165，端口自 `fix/ime-occlusion`）。
+ *
+ * 不用 M3 [androidx.compose.material3.AlertDialog] 的原因：它用默认对话框窗口，
+ * Android 12+ 上系统常把它当 `ADJUST_PAN`——键盘一弹，整块窗口往上推；内容一高，
+ * 输入框或按钮就落到键盘下面。而 Compose 给 `decorFitsSystemWindows=false` 的窗口
+ * 设的是 `ADJUST_NOTHING`（窗口不躲键盘），两者都需要内容自己处理键盘 inset。
+ *
+ * 这里和底部抽屉用同一套办法：窗口铺满、自己按 `safeDrawing` 底部留白（键盘与
+ * 导航条取大者），内容区限高并可滚。键盘弹起时 `maxHeight` 变矮，对话框整体
+ * 留在键盘上方，标题和按钮不会被顶出去。
+ *
+ * 只有**需要打字**的对话框用它；纯确认（删除、二次确认）继续用 `AlertDialog`——
+ * 那些窗口被推一下不影响可读性，换成铺满窗口反而更重。
+ */
+@Composable
+fun ImeSafeAlertDialog(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    /** 内容自己管滚动（比如带 LazyColumn）时传 false */
+    scrollable: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                .padding(horizontal = 24.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            // 标题 + 按钮约占 140dp；剩下的才是内容区。键盘弹起时 maxHeight 变小，
+            // contentMax 跟着变小，内容滚动、按钮仍留在键盘上方。
+            val contentMax = (maxHeight - 140.dp).coerceAtLeast(120.dp)
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                // 对话框是 level-2 的浮层：M3 的 dialog 容器是 surfaceContainerHigh
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
+            ) {
+                Column(Modifier.padding(24.dp)) {
+                    title()
+                    Spacer(Modifier.height(16.dp))
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = contentMax)
+                            .then(
+                                if (scrollable) Modifier.verticalScroll(rememberScrollState())
+                                else Modifier,
+                            ),
+                    ) { content() }
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        dismissButton?.invoke()
+                        confirmButton()
+                    }
+                }
+            }
+        }
+    }
+}
 
 /**
  * 通用底部抽屉（S32）。
