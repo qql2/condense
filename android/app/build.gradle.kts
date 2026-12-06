@@ -103,6 +103,8 @@ android {
         release {
             // 首版不上架，先不折腾混淆；真机验证用 debug 就够
             isMinifyEnabled = false
+            // 但**签名必须同一份**：否则 release 装不上去（覆盖安装只认同包同签）
+            signingConfig = signingConfigs.getByName("devFixed")
         }
     }
 

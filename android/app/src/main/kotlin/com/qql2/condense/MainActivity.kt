@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Looper
 import android.os.SystemClock
 import android.view.inputmethod.InputMethodManager
 import androidx.core.view.ViewCompat
@@ -130,6 +131,7 @@ import com.qql2.condense.ui.ThemeMode
 import com.qql2.condense.ui.Ty
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -353,7 +355,13 @@ private enum class Screen(val label: String) {
 @Composable
 private fun CondenseNavBar(
     tabs: List<Screen>,
-    current: Screen,
+    /**
+     * **传 lambda，不传值**（S182）。传值等于在 AppRoot 的组合作用域里读 `screen`：
+     * 每切一次页，AppRoot 整块重组，pager 的内容 lambda 也跟着重建 —— 五个页面
+     * 全部重组一遍（实测每切一次 pager 的 measure 里 subcompose 就要 0.5~1s）。
+     * 传 lambda 之后，读发生在导航栏自己的组合作用域里，只有这一排会重组。
+     */
+    current: () -> Screen,
     onSelect: (Screen) -> Unit,
 ) {
     Column(
@@ -373,10 +381,11 @@ private fun CondenseNavBar(
             // 顺序**不跟手别走**（S126b）：左手时也保持 脑图/复习/质检/知识库/Agent/手感。
             // 曾经左手会整排反序（想讨好拇指），结果是换手就把整排位置换掉——
             // 用户点的是位置不是名字，每次换手都得重学。手别只管贴边控件站哪一侧。
+            val cur = current()
             tabs.navOrderFor(LocalHandedness.current).forEach { tab ->
                 NavItem(
                     tab = tab,
-                    selected = tab == current,
+                    selected = tab == cur,
                     modifier = Modifier.weight(1f),
                     onClick = { onSelect(tab) },
                 )
@@ -472,6 +481,26 @@ private fun AppRoot(
     // 必然对不上。这是「引擎开关不刷新」那个 bug 的同一类问题。
     var goalId by remember { mutableStateOf(AppPrefs.reviewGoal(context)) }
     var debug by remember { mutableStateOf(AppPrefs.debug(context)) }
+
+    // TEMP S182：主线程卡顿自诊断。主线程 >400ms 没响应就把它的栈打进诊断日志。
+    // 只能靠这个定位：真机不让读 /data/tombstones，SIGQUIT 的 trace 拿不到。
+    LaunchedEffect(Unit) {
+        // **必须在后台线程量**：LaunchedEffect 本身就跑在主线程，
+        // 在主线程里 withContext(Main) 是空转，测出来的永远是 0。
+        withContext(Dispatchers.Default) {
+            while (true) {
+                val t0 = SystemClock.elapsedRealtime()
+                withContext(Dispatchers.Main.immediate) { }
+                val dt = SystemClock.elapsedRealtime() - t0
+                if (dt >= 250) {
+                    val st = Looper.getMainLooper().thread.stackTrace.take(20)
+                        .joinToString("\n") { "    at $it" }
+                    Diagnostics.append("main 卡 ${dt}ms\n$st")
+                }
+                delay(250)
+            }
+        }
+    }
     // 脑图图层开关（S20）：**由这一层持有**。它跨页面重开、跨进程都要在，
     // 存进 AppPrefs；BrainScreen 只负责按它画。
     var brainLayers by remember { mutableStateOf(AppPrefs.brainLayers(context)) }
@@ -515,13 +544,22 @@ private fun AppRoot(
     var brainSheetOpen by remember { mutableStateOf(false) }
     val brainIndex = visibleScreens.indexOf(Screen.BRAIN)
     val pagerScrollEnabled = !(brainSheetOpen && pager.currentPage == brainIndex)
-    // 点胶囊（或代码里改 screen）→ 滚到对应页
-    LaunchedEffect(screen, visibleScreens.size) {
-        val idx = visibleScreens.indexOf(screen)
-        if (idx >= 0 && pager.currentPage != idx) {
-            scrollingByCode = true
-            pager.animateScrollToPage(idx)
-            scrollingByCode = false
+    // 点胶囊 / 底部导航 / 代码里改 screen → 滚到对应页。
+    //
+    // **跨多页用跳，不用滚**（S182）。原来一律 animateScrollToPage：
+    // 从脑图点到 Agent 会逐页滑过复习、质检、知识库，**每一页都在动画里被组合一次**——
+    // 真机 p99 900ms、看起来就是"卡了一下"。中间页用户根本来不及看清，
+    // 却要付它们的构图成本。相邻页仍然用动画（那才是"翻过去"的语义）。
+    LaunchedEffect(visibleScreens.size) {
+        // 用 snapshotFlow 读 screen（S182）：`LaunchedEffect(screen)` 会在组合期
+        // 订阅这个状态，切页必然重组 AppRoot —— 那正是所有页面一起振的原因。
+        snapshotFlow { screen }.collect { s ->
+            val idx = visibleScreens.indexOf(s)
+            if (idx >= 0 && pager.currentPage != idx) {
+                scrollingByCode = true
+                pager.animateScrollToPage(idx)
+                scrollingByCode = false
+            }
         }
     }
     // 手指滑到某页 → 更新 screen（否则顶部胶囊不会跟着亮）
@@ -563,10 +601,12 @@ private fun AppRoot(
         }
     }
     // 把「当前页有没有输入框」告诉 Activity：窗口重新获焦时要用它决定收不收键盘
-    LaunchedEffect(pager.currentPage, brainSheetOpen, visibleScreens.size) {
-        InputPageState.hasInput = when (visibleScreens.getOrNull(pager.currentPage)) {
-            Screen.DATA, Screen.AGENT -> true
-            else -> brainSheetOpen
+    LaunchedEffect(Unit) {
+        snapshotFlow { pager.currentPage to brainSheetOpen }.collect { (page, sheet) ->
+            InputPageState.hasInput = when (visibleScreens.getOrNull(page)) {
+                Screen.DATA, Screen.AGENT -> true
+                else -> sheet
+            }
         }
     }
 
@@ -768,12 +808,15 @@ private fun AppRoot(
     // 切到知识库页时自动重扫：微力是**在 App 之外**往 nodes/ 里塞文件的，
     // 不主动扫一次，用户看到的就是进页面那一刻的旧快照。
     // 顺手把当前 Tab 记下来——下次打开接着看，不回到脑图。
-    LaunchedEffect(screen) {
-        AppPrefs.setLastScreen(context, screen.name)
-        if (screen == Screen.DATA) reloadIfStale()
+    LaunchedEffect(Unit) {
+        snapshotFlow { screen }.collect { s ->
+            AppPrefs.setLastScreen(context, s.name)
+            if (s == Screen.DATA) reloadIfStale()
+        }
     }
 
     // 关掉调试模式时如果正停在「手感」页，得退回脑图：那个 Tab 已经不存在了。
+    // 单独一个 effect：它跟的是 debug 的变化，不是 screen 的变化。
     LaunchedEffect(debug) {
         if (!debug && screen == Screen.HAPTICS) screen = Screen.BRAIN
     }
@@ -1167,11 +1210,11 @@ private fun AppRoot(
         ) {
             CondenseNavBar(
                 tabs = visibleScreens,
-                current = screen,
+                current = { screen },
                 onSelect = { tab ->
-                    if (tab != screen) {
-                        scope.launch { pager.animateScrollToPage(visibleScreens.indexOf(tab)) }
-                    }
+                    // 只改 screen：滚动统一由上面那个 LaunchedEffect 做。
+                    // 两个入口各自 animate 会互相打断，而且都绕过 scrollingByCode。
+                    if (tab != screen) screen = tab
                 },
             )
         }
