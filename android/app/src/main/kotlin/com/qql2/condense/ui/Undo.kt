@@ -82,6 +82,28 @@ class UndoController(private val scope: CoroutineScope) {
         }
     }
 
+    /**
+     * 不会自己消失的一条：**错误**。
+     *
+     * 与 [notify] 的分工不是样式，是时间：成功是「知道了」，4 秒够；错误是「得处理」，
+     * 自动吞掉等于没报。带一个「关闭」出口，用户看明白后自己收掉（M3 对带动作/带关闭
+     * 的 snackbar 本来就要求不自动消失）。
+     *
+     * 为什么需要它：节点抽屉的「认可/改内容」原来把提示内联在操作条下面一行。
+     * 那一行会把操作条所在的分块高度顶起来，而这块高度正参与抽屉的折叠计算——
+     * 一行字出现/消失，整页内容就压一下再弹回去（用户报的 S174）。
+     */
+    fun notifyPersistent(message: String) {
+        scope.launch {
+            hostState.currentSnackbarData?.dismiss()
+            hostState.showSnackbar(
+                message = message,
+                withDismissAction = true,
+                duration = SnackbarDuration.Indefinite,
+            )
+        }
+    }
+
     /** 立刻收掉当前这条（切页、关抽屉这类「上下文没了」的时刻）。 */
     fun dismiss() {
         scope.launch { hostState.currentSnackbarData?.dismiss() }

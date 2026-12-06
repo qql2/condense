@@ -731,6 +731,16 @@ fun NodeSheet(
  *     同一个 1.8s 会把错误也一起吞掉（Web 端 v0.9.38 定的同一条规则）；
  *  3. **触感只加强已经发生的事**。成功 CONFIRM、失败 REJECT，且都是「视觉上已经
  *     看到结果之后」的加强——有人关掉触感，信息也不能丢。
+ *
+ * ## 提示为什么走全局 snackbar，不再内联一行（S174）
+ *
+ * 这条操作条在抽屉的**可折叠头块**里，而头块的高度会参与收起比例的计算
+ * （见 NodeSheet 里的 `headerBasePx`）。原来提示是 Column 里多出来的一行 Text：
+ * 它一出现，头块的自然高度变高、内容区被压一下；1.8 秒后消失又弹回去——
+ * 用户看到的是「点认可，整页抖一下」。
+ *
+ * 改成 [UndoController] 的 snackbar：浮在页面之上、不占布局，成功 4 秒自己走，
+ * 错误留着直到用户关掉（对应上面第 2 条，语义没变）。
  */
 @Composable
 private fun ApproveBar(
@@ -741,6 +751,7 @@ private fun ApproveBar(
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val undo = LocalUndo.current
     // 本地状态：认可成功后立刻显示「正式」，不等快照重新加载。
     // 这不算乐观更新——写操作已经返回成功（文件已落盘），改成正式是事实。
     // key 用 title：换节点时重置，同一个节点重组时保留（否则快照一刷新就闪回「候选」）。
@@ -757,21 +768,11 @@ private fun ApproveBar(
         }
     }
     var busy by remember(node.title) { mutableStateOf(false) }
-    var msg by remember(node.title) { mutableStateOf<String?>(null) }
-    var isError by remember(node.title) { mutableStateOf(false) }
     // 备份面板：点「历史」才懒加载（每次进抽屉都列目录没必要）
     var backups by remember(node.title) { mutableStateOf<List<Backup>?>(null) }
     var showHistory by remember(node.title) { mutableStateOf(false) }
     var showRename by remember(node.title) { mutableStateOf(false) }
     var renameErr by remember(node.title) { mutableStateOf<String?>(null) }
-
-    // 成功提示自动消失；错误保留
-    LaunchedEffect(msg, isError) {
-        if (msg != null && !isError) {
-            delay(1800)
-            msg = null
-        }
-    }
 
     fun fire() {
         if (busy) return
@@ -783,29 +784,27 @@ private fun ApproveBar(
                         base = NodeStatus.FORMAL
                         status = NodeStatus.FORMAL
                         Haptics.confirm(view)
-                        isError = false
-                        msg = if (r.edges > 0) "已认可 · 连 ${r.edges} 条关系一起" else "已认可"
+                        undo.notify(
+                            if (r.edges > 0) "已认可 · 连 ${r.edges} 条关系一起" else "已认可",
+                        )
                     }
 
                     ApproveOutcome.AlreadyFormal -> {
                         base = NodeStatus.FORMAL
                         status = NodeStatus.FORMAL
-                        isError = false
-                        msg = "已经是「正式」了"
+                        undo.notify("已经是「正式」了")
                     }
 
                     ApproveOutcome.AlreadyYours -> {
                         base = NodeStatus.YOURS
                         status = NodeStatus.YOURS
-                        isError = false
-                        msg = "这是「你的」，不用再认可"
+                        undo.notify("这是「你的」，不用再认可")
                     }
                 }
             } catch (e: Exception) {
                 Haptics.reject(view)
-                isError = true
                 // 文案带异常类型名：message 为 null 时只显示「失败」等于没报错
-                msg = "认可失败：${e.message ?: e.javaClass.simpleName}"
+                undo.notifyPersistent("认可失败：${e.message ?: e.javaClass.simpleName}")
             } finally {
                 busy = false
             }
@@ -846,8 +845,9 @@ private fun ApproveBar(
                 onClick = {
                     val now = QuoteBasket.toggle(nodeQuote)
                     Haptics.confirm(view)
-                    isError = false
-                    msg = if (now) "已引用整个节点 · 去 Agent 说「把它改成…」" else "已取消引用"
+                    undo.notify(
+                        if (now) "已引用整个节点 · 去 Agent 说「把它改成…」" else "已取消引用",
+                    )
                 },
                 enabled = !busy,
                 colors = ButtonDefaults.textButtonColors(
@@ -914,15 +914,8 @@ private fun ApproveBar(
                 primary()
             }
         }
-        val m = msg
-        if (m != null) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                m,
-                style = Ty.caption(),
-                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            )
-        }
+        // 提示不再画在这里（S174）：这一块的高度参与抽屉折叠，插一行会把整页压一下。
+        // 反馈统一走 undo.notify / notifyPersistent，见本函数 KDoc。
     }
     HorizontalDivider()
 
@@ -965,14 +958,12 @@ private fun ApproveBar(
                     try {
                         actions.restore(node, b)
                         Haptics.confirm(view)
-                        isError = false
-                        msg = "已恢复到 ${prettyStamp(b.stamp)}"
+                        undo.notify("已恢复到 ${prettyStamp(b.stamp)}")
                         showHistory = false
                         backups = runCatching { actions.listBackups(node) }.getOrDefault(emptyList())
                     } catch (e: Exception) {
                         Haptics.reject(view)
-                        isError = true
-                        msg = "恢复失败：${e.message ?: e.javaClass.simpleName}"
+                        undo.notifyPersistent("恢复失败：${e.message ?: e.javaClass.simpleName}")
                     } finally {
                         busy = false
                     }
