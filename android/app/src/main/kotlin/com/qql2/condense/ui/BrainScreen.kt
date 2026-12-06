@@ -1795,6 +1795,17 @@ fun BrainScreen(
                         openSheet(nodes.firstOrNull { it.title == an.title } ?: an)
                     },
                     onOpenCopySettings = { showCopySettings = true },
+                    // 改名（S175）：与详情抽屉同一个实现。视图跟不跟走取决于这个节点
+                    // 是不是用户当前看的那一个——长按邻居改名，不该把画面抢过去。
+                    onRename = actions.rename,
+                    onRenamed = { newTitle ->
+                        actionNode = null
+                        if (center == an.title) center = newTitle
+                        // 抽屉正开在这个节点上：换绑到新名字（旧文件已经不存在）
+                        if (sheetNode?.title == an.title) {
+                            pendingOpen = newTitle
+                        }
+                    },
                 )
             }
             if (showCopySettings) {

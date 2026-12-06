@@ -741,6 +741,13 @@ fun NodeSheet(
  *
  * 改成 [UndoController] 的 snackbar：浮在页面之上、不占布局，成功 4 秒自己走，
  * 错误留着直到用户关掉（对应上面第 2 条，语义没变）。
+ *
+ * ## 这一条只留「认可」（S175）
+ *
+ * 原来这里有四枚文字按钮（引用 / 历史 / 改名 / 认可）。引用与改名都是**低频**动作，
+ * 却一直在最显眼的一行占位——按 M3 的规矩，屏幕上只该有一个主操作，其余收进溢出菜单。
+ * 两枚搬去标题行的「⋯」（`NodeActionSheet`），这里剩 `历史 + 认可`：
+ * 历史贴着认可，是因为「改坏了要回滚」就发生在认可这条路附近。
  */
 @Composable
 private fun ApproveBar(
@@ -771,8 +778,6 @@ private fun ApproveBar(
     // 备份面板：点「历史」才懒加载（每次进抽屉都列目录没必要）
     var backups by remember(node.title) { mutableStateOf<List<Backup>?>(null) }
     var showHistory by remember(node.title) { mutableStateOf(false) }
-    var showRename by remember(node.title) { mutableStateOf(false) }
-    var renameErr by remember(node.title) { mutableStateOf<String?>(null) }
 
     fun fire() {
         if (busy) return
@@ -819,15 +824,15 @@ private fun ApproveBar(
     ) {
         // 认可条是**操作区**：位置跟手别走。
         //
-        // 右手：`● 状态 ————— 引用 历史 改名 [认可]`（主操作在最右）
-        // 左手：`[认可] 引用 历史 改名 ————— ● 状态`（主操作在最左）
+        // 右手：`● 状态 ————— 历史 [认可]`（主操作在最右）
+        // 左手：`[认可] 历史 ————— ● 状态`（主操作在最左）
         //
-        // 只换位置，不换语义：按钮组内部始终是「引用 → 历史 → 改名」，
-        // 主操作永远贴着拇指那一侧。换手不用重新学（同 Reach.kt 那三条约束）。
-        // **标题行与三屏标签不动**——那是阅读与导航，位置本身就是语义（S126b）。
+        // 只换位置，不换语义：主操作永远贴着拇指那一侧。换手不用重新学
+        // （同 Reach.kt 那三条约束）。**标题行与三屏标签不动**——那是阅读与导航，
+        // 位置本身就是语义（S126b）。
+        //
+        // S175：引用与改名搬去标题行「⋯」后，这里只剩一枚文字按钮（历史）。
         val hand = LocalHandedness.current
-        val nodeQuote = Quotes.node(node)
-        val nodeQuoted = QuoteBasket.has(nodeQuote)
 
         val statusDot: @Composable () -> Unit = {
             Box(Modifier.size(7.dp).background(nodeStatusColor(status), CircleShape))
@@ -839,22 +844,6 @@ private fun ApproveBar(
             )
         }
         val secondary: @Composable () -> Unit = {
-            // 引用整个节点（S128）：脑图上长按已经是「看内容」，不再抢那个手势。
-            // 引用节点传的是**身份**不是正文：8 条陈述全塞进上下文没必要，让 AI 自己 node.read 更省。
-            TextButton(
-                onClick = {
-                    val now = QuoteBasket.toggle(nodeQuote)
-                    Haptics.confirm(view)
-                    undo.notify(
-                        if (now) "已引用整个节点 · 去 Agent 说「把它改成…」" else "已取消引用",
-                    )
-                },
-                enabled = !busy,
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = if (nodeQuoted) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-            ) { Text(if (nodeQuoted) "已引用" else "引用", style = MaterialTheme.typography.labelMedium) }
             TextButton(
                 onClick = {
                     scope.launch {
@@ -872,16 +861,6 @@ private fun ApproveBar(
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
-            TextButton(
-                onClick = {
-                    renameErr = null
-                    showRename = true
-                },
-                enabled = !busy,
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-            ) { Text("改名", style = MaterialTheme.typography.labelMedium) }
         }
         val primary: @Composable () -> Unit = {
             if (status == NodeStatus.CANDIDATE) {
@@ -918,35 +897,6 @@ private fun ApproveBar(
         // 反馈统一走 undo.notify / notifyPersistent，见本函数 KDoc。
     }
     HorizontalDivider()
-
-    if (showRename) {
-        RenameDialog(
-            current = node.title,
-            busy = busy,
-            error = renameErr,
-            onConfirm = { newName ->
-                if (!busy) {
-                busy = true
-                renameErr = null
-                scope.launch {
-                    try {
-                        val r = actions.rename(node, newName)
-                        Haptics.confirm(view)
-                        showRename = false
-                        actions.onRenamed(newName.trim())
-                    } catch (e: Exception) {
-                        Haptics.reject(view)
-                        // 错误留在对话框里——对话框盖着底部的提示行，写外面等于没提示
-                        renameErr = "改名失败：${e.message ?: e.javaClass.simpleName}"
-                    } finally {
-                        busy = false
-                    }
-                }
-                }
-            },
-            onDismiss = { showRename = false },
-        )
-    }
 
     if (showHistory) {
         HistoryDialog(
@@ -993,7 +943,7 @@ private fun prettyStamp(stamp: String): String {
  * 会级联、旧名进别名、每个被改动的文件都会先备份。
  */
 @Composable
-private fun RenameDialog(
+internal fun RenameDialog(
     current: String,
     busy: Boolean,
     error: String?,
@@ -1345,7 +1295,10 @@ private fun StatementList(
                 Spacer(Modifier.height(4.dp))
                 Text(shown, style = MaterialTheme.typography.bodyMedium)
                 val cites = f?.citations?.size ?: 0
-                if (cites > 0 && !open) {
+                // 「依据 N 处 · 来源」只在**展开后**显示（S175）。
+                // 收起时它是每条陈述下面一行灰字：每条都挂一句，一屏十几行副标题，
+                // 把真正的陈述挤成背景。依据是「要核对时才看」的信息，展开时它才该出现。
+                if (cites > 0 && open) {
                     Spacer(Modifier.height(3.dp))
                     Text(
                         "依据 $cites 处 · ${f?.by.orEmpty()}",

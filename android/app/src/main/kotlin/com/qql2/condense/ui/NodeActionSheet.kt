@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,17 +30,20 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.brain.Relation
+import com.qql2.condense.chat.QuoteBasket
 import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.RenameOutcome
 import com.qql2.condense.haptic.Haptics
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 节点的「更多菜单」抽屉（S166）。
  *
  * 两个入口，同一个抽屉：
  * - **长按脑图上的节点**；
- * - 详情抽屉标题行的「⋯」。
+ * - **详情抽屉标题行的「⋯」**（S175 起也承接详情里搬出来的「引用整节点」「改名」）。
  *
  * 为什么长按改为开这里：长按原本直接开详情，而详情是一屏很重的东西（三个标签页、
  * 操作条、可编辑陈述）。用户想要的「对这个节点做一件事」只值一屏轻量操作，
@@ -48,6 +52,12 @@ import kotlinx.coroutines.delay
  * 菜单里放什么，标准只有一条：**这件事本身就是「对这个节点整体做」的**。
  * 逐条陈述的动作（改、删、引用给 AI）留在详情里，不搬到这里——
  * 搬上来就得先选是哪一条，那已经不是一个菜单了。
+ *
+ * ## 为什么引用与改名在这里（S175）
+ *
+ * 详情抽屉的操作条原来并排四枚文字按钮（引用/历史/改名/认可）。M3 的规矩是
+ * 「一屏一个主操作，其余进溢出菜单」：引用、改名都是低频动作，却常驻在最显眼的位置，
+ * 把「认可」这个唯一主操作稀释掉了。搬进来之后，详情那一行只剩 `历史 + 认可`。
  */
 @Composable
 internal fun NodeActionSheet(
@@ -56,11 +66,27 @@ internal fun NodeActionSheet(
     onDismiss: () -> Unit,
     onOpenDetail: () -> Unit,
     onOpenCopySettings: () -> Unit,
+    /**
+     * 改名。与详情抽屉走同一份 `NodeSheetActions.rename`：会改全图指向它的边、
+     * 旧名进别名、每个被改的文件先备份（判据在数据层，这里只负责问和转达）。
+     */
+    onRename: suspend (CondenseNode, String) -> RenameOutcome =
+        { _, _ -> RenameOutcome(0, emptyList()) },
+    /** 改名成功后视图要跟着走：旧标题已经不存在了。 */
+    onRenamed: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var flash by remember(node.title) { mutableStateOf<String?>(null) }
+    // 改名要等 x 秒：本地 busy 与错误文案都留在对话框里（对话框盖着菜单，写外面等于没提示）
+    var renaming by remember(node.title) { mutableStateOf(false) }
+    var showRename by remember(node.title) { mutableStateOf(false) }
+    var renameErr by remember(node.title) { mutableStateOf<String?>(null) }
+    // 引用是整个节点（身份，不是正文）：读引用篮，篮子变了两边一起重组
+    val nodeQuote = Quotes.node(node)
+    val quoted = QuoteBasket.has(nodeQuote)
 
     // 复制成功后的那行反馈自己退场：菜单还开着，用户可能想再复制一次别的口径
     LaunchedEffect(flash) {
@@ -120,6 +146,28 @@ internal fun NodeActionSheet(
                 },
             )
 
+            // 引用整个节点：传的是**身份**不是正文——8 条陈述全塞进上下文没必要，
+            // 让 AI 自己 node.read 更省。取消引用复用同一行，标签跟着篮子状态走。
+            ActionRow(
+                title = if (quoted) "取消引用整个节点" else "引用给 AI",
+                hint = if (quoted) "已加入引用，去 Agent 说「把它改成…」"
+                else "让 Agent 以这个节点为对象回答",
+                onClick = {
+                    val now = QuoteBasket.toggle(nodeQuote)
+                    Haptics.confirm(view)
+                    flash = if (now) "已引用" else "已取消引用"
+                },
+            )
+
+            ActionRow(
+                title = "改名",
+                hint = "会一起改全图指向它的边，旧名进别名",
+                onClick = {
+                    renameErr = null
+                    showRename = true
+                },
+            )
+
             flash?.let {
                 Text(
                     it,
@@ -129,6 +177,37 @@ internal fun NodeActionSheet(
                 )
             }
         }
+    }
+
+    if (showRename) {
+        RenameDialog(
+            current = node.title,
+            busy = renaming,
+            error = renameErr,
+            onConfirm = { newName ->
+                if (!renaming) {
+                    renaming = true
+                    renameErr = null
+                    scope.launch {
+                        try {
+                            onRename(node, newName)
+                            Haptics.confirm(view)
+                            showRename = false
+                            onRenamed(newName.trim())
+                            // 菜单关掉：改名之后这个菜单的标题已经过期，留着会指向旧名
+                            onDismiss()
+                        } catch (e: Exception) {
+                            Haptics.reject(view)
+                            // 错误留在对话框里：对话框盖着菜单，写外面等于没提示
+                            renameErr = "改名失败：${e.message ?: e.javaClass.simpleName}"
+                        } finally {
+                            renaming = false
+                        }
+                    }
+                }
+            },
+            onDismiss = { showRename = false },
+        )
     }
 }
 
