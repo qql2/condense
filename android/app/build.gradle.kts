@@ -23,12 +23,35 @@ android {
     compileSdk = 37
     compileSdkMinor = 2
 
+    // ── 签名：仓库内固定一份 **debug** keystore（S180）──
+    //
+    // 为什么：Android 的覆盖安装要求「同包名 + 同签名」。默认 debug keystore 是
+    // 每台机器、每个 CI runner 各自生成的，谁编的包签名都不一样——于是每次换机器
+    // 编出来的包装不上去（INSTALL_FAILED_UPDATE_INCOMPATIBLE），只能卸载重装：
+    // 私有数据丢、还要手动点安装器。
+    //
+    // 把开发用的 keystore 放进仓库，任何机器 `assembleDebug` 出来的都是**同一个身份**，
+    // `adb install -r` 从此可以静默覆盖（同包同签，系统不再问）。
+    //
+    // 边界必须写清：
+    //  - 这是 **debug 身份**，密码公开；不能拿它给正式分发签名（谁都能签出"你的"更新）。
+    //    真正对外发版要另建 release keystore，密码只进密码管理器 + CI Secrets。
+    //  - 已装的旧包（换签名之前编的）仍然只能卸载重装一次；换完之后就一直是它。
+    signingConfigs {
+        create("devFixed") {
+            storeFile = rootProject.file("keystore/condense-debug.jks")
+            storePassword = "condense-debug"
+            keyAlias = "condense-debug"
+            keyPassword = "condense-debug"
+        }
+    }
+
     defaultConfig {
         // 测试包名后缀：`-PappIdSuffix=m3` → com.qql2.condense.m3
         //
-        // 为什么需要：手机上已装的是 CI 签名包（0.1.719+），本机 debug 签名覆盖安装会
-        // 直接失败（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。用后缀装成**第二个 App**，
-        // 就不必卸载他正在用的那个，也不会动它的数据。
+        // S180 之后**默认不带后缀**：开发签名固定成仓库里那一份，和手机上装的包
+        // 同包同签，`adb install -r` 直接覆盖、数据保留、不用手点。
+        // 后缀只留给"同一台机要同时装两个版本对照"的场合（那时会多一个图标，用完删掉）。
         applicationId = "com.qql2.condense" +
             ((project.findProperty("appIdSuffix") as String?)?.let { ".$it" } ?: "")
         // minSdk 26：Compose 1.12 要求 23+，但 26(Android 8) 以上才覆盖到 95%+ 且有完整
@@ -73,6 +96,10 @@ android {
     }
 
     buildTypes {
+        // 开发构建统一用仓库里的那份签名：同包同签 → adb install -r 静默覆盖
+        debug {
+            signingConfig = signingConfigs.getByName("devFixed")
+        }
         release {
             // 首版不上架，先不折腾混淆；真机验证用 debug 就够
             isMinifyEnabled = false
