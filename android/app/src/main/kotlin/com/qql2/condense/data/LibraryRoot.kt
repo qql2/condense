@@ -200,6 +200,19 @@ object LibraryRoot {
             runCatching { json.decodeFromString<EnsureReply>(it) }.getOrNull()
         }
 
+        // 库里全是 .md，不是媒体：给整棵树放一个 .nomedia（S181）。
+        //
+        // MediaProvider 会持续扫描 Documents 下的文件，实测它常驻 100%+ CPU
+        // （934 分钟累计），而它一忙，**每次 open 一个 .md 都要等几百毫秒**——
+        // 71 个文件的快照读盘从 8ms 变成 23s。.nomedia 让这张子树从媒体索引里退出，
+        // 文件管理器照旧能看，同步工具也不受影响（它按路径读写，不看媒体库）。
+        runCatching {
+            if (hasAccess(context)) {
+                val marker = File(publicRoot(), ".nomedia")
+                if (!marker.exists()) marker.writeText("")
+            }
+        }
+
         // 偏好里存的还是老位置（根目录本身）：改到新位置，否则每次都要走兜底
         val picked = AppPrefs.libraryPath(context)
         if (picked != null && File(picked) == base) {

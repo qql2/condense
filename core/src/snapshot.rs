@@ -26,6 +26,10 @@ pub struct SnapshotStats {
     pub edges: usize,
     pub errors: usize,
     pub ms: u128,
+    /// ms 里花在**读文件**上的部分（S181）：区分「盘慢」还是「解析慢」。
+    pub read_ms: u128,
+    /// ms 里花在**解析**上的部分。
+    pub parse_ms: u128,
 }
 
 /// 读整库。坏文件**不中断**：进 errors 数组，其余照常返回（一个坏节点不该让库打不开）。
@@ -56,12 +60,22 @@ pub fn snapshot_json(dir: &Path) -> (String, SnapshotStats) {
 
     let mut nodes: Vec<CondenseNode> = Vec::with_capacity(names.len());
     let mut errors: Vec<(String, String)> = Vec::new();
+    let mut read_ms: u128 = 0;
+    let mut parse_ms: u128 = 0;
     for name in &names {
-        match std::fs::read_to_string(dir.join(name)) {
-            Ok(text) => match read_node(&text) {
-                Ok(n) => nodes.push(n),
-                Err(e) => errors.push((name.clone(), e.0)),
-            },
+        let t_read = Instant::now();
+        let text = std::fs::read_to_string(dir.join(name));
+        read_ms += t_read.elapsed().as_millis();
+        match text {
+            Ok(text) => {
+                let t_parse = Instant::now();
+                let parsed = read_node(&text);
+                parse_ms += t_parse.elapsed().as_millis();
+                match parsed {
+                    Ok(n) => nodes.push(n),
+                    Err(e) => errors.push((name.clone(), e.0)),
+                }
+            }
             Err(e) => errors.push((name.clone(), format!("读不出来：{e}"))),
         }
     }
@@ -90,6 +104,8 @@ pub fn snapshot_json(dir: &Path) -> (String, SnapshotStats) {
         edges,
         errors: errors.len(),
         ms: t0.elapsed().as_millis(),
+        read_ms,
+        parse_ms,
     };
 
     let mut out = String::with_capacity(256 * 1024);
@@ -144,7 +160,7 @@ pub fn snapshot_json(dir: &Path) -> (String, SnapshotStats) {
     out.push_str(&skipped_junk.to_string());
     out.push_str(",\"stats\":{");
     out.push_str(&format!(
-        "\"files\":{},\"nodes\":{},\"statements\":{},\"edges\":{},\"errors\":{},\"conflicts\":{},\"duplicateTitles\":{},\"ms\":{}",
+        "\"files\":{},\"nodes\":{},\"statements\":{},\"edges\":{},\"errors\":{},\"conflicts\":{},\"duplicateTitles\":{},\"ms\":{},\"readMs\":{},\"parseMs\":{}",
         stats.files,
         stats.nodes,
         stats.statements,
@@ -152,7 +168,9 @@ pub fn snapshot_json(dir: &Path) -> (String, SnapshotStats) {
         stats.errors,
         stats.conflicts,
         stats.duplicate_titles,
-        stats.ms
+        stats.ms,
+        stats.read_ms,
+        stats.parse_ms
     ));
     out.push_str("}}");
     (out, stats)

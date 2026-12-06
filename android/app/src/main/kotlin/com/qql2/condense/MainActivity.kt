@@ -591,7 +591,11 @@ private fun AppRoot(
         lastReloadAt = System.currentTimeMillis()
         scope.launch {
             val s = KnowledgeStore.load(context)
-            snapshot = s
+            // 缓存命中 = 内容和磁盘上一模一样（目录指纹没变），**不换 state**（S181）。
+            // 换的话 BrainScreen 会拿到一个「新对象」，重算边、重排布局、重绘 1000 个节点——
+            // 而画面上的内容一个字都没变。切 Tab / 回前台触发的自动重扫都会走到这里。
+            val unchanged = s.cached && snapshot != null
+            if (!unchanged) snapshot = s
             loading = false
             // 刷新基线，但**跳过有未处理冲突副本的节点**：Syncthing 只在「两边都改过」
             // 时造副本，所以没有副本的文件当前内容迟早两端一致，可以当新基线；
@@ -599,8 +603,11 @@ private fun AppRoot(
             // 跳过而不是整个不刷：一个遗留副本会让整库基线永远建不起来（踩过）。
             // texts 是 load 时已经读过的原文，不额外付 IO。
             // 「哪些主文件正处于冲突中」由内核的 base_name_of 算——前端不再自带一份命名规则
-            val conflicted = CoreOps.conflictMap(s.root).values.toSet()
-            withContext(Dispatchers.IO) {
+            // 缓存命中 = 这一轮没读盘、内容也没变：基线在上一次真解析时已经刷过。
+            // 再刷一遍等于把「读 1037 个文件」重新付一次——那正是 S181 要消掉的开销。
+            if (!s.cached) {
+                val conflicted = CoreOps.conflictMap(s.root).values.toSet()
+                withContext(Dispatchers.IO) {
                     // texts 为空 = 走的内核引擎（它不返回原文），基线自己读盘
                     if (s.texts.isEmpty()) {
                         Baseline.refreshFromDir(context, File(s.root, "nodes"), conflicted)
@@ -608,11 +615,16 @@ private fun AppRoot(
                         Baseline.refresh(context, s.texts, conflicted)
                     }
                 }
+            }
             // 扫描/解析耗时也进流水账：vivo 那类 ROM 看不到 logcat，但不代表不想知道
             // 「进去要等多久」。这两个数字就是数据页上那行小字。
             Diagnostics.append(
-                "reload(silent=$silent) 扫描 ${s.scanMs}ms · 解析 ${s.parseMs}ms · " +
-                    "${s.nodes.size} 节点 · ${s.conflicts.size} 副本",
+                "reload(silent=$silent) 扫描 ${s.scanMs}ms · 解析 ${s.parseMs}ms" +
+                    if (s.cached) "（缓存命中）"
+                    else "（内核 ${s.parseNativeMs}ms · Rust ${s.parseCoreMs}ms = 读 ${s.parseCoreReadMs} + 解析 ${s.parseCoreParseMs}）",
+            )
+            Diagnostics.append(
+                "  · ${s.nodes.size} 节点 · ${s.conflicts.size} 副本",
             )
         }
     }

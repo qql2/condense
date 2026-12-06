@@ -44,6 +44,26 @@ data class KnowledgeSnapshot(
     val fileCount: Int,
     val scanMs: Long,
     val parseMs: Long,
+    /**
+     * parseMs 里花在**内核调用**上的部分（S181）。
+     *
+     * 拆开记的理由：慢的时候要能一眼回答「慢在 Rust 还是慢在 Kotlin 解码」。
+     * 数据页那行小字读的就是它。
+     */
+    val parseNativeMs: Long = 0,
+    /** parseNativeMs 里内核自己测的那一段（读 + 解析，不含 JSON 序列化）。-1 = 内核没给。 */
+    val parseCoreMs: Long = -1,
+    /** parseCoreMs 里的读盘部分。 */
+    val parseCoreReadMs: Long = -1,
+    val parseCoreParseMs: Long = -1,
+    /**
+     * 这一次是不是**磁盘缓存命中**（S181）。
+     *
+     * 命中时没有读盘也没有跑内核：解析耗时只是解码一份 JSON。
+     * 调用方据此跳过同步基线刷新——基线在上一次真解析时已经刷过了，
+     * 再刷一遍等于把「读 1037 个文件」再付一次。
+     */
+    val cached: Boolean = false,
     /** 被忽略的 macOS 元数据文件数（`._X.md`）。不参与解析，只在页面上报个数。 */
     val skippedJunk: Int = 0,
     /**
@@ -179,6 +199,34 @@ object KnowledgeStore {
     /** `goals.json`。与 nodes 同级，`push-data.sh` 会一起推过来。 */
     fun goalsFile(context: Context): File = File(LibraryRoot.root(context), "goals.json")
 
+    /**
+     * 磁盘快照缓存（S181）。
+     *
+     * ## 为什么需要
+     * 公共目录 `/sdcard/Documents/Condense` 上，**每个文件的 open 都可能被 MediaProvider
+     * 拖住几百毫秒**。2026-12-06 实测：同一份 71 节点/296KB 的库，Mac 上内核读+解析 8ms，
+     * 手机上「读 23s + 解析 7ms」——慢的全是读盘。而 MediaProvider 当时在烧 141% CPU
+     * （verysync 在同步、它在扫描）。这不是 App 能修的系统问题，但 App 能**不重复付**。
+     *
+     * 每次进知识库页 / 回前台都会 reload，没缓存就是每次 20~30s。缓存之后：
+     * 目录没变 → 读一份 169KB JSON、解码 ~100ms；变了才真解析一次。
+     *
+     * ## 判据为什么是「目录 mtime + 文件数」
+     * 我们的写操作都是 `atomicWrite`（临时文件 + rename），同步工具也走 rename 落地，
+     * 两种都会改**目录 mtime**；增删文件同样会改。只有「原地覆盖同名字节」不改 mtime，
+     * 而这条路径在本项目里不存在（内核写盘只有 atomicWrite）。
+     * 逐文件 stat 更严格，但 1037 次 stat 在同一个 FUSE 上本身就要几百毫秒到几秒，
+     * 等于为了「更准」把要省的钱又花回去。
+     */
+    private fun cacheDir(context: Context): File = File(context.cacheDir, "snapshot")
+
+    private fun cacheBase(context: Context, dir: File): File =
+        File(cacheDir(context), dir.absolutePath.hashCode().toUInt().toString(16))
+
+    /** 目录指纹：mtime + 条目数。拿不到目录就当 0（缓存必然失效，退回真解析）。 */
+    private fun stampOf(dir: File): String =
+        "${dir.lastModified()}:${dir.list()?.size ?: -1}"
+
     /** 扫描 + 解析 + 建索引。全部在 Default 线程，调用方（UI）只负责拿结果。 */
     /** goals.json 是可选输入：文件不存在不是错误。两条引擎路径共用这一份读法。 */
     private fun loadGoals(context: Context): GoalsFile = runCatching {
@@ -194,6 +242,30 @@ object KnowledgeStore {
      */
     suspend fun load(context: Context): KnowledgeSnapshot = withContext(Dispatchers.Default) {
         val dir = nodesDir(context)
+        val stamp = stampOf(dir)
+        val base = cacheBase(context, dir)
+        val cacheJson = File(base.parentFile, base.name + ".json")
+        val cacheStamp = File(base.parentFile, base.name + ".stamp")
+
+        // ── 先试缓存（S181）：目录没变就直接解码，不读盘、不过 JNI ──
+        if (cacheJson.isFile && cacheStamp.isFile &&
+            runCatching { cacheStamp.readText().trim() }.getOrNull() == stamp
+        ) {
+            val raw = runCatching { cacheJson.readText() }.getOrNull()
+            if (raw != null) {
+                val t0 = System.currentTimeMillis()
+                CoreSnapshot.decode(raw, totalMs = 0)?.let { r ->
+                    return@withContext snapshotOf(
+                        dir, r, loadGoals(context), cached = true,
+                        parseMs = System.currentTimeMillis() - t0,
+                    )
+                }
+            }
+            // 缓存坏了（半截 JSON / 手改过）：删掉，老老实实重解析
+            runCatching { cacheJson.delete() }
+            runCatching { cacheStamp.delete() }
+        }
+
         val r = CoreSnapshot.load(dir)
             ?: return@withContext KnowledgeSnapshot.EMPTY.copy(
                 root = dir,
@@ -206,20 +278,47 @@ object KnowledgeStore {
                     ),
                 ),
             )
-        KnowledgeSnapshot(
-            root = dir,
-            nodes = r.nodes.sortedBy { it.title },
-            errors = r.errors,
-            fileCount = r.files.size,
-            scanMs = 0,
-            parseMs = r.totalMs,
-            skippedJunk = r.skippedJunk,
-            conflicts = r.conflicts,
-            duplicateTitles = r.duplicates,
-            goals = loadGoals(context),
-            // 内核不返回原文（JSON 会翻倍）：同步基线改为直接读盘，见 Baseline.refreshFromDir
-            texts = emptyMap(),
-            files = r.files.map { File(dir, it) },
-        )
+        val snap = snapshotOf(dir, r, loadGoals(context), cached = false, parseMs = r.totalMs)
+        // 写缓存：只写成功解析出来的整库快照。失败/空库不写，免得把一次坏读固化下来
+        if (snap.errors.isEmpty() && snap.nodes.isNotEmpty()) {
+            runCatching {
+                cacheJson.parentFile?.mkdirs()
+                val tmp = File(cacheJson.parentFile, cacheJson.name + ".tmp")
+                tmp.writeText(r.raw)
+                if (!tmp.renameTo(cacheJson)) {
+                    cacheJson.writeText(r.raw)
+                    tmp.delete()
+                }
+                cacheStamp.writeText(stamp)
+            }
+        }
+        snap
     }
+
+    private fun snapshotOf(
+        dir: File,
+        r: CoreSnapshot.Result,
+        goals: GoalsFile,
+        cached: Boolean,
+        parseMs: Long,
+    ): KnowledgeSnapshot = KnowledgeSnapshot(
+        root = dir,
+        nodes = r.nodes.sortedBy { it.title },
+        errors = r.errors,
+        fileCount = r.files.size,
+        scanMs = 0,
+        parseMs = parseMs,
+        parseNativeMs = r.nativeMs,
+        parseCoreMs = r.coreMs,
+        parseCoreReadMs = r.coreReadMs,
+        parseCoreParseMs = r.coreParseMs,
+        cached = cached,
+        skippedJunk = r.skippedJunk,
+        conflicts = r.conflicts,
+        duplicateTitles = r.duplicates,
+        goals = goals,
+        // 内核不返回原文（JSON 会翻倍）：同步基线改为直接读盘，见 Baseline.refreshFromDir
+        texts = emptyMap(),
+        files = r.files.map { File(dir, it) },
+    )
 }

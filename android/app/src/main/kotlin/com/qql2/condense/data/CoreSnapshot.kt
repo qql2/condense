@@ -31,9 +31,16 @@ object CoreSnapshot {
         /** title → 文件名列表（重复 title），正常为空。 */
         val duplicates: Map<String, List<String>> = emptyMap(),
         val skippedJunk: Int = 0,
+        /** 内核自己测的耗时（read + parse，不含 JSON 序列化）。缺省 -1 = 老内核没给。 */
+        val stats: Stats = Stats(),
     )
 
+    @Serializable
+    private data class Stats(val ms: Long = -1, val readMs: Long = -1, val parseMs: Long = -1)
+
     data class Result(
+        /** 内核原样返回的 JSON。只给快照缓存用（S181）：缓存一份原文，下次直接解码。 */
+        val raw: String,
         val nodes: List<CondenseNode>,
         val errors: List<LoadError>,
         val files: List<String>,
@@ -42,6 +49,19 @@ object CoreSnapshot {
         val skippedJunk: Int,
         /** 端到端耗时（含 JNI 拷贝与 JSON 解析），对账时比的是这个。 */
         val totalMs: Long,
+        /**
+         * 其中花在**内核调用**上的毫秒数（S181）。
+         *
+         * 单独拆出来是为了能回答「慢在 Rust 还是慢在 Kotlin 解码」——
+         * 2026-12-06 实测：同一份 71 节点的库，Mac 上 Rust 是 8ms / 169KB JSON，
+         * 手机上端到端却要 17~24s。只有把两段分开计时，才知道该查哪边。
+         */
+        val nativeMs: Long = 0,
+        /** ≥0 时表示内核自己测的读+解析毫秒。 */
+        val coreMs: Long = -1,
+        /** coreMs 里的读盘部分（判断「盘慢」还是「解析慢」）。 */
+        val coreReadMs: Long = -1,
+        val coreParseMs: Long = -1,
     )
 
     /**
@@ -54,7 +74,23 @@ object CoreSnapshot {
         if (CoreBridge.loadError != null) return null
         val t0 = System.currentTimeMillis()
         val raw = CoreBridge.snapshot(dir.absolutePath) ?: return null
+        val tNative = System.currentTimeMillis() - t0
         if (raw.startsWith("ERR:")) return null
+        return decode(raw, tNative, totalMs = System.currentTimeMillis() - t0)
+    }
+
+    /**
+     * 把一份内核 JSON 解成领域模型（S181）。
+     *
+     * 单独开这个口子是为了**磁盘快照缓存**：缓存里存的就是内核原样输出，
+     * 命中时跳过 JNI 与读盘，直接走这里。解码路径只有这一份——缓存与本轮
+     * 解析不可能解出两种结果。
+     */
+    fun decode(
+        raw: String,
+        nativeMs: Long = 0,
+        totalMs: Long = 0,
+    ): Result? {
         val w = runCatching { json.decodeFromString<Wire>(raw) }.getOrNull() ?: return null
         // 空标题节点是「图上出现一个空胶囊」的唯一来源（S47）。出现时必须留痕：
         // 界面会用「（未命名）」兜住它，但**数据坏了这件事不能只靠占位名掩盖**。
@@ -70,13 +106,18 @@ object CoreSnapshot {
             )
         }
         return Result(
+            raw = raw,
             nodes = w.nodes,
             errors = w.errors,
             files = w.files,
             conflicts = w.conflicts,
             duplicates = w.duplicates,
             skippedJunk = w.skippedJunk,
-            totalMs = System.currentTimeMillis() - t0,
+            totalMs = totalMs,
+            nativeMs = nativeMs,
+            coreMs = w.stats.ms,
+            coreReadMs = w.stats.readMs,
+            coreParseMs = w.stats.parseMs,
         )
     }
 }

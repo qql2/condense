@@ -1390,8 +1390,15 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     // S59：**不能是 rememberCoroutineScope()**。切 tab 时 Pager 把这页从组合里摘掉，
     // Composable 的 scope 跟着取消，提取就成了半截。交给进程级的 ExtractRunner。
     val scope = ExtractRunner.scope
-    // 用库路径做 key：切库之后材料列表必须重读，否则显示的是上一个库的原材料
-    var list by remember(libraryKey) { mutableStateOf(Materials.list(ctx)) }
+    // 用库路径做 key：切库之后材料列表必须重读，否则显示的是上一个库的原材料。
+    //
+    // S181：**不能在组合里同步读**。`Materials.list` 走 JNI op 读 `raw/`，
+    // 在 MediaProvider 忙的时候一次要几百毫秒到几秒；而它原来写在 remember 的
+    // 初始化里 —— 每次这页被 Pager 组合出来，主线程就卡在那儿。真机 ANR 堆栈
+    // （2026-12-06 23:41）= 主线程卡在 CoreBridge.nativeOp → materialList。
+    // 现在初值给空表，进组合后异步读，回来再换。
+    var list by remember(libraryKey) { mutableStateOf(emptyList<CoreOps.Material>()) }
+    val loadScope = rememberCoroutineScope()
     var busy by ExtractRunner.busyState
     // S49：提取一篇要等 2~3 分钟，屏幕一灭 App 就退到后台，长连接容易被系统回收。
     // 只在提取/导入期间保持常亮，结束立刻放开——这是 App 自己的窗口属性，
@@ -1462,8 +1469,12 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     ) { /* 拒绝就拒绝，不二次打扰 */ }
 
     fun refresh() {
-        list = Materials.list(ctx)
+        loadScope.launch {
+            val l = withContext(Dispatchers.IO) { Materials.list(ctx) }
+            list = l
+        }
     }
+    LaunchedEffect(libraryKey) { refresh() }
 
     // 从后台回来时重读一次（S60）。提取可能整炉都在后台跑完，
     // 那期间的 refresh() 用户没看见；回来时 Activity 只是 resume，
@@ -2082,7 +2093,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         if (busy || ExtractRunner.running()) return@LaunchedEffect
         val pending = ExtractCheckpointStore.pending(ctx.filesDir)
         if (pending.isEmpty()) return@LaunchedEffect
-        val now = Materials.list(ctx)
+        val now = withContext(Dispatchers.IO) { Materials.list(ctx) }
         var target: Pair<CoreOps.Material, ExtractCheckpoint>? = null
         for (cp in pending) {
             val m = now.firstOrNull { it.name == cp.material }
