@@ -309,3 +309,33 @@ class AgentToolsTest {
         assertNull(AgentTools.runRead("stmt.absorb", emptyMap(), emptyList()))
     }
 }
+
+/// S171：Agent 一次拿全孤立节点，避免逐个 node.read 耗尽 6 步。
+class AgentBatchAuditTest {
+    private fun n(title: String, stmt: String, edges: List<Edge> = emptyList()) = CondenseNode(
+        title = title,
+        statements = listOf(Statement(stmt, "$title-s1")),
+        edges = edges,
+    )
+
+    @Test
+    fun `audit一次给出孤立节点陈述和全库标题`() {
+        val out = AgentTools.runRead(
+            "graph.audit", mapOf("scope" to "isolated"),
+            listOf(n("甲", "甲使用乙。"), n("乙", "乙是工具。")),
+        )
+        assertNotNull(out)
+        assertTrue("要有甲的陈述：$out", out!!.contains("甲使用乙"))
+        assertTrue("要有全库标题：$out", out.contains("全库标题"))
+        assertTrue("要有乙的标题：$out", out.contains("乙"))
+    }
+
+    @Test
+    fun `edges一次列出类型与noteId`() {
+        val a = n("甲", "甲使用乙。", listOf(Edge(type = "Use", to = "乙", noteId = "e-1", noteText = "甲使用乙")))
+        val out = AgentTools.runRead("graph.edges", emptyMap(), listOf(a, n("乙", "乙是工具。")))
+        assertNotNull(out)
+        assertTrue("要带类型：$out", out!!.contains("--Use-->"))
+        assertTrue("要带 noteId：$out", out.contains("noteId=e-1"))
+    }
+}

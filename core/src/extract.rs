@@ -77,6 +77,9 @@ pub const EXTRACTION_SYSTEM_PROMPT: &str = r#"你是知识图谱编译引擎（�
    - "ai_inferred"：材料里没有、来自你的训练知识。citations 必须为空数组。这类陈述要克制，宁缺毋滥。
 3. 边的 type 只能是五类之一：Base（概念基础）/ Child（上下级）/ Use（使用）/ Mention（提及）/ Contradicts（矛盾）。
    note 必须用一句话说清这两个概念具体是什么关系，禁止「两者相关」「有关联」这类空话——写不出具体关系就别建这条边。
+   3.5 **边覆盖率（硬要求）**：除了材料里完全独立、不与其他任何概念发生关系的概念，每个节点至少要有 1 条边。
+   你的某条陈述如果提到了另一个节点（「A 使用 B」「A 属于 B」「A 与 B 相反」），edges 里必须有一条对应关系；
+   只把关系写进陈述、不建边，等于图上留下孤立节点。输出前自检：扫一遍 nodes，凡是与其他概念有明确关系的，edges 里都要有它。
 4. 不许编造材料里没有的引文。line 是该句在原文件中的行号（原文带行号提供）。
 5. 只输出符合 schema 的 JSON。
 6. 粒度（图谱好不好用全看这一条，违反即废品）：
@@ -337,8 +340,12 @@ pub fn loose_object(content: &str) -> Result<String, String> {
 /// 「解析成功、0 个节点」这种最难查的静默失败（S126）。
 fn looks_like_extraction(obj: &str) -> bool {
     let Ok(v) = parse_json(obj) else { return false };
-    v.get("nodes").and_then(|x| x.as_arr()).is_some()
-        || v.get("edges").and_then(|x| x.as_arr()).is_some()
+    // S170：网关/模型换字段名是常态。实测有整篇回 `concepts` 而不是 `nodes`
+    // （2026-12-04 09:45，直接导致「没切出任何节点」）。形状判定必须认别名，
+    // 否则内核会把它当成「说明里的假对象」丢掉。
+    ["nodes", "concepts", "edges", "relations", "links"]
+        .iter()
+        .any(|k| v.get(k).and_then(|x| x.as_arr()).is_some())
 }
 
 /// 从 `{` 起做括号配平，配平到 0 就切出这个对象。字符串里的括号与转义引号都不算结构。
@@ -473,7 +480,9 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
     // 实测三篇共 170 条边，70 条（41%）因为只认 title 被判悬空——它们写的全是 id。
     // 这里先建 id → title 的映射，解析边时先把 id 换回 title。
     let mut id_to_title: BTreeMap<String, String> = BTreeMap::new();
-    if let Some(arr) = obj.get("nodes").and_then(|v| v.as_arr()) {
+    // S170：顶层 `concepts` 是 `nodes` 的常见别名（实测 2026-12-04 09:45）。
+    let node_arr = obj.get("nodes").or_else(|| obj.get("concepts"));
+    if let Some(arr) = node_arr.and_then(|v| v.as_arr()) {
         for (i, n) in arr.iter().enumerate() {
             let ctx = format!("{src_file} nodes[{i}]");
             let Some(title) = n.get("title").and_then(|x| x.as_str()) else {
@@ -487,7 +496,10 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
                 }
             }
             let mut statements = Vec::new();
-            if let Some(ss) = n.get("statements").and_then(|v| v.as_arr()) {
+            // S170：节点正文的键也可能是 `content`（实测第二段回复整篇这么写，
+            // 导致 2 个节点被当成空壳跳过、4 条边悬空）。只在它是数组时认。
+            let stmt_arr = n.get("statements").or_else(|| n.get("content"));
+            if let Some(ss) = stmt_arr.and_then(|v| v.as_arr()) {
                 for (j, s) in ss.iter().enumerate() {
                     let sctx = format!("{ctx} statements[{j}]");
                     // S80：kind 是**出处标记**，不是内容。模型漏这个字段是常态
@@ -552,7 +564,12 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
             .cloned()
             .unwrap_or_else(|| v.to_string())
     };
-    if let Some(arr) = obj.get("edges").and_then(|v| v.as_arr()) {
+    // S170：边的容器名也认 `relations` / `links`；字段则是 type / relation / kind。
+    let edge_arr = obj
+        .get("edges")
+        .or_else(|| obj.get("relations"))
+        .or_else(|| obj.get("links"));
+    if let Some(arr) = edge_arr.and_then(|v| v.as_arr()) {
         for (i, e) in arr.iter().enumerate() {
             let ctx = format!("{src_file} edges[{i}]");
             // S52：模型经常把 from/to 写成 source/target。
@@ -563,7 +580,11 @@ pub fn parse_extraction(content: &str, src_file: &str) -> Result<(Vec<RawNode>, 
                 .or_else(|| e.get("source").and_then(|x| x.as_str()));
             let to = e.get("to").and_then(|x| x.as_str())
                 .or_else(|| e.get("target").and_then(|x| x.as_str()));
-            let etype = e.get("type").and_then(|x| x.as_str());
+            let etype = e
+                .get("type")
+                .or_else(|| e.get("relation"))
+                .or_else(|| e.get("kind"))
+                .and_then(|x| x.as_str());
             let (Some(from), Some(to), Some(etype)) = (from, to, etype) else {
                 skip(format!("{ctx} 缺 from/to/type（也没有 source/target），跳过"));
                 continue;
@@ -1200,6 +1221,100 @@ impl NodeStore {
     /// 于是两边对不上，整篇的边全被判成悬空丢掉 —— 用户看到的就是「一条关系都没有」。
     /// 所以精确没命中时，再按「去掉末尾括号补充」找一次；**但只有唯一候选才用**，
     /// 去掉括号后撞名的宁可记悬空，也不能把关系挂到错的节点上。
+    /// S170：模型漏边时的确定性兜底。
+    ///
+    /// 真机现场（2026-12-04 23:59 那炉）：69 个节点只给了 28 条边，41 个孤立；
+    /// 其中不少节点的陈述里明明写了「X 使用 Y」「X 属于 Y」。提示词已经加了边覆盖率
+    /// 硬要求，但模型仍可能漏。这里只对**完全没有任何边**的节点做一次保守补边：
+    /// 陈述里出现另一个节点的标题（归一化后逐字包含）→ 补一条 Mention。
+    /// 只补一条、只补孤立节点，不猜方向、不改模型已给的边；真正独立的概念仍然孤立。
+    pub fn complete_isolated_edges(&mut self, only_titles: &[String]) {
+        use std::collections::HashSet;
+        let only: HashSet<String> = only_titles.iter().map(|t| normalize_name(t)).collect();
+        let mut connected: HashSet<String> = HashSet::new();
+        for e in &self.raw_edges {
+            connected.insert(normalize_name(&e.from));
+            connected.insert(normalize_name(&e.to));
+        }
+        for n in self.nodes.values() {
+            for e in &n.edges {
+                connected.insert(normalize_name(&e.to));
+            }
+        }
+        // 先做快照，避免边遍历 nodes 边改 raw_edges 的借用冲突。
+        let snapshot: Vec<(String, String, Vec<String>)> = self
+            .nodes
+            .iter()
+            .filter(|(k, _)| only.contains(*k))
+            .map(|(k, n)| {
+                (
+                    k.clone(),
+                    n.title.clone(),
+                    n.statements.iter().map(|s| normalize_name(&s.text)).collect(),
+                )
+            })
+            .collect();
+        let by_key: std::collections::BTreeMap<String, (String, Vec<String>)> = snapshot
+            .iter()
+            .map(|(k, t, texts)| (k.clone(), (t.clone(), texts.clone())))
+            .collect();
+        let mut additions: Vec<RawEdge> = Vec::new();
+        for (key, title, texts) in &snapshot {
+            if connected.contains(key) {
+                continue;
+            }
+            let own = normalize_name(title);
+            let mut hit: Option<(String, String, String)> = None; // from, to, note
+            // ① 本节点的陈述提到别人 → 本节点 → 别人
+            if own.chars().count() >= 3 {
+                for (ok, (ot, _)) in &by_key {
+                    if ok == key {
+                        continue;
+                    }
+                    let target = normalize_name(ot);
+                    if target.chars().count() < 3 {
+                        continue;
+                    }
+                    if texts.iter().any(|t| t.contains(&target)) {
+                        hit = Some((
+                            title.clone(),
+                            ot.clone(),
+                            format!("「{}」的陈述提到「{}」（自动补边）", title, ot),
+                        ));
+                        break;
+                    }
+                }
+            }
+            // ② 别人提到本节点 → 别人 → 本节点
+            if hit.is_none() && own.chars().count() >= 3 {
+                for (ok, (ot, otexts)) in &by_key {
+                    if ok == key {
+                        continue;
+                    }
+                    if otexts.iter().any(|t| t.contains(&own)) {
+                        hit = Some((
+                            ot.clone(),
+                            title.clone(),
+                            format!("「{}」的陈述提到「{}」（自动补边）", ot, title),
+                        ));
+                        break;
+                    }
+                }
+            }
+            if let Some((from, to, note)) = hit {
+                additions.push(RawEdge {
+                    from,
+                    to,
+                    etype: "Mention".into(),
+                    note,
+                    src: "auto".into(),
+                });
+                connected.insert(key.clone());
+            }
+        }
+        self.raw_edges.extend(additions);
+    }
+
     pub fn apply_edges(&mut self) {
         let edges = std::mem::take(&mut self.raw_edges);
         let model = self.edge_model.clone();
@@ -1334,6 +1449,8 @@ pub fn process_content(
         }
     }
     store.raw_titles.clear();
+    // S170：只给**本篇动过的节点**补漏边，避免把库里其他历史孤立节点一起改掉。
+    store.complete_isolated_edges(&titles);
     Ok(Processed { nodes: count, titles, skipped })
 }
 

@@ -40,6 +40,12 @@ object AppPrefs {
     private const val K_FINE_DRAFT = "fine_draft"
     private const val K_COPY_SOURCE = "copy_with_source"
     private const val K_COPY_HISTORY = "copy_with_history"
+    private const val K_AGENT_STEPS = "agent_max_steps"
+    private const val K_AGENT_AUDIT_NODES = "agent_audit_nodes"
+    private const val K_AGENT_AUDIT_STMTS = "agent_audit_statements"
+    private const val K_AGENT_LIST = "agent_list_limit"
+    private const val K_AGENT_OBSERVE = "agent_observe_chars"
+    private const val K_AGENT_TOOL_RESULT = "agent_tool_result_chars"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -232,4 +238,26 @@ object AppPrefs {
     fun setCopyWithHistory(ctx: Context, on: Boolean) {
         p(ctx).edit().putBoolean(K_COPY_HISTORY, on).apply()
     }
+
+    /* ── Agent 上限（S171）：0 = 不限 ── */
+
+    // 以前这些是硬编码的 6 步 / 8 条 / 200 条，长任务在出提案前就把步数用完了。
+    // 现在全部可由用户改；0 表示不限，由用户自己承担 token 成本。
+    fun agentMaxSteps(ctx: Context): Int = p(ctx).getInt(K_AGENT_STEPS, 0)
+    fun setAgentMaxSteps(ctx: Context, v: Int) = p(ctx).edit().putInt(K_AGENT_STEPS, v.coerceAtLeast(0)).apply()
+
+    fun agentAuditNodes(ctx: Context): Int = p(ctx).getInt(K_AGENT_AUDIT_NODES, 0)
+    fun setAgentAuditNodes(ctx: Context, v: Int) = p(ctx).edit().putInt(K_AGENT_AUDIT_NODES, v.coerceAtLeast(0)).apply()
+
+    fun agentAuditStatements(ctx: Context): Int = p(ctx).getInt(K_AGENT_AUDIT_STMTS, 0)
+    fun setAgentAuditStatements(ctx: Context, v: Int) = p(ctx).edit().putInt(K_AGENT_AUDIT_STMTS, v.coerceAtLeast(0)).apply()
+
+    fun agentListLimit(ctx: Context): Int = p(ctx).getInt(K_AGENT_LIST, 0)
+    fun setAgentListLimit(ctx: Context, v: Int) = p(ctx).edit().putInt(K_AGENT_LIST, v.coerceAtLeast(0)).apply()
+
+    fun agentObserveChars(ctx: Context): Int = p(ctx).getInt(K_AGENT_OBSERVE, 0)
+    fun setAgentObserveChars(ctx: Context, v: Int) = p(ctx).edit().putInt(K_AGENT_OBSERVE, v.coerceAtLeast(0)).apply()
+
+    fun agentToolResultChars(ctx: Context): Int = p(ctx).getInt(K_AGENT_TOOL_RESULT, 0)
+    fun setAgentToolResultChars(ctx: Context, v: Int) = p(ctx).edit().putInt(K_AGENT_TOOL_RESULT, v.coerceAtLeast(0)).apply()
 }

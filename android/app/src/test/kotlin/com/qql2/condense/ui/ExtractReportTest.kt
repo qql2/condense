@@ -524,3 +524,31 @@ class ExtractReportTest {
         assertFalse("不许把这些算成失败或丢失：$s", s.contains("失败"))
     }
 }
+
+/// S170：后台等前台超时走 Stopped 但不是用户点停（cancelled=false）。
+/// 以前会落到「提取完成 / 完成 0 篇」，和「无节点、未提取」自相矛盾。
+class ExtractAbortNoticeTest {
+    @Test
+    fun `后台超时中止不能说成提取完成`() {
+        val run = ExtractRun(
+            total = 1,
+            index = 0,
+            stopped = listOf("a.md：在后台等回到前台超过 10 分钟，已中止"),
+            stoppedIdx = listOf(0),
+            finished = true,
+            cancelled = false,
+        )
+        val (title, text) = extractFinishNotice(run)
+        assertEquals("提取已中止", title)
+        assertTrue("要说清一篇没完成：$text", text.contains("完成 0 / 1 篇"))
+        assertTrue("材料仍是未提取：$text", text.contains("材料仍算未提取"))
+    }
+
+    @Test
+    fun `中止的摘要不写成完成`() {
+        val t = ExtractTally().stop("a.md", "等前台超时")
+        val s = extractSummary(t, cancelled = false)
+        assertTrue("必须写已中止：$s", s.contains("已中止"))
+        assertTrue("必须说仍可重提/续跑：$s", s.contains("未提取"))
+    }
+}

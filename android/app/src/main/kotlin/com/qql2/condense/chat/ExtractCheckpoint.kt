@@ -49,6 +49,13 @@ data class ExtractCheckpoint(
     val attempt: Int = 0,
     /** 最近一次写入时间。 */
     val at: Long = 0,
+    /**
+     * 用户主动停止 / 切库中断过的断点不许被通知栏自动续跑（S169）。
+     * 后台被系统掐断、进程被杀留下的断点这里仍是 false——那种才该自动接上。
+     */
+    val paused: Boolean = false,
+    /** 冷启动自动续跑已经试过几次。到 3 次就标 paused，避免每次开 App 都扣一次钱。 */
+    val autoTries: Int = 0,
 ) {
     val nodeCount: Int get() = nodes.size
     val isEmpty: Boolean get() = nodes.isEmpty() && edges.isEmpty()
@@ -115,6 +122,31 @@ object ExtractCheckpointStore {
             // rename 真失败了才退化；退化也不先删原文件（宁可多留一个 tmp）
             runCatching { f.writeText(body) }
             tmp.delete()
+        }
+    }
+
+    /**
+     * 可被通知栏恢复的断点（S169）。
+     *
+     * 只要「有内容、不是用户喊停的」就算。srcHash 空的老断点也收——那是升级前的
+     * 格式，自动续跑前还会用当前正文重新算 hash 对不上就作废，不会串库。
+     */
+    fun pending(filesDir: File): List<ExtractCheckpoint> = runCatching {
+        (dir(filesDir).listFiles() ?: emptyArray())
+            .filter { it.isFile && it.name.endsWith(".json") }
+            .mapNotNull { f -> runCatching { json.decodeFromString<ExtractCheckpoint>(f.readText()) }.getOrNull() }
+            // 只认 24h 内的断点：几天前的半截活不该在用户正常打开 App 时突然扣钱续跑。
+            .filter { !it.isEmpty && !it.paused && it.at >= System.currentTimeMillis() - 24 * 3600_000L }
+            .sortedByDescending { it.at }
+    }.getOrDefault(emptyList())
+
+    /** 用户主动停止：留下断点但当次不再自动续跑（手动点提取仍然会接着跑）。 */
+    fun markPaused(filesDir: File, material: String) {
+        runCatching {
+            val f = file(filesDir, material)
+            if (!f.isFile) return@runCatching
+            val cp = json.decodeFromString<ExtractCheckpoint>(f.readText())
+            save(filesDir, cp.copy(paused = true))
         }
     }
 

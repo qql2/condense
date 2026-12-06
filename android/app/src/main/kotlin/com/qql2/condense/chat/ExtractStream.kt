@@ -158,8 +158,35 @@ class ExtractStream(
             val round = attempt
             // 每轮一个「轮次号」：把 ChatApi 内部的尝试次数也编进去，
             // 这样**任何一次重发**都会让 attempt 变化，UI 那边就知道该清缓冲了。
-            val emit: (ChatDelta) -> Unit = { d -> onDelta(d.copy(attempt = round * 100 + d.attempt)) }
+            //
+            // S169：流式期间也要**周期性落断点**。以前只在「这一轮失败/截断」时才写盘，
+            // 进程被系统杀掉时最后一轮一个节点都没存——冷启动再回来只能从零重跑。
+            // 现在每收到约 1.2k 字、且距上次写盘 ≥1.5s，就从半截 JSON 里捞完整节点落盘。
+            // 只写完整节点，半截的那个留到下一帧；写盘是原子覆盖，重复写不会产生副本。
+            val streamBuf = StringBuilder()
+            var lastCkptAt = 0L
+            var lastCkptLen = 0
+            val emit: (ChatDelta) -> Unit = { d ->
+                if (d.kind == ChatDelta.Kind.TEXT) streamBuf.append(d.chunk)
+                val now = System.currentTimeMillis()
+                if (streamBuf.length - lastCkptLen >= 1_200 && now - lastCkptAt >= 1_500) {
+                    lastCkptAt = now
+                    val got = PartialJson.salvage(streamBuf.toString())
+                    if (!got.isEmpty) {
+                        cp = absorb(cp, got, attempt)
+                        onCheckpoint(cp)
+                        lastCkptLen = streamBuf.length
+                    }
+                }
+                onDelta(d.copy(attempt = round * 100 + d.attempt))
+            }
             val askUser = if (cp.isEmpty) user else resumeUser(user, cp)
+            if (!cp.isEmpty) {
+                // S169：续跑证据。只记数目，不记正文，避免 diag.log 膨胀。
+                Diagnostics.append(
+                    "extract 续跑：第 $attempt 轮带 ${cp.nodeCount} 节点 / ${cp.edges.size} 边",
+                )
+            }
 
             when (val r = call(system, askUser, emit)) {
                 is ChatResult.Ok -> {
@@ -246,9 +273,17 @@ class ExtractStream(
                         // 清场由 UI 负责（收到帧就清）。
                         if (!back) {
                             onHold("")
-                            // 用户没回来、或者中途喊了停：留着断点，下次接着来。
-                            return Outcome.Stopped(
-                                "已停止（等回到前台时被叫停）", attempt, cp.nodeCount, inTok, outTok,
+                            // 用户中途喊停 = Stopped；只是等前台超时 = Failed。
+                            // 后者以前也走 Stopped，导致通知把「0 节点中止」写成「提取完成」
+                            // （2026-12-04 10:03 现场）。断点都保留，下次都能接。
+                            if (shouldStop()) {
+                                return Outcome.Stopped(
+                                    "已停止（等回到前台时被叫停）", attempt, cp.nodeCount, inTok, outTok,
+                                )
+                            }
+                            return Outcome.Failed(
+                                "在后台等回到前台超过 10 分钟，已中止；断点保留，下次提取可续",
+                                attempt, cp.nodeCount, inTok, outTok,
                             )
                         }
                     }

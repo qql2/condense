@@ -44,6 +44,12 @@ object ExtractRunner {
     val busyState = mutableStateOf(false)
     val runState = mutableStateOf<ExtractRun?>(null)
     val showState = mutableStateOf(false)
+    /**
+     * S169：用户从通知栏点回来。冷启动时 onCreate 拿到 intent，热启动时 onNewIntent
+     * 拿到同一个 extra，都在这里立标志；真正续跑由数据页的 LaunchedEffect 消费。
+     * 不用直接调 runExtract——它是 Composable 里的局部函数，Activity 够不着。
+     */
+    val resumeRequested = mutableStateOf(false)
     val jobState = mutableStateOf<Job?>(null)
     val apiState = mutableStateOf<ChatApi?>(null)
 

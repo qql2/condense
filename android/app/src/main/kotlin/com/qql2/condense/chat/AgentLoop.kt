@@ -431,10 +431,14 @@ object AgentProtocol {
  */
 object AgentLoop {
 
-    /** 一次任务里最多几轮工具调用。6 轮足够"概览 → 搜 → 读 → 再读 → 收尾"。 */
+    /**
+     * 旧默认值（6 轮），只留给测试与文档对照。运行时用 [AgentLimits.maxSteps]：
+     * 默认 0 = 不限，设置页可改。6 轮只够"概览 → 搜 → 读 → 再读 → 收尾"，
+     * 真机查 5 个孤立节点时读到第 3 个就没了。
+     */
     const val MAX_STEPS = 6
 
-    /** 累计观察字符上限。不是模型能力限制，是上下文预算——超了就开始丢早期证据。 */
+    /** 旧默认观察预算；运行时用 [AgentLimits.observeChars]，0 = 不限。 */
     const val MAX_OBSERVE_CHARS = 12_000
 
     /** 停止原因，UI 要按它给不同文案（"到步数上限"和"做完了"不能长得一样）。 */
@@ -447,10 +451,16 @@ object AgentLoop {
      * @param calls 本轮模型给出的调用数（0 = 它选择收尾）
      * @param seenChars 累计观察字符
      */
-    fun stopReason(step: Int, calls: Int, seenChars: Int): Stop? = when {
+    fun stopReason(
+        step: Int,
+        calls: Int,
+        seenChars: Int,
+        maxSteps: Int = AgentLimits.maxSteps,
+        maxObserveChars: Int = AgentLimits.observeChars,
+    ): Stop? = when {
         calls == 0 -> Stop.DONE
-        step >= MAX_STEPS -> Stop.STEP_LIMIT
-        seenChars >= MAX_OBSERVE_CHARS -> Stop.BUDGET
+        maxSteps > 0 && step >= maxSteps -> Stop.STEP_LIMIT
+        maxObserveChars > 0 && seenChars >= maxObserveChars -> Stop.BUDGET
         else -> null
     }
 
@@ -488,8 +498,8 @@ object AgentLoop {
         reason.contains("思考") || reason.contains("thinking", ignoreCase = true)
 
     /** 步数上限的收尾话术：让模型知道为什么停，它才会把已有结论收好而不是硬编。 */
-    fun stopNote(reason: Stop): String = when (reason) {
-        Stop.STEP_LIMIT -> "（已达到本轮工具调用上限 ${MAX_STEPS} 步，请基于已有结果直接给结论）"
+    fun stopNote(reason: Stop, maxSteps: Int = AgentLimits.maxSteps): String = when (reason) {
+        Stop.STEP_LIMIT -> "（已达到本轮工具调用上限 ${maxSteps.coerceAtLeast(0)} 步，请基于已有结果直接给结论）"
         Stop.BUDGET -> "（上下文快满了，请基于已有结果直接给结论，不要再调工具）"
         Stop.DONE -> ""
     }

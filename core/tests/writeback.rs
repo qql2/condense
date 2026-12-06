@@ -1607,3 +1607,20 @@ fn 并发口述_八条各写各的_一条都不丢() {
     }
     fs::remove_dir_all(std::sync::Arc::try_unwrap(dir).unwrap()).unwrap();
 }
+
+/// S171：同一 (type,to) 不能重复加。Agent 批量提案里两条相同，逐条落盘会变成双份。
+#[test]
+fn 加边_重复的同类同目标要拒绝() {
+    let dir = make_node("加边去重");
+    make_pointer(&dir, "去重目标", "加边去重");
+    add_edge(&dir, "加边去重", "去重目标", "Use", "第一次。", "qql2").unwrap();
+    let e = add_edge(&dir, "加边去重", "去重目标", "Use", "第二次。", "qql2").unwrap_err();
+    assert!(e.0.contains("已经有"), "得到: {}", e.0);
+    let n = load(&dir, "加边去重");
+    assert_eq!(
+        1,
+        n.edges.iter().filter(|e| e.r#type == "Use" && e.to == "去重目标").count(),
+        "同类同目标只能一条"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -96,6 +96,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
+import com.qql2.condense.chat.AgentLimits
+import com.qql2.condense.chat.ExtractCheckpointStore
 import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.Baseline
 import com.qql2.condense.data.ConflictResolver
@@ -178,6 +180,9 @@ class MainActivity : ComponentActivity() {
     private fun handleOpenExtract(i: Intent?) {
         if (i?.getBooleanExtra(ExtractService.EXTRA_OPEN_EXTRACT, false) == true) {
             ExtractRunner.showState.value = true
+            // S169：进程被杀后旧连接必然已断，续不了那条流；能从盘上断点接着来。
+            // 只是请求恢复，不在这里新建请求——页面组合后按断点状态决定要不要续。
+            ExtractRunner.resumeRequested.value = true
         }
     }
 
@@ -211,8 +216,16 @@ class MainActivity : ComponentActivity() {
         // 诊断流水账落在私有目录：vivo 那类 ROM 会把第三方应用的 logcat 全部吞掉，
         // 没有它就只能靠「感觉慢不慢」。放在 setContent 之前，越早开始记越好。
         Diagnostics.init(filesDir)
+        AgentLimits.load(this)
         installImeGuard()
         handleOpenExtract(intent)
+        // S169：进程被杀后前台服务通知也会被系统清掉，用户只能从桌面图标进。
+        // 所以冷启动也扫一次盘上断点：有就切到数据页并发起续跑，不再只依赖通知 Intent。
+        // 用户主动停止的断点带 paused，不会被这里自动续（见 ExtractCheckpointStore.pending）。
+        if (runCatching { ExtractCheckpointStore.pending(filesDir).isNotEmpty() }.getOrDefault(false)) {
+            runCatching { AppPrefs.setLastScreen(this, "DATA") }
+            ExtractRunner.resumeRequested.value = true
+        }
         enableEdgeToEdge()
         // 全面屏（S69）：把窗口铺进挖孔/刘海区域。
         //

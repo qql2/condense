@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use crate::extract::{now_shanghai, shanghai_in_hours, slug};
+use crate::extract::{normalize_name, now_shanghai, shanghai_in_hours, slug};
 use crate::fsutil::atomic_write;
 use crate::node_file::{
     read_node, title_to_filename, write_node, Actor, BuiltEntry, CondenseNode, Edge, Footnote,
@@ -1698,6 +1698,15 @@ pub fn add_edge(
     }
 
     let (p, mut node) = load_node(dir, from)?;
+    // S171：同一条边（type + to）只能有一条。真机实测 Agent 一次提 6 条，
+    // 其中两条完全相同，逐条落盘时互不可见，结果同一节点出现两条 Use→医保码。
+    if node.edges.iter().any(|e| {
+        e.r#type == edge_type && normalize_name(&e.to) == normalize_name(to)
+    }) {
+        return Err(NodeFileError(format!(
+            "「{from}」已经有 {edge_type} →「{to}」这条关系，不重复添加"
+        )));
+    }
     let note_id = next_edge_note_id(&node);
     node.edges.push(Edge {
         r#type: edge_type.to_string(),

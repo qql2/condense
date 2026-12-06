@@ -36,6 +36,8 @@ data class ExtractTally(
     val redundant: Int = 0,
     val doneNames: List<String> = emptyList(),
     val failed: List<String> = emptyList(),
+    /** S170：被中止（后台等前台超时）的篇。不是用户点停，也不是失败。 */
+    val stopped: List<String> = emptyList(),
 ) {
     /** 这一炉动过的节点数（新增 + 合并进已有）。 */
     val touched: Int get() = nodesNew + nodesMerged
@@ -59,6 +61,10 @@ data class ExtractTally(
 
     fun fail(name: String, why: String): ExtractTally =
         copy(failed = failed + "$name：$why")
+
+    /** 中止不是失败：留在未提取队列里，断点也保留。 */
+    fun stop(name: String, why: String): ExtractTally =
+        copy(stopped = stopped + "$name：$why")
 }
 
 /*
@@ -150,6 +156,10 @@ fun noEdgeReason(skipped: Int, dangling: Int, dup: Int): String? = when {
 fun extractSummary(t: ExtractTally, cancelled: Boolean): String {
     val done = t.doneNames.size
     if (cancelled) return "已停止：完成 $done 篇，失败 ${t.failed.size} 篇"
+    // S170：后台等前台超时是中止，不是完成。材料仍在未提取队列，断点保留。
+    if (done == 0 && t.stopped.isNotEmpty()) {
+        return "已中止：${t.stopped.first()}；材料仍算未提取，可回前台重提或续跑"
+    }
     if (done == 0 && t.failed.isNotEmpty()) {
         return if (t.failed.size == 1) {
             "提取失败：${t.failed.first()}"
@@ -267,6 +277,11 @@ fun extractFinishNotice(run: ExtractRun): Pair<String, String> = when {
     run.failed.isNotEmpty() ->
         "提取完成（${run.failed.size} 篇失败）" to
             "完成 ${run.done} / ${run.total} 篇 · ${run.failed.first().take(90)}"
+    // S170：后台等前台超时走 Stopped，以前会落到最后的「提取完成」，
+    // 用户看到「完成 0/1 篇」但没有任何节点。中止必须单独说。
+    run.stopped.isNotEmpty() ->
+        "提取已中止" to
+            "完成 ${run.done} / ${run.total} 篇，已中止 ${run.stopped.size} 篇；材料仍算未提取，可重提"
     else -> "提取完成" to "完成 ${run.done} / ${run.total} 篇"
 }
 

@@ -1781,6 +1781,13 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         val srcHash = ExtractCheckpointStore.hashOf(srcText)
                         val ckpt = ExtractCheckpointStore.load(ctx.filesDir, m.name, srcHash)
                             ?: ExtractCheckpoint(material = m.name, srcHash = srcHash)
+                        if (!ckpt.isEmpty) {
+                            // S169：进程被杀/后台超时后从盘上接着跑，日志要能证明
+                            // 「这一轮不是从零开始」——否则只能靠节点数猜。
+                            Diagnostics.append(
+                                "extract 断点载入：${ckpt.nodeCount} 节点 / ${ckpt.edges.size} 边 · ${m.name}",
+                            )
+                        }
                         val runner = ExtractStream(
                             call = { system, userText, onDelta ->
                                 api.complete(
@@ -1931,14 +1938,19 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             "这一篇还没收到完整内容，下次提取从头再来"
                         }
                         extract = stopOne(extract, i, m.name, why)
+                        tally = tally.stop(m.name, why)
                         ExtractRunner.notifTitle = "已停止"
                         pushNotif(why)
                         // 切库等硬中断：断点**不能**带过去——
                         // 那一炉读的是旧库的料，带过去就是串库。
                         if (ExtractRunner.abortRequested) {
                             ExtractCheckpointStore.clear(ctx.filesDir, m.name)
+                        } else if (ExtractRunner.stopRequested) {
+                            // S169：用户自己喊停 ≠ 后台被掐。断点留着，但通知栏
+                            // 点回来不能自作主张再发一次（那是在用户说停之后又扣钱）。
+                            ExtractCheckpointStore.markPaused(ctx.filesDir, m.name)
                         }
-                        // 断点**留着**（只有成功落盘时才清）
+                        // 后台超时 / 等前台超时留下的断点不 paused，通知栏可续。
                         continue
                     }
                     if (outcome is ExtractStream.Outcome.Failed) {
@@ -1965,8 +1977,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         continue
                     }
                     val reply = (outcome as ExtractStream.Outcome.Done).content
-                    // 这篇成了 → 断点没用了（留着只会让下次误以为还有半截要补）
-                    ExtractCheckpointStore.clear(ctx.filesDir, m.name)
+                    // S169：断点必须等**落库成功**之后再清（原来清在这里）。
+                    // 真机实测：清掉断点后、out 缓存写完前进程被杀，库里留下 32 个
+                    // 半截节点、材料却回到「未提取」，且没有断点可续——比不续更糟。
+                    // 清断点放到 applied.onSuccess 且 st.nodes > 0 的分支里。
                     extract = extract?.copy(
                         replyChars = reply.length,
                         replyHead = reply.take(4000),
@@ -2005,6 +2019,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             ExtractRunner.notifTitle = "提取出现问题"
                             pushNotif("第 ${i + 1} / ${targets.size} 篇失败：$why")
                         } else {
+                            // S169：到这里节点已经写进库里、out 缓存也已落盘，
+                            // 断点才算完成使命。清早了会在「落库中途被杀」时丢掉续跑资格。
+                            ExtractCheckpointStore.clear(ctx.filesDir, m.name)
                             tally = tally.plus(m.name, st)
                             extract = extract?.copy(
                                 stage = ExtractStage.DONE,
@@ -2085,6 +2102,37 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 isErr = tally.failed.isNotEmpty() || f != null
                 msg = if (f != null) "提取异常终止：$f" else extractSummary(tally, wasCancelled)
             }
+        }
+    }
+
+    // S169：通知栏恢复。旧连接随进程/Activity 销毁已断，续不了那条流；能续的是
+    // 盘上断点里已经收好的节点与边。只在「没有一炉在跑」时发起，重复点通知也
+    // 只会消费一次标志；已提取（out 缓存存在）的断点直接清掉，避免重复写库。
+    LaunchedEffect(ExtractRunner.resumeRequested.value) {
+        if (!ExtractRunner.resumeRequested.value) return@LaunchedEffect
+        ExtractRunner.resumeRequested.value = false
+        if (busy || ExtractRunner.running()) return@LaunchedEffect
+        val pending = ExtractCheckpointStore.pending(ctx.filesDir)
+        if (pending.isEmpty()) return@LaunchedEffect
+        val now = Materials.list(ctx)
+        var target: Pair<CoreOps.Material, ExtractCheckpoint>? = null
+        for (cp in pending) {
+            val m = now.firstOrNull { it.name == cp.material }
+            if (m == null || m.extracted) {
+                ExtractCheckpointStore.clear(ctx.filesDir, cp.material)
+                continue
+            }
+            // 自动续跑最多 3 次：落库一直失败时，不能每次打开 App 都再买一次。
+            if (cp.autoTries >= 3) {
+                ExtractCheckpointStore.markPaused(ctx.filesDir, cp.material)
+                continue
+            }
+            target = m to cp
+            break // 只续最近的一篇，避免一次把整批都重新发出去
+        }
+        target?.let { (m, cp) ->
+            ExtractCheckpointStore.save(ctx.filesDir, cp.copy(autoTries = cp.autoTries + 1))
+            runExtract(listOf(m))
         }
     }
 

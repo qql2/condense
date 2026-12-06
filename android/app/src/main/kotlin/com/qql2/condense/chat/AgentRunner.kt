@@ -156,6 +156,11 @@ object AgentRunner {
         val steps = mutableListOf<AgentStep>()
         val pendings = mutableListOf<AgentPending>()
         val seenProposals = HashSet<String>()
+        // 上限设 0（不限）后，模型可能反复拉同一份 audit/edges。这不是用户要的"多查几轮"，
+        // 是原地打转；同一个只读调用第 3 次出现就停，避免无限烧 token。
+        val seenReadCalls = HashMap<String, Int>()
+        var repeatedRead = false
+        var duplicateRounds = 0
         var finalText = ""
         var error: String? = null
 
@@ -243,9 +248,17 @@ object AgentRunner {
                     }
 
                     val obs = StringBuilder()
+                    var addedProposal = false
+                    var dupProposal = false
                     for (call in reply.calls) {
                         val read = AgentTools.runRead(call.name, call.args, req.nodes)
                         if (read != null) {
+                            val callKey = call.name + "\u0000" + call.args.entries
+                                .sortedBy { it.key }
+                                .joinToString { "${it.key}=${it.value}" }
+                            val n = (seenReadCalls[callKey] ?: 0) + 1
+                            seenReadCalls[callKey] = n
+                            if (n >= 3) repeatedRead = true
                             val st = AgentStep(
                                 name = call.name,
                                 summary = AgentTools.summarize(call.name, call.args),
@@ -263,18 +276,27 @@ object AgentRunner {
                             ) {
                                 is AgentTools.ProposalResult.Ok -> {
                                     val p = pr.proposal
-                                    val key = p.op + "\u0000" + p.title + "\u0000" +
-                                        p.args.entries.sortedBy { it.key }
-                                            .joinToString { "${it.key}=${it.value}" }
+                                    // S171：edge.add 只按 (from,to) 去重，不把 type/note 算进去。
+                                    // 否则模型换一个类型/换一句说明就是"新提案"，会原地打转。
+                                    val key = when (p.op) {
+                                        "edge.add" -> "edge.add\u0000${p.title}\u0000${p.args["to"].orEmpty()}"
+                                        "edge.edit" -> "edge.edit\u0000${p.title}\u0000${p.args["noteId"].orEmpty()}"
+                                        else -> p.op + "\u0000" + p.title + "\u0000" +
+                                            p.args.entries.sortedBy { it.key }
+                                                .joinToString { "${it.key}=${it.value}" }
+                                    }
                                     if (!seenProposals.add(key)) {
+                                        dupProposal = true
                                         obs.append("[这条已经记过了，不要重复提]\n\n")
                                     } else if (req.planOnly) {
+                                        addedProposal = true
                                         val card = AgentPending(p, state = PendingState.PLANNED)
                                         pendings += card
                                         sink.onPending(card)
                                         obs.append("[计划模式] 已记为计划卡（未执行）：${p.headline}\n\n")
                                         planReady = true
                                     } else {
+                                        addedProposal = true
                                         val card = AgentPending(p)
                                         pendings += card
                                         sink.onPending(card)
@@ -295,6 +317,14 @@ object AgentRunner {
                             }
                         }
                     }
+                    // S171：连续两轮只有"重复提案"、没有新提案 → 模型在打转。
+                    // 这不是步数上限，是"没有进展"就停；用户把上限设 0 也不会无限烧 token。
+                    if (addedProposal) duplicateRounds = 0
+                    else if (dupProposal) duplicateRounds++
+                    if (duplicateRounds >= 2) {
+                        finalText = "检测到连续重复提案，已停止继续调用；先按已记下的提案处理。"
+                        break@loop
+                    }
                     if (req.planOnly && planReady) {
                         finalText = reply.visible
                         if (steps.lastOrNull()?.name == "思考") {
@@ -304,6 +334,10 @@ object AgentRunner {
                             // 多一条「思考」不影响可读性——保留。
                             if (dropped.result.isBlank()) Unit
                         }
+                        break@loop
+                    }
+                    if (repeatedRead) {
+                        finalText = "检测到同一个工具用相同参数反复调用，已停止继续拉取；先基于已有结果给结论。"
                         break@loop
                     }
                     val stop = AgentLoop.stopReason(step, reply.calls.size, seenChars)

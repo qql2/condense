@@ -421,3 +421,22 @@ fn 提取请求必须显式开思考且不塞假旋钮() {
     assert!(with_schema.contains("json_schema"));
     assert!(!plain.contains("json_schema"));
 }
+
+/// S170：模型漏边时，陈述里提到另一个节点要能补出一条 Mention，避免孤立节点。
+#[test]
+fn 漏边时用陈述提及补孤立节点() {
+    let raw = r#"{"nodes":[
+      {"title":"三层交换机","statements":[{"content":"三层交换机使用路由表转发。","kind":"ai_inferred","citations":[]}]},
+      {"title":"路由表","statements":[{"content":"路由表保存路由。","kind":"ai_inferred","citations":[]}]}
+    ],"edges":[]}"#;
+    let mut store = NodeStore::new();
+    process_content(&mut store, "m.md", raw, "model", "2026-12-04T00:00", true).expect("解析");
+    store.complete_isolated_edges(&["三层交换机".to_string(), "路由表".to_string()]);
+    store.apply_edges();
+    let n = store.nodes.values().find(|n| n.title == "三层交换机").expect("节点");
+    assert!(
+        n.edges.iter().any(|e| e.to == "路由表" && e.r#type == "Mention"),
+        "陈述提到「路由表」却没补边：{:?}",
+        n.edges
+    );
+}

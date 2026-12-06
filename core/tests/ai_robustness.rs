@@ -109,3 +109,20 @@ fn 字符串里的引号和括号不算结构() {
     assert_eq!(obj, content, "不该被字符串里的大括号提前切断：{obj}");
     let _ = parse_extraction(&obj, "m.md").expect("合法 JSON：{obj}");
 }
+
+/// S170：模型把顶层键写成 `concepts`、节点正文写成 `content`、边写成 `relations`。
+/// 2026-12-04 真机两次踩到：一次整篇 0 节点，一次 2 节点被当空壳、4 条边悬空。
+#[test]
+fn 字段别名_concepts_content_relations_都要认() {
+    let raw = r#"{
+      "concepts":[{"title":"甲","content":[
+        {"content":"甲是什么。","kind":"ai_written","citations":[]}
+      ]}],
+      "relations":[{"from":"甲","to":"乙","relation":"Mention","note":"甲提到乙。"}]
+    }"#;
+    let (nodes, edges, skipped) = parse_extraction(raw, "m.md").expect("别名必须能解析");
+    assert_eq!(1, nodes.len(), "concepts 没被当成 nodes：skipped={skipped:?}");
+    assert_eq!(1, nodes[0].statements.len(), "content 没被当成 statements");
+    assert_eq!(1, edges.len(), "relations 没被当成 edges");
+    assert_eq!("Mention", edges[0].etype);
+}

@@ -1,6 +1,7 @@
 package com.qql2.condense.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,10 +9,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,9 +23,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.chat.AgentLimits
 import com.qql2.condense.chat.ChatConfig
+import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.Diagnostics
 
 /**
@@ -65,6 +73,7 @@ internal fun DataSettingsSheet(
     diagTail: List<String>,
     onDismiss: () -> Unit,
 ) {
+    val ctx = LocalContext.current
     CondenseSheet(
         title = "设置",
         subtitle = "这台机器的偏好，不同步到别的设备",
@@ -84,6 +93,33 @@ internal fun DataSettingsSheet(
                 detail = "看最近花了多少",
                 onClick = onOpenCost,
             )
+
+            // ── Agent 上限（S171）──
+            GroupTitle("Agent")
+            Text(
+                "0 = 不限。数字越大越耗 token；改完立即生效，不用重启。",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
+            )
+            AgentLimitRow("工具步数上限", AppPrefs.agentMaxSteps(ctx)) { v ->
+                AppPrefs.setAgentMaxSteps(ctx, v); AgentLimits.load(ctx)
+            }
+            AgentLimitRow("审计节点上限", AppPrefs.agentAuditNodes(ctx)) { v ->
+                AppPrefs.setAgentAuditNodes(ctx, v); AgentLimits.load(ctx)
+            }
+            AgentLimitRow("每节点陈述上限", AppPrefs.agentAuditStatements(ctx)) { v ->
+                AppPrefs.setAgentAuditStatements(ctx, v); AgentLimits.load(ctx)
+            }
+            AgentLimitRow("列表条数上限", AppPrefs.agentListLimit(ctx)) { v ->
+                AppPrefs.setAgentListLimit(ctx, v); AgentLimits.load(ctx)
+            }
+            AgentLimitRow("观察字符上限", AppPrefs.agentObserveChars(ctx)) { v ->
+                AppPrefs.setAgentObserveChars(ctx, v); AgentLimits.load(ctx)
+            }
+            AgentLimitRow("单次工具结果上限", AppPrefs.agentToolResultChars(ctx)) { v ->
+                AppPrefs.setAgentToolResultChars(ctx, v); AgentLimits.load(ctx)
+            }
 
             // ── 知识库 ──
             GroupTitle("知识库")
@@ -189,6 +225,48 @@ internal fun DataSettingsSheet(
                 }
             }
         }
+    }
+}
+
+/**
+ * S171：数字型上限。0 = 不限。
+ * 用弹窗输入而不是 +/- 步进：上限可能到几百，点十几次才到很烦。
+ */
+@Composable
+private fun AgentLimitRow(title: String, initial: Int, onSave: (Int) -> Unit) {
+    var value by remember { mutableStateOf(initial) }
+    var editing by remember { mutableStateOf(false) }
+    SettingRow(
+        title = title,
+        detail = if (value <= 0) "不限" else value.toString(),
+        onClick = { editing = true },
+    )
+    if (editing) {
+        var text by remember { mutableStateOf(if (value <= 0) "" else value.toString()) }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text(title) },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.filter(Char::isDigit).take(6) },
+                    singleLine = true,
+                    label = { Text("0 = 不限") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val v = text.toIntOrNull() ?: 0
+                    value = v
+                    onSave(v)
+                    editing = false
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) { Text("取消") }
+            },
+        )
     }
 }
 

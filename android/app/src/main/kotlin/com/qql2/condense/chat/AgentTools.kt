@@ -24,6 +24,9 @@ import kotlin.math.min
  */
 object AgentTools {
 
+    /** 0 / 负数 = 不限。 */
+    private fun <T> Iterable<T>.limitTo(n: Int): List<T> = if (n > 0) take(n) else toList()
+
     /** 只读工具名。加新工具要同时改这里、[runRead] 和 [catalog]。 */
     val READ = listOf(
         "graph.overview",
@@ -33,6 +36,8 @@ object AgentTools {
         "graph.redundancy",
         "graph.parentChildOverlap",
         "graph.lint",
+        "graph.audit",
+        "graph.edges",
     )
 
     /** 写工具名。每一个都只产提案，不执行。 */
@@ -55,12 +60,14 @@ object AgentTools {
     fun catalog(): String = """
 你可以调用工具（只读，直接执行）：${READ.joinToString(" / ")}
 - graph.overview() 规模与结构问题概览
-- graph.search(q, limit=20) 按关键词搜标题与陈述
+- graph.search(q) 按关键词搜标题与陈述（默认条数由设置决定）
 - node.read(title) 一个节点的全部陈述（带脚注 id）与关系
 - graph.neighbors(title, depth=1) 邻域
 - graph.redundancy(minScore=0.45) 同层内容重复候选
 - graph.parentChildOverlap(minOverlap=0.5) 父子粒度重叠（父的内容被子抄了一遍）
 - graph.lint() 孤立节点 / 悬空边 / 候选积压
+- graph.audit(scope=isolated|all) 一次给全孤立节点（或全部节点）的陈述 + 全库标题（补边/全量检查先用它，别逐个 node.read）
+- graph.edges() 全库关系清单（from/type/to/noteId/说明），纠类型先用它
 
 可以提出写操作（**不会立即执行**，要用户逐条确认）：${WRITE.joinToString(" / ")}
 - stmt.absorb(title, text, absorbs=脚注id换行分隔, question?) 把几条陈述融合成一条（旧陈述进历史，不丢内容）
@@ -69,6 +76,7 @@ object AgentTools {
 - node.rename(old, new)
 - node.delete(title) 删整个节点并清理指向它的边（含 user 陈述的节点会被拒）
 - edge.add(from, to, type, note?) / edge.remove(from, noteId) / edge.edit(from, noteId, type?, note?)
+  type 只能是 Base（基础/构成）/ Child（上下级）/ Use（使用）/ Mention（提及）/ Contradicts（矛盾）
 - memory.remember(text, section?) 记一条**跨会话仍然成立**的约定或术语（用户确认后写入 agent/memory.md）
 """.trim()
 
@@ -82,7 +90,7 @@ object AgentTools {
     fun runRead(name: String, args: Map<String, String>, nodes: List<CondenseNode>): String? =
         when (name) {
             "graph.overview" -> overview(nodes)
-            "graph.search" -> search(nodes, args["q"].orEmpty(), args["limit"]?.toIntOrNull() ?: 20)
+            "graph.search" -> search(nodes, args["q"].orEmpty(), args["limit"]?.toIntOrNull() ?: 0)
             "node.read" -> args["title"]?.let { read(nodes, it) }
             "graph.neighbors" -> args["title"]?.let {
                 neighbors(nodes, it, (args["depth"]?.toIntOrNull() ?: 1).coerceIn(1, 2))
@@ -91,6 +99,12 @@ object AgentTools {
             "graph.parentChildOverlap" ->
                 parentChildOverlap(nodes, args["minOverlap"]?.toDoubleOrNull() ?: 0.5)
             "graph.lint" -> lint(nodes)
+            "graph.audit" -> audit(
+                nodes,
+                args["scope"].orEmpty().ifBlank { "isolated" },
+                args["limit"]?.toIntOrNull() ?: 0,
+            )
+            "graph.edges" -> edges(nodes, args["limit"]?.toIntOrNull() ?: 0)
             else -> null
         }
 
@@ -111,8 +125,9 @@ object AgentTools {
         if (dangling > 0) sb.append("悬空边 $dangling（指向不存在的节点）\n")
         if (isolated.isNotEmpty()) {
             sb.append("孤立节点 ${isolated.size}：")
-            sb.append(isolated.take(8).joinToString("、") { it.title })
-            if (isolated.size > 8) sb.append(" 等")
+            val shown = isolated.limitTo(AgentLimits.listLimit)
+            sb.append(shown.joinToString("、") { it.title })
+            if (shown.size < isolated.size) sb.append(" 等")
             sb.append('\n')
         }
         if (isolated.isEmpty() && dangling == 0) sb.append("结构上没有孤立节点或悬空边。\n")
@@ -135,10 +150,11 @@ object AgentTools {
         }
         if (hitTitle.isEmpty() && hitStmt.isEmpty()) return "没有命中「$needle」的节点。"
         val sb = StringBuilder()
-        sb.append("命中 ${hitTitle.size + hitStmt.size} 个节点（最多列 $limit）\n")
-        hitTitle.take(limit).forEach { sb.append("- $it（标题命中）\n") }
-        hitStmt.take(limit).forEach { (t, s) ->
-            sb.append("- $t（陈述命中）：${s.take(60)}${if (s.length > 60) "…" else ""}\n")
+        val cap = if (limit > 0) limit else AgentLimits.listLimit
+        sb.append("命中 ${hitTitle.size + hitStmt.size} 个节点${if (cap > 0) "（最多列 $cap）" else ""}\n")
+        hitTitle.limitTo(cap).forEach { sb.append("- $it（标题命中）\n") }
+        hitStmt.limitTo(cap).forEach { (t, s) ->
+            sb.append("- $t（陈述命中）：$s\n")
         }
         return sb.toString().trimEnd()
     }
@@ -196,14 +212,14 @@ object AgentTools {
         seen.remove(title)
         if (seen.isEmpty()) return "「$title」没有任何关系边。"
         val sb = StringBuilder("「$title」${depth} 跳内 ${seen.size} 个邻居：\n")
-        for (t in seen.take(20)) {
+        for (t in seen.limitTo(AgentLimits.listLimit)) {
             val n = byTitle[t] ?: continue
             val outT = n.edges.filter { it.to == title }.map { it.type }
             val inT = byTitle[title]?.edges?.filter { it.to == t }?.map { it.type }.orEmpty()
             val rel = (outT + inT).distinct().joinToString("/").ifEmpty { "间接" }
             sb.append("- $t（$rel）\n")
         }
-        if (seen.size > 20) sb.append("…还有 ${seen.size - 20} 个\n")
+        if (AgentLimits.listLimit > 0 && seen.size > AgentLimits.listLimit) sb.append("…还有 ${seen.size - AgentLimits.listLimit} 个\n")
         return sb.toString().trimEnd()
     }
 
@@ -306,10 +322,12 @@ object AgentTools {
         }
         pairs.sortByDescending { it.third }
         val sb = StringBuilder("重复候选 ${pairs.size} 组（分数越高越像同一件事）：\n")
-        pairs.take(10).forEach { (a, b, s) ->
+        pairs.limitTo(AgentLimits.listLimit).forEach { (a, b, s) ->
             sb.append("- %.2f  「%s」 ↔  「%s」\n".format(s, a, b))
         }
-        if (pairs.size > 10) sb.append("…另有 ${pairs.size - 10} 组，可提高 minScore 收窄\n")
+        if (AgentLimits.listLimit > 0 && pairs.size > AgentLimits.listLimit) {
+            sb.append("…另有 ${pairs.size - AgentLimits.listLimit} 组，可提高 minScore 收窄\n")
+        }
         if (!full) sb.append("（库较大，陈述层只比了标题相近的对，结论不要当全量）\n")
         sb.append("提示：标题像但陈述不同，往往是两个不同概念；要判断该不该合并，用 node.read 看两边陈述。")
         return sb.toString()
@@ -342,7 +360,7 @@ object AgentTools {
         }
         rows.sortByDescending { it.third }
         val sb = StringBuilder("父子内容重叠 ${rows.size} 处（子的陈述有多少比例能在这条父里找到）：\n")
-        rows.take(10).forEach { (p, k, r) ->
+        rows.limitTo(AgentLimits.listLimit).forEach { (p, k, r) ->
             sb.append("- %.0f%%  「%s」→「%s」\n".format(r * 100, p, k))
         }
         sb.append("收法：清单留在子节点，父节点只留一句概括，然后用 stmt.absorb 把父里那几条并成一句。")
@@ -360,14 +378,14 @@ object AgentTools {
         val noStmt = nodes.filter { it.statements.isEmpty() }
         val sb = StringBuilder("结构体检：\n")
         sb.append("- 孤立节点 ${isolated.size}")
-        if (isolated.isNotEmpty()) sb.append("：" + isolated.take(6).joinToString("、") { it.title })
+        if (isolated.isNotEmpty()) sb.append("：" + isolated.limitTo(AgentLimits.listLimit).joinToString("、") { it.title })
         sb.append('\n')
         sb.append("- 悬空边 ${dangling.size}")
-        if (dangling.isNotEmpty()) sb.append("：" + dangling.take(4).joinToString("、") { "${it.first}→${it.second}" })
+        if (dangling.isNotEmpty()) sb.append("：" + dangling.limitTo(AgentLimits.listLimit).joinToString("、") { "${it.first}→${it.second}" })
         sb.append('\n')
         sb.append("- 候选积压 ${candidates.size}（还没认可）\n")
         sb.append("- 空节点 ${noStmt.size}")
-        if (noStmt.isNotEmpty()) sb.append("：" + noStmt.take(5).joinToString("、") { it.title })
+        if (noStmt.isNotEmpty()) sb.append("：" + noStmt.limitTo(AgentLimits.listLimit).joinToString("、") { it.title })
         sb.append('\n')
         sb.append("- 超长标题 ${longTitles.size}")
         if (longTitles.isNotEmpty()) sb.append("（>24 字，图上会被截断）")
@@ -376,6 +394,57 @@ object AgentTools {
         if (big != null && big.statements.size >= 8) {
             sb.append("- 陈述最多：「${big.title}」${big.statements.size} 条——可能是粒度太粗，值得拆\n")
         }
+        return sb.toString().trimEnd()
+    }
+
+    /**
+     * S171：批量审计。真机实测（2026-12-04）：Agent 想给 5 个孤立节点补边，
+     * 逐个 node.read 读到第 3 个就撞上 6 步上限，提案一条没出。
+     * 这个工具把「孤立节点的陈述 + 全库标题」一次给全，让补边在 1~2 步内完成。
+     */
+    private fun audit(nodes: List<CondenseNode>, scope: String, limit: Int = 0): String {
+        val known = nodes.mapTo(HashSet()) { it.title }
+        val isolated = nodes.filter { n ->
+            n.edges.none { it.to in known } && nodes.none { m -> m.edges.any { it.to == n.title } }
+        }
+        val nodeCap = if (limit > 0) limit else AgentLimits.auditNodes
+        val picked = (if (scope == "all") nodes else isolated).limitTo(nodeCap)
+        val stmtCap = AgentLimits.auditStatements
+        val titleCap = AgentLimits.listLimit
+        val sb = StringBuilder()
+        sb.append("结构审计 scope=$scope：节点 ${nodes.size} · 关系 ${nodes.sumOf { it.edges.size }} · 孤立 ${isolated.size}\n")
+        if (picked.isEmpty()) sb.append("没有可审计的节点。\n")
+        for (n in picked) {
+            sb.append("\n## ${n.title}（${n.status.label}）\n")
+            n.statements.limitTo(stmtCap).forEach { s -> sb.append("[${s.footnoteId}] ${s.text}\n") }
+            n.edges.limitTo(AgentLimits.listLimit).forEach { e ->
+                sb.append("→ ${e.to}（${e.type}，noteId=${e.noteId}）\n")
+            }
+        }
+        if (scope != "all" && isolated.size > picked.size) {
+            sb.append("\n（还有 ${isolated.size - picked.size} 个孤立节点没列；设置里把审计节点上限调大或设 0）\n")
+        }
+        sb.append("\n全库标题（补边只能连这些，逐字一致）：\n")
+        val shownTitles = nodes.limitTo(titleCap)
+        sb.append(shownTitles.joinToString("、") { it.title })
+        if (shownTitles.size < nodes.size) sb.append(" …还有 ${nodes.size - shownTitles.size} 个")
+        sb.append('\n')
+        return sb.toString().trimEnd()
+    }
+
+    /** S171：一次列全关系，纠类型不必逐个 node.read。 */
+    private fun edges(nodes: List<CondenseNode>, limit: Int): String {
+        val known = nodes.mapTo(HashSet()) { it.title }
+        val all = nodes.flatMap { n -> n.edges.map { n.title to it } }
+        if (all.isEmpty()) return "全库没有关系边。"
+        val cap = if (limit > 0) limit else AgentLimits.listLimit
+        val sb = StringBuilder("全库关系 ${all.size} 条${if (cap > 0) "（最多列 $cap）" else ""}：\n")
+        all.limitTo(cap).forEach { (from, e) ->
+            val dangling = if (e.to !in known) "（悬空：目标不存在）" else ""
+            val note = if (e.noteText.isNotBlank()) "｜${e.noteText}" else ""
+            sb.append("- $from --${e.type}--> ${e.to} · noteId=${e.noteId}$dangling$note\n")
+        }
+        if (cap > 0 && all.size > cap) sb.append("…还有 ${all.size - cap} 条\n")
         return sb.toString().trimEnd()
     }
 
@@ -638,6 +707,8 @@ object AgentTools {
         "graph.redundancy" -> "扫重复（≥${args["minScore"] ?: "0.45"}）"
         "graph.parentChildOverlap" -> "查父子重叠（≥${args["minOverlap"] ?: "0.5"}）"
         "graph.lint" -> "结构体检"
+        "graph.audit" -> "批量审计（${args["scope"] ?: "isolated"}）"
+        "graph.edges" -> "列全库关系"
         "stmt.absorb" -> "融合「${args["title"].orEmpty()}」的陈述"
         "stmt.delete" -> "删「${args["title"].orEmpty()}」的一条陈述"
         "stmt.move" -> "挪陈述到「${args["to"].orEmpty()}」"
@@ -653,8 +724,11 @@ object AgentTools {
     /** 观察截断：单个工具结果最多这么多字符，防止一次 search 把上下文吃光。 */
     const val OBSERVE_MAX = 1600
 
-    fun clip(s: String): String =
-        if (s.length <= OBSERVE_MAX) s else s.take(OBSERVE_MAX) + "\n…（结果已截断，共 ${s.length} 字）"
+    fun clip(s: String): String {
+        val cap = AgentLimits.toolResultChars
+        if (cap <= 0 || s.length <= cap) return s
+        return s.take(cap) + "\n…（结果已截断，共 ${s.length} 字）"
+    }
 
     /** 两段文本的覆盖率，给 UI 的"为什么"用。 */
     fun similarity(a: String, b: String): Double = min(1.0, dice(a, b))

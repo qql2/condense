@@ -327,14 +327,28 @@ class AgentLoopTest {
 
     @Test
     fun `停止_到步数上限`() {
-        assertEquals(AgentLoop.Stop.STEP_LIMIT, AgentLoop.stopReason(AgentLoop.MAX_STEPS, 2, 100))
+        assertEquals(
+            AgentLoop.Stop.STEP_LIMIT,
+            AgentLoop.stopReason(AgentLoop.MAX_STEPS, 2, 100, maxSteps = AgentLoop.MAX_STEPS),
+        )
+    }
+
+    @Test
+    fun `上限设0就是不限`() {
+        assertEquals(
+            null,
+            AgentLoop.stopReason(999, 1, 999_999, maxSteps = 0, maxObserveChars = 0),
+        )
     }
 
     @Test
     fun `停止_上下文预算用完`() {
         assertEquals(
             AgentLoop.Stop.BUDGET,
-            AgentLoop.stopReason(2, 1, AgentLoop.MAX_OBSERVE_CHARS),
+            AgentLoop.stopReason(
+                2, 1, AgentLoop.MAX_OBSERVE_CHARS,
+                maxObserveChars = AgentLoop.MAX_OBSERVE_CHARS,
+            ),
         )
     }
 
@@ -353,11 +367,17 @@ class AgentLoopTest {
 
     @Test
     fun `观察_带固定前缀并截断`() {
-        val long = "x".repeat(AgentTools.OBSERVE_MAX + 500)
-        val obs = AgentLoop.observe("node.read", long)
-        assertTrue(obs.startsWith("[工具结果 node.read]"))
-        assertTrue("必须截断（长度 ${obs.length}）", obs.length < long.length)
-        assertTrue(obs.contains("截断"))
+        val old = AgentLimits.toolResultChars
+        AgentLimits.toolResultChars = AgentTools.OBSERVE_MAX
+        try {
+            val long = "x".repeat(AgentTools.OBSERVE_MAX + 500)
+            val obs = AgentLoop.observe("node.read", long)
+            assertTrue(obs.startsWith("[工具结果 node.read]"))
+            assertTrue("必须截断（长度 ${obs.length}）", obs.length < long.length)
+            assertTrue(obs.contains("截断"))
+        } finally {
+            AgentLimits.toolResultChars = old
+        }
     }
 
     /* ── 记忆 ── */
