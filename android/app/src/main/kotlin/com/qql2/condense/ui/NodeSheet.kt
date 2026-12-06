@@ -1167,8 +1167,16 @@ private fun DetailBody(
     // 拉开抽屉（tab=0）→ 右滑到关系（tabState=1）→ 再左滑回陈述，
     // 此时 it=0、闭包里的 tab 还是 0，`it != tab` 为假 → 不回写 →
     // 内容已经是陈述，标签却还高亮「关系」。这就是用户报的那个「滑回去不高亮」。
+    //
+    // S178：只在**手势停下**之后回写。原来只看 currentPage，动画跨过半页时它就变了，
+    // 回写让上面的 `LaunchedEffect(tab)` 重启 → 正在跑的 animateScrollToPage 被取消，
+    // 翻页停在中途（真机症状：点「对话」，内容卡在两页之间、左边露出半截「关系」）。
+    // 现在滚动中一律不回写，动画跑完再对齐；用户手动横滑也照样在手势结束时同步。
     LaunchedEffect(pager) {
-        snapshotFlow { pager.currentPage }.collect { if (it != tabState.value) tabState.value = it }
+        snapshotFlow { pager.currentPage to pager.isScrollInProgress }
+            .collect { (page, scrolling) ->
+                if (!scrolling && page != tabState.value) tabState.value = page
+            }
     }
     Column(Modifier.fillMaxSize()) {
         // 标签行已经搬到 NodeSheet（S23）：它要和操作条**一起**按滚动比例折叠，

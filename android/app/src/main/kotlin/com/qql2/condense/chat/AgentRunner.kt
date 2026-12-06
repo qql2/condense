@@ -276,18 +276,32 @@ object AgentRunner {
                             ) {
                                 is AgentTools.ProposalResult.Ok -> {
                                     val p = pr.proposal
-                                    // S171：edge.add 只按 (from,to) 去重，不把 type/note 算进去。
-                                    // 否则模型换一个类型/换一句说明就是"新提案"，会原地打转。
-                                    val key = when (p.op) {
-                                        "edge.add" -> "edge.add\u0000${p.title}\u0000${p.args["to"].orEmpty()}"
-                                        "edge.edit" -> "edge.edit\u0000${p.title}\u0000${p.args["noteId"].orEmpty()}"
-                                        else -> p.op + "\u0000" + p.title + "\u0000" +
-                                            p.args.entries.sortedBy { it.key }
-                                                .joinToString { "${it.key}=${it.value}" }
-                                    }
+                                    // S177：去重按**目标身份**，不按整份参数。
+                                    // 原来把 text/type/note 都算进键，模型换一句措辞就成了"新提案"，
+                                    // 同一条陈述上会并排两张一模一样的卡（真机复现：一轮里先重提旧版本、
+                                    // 再给新版，两张卡标题都是「融合…的 1 条陈述」）。
+                                    // 现在同目标 = 同一件事的更新版：**替换**旧卡，不并列。
+                                    val key = AgentProposalKey.of(p)
                                     if (!seenProposals.add(key)) {
+                                        val at = pendings.indexOfFirst {
+                                            AgentProposalKey.of(it.proposal) == key
+                                        }
+                                        if (at >= 0) {
+                                            val card = AgentPending(
+                                                p,
+                                                state = if (req.planOnly) PendingState.PLANNED
+                                                else PendingState.WAITING,
+                                            )
+                                            pendings[at] = card
+                                            sink.onPending(card)
+                                            obs.append(
+                                                "[同一条的提案已更新为这一版，不要再改它了] " +
+                                                    "${p.headline}\n\n",
+                                            )
+                                        } else {
+                                            obs.append("[这条已经记过了，不要重复提]\n\n")
+                                        }
                                         dupProposal = true
-                                        obs.append("[这条已经记过了，不要重复提]\n\n")
                                     } else if (req.planOnly) {
                                         addedProposal = true
                                         val card = AgentPending(p, state = PendingState.PLANNED)
