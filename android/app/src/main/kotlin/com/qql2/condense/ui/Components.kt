@@ -29,6 +29,9 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -546,6 +549,54 @@ fun IconAction(
 ) {
     IconButton(onClick = onClick, enabled = enabled, modifier = modifier) {
         Icon(icon, contentDescription = contentDescription)
+    }
+}
+
+/**
+ * 图标药丸：和 [ActionPill] 同一副形状、同一套语气，只把文字换成一个图标。
+ *
+ * 2026-12-06 统一图标体系时新建：原来这套是 `Glyphs.kt` 里手绘 Canvas 的 `GlyphPill`
+ * （S167 引入，理由是「能不引图标库就不引」）。那条理由在本分支已经失效——
+ * `MainActivity` 的 tab 图标早就换成了 `Icons`，项目也已依赖 `material-icons-extended`。
+ * 两套图标语言并排出现，笔画粗细和光学尺寸都对不上。
+ *
+ * 现在只做一件事：把 M3 的 [FilledTonalIconButton] / [FilledIconButton] 套上 [Rd.pill]，
+ * 让"图标按钮"和 [ActionPill] 并排时不参差。命中区、role、状态层由 M3 组件给。
+ *
+ * [contentDescription] 必填——图标按钮对读屏用户等于没有标签，这条不是可选项。
+ */
+@Composable
+fun IconPill(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tone: PillTone = PillTone.NORMAL,
+) {
+    when (tone) {
+        PillTone.NORMAL -> FilledTonalIconButton(
+            onClick = onClick,
+            modifier = modifier,
+            shape = Rd.pill,
+        ) {
+            Icon(icon, contentDescription = contentDescription)
+        }
+
+        PillTone.PRIMARY, PillTone.DANGER -> FilledIconButton(
+            onClick = onClick,
+            modifier = modifier,
+            shape = Rd.pill,
+            colors = if (tone == PillTone.DANGER) {
+                IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            } else {
+                IconButtonDefaults.filledIconButtonColors()
+            },
+        ) {
+            Icon(icon, contentDescription = contentDescription)
+        }
     }
 }
 

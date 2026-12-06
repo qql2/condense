@@ -34,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -43,6 +45,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.SegmentedButton
@@ -627,31 +630,26 @@ fun NodeSheet(
                     Spacer(Modifier.width(4.dp))
                 }
                 if (onMore != null) {
-                    Box(
-                        Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                Haptics.segmentTick(view)
-                                onMore()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        // 三个点用字符而不是图形：它在这个字号下就是三个点，
-                        // 画 canvas 反而要调三行位置才对齐
-                        Text(
-                            "⋯",
-                            style = Ty.row(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // S166c 起这里是「更多」，原来画的是 30dp 的 Box + 字符「⋯」。
+                    // 换成 M3 IconButton + 标准图标：48dp 命中区、role、状态层由规范给，
+                    // 也不再需要 `foundation.clickable`（那是 M2 写法，本分支已全清）。
+                    IconButton(onClick = {
+                        Haptics.segmentTick(view)
+                        onMore()
+                    }) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "更多",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Spacer(Modifier.width(4.dp))
                 }
                 // S167：图标代替「收起」二字。抽屉顶上的下箭头是通用符号，
                 // 两个字在这里只是一直占着标题的横向空间（长标题会因此多折一行）。
-                GlyphPill(
-                    glyph = Glyph.CHEVRON_DOWN,
-                    desc = "收起",
+                IconPill(
+                    icon = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "收起",
                     // 走 dismiss（不是 onClose）：收起也要有下滑动画
                     onClick = { dismiss() },
                     tone = PillTone.PRIMARY,

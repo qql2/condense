@@ -27,6 +27,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -1666,17 +1669,17 @@ fun BrainScreen(
                 // 搜索（S40）：孤立节点在图上永远画不出来，这是它们唯一的入口。
                 // S167：改成图标——放大的玻璃杯是系统级的通用符号，比两个字更省地方，
                 // 也不会在窄屏上把左边那枚密度胶囊挤扁。
-                GlyphPill(
-                    glyph = Glyph.SEARCH,
-                    desc = "搜索节点",
+                IconPill(
+                    icon = Icons.Default.Search,
+                    contentDescription = "搜索节点",
                     onClick = {
                         Haptics.tick(hapticCtx)
                         showSearch = true
                     },
                 )
-                GlyphPill(
-                    glyph = Glyph.EYE,
-                    desc = "图上显示什么",
+                IconPill(
+                    icon = Icons.Default.Visibility,
+                    contentDescription = "图上显示什么",
                     onClick = {
                         Haptics.tick(hapticCtx)
                         showLayers = true
