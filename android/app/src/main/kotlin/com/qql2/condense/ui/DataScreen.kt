@@ -108,6 +108,9 @@ import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.ExtractCheckpoint
 import com.qql2.condense.chat.ExtractCheckpointStore
 import com.qql2.condense.chat.ExtractStream
+import com.qql2.condense.chat.ChunkedResult
+import com.qql2.condense.chat.TextChunker
+import com.qql2.condense.chat.runChunked
 import com.qql2.condense.chat.Naming
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.Diagnostics
@@ -1381,6 +1384,16 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
  * 但远早于「让人等一小时」—— 实测出现过 5055 秒才抛超时的情形。 */
 private const val EXTRACT_HARD_TIMEOUT_MS = 20 * 60 * 1000L
 
+/**
+ * 材料正文超过这么多字就**直接分段**（S187）。
+ *
+ * 1.5k 字 = 一次请求两分钟起步。真机实测（vivo PD2408，2026-12-07）：
+ * 8k 字的整篇请求在 11~100 秒之间被系统掐断、0 个节点可捡；
+ * 同一时期 13 秒内跑完的请求一次都没断。所以这条线划在「必定超时」的区间上，
+ * 而不是等它失败一次再切段——那一次整篇的钱是白花的。
+ */
+private const val CHUNK_FIRST_MIN_CHARS = 1_500
+
 /** S140：面板只保留两路流最近这么多字。正文可能是几万字 JSON，不能全量塞进 Compose state。 */
 private const val LIVE_TAIL_CHARS = 1_200
 
@@ -1734,6 +1747,39 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     extract = extract?.copy(stage = ExtractStage.WAIT)
                     pushNotif(extractNotifLine(i, targets.size, ExtractStage.WAIT, 0, 0))
                     val sentAt = System.currentTimeMillis()
+                    // S187：先决定这篇走哪条路。
+                    //
+                    // **长材料直接分段**：真机实测（vivo PD2408，2026-12-07）整篇 8k 字的请求
+                    // 在 11~100 秒之间被系统掐断，同一时期 13 秒内跑完的请求一次都没断。
+                    // 也就是说断的是「长连接」，不是「请求」。长材料整篇提，等于把把都赌
+                    // 这条流能活三分钟——实测四次全输。所以长材料一开始就切段，
+                    // 不再先白花一次整篇的钱。
+                    //
+                    // 短材料仍然整篇提（质量最好），只有整篇失败且 0 个节点时才切段兜底。
+                    var onStreamDelta: (ChatDelta) -> Unit = {}
+                    var saveCkpt: (ExtractCheckpoint) -> Unit = {}
+                    val srcHash = ExtractCheckpointStore.hashOf(srcText)
+                    val ckpt = ExtractCheckpointStore.load(ctx.filesDir, m.name, srcHash)
+                        ?: ExtractCheckpoint(material = m.name, srcHash = srcHash)
+                    if (!ckpt.isEmpty) {
+                        // S169：进程被杀/后台超时后从盘上接着跑，日志要能证明
+                        // 「这一轮不是从零开始」——否则只能靠节点数猜。
+                        Diagnostics.append(
+                            "extract 断点载入：${ckpt.nodeCount} 节点 / ${ckpt.edges.size} 边 · ${m.name}",
+                        )
+                    }
+                    val chunks = TextChunker.split(srcText)
+                    val startChunked = chunks.size > 1 && srcText.length >= CHUNK_FIRST_MIN_CHARS
+                    if (startChunked) {
+                        Diagnostics.append(
+                            "extract 长材料直接分段：${srcText.length} 字 → ${chunks.size} 段",
+                        )
+                    }
+                    var outcome: ExtractStream.Outcome = if (startChunked) {
+                        // 合成一个「没跑过」的失败，直接进下面的分段分支——
+                        // 分段只有一条实现，不许出现第二份。
+                        ExtractStream.Outcome.Failed("长材料直接分段（${srcText.length} 字）", 0, 0, 0, 0)
+                    } else {
                     // S53：硬超时看门狗。readTimeout=900s 在真实网络里靠不住——实测有一次
                     // 挂到 5055 秒（84 分钟）才抛 SocketTimeoutException，用户眼里就是「一直在跑」。
                     // 而且协程取消中断不了阻塞的 socket，所以从另一条协程调 cancel() 断开连接。
@@ -1743,7 +1789,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // 明确标成超时：用户没点停止，报「已取消」会让他以为自己取消了
                         api.cancel(ChatApi.CancelReason.TIMEOUT)
                     }
-                    val outcome = try {
+                    // S187：断点与流式回调提到 try 外面——分段兜底在 try 之后就发生，
+                    // 它要用同一个断点、同一个回调。放里面的话「整篇失败 → 切段」那一步
+                    // 根本拿不到这些，编译期就报「未解析的引用」（比运行期发现好）。
+                    try {
                         // NonCancellable：用户点停止（或看门狗断开）后，这一块要把结果跑完再退出。
                         // 否则协程一取消就抛 CancellationException，下面的 UsageLog.append 永不执行——
                         // 实测 21:04 那次超时在 usage.jsonl 里就没落账，账单上凭空少了一次调用。
@@ -1757,16 +1806,6 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // 而是把**已经完整收到的节点**带进下一次请求，只让模型补剩下的。
                         // 修复前这里是「重发整个 body」：真机实测主力机第一遍跑 272 秒被
                         // 系统 abort，重试从零再来还是断 → 整篇 0 节点、钱全白花。
-                        val srcHash = ExtractCheckpointStore.hashOf(srcText)
-                        val ckpt = ExtractCheckpointStore.load(ctx.filesDir, m.name, srcHash)
-                            ?: ExtractCheckpoint(material = m.name, srcHash = srcHash)
-                        if (!ckpt.isEmpty) {
-                            // S169：进程被杀/后台超时后从盘上接着跑，日志要能证明
-                            // 「这一轮不是从零开始」——否则只能靠节点数猜。
-                            Diagnostics.append(
-                                "extract 断点载入：${ckpt.nodeCount} 节点 / ${ckpt.edges.size} 边 · ${m.name}",
-                            )
-                        }
                         val runner = ExtractStream(
                             call = { system, userText, onDelta ->
                                 api.complete(
@@ -1792,12 +1831,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                 extract = extract?.copy(holdNote = note.ifBlank { null })
                             },
                         )
-                        withContext(Dispatchers.IO + NonCancellable) {
-                            runner.run(
-                                checkpoint = ckpt,
-                                system = prompt.system,
-                                user = prompt.user,
-                                onDelta = { d ->
+                        // 流式回调只写一份：整篇路径与分段兜底共用（S187）。
+                        // 写两份的下场是「分段的字数不进面板、通知停在段末」——
+                        // 用户看到的是卡住，不是失败。
+                        onStreamDelta = { d ->
                                     lastDeltaSeen = d
                                     // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写。
                                     // attempt 变了 = 网关断线重连、模型从头重发：缓冲必须清空，
@@ -1848,16 +1885,115 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                             ),
                                         )
                                     }
-                                },
-                                // 每捞到一批就写盘：进程被杀 / 断网退出都不白花（S161）
-                                onCheckpoint = { cp ->
-                                    ExtractCheckpointStore.save(ctx.filesDir, cp)
-                                },
+                                }
+                        saveCkpt = { cp ->
+                            ExtractCheckpointStore.save(ctx.filesDir, cp)
+                        }
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            runner.run(
+                                checkpoint = ckpt,
+                                system = prompt.system,
+                                user = prompt.user,
+                                onDelta = onStreamDelta,
+                                onCheckpoint = saveCkpt,
                             )
                         }
                     } finally {
                         watchdog.cancel()
                     }
+                    }
+                    // ── S187：整篇一次都没跑通 → 切成几段再跑 ──
+                    //
+                    // 判据刻意窄：**失败且一个节点都没捡回来**。捞到过节点说明这条流
+                    // 至少跑出过东西，续跑比切段更省；而「0 节点」意味着模型还在思考阶段
+                    // 就被掐了，重发只是再买一次同样的失败（真机实测一炉 4 次全空）。
+                    var chunked: ChunkedResult? = null
+                    if (outcome is ExtractStream.Outcome.Failed && outcome.salvaged == 0 &&
+                        !ExtractRunner.stopRequested && !ExtractRunner.abortRequested
+                    ) {
+                        if (!startChunked) {
+                            Diagnostics.append(
+                                "extract 整篇失败（${outcome.reason}），改分段：${chunks.size} 段 × ${chunks.joinToString("/") { it.length.toString() }}字",
+                            )
+                            extract = extract?.copy(
+                                log = (extract?.log ?: emptyList()) +
+                                    "${clock(System.currentTimeMillis())} 整篇一次没跑通，改成分 ${chunks.size} 段重跑",
+                            )
+                        }
+                        run {
+                            val chunkWatchdog = launch {
+                                delay(EXTRACT_HARD_TIMEOUT_MS)
+                                Diagnostics.append("extract 分段硬超时 ${EXTRACT_HARD_TIMEOUT_MS / 1000} 秒，主动断开")
+                                api.cancel(ChatApi.CancelReason.TIMEOUT)
+                            }
+                            chunked = try {
+                                withContext(Dispatchers.IO + NonCancellable) {
+                                    runChunked(
+                                        chunks = chunks,
+                                        materialName = m.name,
+                                        promptFor = { idx, total, text ->
+                                            CoreOps.extractPromptText(
+                                                rawDir, nodesDir,
+                                                "${m.name}（第 ${idx + 1} / ${total} 段）", text,
+                                            ).map { it.system to it.user }
+                                        },
+                                        call = { system, userText, onDelta ->
+                                            api.complete(
+                                                system, userText, stream = true,
+                                                onDelta = onDelta, thinking = true, stopOnPartial = true,
+                                            )
+                                        },
+                                        // 这一段的流还是被掐断 → 同一段关掉思考再跑（S187）。
+                                        callNoThinking = { system, userText, onDelta ->
+                                            api.complete(
+                                                system, userText, stream = true,
+                                                onDelta = onDelta, thinking = false, stopOnPartial = true,
+                                            )
+                                        },
+                                        checkpoint = ckpt,
+                                        onCheckpoint = saveCkpt,
+                                        onChunk = { idx, total ->
+                                            extract = extract?.copy(
+                                                log = (extract?.log ?: emptyList()) +
+                                                    "${clock(System.currentTimeMillis())} 开始第 ${idx + 1} / $total 段",
+                                            )
+                                            pushNotif("第 ${i + 1} / ${targets.size} 篇 · 分段 ${idx + 1} / $total")
+                                        },
+                                        onDelta = onStreamDelta,
+                                        shouldStop = { ExtractRunner.stopRequested },
+                                        isForeground = { ExtractRunner.appInForeground },
+                                        onHold = { note ->
+                                            extract = extract?.copy(holdNote = note.ifBlank { null })
+                                        },
+                                    )
+                                }
+                            } finally {
+                                chunkWatchdog.cancel()
+                            }
+                            Diagnostics.append(
+                                "extract 分段结果：完成 ${chunked.done}/${chunked.total} 段 · 节点 ${chunked.salvaged} · ${chunked.reason ?: "全部跑完"}",
+                            )
+                            outcome = when {
+                                chunked.stopped -> ExtractStream.Outcome.Stopped(
+                                    chunked.reason ?: "已停止",
+                                    outcome.attempts + chunked.attempts, chunked.salvaged,
+                                    outcome.inTok + chunked.inTok, outcome.outTok + chunked.outTok,
+                                )
+                                chunked.content != null -> ExtractStream.Outcome.Done(
+                                    chunked.content,
+                                    outcome.attempts + chunked.attempts, chunked.salvaged,
+                                    outcome.inTok + chunked.inTok, outcome.outTok + chunked.outTok,
+                                )
+                                else -> ExtractStream.Outcome.Failed(
+                                    chunked.reason ?: outcome.reason,
+                                    outcome.attempts + chunked.attempts, chunked.salvaged,
+                                    outcome.inTok + chunked.inTok, outcome.outTok + chunked.outTok,
+                                )
+                            }
+                        }
+                    }
+                    // 分段信息定值：后面几处要读它，直接用可变变量会踩「捕获后无法 smart cast」。
+                    val chunksInfo = chunked
                     // S140 QA：600ms 节流会吃掉最后一帧，短回复尤其明显
                     // （实测思考 57 字，面板只显示 19 字）。整段收齐后强制写最终快照，
                     // 让面板字数与通知、diag.log 对得上；递增 gen 让排队中的旧 post 失效。
@@ -1982,11 +2118,33 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             runCatching {
                                 CoreOps.extractApply(
                                     rawDir, nodesDir, Materials.outDir(ctx), m.name, reply, cfg.model,
+                                    // S187：分段没跑完就**不写缓存**——缓存就是「已提取」的物证，
+                                    // 少了几段却标成已提取，那几段的知识会被静默跳过（S112 同一个坑）。
+                                    // 节点照常入库，下次重提会接着补（同一材料已贡献的陈述不会重复）。
+                                    noCache = chunksInfo != null && chunksInfo.done < chunksInfo.total,
                                 ).getOrThrow()
                             }
                         }
                     }
                     applied.onSuccess { st ->
+                        if (chunksInfo != null && chunksInfo.done < chunksInfo.total) {
+                            // 分段跑到一半停了：节点已经入库，但材料**没提完**。
+                            // 不说清楚的话，用户会以为这篇已经提完（缓存没写，列表里却看不出差别）。
+                            val why = buildString {
+                                append("只跑完 ").append(chunksInfo.done).append(" / ").append(chunksInfo.total)
+                                append(" 段（").append(chunksInfo.reason ?: "中途停下").append("）")
+                                if (st.nodes > 0) {
+                                    append("；已把收到的 ").append(st.nodes)
+                                    append(" 个节点入库，这篇仍算未提取，下次接着提")
+                                }
+                            }
+                            extract = failOne(extract, i, m.name, why)
+                            tally = tally.fail(m.name, why)
+                            ExtractRunner.notifTitle = "提取出现问题"
+                            pushNotif("第 ${i + 1} / ${targets.size} 篇：$why")
+                            refresh()
+                            return@onSuccess
+                        }
                         if (st.nodes == 0) {
                             // 内核现在**不写缓存**（S112），所以这篇材料仍是「未提取」，
                             // 真的可以直接再提一次。把这句话说出来，用户才知道下一步做什么。
