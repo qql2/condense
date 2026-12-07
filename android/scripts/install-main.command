@@ -1,7 +1,7 @@
 #!/bin/bash
 # 凝结 · 一键装到主力机
 #
-# 双击运行。做的事：编译**当前工作目录里的代码** → 装到手机 → 重启 App。
+# 双击运行。做的事：编译**当前工作目录里的代码** → 装到手机。不会自动打开 App。
 #
 # S186：**不看分支、不切分支、不 pull**。脚本自己定位到它所在的仓库
 # （`<repo>/android/scripts/` 往上两级），编出来的就是这一份工作区现在的代码——
@@ -81,18 +81,19 @@ echo ""
 echo "▶ 装机设备：$DEV"
 
 # 3) 安装
-if ! adb -s "$DEV" install -r "$APK" 2>&1 | tail -2; then
+# 直接取 adb 的退出码；此前用 `adb ... | tail -2`，管道退出码来自 tail，
+# 导致安装失败仍继续往下走并误报成功。
+INSTALL_LOG="$(adb -s "$DEV" install -r "$APK" 2>&1)"
+INSTALL_RC=$?
+printf '%s\n' "$INSTALL_LOG" | tail -2
+if [ "$INSTALL_RC" -ne 0 ]; then
     echo "✗ 安装失败（可能是手机上没点「继续安装」，或签名不一致）"
     read -n 1 -p "按任意键关闭…"; exit 1
 fi
 
-# 4) 重启 App：装完不重启的话，跑着的还是旧代码的进程
-adb -s "$DEV" shell am force-stop com.qql2.condense
-adb -s "$DEV" shell am start -n com.qql2.condense/.MainActivity >/dev/null 2>&1
-
 VER="$(adb -s "$DEV" shell dumpsys package com.qql2.condense 2>/dev/null | grep versionName | head -1 | tr -d ' ')"
 echo ""
-echo "✓ 装好了，手机上已经打开。"
+echo "✓ 装好了（未自动打开 App）。"
 echo "  实际装的版本：${VER:-（读不到，但安装成功）}"
 echo ""
 read -n 1 -p "按任意键关闭…"
