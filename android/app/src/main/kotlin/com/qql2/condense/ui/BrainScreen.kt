@@ -1726,6 +1726,8 @@ fun BrainScreen(
                 BrainSearchSheet(
                     nodes = nodes,
                     current = center,
+                    goalTitle = goalTitle,
+                    goalNodeTitles = goalWeights.keys,
                     onPick = { title ->
                         showSearch = false
                         if (title != center) {

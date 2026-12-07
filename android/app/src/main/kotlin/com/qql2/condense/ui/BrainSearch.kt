@@ -70,8 +70,18 @@ fun BrainSearchSheet(
     current: String,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
+    /** 当前目标的名字；null = 没选目标，不显示「目标内」这一档 */
+    goalTitle: String? = null,
+    /** 当前目标里的节点名（Goal.items 的键） */
+    goalNodeTitles: Set<String> = emptySet(),
 ) {
     var q by remember { mutableStateOf("") }
+    // 「全部 / 目标内」筛选（S185）。只在有目标时出现：没目标时给一个只有一档的选择器
+    // 只是噪音。目标内 = 这个目标里有条目的节点（Goal.items 的键）。
+    var onlyGoal by remember { mutableStateOf(false) }
+    val pool = remember(nodes, onlyGoal, goalNodeTitles) {
+        if (onlyGoal) nodes.filter { it.title in goalNodeTitles } else nodes
+    }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
@@ -79,24 +89,24 @@ fun BrainSearchSheet(
     // 最近访问（S173）：只留**这个库里还真是节点**的标题——节点被删/改名后，
     // 历史里那一条点进去就是空图，不如不显示。取的时候现读一次，
     // 抽屉每次打开都是一次新的组合，不会把上一轮的列表带进来。
-    val recent = remember(nodes) {
-        val exists = nodes.mapTo(HashSet()) { it.title }
+    val recent = remember(nodes, pool) {
+        val exists = pool.mapTo(HashSet()) { it.title }
         AppPrefs.recentNodes(context).filter { it in exists }
     }
 
     // 打开就能打字：搜索面板最烦的是「先点一下输入框」
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
-    val hits = remember(q, nodes) { NodeSearch.search(nodes, q, limit = 40) }
-    val iso = remember(nodes) { NodeSearch.isolated(nodes) }
+    val hits = remember(q, pool) { NodeSearch.search(pool, q, limit = 40) }
+    val iso = remember(pool) { NodeSearch.isolated(pool) }
     val isoAlone = if (iso.isEmpty()) emptyList() else iso
 
     CondenseSheet(
         title = "找节点",
-        subtitle = if (q.isBlank()) {
-            "搜节点名或正文里的一句话；孤立节点也在下面"
-        } else {
-            "找到 ${hits.size} 个"
+        subtitle = when {
+            q.isNotBlank() -> "找到 ${hits.size} 个"
+            onlyGoal -> "只在「${goalTitle ?: "目标"}」里搜"
+            else -> "搜节点名或正文里的一句话；孤立节点也在下面"
         },
         onDismiss = onDismiss,
         fullHeight = true,
@@ -118,6 +128,26 @@ fun BrainSearchSheet(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 label = { Text("搜索", style = MaterialTheme.typography.labelSmall) },
             )
+            // 目标筛选：只有选了目标才给。两枚药丸而不是分段按钮——
+            // 这里只有两档，且它们同时是「范围 + 数量」，药丸能带数字。
+            if (goalTitle != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ActionPill(
+                        text = "全部节点 ${nodes.size}",
+                        tone = if (!onlyGoal) PillTone.PRIMARY else PillTone.NORMAL,
+                        onClick = { onlyGoal = false },
+                    )
+                    ActionPill(
+                        text = "目标内 ${nodes.filter { it.title in goalNodeTitles }.size}",
+                        tone = if (onlyGoal) PillTone.PRIMARY else PillTone.NORMAL,
+                        onClick = { onlyGoal = true },
+                    )
+                }
+            }
             Spacer(Modifier.height(8.dp))
 
             LazyColumn(Modifier.fillMaxWidth()) {
@@ -141,8 +171,10 @@ fun BrainSearchSheet(
                     if (isoAlone.isNotEmpty()) {
                         item {
                             SectionHead(
-                                "孤立节点 ${isoAlone.size} 个",
-                                "没有任何连线，平时在图上看不到",
+                                if (onlyGoal) "目标内孤立 ${isoAlone.size} 个"
+                                else "孤立节点 ${isoAlone.size} 个",
+                                if (onlyGoal) "在本目标范围内没有连线"
+                                else "没有任何连线，平时在图上看不到",
                             )
                         }
                         items(isoAlone) { title ->
@@ -150,8 +182,13 @@ fun BrainSearchSheet(
                         }
                         item { Hairline(Modifier.padding(vertical = 6.dp)) }
                     }
-                    item { SectionHead("全部节点 ${nodes.size} 个", "按名字排") }
-                    items(nodes.sortedBy { it.title }) { n ->
+                    item {
+                        SectionHead(
+                            if (onlyGoal) "目标内 ${pool.size} 个" else "全部节点 ${pool.size} 个",
+                            if (onlyGoal) "这个目标里有条目的节点" else "按名字排",
+                        )
+                    }
+                    items(pool.sortedBy { it.title }) { n ->
                         SearchHitRow(
                             n.title.ifBlank { "（未命名节点）" },
                             current, null, q, onPick, status = n.status,

@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -1190,9 +1192,25 @@ private fun ReviewItemCard(
     // 评完这一下用它染一层档位色（S28）：整行变淡只说清「它退到后面去了」，
     // 说不出「你点的是哪一档」。染色 + 触感强度，两个通道一起说这句话。
     val washColor = result?.first?.let { ratingColor(it) } ?: Color.Transparent
+    // 展开后把自己完整带进视野（S185）。
+    //
+    // 病灶：条目在屏幕下缘时，展开的内容往下长，超出视口的部分要用户自己滑——
+    // 而"展开"这个动作本来就是想看全；看完还得先找滚动，等于这一下点了半个动作。
+    // BringIntoView 由 LazyColumn 的滚动响应器实现：内容装得下就整体露出，
+    // 装不下（比一屏还长的条目）就贴顶对齐，让用户从第一句往下读。
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            // 等展开动画长完（AnimatedVisibility expandVertically ~300ms）再滚，
+            // 早滚会按收起时的高度算，露出量不够。
+            delay(360)
+            bringIntoView.bringIntoView()
+        }
+    }
     Column(
         Modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoView)
             // 划进屏幕的条目直接出现（S29）：只在开卡第一屏做交错，
             // 否则滑到第 30 条也要先透明 120ms——用户看到的就是「半屏没加载」。
             .staggerIn(
