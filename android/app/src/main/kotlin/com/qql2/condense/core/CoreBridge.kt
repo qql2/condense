@@ -31,6 +31,17 @@ object CoreBridge {
     fun extractPrompt(rawDir: String, nodesDir: String, name: String): String? =
         if (loadError != null) null else runCatching { nativeExtractPrompt(rawDir, nodesDir, name) }.getOrNull()
 
+    /**
+     * 提取第 1 段（分段版，S192）：正文由调用方给，用于长材料切段后逐段提取。
+     *
+     * 为什么不复用 [extractPrompt]：那条路要求正文以文件形式躺在 rawDir 里。
+     * 为了切段去伪造「材料名#段2.md」，材料列表会多出一堆假材料、
+     * 「已提取」判据也会认错对象——代价比多一个 JNI 入口大得多。
+     */
+    fun extractPromptText(rawDir: String, nodesDir: String, name: String, text: String): String? =
+        if (loadError != null) null
+        else runCatching { nativeExtractPromptText(rawDir, nodesDir, name, text) }.getOrNull()
+
     /** 提取第 2 段：模型返回内容 → 落盘，返回统计 JSON。 */
     fun extractApply(
         rawDir: String,
@@ -68,6 +79,13 @@ object CoreBridge {
     private external fun nativeOp(nodesDir: String, op: String, argsJson: String): String
 
     private external fun nativeExtractPrompt(rawDir: String, nodesDir: String, name: String): String
+
+    private external fun nativeExtractPromptText(
+        rawDir: String,
+        nodesDir: String,
+        name: String,
+        text: String,
+    ): String
 
     private external fun nativeExtractApply(
         rawDir: String,

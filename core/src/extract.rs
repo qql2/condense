@@ -1560,10 +1560,29 @@ pub struct PreparedPrompt {
 /// 准备一篇材料的提示词。**自己读 raw_dir 与 nodes_dir**，不需要调用方先算任何东西。
 pub fn prepare_prompt(raw_dir: &Path, nodes_dir: &Path, name: &str) -> Result<PreparedPrompt, String> {
     let text = fs::read_to_string(raw_dir.join(name)).map_err(|e| format!("读不了材料 {name}：{e}"))?;
+    prepare_prompt_for_text(raw_dir, nodes_dir, name, &text)
+}
+
+/// 准备**一段正文**的提示词（S192 分段提取）。
+///
+/// 与 [`prepare_prompt`] 的唯一区别是正文由调用方给：长材料在真机上一次生成要 3~4 分钟，
+/// 而这条链路在后台会被系统掐断（实测 11~100 秒），所以要把正文切段、每段单独发一次。
+/// 切段的正文不在 raw_dir 里，**不能伪造一个假材料文件**——那会污染材料列表、
+/// 让「已提取」判据认错对象。于是把正文当参数传进来，其余判据（known_concepts、
+/// 行号、边类型词表）一律走同一条 `prompt_parts`，不许前端自己拼提示词。
+///
+/// `raw_dir` 仍要传：`cache_stale` / 指纹等后续步骤要按真材料名对账。
+pub fn prepare_prompt_for_text(
+    raw_dir: &Path,
+    nodes_dir: &Path,
+    name: &str,
+    text: &str,
+) -> Result<PreparedPrompt, String> {
+    let _ = raw_dir;
     let mut store = NodeStore::new();
     store.load_dir(nodes_dir)?;
     let srcs = source_map(&store);
-    let (numbered, section, dropped) = prompt_parts(&store, &text, name, nodes_dir, &srcs);
+    let (numbered, section, dropped) = prompt_parts(&store, text, name, nodes_dir, &srcs);
     let user = format!("原材料文件：{name}\n（每行行号|原文）\n\n{numbered}{section}");
     Ok(PreparedPrompt { system: EXTRACTION_SYSTEM_PROMPT.to_string(), user, known_dropped: dropped })
 }

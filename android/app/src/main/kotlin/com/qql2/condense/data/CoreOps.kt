@@ -325,6 +325,28 @@ object CoreOps {
         CoreBridge.loadError?.let { return Result.failure(IllegalStateException("内核未加载：$it")) }
         val raw = CoreBridge.extractPrompt(rawDir.absolutePath, nodesDir.absolutePath, name)
             ?: return Result.failure(IllegalStateException("内核没回应（提取提示词）"))
+        return parsePromptReply(raw)
+    }
+
+    /**
+     * 分段提示词（S192）：正文由调用方给（切出来的一段），其余与 [extractPrompt] 同源。
+     *
+     * [name] 只进「原材料文件：」那一行（用来告诉模型这是哪份材料的第几段），
+     * 落盘仍按真材料名对账——见 [extractApply]。
+     */
+    fun extractPromptText(
+        rawDir: File,
+        nodesDir: File,
+        name: String,
+        text: String,
+    ): Result<ExtractPrompt> {
+        CoreBridge.loadError?.let { return Result.failure(IllegalStateException("内核未加载：$it")) }
+        val raw = CoreBridge.extractPromptText(rawDir.absolutePath, nodesDir.absolutePath, name, text)
+            ?: return Result.failure(IllegalStateException("内核没回应（分段提示词）"))
+        return parsePromptReply(raw)
+    }
+
+    private fun parsePromptReply(raw: String): Result<ExtractPrompt> {
         if (raw.startsWith("ERR:")) return Result.failure(IllegalStateException(raw.removePrefix("ERR:")))
         val r = runCatching { json.decodeFromString<PromptReply>(raw) }.getOrElse {
             return Result.failure(IllegalStateException("提示词返回不是合法 JSON"))
@@ -339,10 +361,16 @@ object CoreOps {
         name: String,
         content: String,
         model: String,
+        /** true = 只入库、**不写缓存**（= 不把这篇标成「已提取」）。分段没跑完时用（S192）。 */
+        noCache: Boolean = false,
     ): Result<ExtractResult> {
         CoreBridge.loadError?.let { return Result.failure(IllegalStateException("内核未加载：$it")) }
         val raw = CoreBridge.extractApply(
-            rawDir.absolutePath, nodesDir.absolutePath, outDir.absolutePath, name, content, model,
+            rawDir.absolutePath, nodesDir.absolutePath,
+            // 空串 = 内核那边不写缓存。**不能传 File("")**——它的 absolutePath 是当前目录，
+            // 会把缓存写到一个谁都想不到的地方，材料列表里还是「未提取」。
+            if (noCache) "" else outDir.absolutePath,
+            name, content, model,
         )
             ?: return Result.failure(IllegalStateException("内核没回应（提取落盘）"))
         if (raw.startsWith("ERR:")) return Result.failure(IllegalStateException(raw.removePrefix("ERR:")))
