@@ -1,25 +1,33 @@
 #!/bin/bash
 # 凝结 · 一键装到主力机
 #
-# 双击运行。做的事：编译 → 装到 vivo PD2408 → 重启 App。
+# 双击运行。做的事：编译**当前工作目录里的代码** → 装到手机 → 重启 App。
+#
+# S186：**不看分支、不切分支、不 pull**。脚本自己定位到它所在的仓库
+# （`<repo>/android/scripts/` 往上两级），编出来的就是这一份工作区现在的代码——
+# 含未提交改动。换分支、换 worktree、换电脑都不用改脚本。
+# 以前这里写死 `cd $HOME/code/condense-android/android`，你在这个目录里改的代码
+# 根本进不去包（编的是另一份 checkout），且看不出来。
 #
 # 版本号怎么推进（S61）：
 #   versionCode = 分钟级时间戳 —— 每次构建都必然比上次大，覆盖安装不会被判成降级；
 #   versionName = 0.1.<git 提交数>，工作区有未提交改动时带 `+`。
 # 所以「每次修改之后版本都会往前」这件事是自动的，这个脚本不需要改任何文件。
 
-cd "$HOME/code/condense-android/android" 2>/dev/null || {
-    echo "✗ 找不到项目目录：$HOME/code/condense-android/android"
-    read -n 1 -p "按任意键关闭…"; exit 1
-}
+ANDROID_DIR="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
+PROJ="$(cd "$ANDROID_DIR/.." && pwd)" || exit 1
+cd "$ANDROID_DIR" || exit 1
 source ./env.sh
 
-PROJ="$(cd .. && pwd)"
 COUNT="$(git -C "$PROJ" rev-list --count HEAD 2>/dev/null || echo '?')"
 DIRTY="$(git -C "$PROJ" status --porcelain 2>/dev/null | head -1)"
+BRANCH="$(git -C "$PROJ" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+SHA="$(git -C "$PROJ" rev-parse --short HEAD 2>/dev/null || echo '?')"
 
 echo "────────────────────────────────"
 echo " 凝结 · 装到主力机"
+echo " 源码：$PROJ"
+echo " 分支：$BRANCH @ $SHA$([ -n "$DIRTY" ] && echo '  (+未提交改动)')"
 echo " 代码版本：0.1.$COUNT$([ -n "$DIRTY" ] && echo '  (有未提交改动)')"
 echo "────────────────────────────────"
 
@@ -52,6 +60,15 @@ APK="app/build/outputs/apk/debug/app-debug.apk"
 
 # 2) 找主力机：按型号认，不硬编码序列号（无线调试的端口每次都可能变）
 DEV="$(adb devices -l | awk '/model:V2408A|model:PD2408/ {print $1; exit}')"
+if [ -z "$DEV" ]; then
+    # 主力机不在线时退回「唯一一台在线设备」：测试机也能用同一个脚本，
+    # 省得为了换个机器去改脚本（多台在线就不猜，列出来让人自己决定）。
+    ONLINE="$(adb devices | awk 'NR>1 && $2=="device" {print $1}')"
+    if [ "$(printf '%s\n' "$ONLINE" | grep -c .)" = "1" ]; then
+        DEV="$ONLINE"
+        echo "  主力机不在，退回唯一在线设备：$DEV"
+    fi
+fi
 if [ -z "$DEV" ]; then
     echo ""
     echo "✗ 没找到主力机（vivo PD2408 / V2408A）。当前连接的设备："
