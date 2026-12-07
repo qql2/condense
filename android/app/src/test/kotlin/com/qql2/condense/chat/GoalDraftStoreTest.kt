@@ -24,7 +24,16 @@ class GoalDraftStoreTest {
         cores: List<String> = listOf("甲", "乙", "丙"),
         picks: Map<String, List<String>> = mapOf("甲" to listOf("甲-s1")),
         done: List<Int> = listOf(0),
-    ) = DraftCheckpoint(title, cores, picks, done, at = 1_700_000_000_000)
+        goalId: String = "",
+    ) = DraftCheckpoint(
+        // 全用具名参数：S194 在 title 之后插了 goalId，位置参数会把整个断点错位。
+        title = title,
+        goalId = goalId,
+        cores = cores,
+        picks = picks,
+        done = done,
+        at = 1_700_000_000_000,
+    )
 
     @Test
     fun `往返_存进去读出来一模一样`() {
@@ -88,5 +97,16 @@ class GoalDraftStoreTest {
     fun `核心集顺序变了也算不同活_因为批号会错位`() {
         val c = cp(cores = listOf("甲", "乙", "丙"))
         assertFalse(c.isSameWork("医保差异", listOf("丙", "乙", "甲")))
+    }
+
+    @Test
+    fun `补目标的断点_按目标加节点清单比对`() {
+        // S194：补目标也能细到条目。断点必须区分「给哪个目标补」——
+        // 混着用会把 A 目标挑出来的条目写进 B。
+        val c = cp(goalId = "g1", cores = listOf("甲", "乙"))
+        assertTrue(c.isSameWorkFor("g1", listOf("甲", "乙")))
+        assertFalse("换了目标就不是同一次活", c.isSameWorkFor("g2", listOf("甲", "乙")))
+        assertFalse("勾选变了也不算", c.isSameWorkFor("g1", listOf("甲")))
+        assertFalse("没标 goalId 的起草断点不能被补目标认领", cp(goalId = "").isSameWorkFor("g1", listOf("甲", "乙", "丙")))
     }
 }

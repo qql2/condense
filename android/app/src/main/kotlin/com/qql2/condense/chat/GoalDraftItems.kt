@@ -161,6 +161,23 @@ object GoalDraftItems {
     }
 
     /**
+     * 细粒度写盘时要**移出**的条目：这个节点的全部条目减去挑中的。
+     *
+     * [keep] 为 null = AI 一条都没挑出来（或那一批失败）→ 返回空，按整节点保留。
+     * 这条「null 不等于空数组」与 [sanitize] 的口径一致，不能混：
+     * 空数组会被当成「一条都不要」，那是把整个节点剔空。
+     *
+     * S194：起草（先建目标再剔）与补目标（先加节点再剔）共用这一份计算，
+     * 保证两个入口对「该留哪几条」的判断逐字相同。
+     */
+    fun toDrop(node: CondenseNode, keep: List<String>?): List<String> {
+        if (keep == null) return emptyList()
+        val k = keep.toSet()
+        return (node.statements.map { it.footnoteId } + node.edges.map { it.noteId })
+            .filter { it !in k }
+    }
+
+    /**
      * 把模型挑的 id 收敛到「这个节点真实存在的条目」。
      *
      * 模型编 id 是常态（尤其 `s1` 这种短 id，它会把别的节点的 id 搬过来）。

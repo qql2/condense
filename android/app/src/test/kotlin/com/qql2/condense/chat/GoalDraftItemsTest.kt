@@ -155,4 +155,30 @@ class GoalDraftItemsTest {
         assertTrue(u.contains("Use"))
         assertTrue(u.contains("乙"))
     }
+
+    /* ── S194：补目标接细粒度 —— 写盘时要剔哪些条目（与起草共用一份算） ── */
+
+    @Test
+    fun `剔条目_null 表示按整节点_一条都不剔`() {
+        // null ≠ 空数组：null 是「AI 没挑出 / 那批失败」，空数组是「一条都不要」。
+        // 这两件事混了，就会把整个节点剔空。
+        val n = node("甲", listOf("s1" to "一", "s2" to "二"))
+        assertTrue(GoalDraftItems.toDrop(n, null).isEmpty())
+    }
+
+    @Test
+    fun `剔条目_挑中的留下_没挑中的陈述与关系一起剔`() {
+        val n = node(
+            "甲",
+            listOf("s1" to "要背的", "s2" to "背景介绍"),
+            listOf(Edge(type = "Use", to = "乙", noteId = "e-1", noteText = "说明")),
+        )
+        assertEquals(listOf("s2", "e-1"), GoalDraftItems.toDrop(n, listOf("s1")))
+    }
+
+    @Test
+    fun `剔条目_空数组是真的全剔`() {
+        val n = node("甲", listOf("s1" to "一"))
+        assertEquals(listOf("s1"), GoalDraftItems.toDrop(n, emptyList()))
+    }
 }

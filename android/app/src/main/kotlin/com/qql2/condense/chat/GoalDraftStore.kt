@@ -30,6 +30,12 @@ import java.io.File
 data class DraftCheckpoint(
     /** 粗起草产出的目标名。用来判断"这是不是同一次活的续跑"。 */
     val title: String = "",
+    /**
+     * 维护模式（补已有目标）的活标识：这条非空时，比对的是「补哪个目标 + 哪批节点」，
+     * 而不是 [title]。[title] 这时只用来显示。S194：补目标也能细到条目，断点必须能区分
+     * 「给 A 目标补的条目」和「给 B 目标补的条目」，否则会把 A 的挑选结果写进 B。
+     */
+    val goalId: String = "",
     /** 核心节点，顺序即分批依据（恢复时必须完全一致，否则批号对不上）。 */
     val cores: List<String> = emptyList(),
     /** 已经挑出来的条目：节点 → 条目 id。 */
@@ -44,6 +50,15 @@ data class DraftCheckpoint(
 
     fun isSameWork(otherTitle: String, otherCores: List<String>): Boolean =
         title == otherTitle && cores == otherCores
+
+    /**
+     * 维护模式的「同一件活」：目标 + 勾选的节点清单完全一致才算。
+     *
+     * 只要目标变了（换了要补哪个目标）或候选节点变了（用户改了勾选），旧断点就不能用——
+     * 条目 id 是挂在具体节点上的，混着用会把别人的条目写进来。
+     */
+    fun isSameWorkFor(otherGoalId: String, otherCores: List<String>): Boolean =
+        goalId.isNotEmpty() && goalId == otherGoalId && cores == otherCores
 }
 
 object GoalDraftStore {

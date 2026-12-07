@@ -2,6 +2,7 @@ package com.qql2.condense.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -209,21 +210,33 @@ internal fun GoalsSheet(
     }
 
     /**
-     * 细粒度第二段（S158）：逐批把节点正文读给模型，挑出该进目标的条目。
+     * 细粒度第二段（S158/S159/S194）：逐批把节点正文读给模型挑条目，**每批落盘**。
      *
-     * 单批失败**重试一次**，仍失败就记一笔、按整节点降级——不能因为一批网络抖动
-     * 让整个目标建不出来。进度写进 [fineProgress]，创建按钮在它非空时禁用。
-     */
-    /**
-     * 细粒度第二段（S159）：逐批把节点正文读给模型挑条目，**每批落盘**。
+     * 起草新目标与补齐已有目标**共用这一段**（S194 对齐）：两者都是「先定一批节点，
+     * 再逐批读正文挑该背的条目」，唯一的差别只是写盘方向——起草是新建目标后剔除，
+     * 补目标是加入后剔除。行为一致，用户不用学两套。
      *
      * 不设核心节点上限：批数随节点数增长，只要时间够就一定能跑完。
      * 断网 / 切后台被杀 / 单批失败都不会让已完成的批作废——
      * 下次进来只跑剩下的（[com.qql2.condense.chat.GoalDraftStore]）。
+     *
+     * @param cores 这次要细挑的节点标题（起草 = 核心集；补目标 = 用户勾选要补的节点）
+     * @param workTitle 只用于显示与断点比对（目标名）
+     * @param workGoalId 补目标的活标识；非空时断点按「目标 + 节点清单」比对
+     * @param onDone 挑完回调（收敛后的 picks、失败批数）。界面据此决定能不能写盘。
      */
-    fun runFineGrain(g: com.qql2.condense.chat.DraftGoal) {
+    fun runFineGrain(
+        cores: List<String>,
+        workTitle: String,
+        workGoalId: String? = null,
+        onDone: (Map<String, List<String>>, Int) -> Unit,
+    ) {
+        if (cores.isEmpty()) {
+            onDone(emptyMap(), 0)
+            return
+        }
         val cfg = com.qql2.condense.chat.ChatSettings.load(ctx)
-        val plan = com.qql2.condense.chat.GoalDraftItems.plan(g.cores)
+        val plan = com.qql2.condense.chat.GoalDraftItems.plan(cores)
         val api = com.qql2.condense.chat.ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
         val root = com.qql2.condense.data.LibraryRoot.root(ctx)
         com.qql2.condense.chat.AiJobs.scope.launch {
@@ -243,9 +256,15 @@ internal fun GoalsSheet(
                 fineProgress = null
                 return@launch
             }
-            // 同一次活（标题 + 核心集都没变）就接着跑，只跑没跑完的批
+            // 同一次活就接着跑，只跑没跑完的批
             val saved = com.qql2.condense.chat.GoalDraftStore.load(root)
-            val resume = saved?.takeIf { it.isSameWork(g.title, g.cores) }
+            val resume = saved?.let { cp ->
+                if (workGoalId != null) {
+                    cp.takeIf { it.isSameWorkFor(workGoalId, cores) }
+                } else {
+                    cp.takeIf { it.isSameWork(workTitle, cores) }
+                }
+            }
             val collected = LinkedHashMap<String, List<String>>(resume?.picks.orEmpty())
             val done = (resume?.done.orEmpty()).toMutableSet()
             val todo = plan.batches.indices.filter { it !in done }
@@ -254,6 +273,7 @@ internal fun GoalsSheet(
                 finePicks = com.qql2.condense.chat.GoalDraftItems.sanitize(collected, pool)
                 fineFailed = 0
                 fineProgress = null
+                onDone(finePicks.orEmpty(), 0)
                 return@launch
             }
             try {
@@ -268,7 +288,7 @@ internal fun GoalsSheet(
                         return@forEachIndexed
                     }
                     val sys = com.qql2.condense.chat.GoalDraftItems.system()
-                    val usr = com.qql2.condense.chat.GoalDraftItems.user(ns, g.title)
+                    val usr = com.qql2.condense.chat.GoalDraftItems.user(ns, workTitle)
                     var r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         api.chat(sys, emptyList(), usr)
                     }
@@ -290,8 +310,9 @@ internal fun GoalsSheet(
                             com.qql2.condense.chat.GoalDraftStore.save(
                                 root,
                                 com.qql2.condense.chat.DraftCheckpoint(
-                                    title = g.title,
-                                    cores = g.cores,
+                                    title = workTitle,
+                                    goalId = workGoalId.orEmpty(),
+                                    cores = cores,
                                     picks = collected,
                                     done = done.toList().sorted(),
                                     at = System.currentTimeMillis(),
@@ -309,12 +330,14 @@ internal fun GoalsSheet(
                     com.qql2.condense.chat.GoalDraftStore.clear(root)
                     checkpoint = null
                 }
+                onDone(finePicks.orEmpty(), failed)
             } catch (e: Exception) {
                 // 中断也要保住已完成的批：断点已经逐批落盘了，这里只负责说清楚
                 draftErr = "细粒度挑选中断（已完成 ${done.size}/${plan.batches.size} 批，可继续）：" +
                     (e.message ?: e.javaClass.simpleName)
                 finePicks = com.qql2.condense.chat.GoalDraftItems.sanitize(collected, pool)
                 checkpoint = com.qql2.condense.chat.GoalDraftStore.load(root)
+                onDone(finePicks.orEmpty(), failed)
             } finally {
                 fineProgress = null
             }
@@ -372,6 +395,10 @@ internal fun GoalsSheet(
                                 maintainDraft = d
                                 // 默认全选，但仍要学生点「加入」才写盘
                                 selectedAdds = d.add.toSet()
+                                // S194：补目标也能细到条目——与起草走同一段，只是写盘方向相反
+                                if (fineGrain && d.add.isNotEmpty()) {
+                                    runFineGrain(d.add, goalName, gid) { _, _ -> }
+                                }
                             }
                         } else {
                             val g = com.qql2.condense.chat.GoalDraft.parse(r.reply)
@@ -384,7 +411,7 @@ internal fun GoalsSheet(
                             } else {
                                 aiDraft = g
                                 // 细粒度是第二段：先有核心节点，再逐批读正文挑条目
-                                if (fineGrain) runFineGrain(g)
+                                if (fineGrain) runFineGrain(g.cores, g.title) { _, _ -> }
                             }
                         }
                     }
@@ -398,30 +425,57 @@ internal fun GoalsSheet(
         }.also { job -> job.invokeOnCompletion { drafting = false } }
     }
 
-    /** 学生勾选之后才写盘。只增不减；跳过项的原因要说出来，不静默吞掉。 */
+    /**
+     * 学生勾选之后才写盘。只增不减；跳过项的原因要说出来，不静默吞掉。
+     *
+     * S194：细粒度模式下先把勾选节点**整节点**加入，再把没挑中的条目逐条移出——
+     * 与「起草新目标」走同一套内核写入口（`goal_apply_additions` + `goal_set_item_weight`），
+     * 不发明第二套写盘逻辑。picks 为 null（没开细粒度）时行为与以前完全一致。
+     */
     fun applyAdditions() {
         val gid = effectiveGoalId ?: return
         val picks = maintainDraft?.add?.filter { it in selectedAdds }.orEmpty()
         if (picks.isEmpty() || applying) return
+        val fine = finePicks
         applying = true
         draftErr = null
         com.qql2.condense.chat.AiJobs.scope.launch {
             runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.qql2.condense.data.CoreOps.goalApplyAdditions(
-                        com.qql2.condense.data.KnowledgeStore.nodesDir(ctx),
+                    val dir = com.qql2.condense.data.KnowledgeStore.nodesDir(ctx)
+                    val r = com.qql2.condense.data.CoreOps.goalApplyAdditions(
+                        dir,
                         gid,
                         picks,
                     )
+                    // 细粒度：只对**真的加进去的**节点剔条目。已在目标里的不动——
+                    // 那些条目可能早就是用户自己挑过的，替他重挑等于覆盖他的判断。
+                    var dropped = 0
+                    if (fine != null) {
+                        val pool = displayNodes.ifEmpty { nodes }
+                        for (t in r.added) {
+                            val n = pool.firstOrNull { it.title == t } ?: continue
+                            // picks 里没有这个节点 = AI 一条都没挑出（或该批失败）→ 按整节点。
+                            // 该剔哪几条由 chat/GoalDraftItems.toDrop 一份算，起草与补目标共用。
+                            for (item in com.qql2.condense.chat.GoalDraftItems.toDrop(n, fine[t])) {
+                                runCatching {
+                                    com.qql2.condense.data.CoreOps.goalSetItemIn(dir, gid, t, item, false)
+                                }
+                                dropped++
+                            }
+                        }
+                    }
+                    r to dropped
                 }
-            }.onSuccess { r ->
+            }.onSuccess { (r, dropped) ->
                 onReload()
                 val skipped = if (r.skipped.isEmpty()) {
                     ""
                 } else {
                     " · 跳过 ${r.skipped.size} 个（${r.skipped.first().why}）"
                 }
-                hint = "已把 ${r.added.size} 个节点补进「$goalName」（${r.items} 条）$skipped"
+                val fineNote = if (dropped > 0) " · 剔除 $dropped 条没挑中的" else ""
+                hint = "已把 ${r.added.size} 个节点补进「$goalName」（${r.items} 条）$skipped$fineNote"
                 clearAiDraft()
                 ask = ""
             }.onFailure { draftErr = "加入失败：${it.message ?: it.javaClass.simpleName}" }
@@ -571,10 +625,23 @@ internal fun GoalsSheet(
                 checkpoint?.let { cp ->
                     val total = com.qql2.condense.chat.GoalDraftItems.plan(cp.cores).batches.size
                     val finished = cp.done.size
+                    val maintainCp = cp.goalId.isNotEmpty()
                     ListItem(
                         onClick = {
                             if (fineProgress == null) {
-                                runFineGrain(com.qql2.condense.chat.DraftGoal(cp.title, cp.cores))
+                                if (maintainCp) {
+                                    // 补目标的断点（S194）：先把「建议清单 + 勾选」恢复出来，
+                                    // 不然续跑完了没有可确认的卡片，条目无处可写。
+                                    aiMaintain = true
+                                    maintainGoalId = cp.goalId
+                                    maintainDraft = com.qql2.condense.chat.MaintainDraft(cp.cores, null)
+                                    selectedAdds = cp.cores.toSet()
+                                    runFineGrain(cp.cores, cp.title, cp.goalId) { _, _ -> }
+                                } else {
+                                    // 起草的断点：结果卡也要恢复，否则挑完条目没有「创建」按钮
+                                    aiDraft = com.qql2.condense.chat.DraftGoal(cp.title, cp.cores)
+                                    runFineGrain(cp.cores, cp.title) { _, _ -> }
+                                }
                             }
                         },
                         trailingContent = {
@@ -586,44 +653,31 @@ internal fun GoalsSheet(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         },
-                        colors = ListItemDefaults.colors(containerColor = Surface2.inset()),
+                        colors = ListItemDefaults.colors(
+                            containerColor = Surface2.inset(),
+                            selectedContainerColor = Surface2.inset(),
+                        ),
                         modifier = Modifier.padding(top = Sp.sm).clip(Rd.inner),
                     ) {
                         Text(
-                            "上次起草「${cp.title}」跑到 $finished/$total 批 · 继续",
+                            "上次${if (maintainCp) "补目标" else "起草"}「${cp.title}」跑到 $finished/$total 批 · 继续",
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
 
-                // 细粒度只影响「起草新目标」：维护模式给的是增量节点建议，本来就是节点粒度。
-                // 放在输入框之前：先定这次按哪个粒度挑，再写想学什么。
-                if (!aiMaintain) {
-                // ── 细粒度开关（S158）──
-                // 放在按钮下面而不是折叠里：它改的是「这一次按哪个粒度挑」，
-                // 用户点之前就该看见，点完再解释就晚了。
-                ListItem(
+                // 细粒度开关（S158/S194）：**两个模式共用**。
+                // 以前只在「起草新目标」里显示，补目标时这个选项凭空消失——同一件事
+                // （要不要挑到每条陈述/关系）在两个模式里只能有一个答案。放在分段控件
+                // 与输入框之间：先定粒度，再写想学/想补什么。
+                FineGrainToggle(
                     checked = fineGrain,
-                    onCheckedChange = {
+                    onChange = {
                         fineGrain = it
-                        com.qql2.condense.data.AppPrefs.setFineGrainDraft(ctx, fineGrain)
+                        com.qql2.condense.data.AppPrefs.setFineGrainDraft(ctx, it)
                     },
-                    leadingContent = { Checkbox(checked = fineGrain, onCheckedChange = null) },
-                    supportingContent = {
-                        Text(
-                            "几分钟，token 约 8 倍",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.padding(top = Sp.sm),
-                ) {
-                    Text("细到每条陈述 / 每条关系", style = Ty.caption())
-                }
-
-                }
+                )
                 if (aiMaintain) {
                     Row(
                         Modifier.fillMaxWidth().padding(top = Sp.sm),
@@ -812,6 +866,19 @@ internal fun GoalsSheet(
                         why = d.why,
                         selected = selectedAdds,
                         applying = applying,
+                        fineLine = when {
+                            fineProgress != null ->
+                                "细到条目：第 ${fineProgress!!.first}/${fineProgress!!.second} 批…"
+                            finePicks != null -> {
+                                val n = finePicks!!.values.sumOf { it.size }
+                                val tail = if (fineFailed > 0) "；有 $fineFailed 批没跑成，那些节点按整节点补" else ""
+                                "已细到 $n 条陈述/关系（${finePicks!!.size} 个节点）$tail"
+                            }
+                            else -> null
+                        },
+                        fineBusy = fineProgress != null,
+                        picks = finePicks,
+                        nodes = displayNodes,
                         onToggle = { t ->
                             selectedAdds = if (t in selectedAdds) selectedAdds - t else selectedAdds + t
                         },
@@ -967,8 +1034,16 @@ private fun GoalRow(
         supportingContent = detail?.let {
             { Text(it, style = Ty.caption(), maxLines = 1, overflow = TextOverflow.Ellipsis) }
         },
+        // S194 视觉修正：`selected = true` 时 M3 走 `selectedContainerColor`，
+        // 只传 `containerColor` 会被忽略——于是这一行实际铺的是默认的灰紫（secondaryContainer），
+        // 和「我的目标」区的底色、上面分段控件的色块混成一片。现在显式给选中态：
+        // 一层很淡的主色雾（12%），「我在看哪个目标」靠左边的实心点 + 主色标题表达，
+        // 不靠一整条高饱和色块。
         colors = ListItemDefaults.colors(
-            containerColor = if (selected) Surface2.accent() else Color.Transparent,
+            containerColor = Color.Transparent,
+            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+            selectedContentColor = MaterialTheme.colorScheme.primary,
+            selectedSupportingContentColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
         ),
         modifier = Modifier.clip(Rd.inner),
     ) {
@@ -1055,18 +1130,69 @@ private fun AiHeader(open: Boolean, onToggle: () -> Unit) {
 /**
  * 两模式分段控件。M3 的分段按钮就是干这个的：选中态、命中区、读屏角色全由规范给，
  * 不用自己画「两枚裸文字只变颜色」。
+ *
+ * S194 视觉修正：以前走 M3 默认色——选中段是 secondaryContainer 的**灰紫色块**，
+ * 未选段只有描边，两个半段一左一右像两块不同材质拼起来的，深色下尤其脏。
+ * 现在只让**选中那一段**有颜色（一层很淡的主色雾 + 主色文字），未选段透明；
+ * 两段的边框同色，所以整条仍是一枚完整的药丸，不是两块拼图。勾图标去掉——
+ * 选中态已经够明确，多一个勾只会把文字挤歪。
  */
 @Composable
 private fun ModeSwitch(maintain: Boolean, canMaintain: Boolean, onChange: (Boolean) -> Unit) {
     val labels = listOf("起草新目标", "补齐已有目标")
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         labels.forEachIndexed { i, text ->
+            val active = if (i == 0) !maintain else maintain
             SegmentedButton(
-                selected = if (i == 0) !maintain else maintain,
+                selected = active,
                 onClick = { onChange(i == 1) },
                 enabled = if (i == 0) true else canMaintain,
                 shape = SegmentedButtonDefaults.itemShape(i, labels.size),
+                icon = {},
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    activeContentColor = MaterialTheme.colorScheme.primary,
+                    activeBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                    inactiveContainerColor = Color.Transparent,
+                    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
             ) { Text(text, style = MaterialTheme.typography.labelMedium) }
+        }
+    }
+}
+
+/**
+ * 细粒度开关（S194）：不用 `ListItem(checked=…)`。
+ *
+ * ListItem 在 checked/selected 时会自动铺一层 `selectedContainerColor`（默认偏灰紫），
+ * 于是「页面底 → 灰紫块 → 勾选框」三层色叠在一起，在深色主题下就是一团糊。
+ * 这里只留一个勾选框 + 两行文字，整行可点，底色始终透明。
+ */
+@Composable
+private fun FineGrainToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = Sp.sm)
+            .clip(Rd.inner)
+            .clickable { onChange(!checked) }
+            .padding(vertical = Sp.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Spacer(Modifier.width(Sp.xs))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "细到每条陈述 / 每条关系",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                "逐节点读正文挑条目 · 约几分钟 · token 8 倍",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -1153,74 +1279,8 @@ private fun DraftCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
                     )
-                } else if (picked != null && picked.isEmpty()) {
-                    Text(
-                        "AI 一条都没挑出来，会按整节点进目标",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
-                    )
                 } else {
-                    // 抽查清单（S160 二轮）：这个节点里**每一条**都在这儿——
-                    // 细粒度下 ✓ 是挑进目标的、✗ 是被放掉的；粗模式下全部 ✓。
-                    // 「没挑中的」也必须看得见：只给「挑了什么」不给「没挑什么」，
-                    // 用户没法判断 AI 是挑得准，还是把相关的漏了。
-                    var showAllItems by remember(c) { mutableStateOf(false) }
-                    val rows = nodeItemRows(n, picked)
-                    val inCount = rows.count { it.inGoal }
-                    Text(
-                        if (picked == null) {
-                            "${n.statements.size} 条陈述 · ${n.edges.size} 条关系"
-                        } else {
-                            "挑了 $inCount / 共 ${rows.size} 条"
-                        },
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 20.dp, top = 2.dp),
-                    )
-                    val shownItems = if (showAllItems) rows else rows.take(DRAFT_NODE_PREVIEW_ITEMS)
-                    shownItems.forEach { r ->
-                        Row(
-                            Modifier.padding(start = 20.dp, top = 1.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Icon(
-                                if (r.inGoal) Icons.Default.Check else Icons.Default.Close,
-                                contentDescription = if (r.inGoal) "在目标里" else "不在目标里",
-                                tint = if (r.inGoal) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                                },
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                r.label,
-                                style = Ty.caption(),
-                                color = if (r.inGoal) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    if (rows.size > shownItems.size) {
-                        TextButton(
-                            onClick = { showAllItems = true },
-                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
-                            modifier = Modifier.padding(start = 20.dp),
-                        ) { Text("…还有 ${rows.size - shownItems.size} 条", style = Ty.caption()) }
-                    } else if (showAllItems && rows.size > DRAFT_NODE_PREVIEW_ITEMS) {
-                        TextButton(
-                            onClick = { showAllItems = false },
-                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
-                            modifier = Modifier.padding(start = 20.dp),
-                        ) { Text("收起", style = Ty.caption()) }
-                    } else {
-                        Spacer(Modifier.height(4.dp))
-                    }
+                    NodeItemsBlock(n, picked, Modifier.padding(start = 20.dp))
                 }
             }
         }
@@ -1309,6 +1369,77 @@ private fun nodeItemRows(
 }
 
 /**
+ * 抽查清单（S160 二轮 / S194 抽成共用）：这个节点里**每一条**都在这儿——
+ * 细粒度下 ✓ 是挑进目标的、✗ 是被放掉的；粗模式下全部 ✓。
+ *
+ * 「没挑中的」也必须看得见：只给「挑了什么」不给「没挑什么」，
+ * 用户没法判断 AI 是挑得准，还是把相关的漏了。
+ *
+ * 起草结果卡与补目标建议卡**共用这一个**——两处口径必须一致，
+ * 否则同一个节点在两个入口里的「挑了 3/12 条」会对不上。
+ */
+@Composable
+private fun NodeItemsBlock(
+    n: com.qql2.condense.data.CondenseNode,
+    picked: List<String>?,
+    modifier: Modifier = Modifier,
+) {
+    var showAllItems by remember(n.title, picked) { mutableStateOf(false) }
+    val rows = nodeItemRows(n, picked)
+    val inCount = rows.count { it.inGoal }
+    Column(modifier.padding(top = 2.dp)) {
+        Text(
+            if (picked == null) {
+                "${n.statements.size} 条陈述 · ${n.edges.size} 条关系"
+            } else {
+                "挑了 $inCount / 共 ${rows.size} 条"
+            },
+            style = Ty.caption(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val shownItems = if (showAllItems) rows else rows.take(DRAFT_NODE_PREVIEW_ITEMS)
+        shownItems.forEach { r ->
+            Row(
+                Modifier.padding(top = 1.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(
+                    if (r.inGoal) Icons.Default.Check else Icons.Default.Close,
+                    contentDescription = if (r.inGoal) "在目标里" else "不在目标里",
+                    tint = if (r.inGoal) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    },
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    r.label,
+                    style = Ty.caption(),
+                    color = if (r.inGoal) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        if (rows.size > shownItems.size) {
+            TextButton(
+                onClick = { showAllItems = true },
+                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+            ) { Text("…还有 ${rows.size - shownItems.size} 条", style = Ty.caption()) }
+        } else if (showAllItems && rows.size > DRAFT_NODE_PREVIEW_ITEMS) {
+            TextButton(
+                onClick = { showAllItems = false },
+                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+            ) { Text("收起", style = Ty.caption()) }
+        }
+    }
+}
+
+/**
  * 维护结果：可勾选的增量建议。
  *
  * 改之前的病灶：「✓ / ＋」两个字符当勾选框、行无底色无分隔、和上面 why 的灰字连成一片，
@@ -1320,6 +1451,14 @@ private fun AddSuggestionCard(
     why: String?,
     selected: Set<String>,
     applying: Boolean,
+    /** 细粒度那一段的说明（进度 / 结果）。null = 没开细粒度。 */
+    fineLine: String? = null,
+    /** 细粒度还在跑：这时条目还没挑完，不许写盘（写进去就是整节点）。 */
+    fineBusy: Boolean = false,
+    /** 细粒度挑出的条目：节点 → 条目 id。null = 没跑细粒度（整节点补）。 */
+    picks: Map<String, List<String>>? = null,
+    /** 全库节点：把条目 id 还原成正文给人看。 */
+    nodes: List<com.qql2.condense.data.CondenseNode> = emptyList(),
     onToggle: (String) -> Unit,
     onAll: (Boolean) -> Unit,
     onApply: () -> Unit,
@@ -1341,6 +1480,18 @@ private fun AddSuggestionCard(
             )
             ClearChip(onClear)
         }
+        fineLine?.let {
+            Text(
+                it,
+                style = Ty.caption(),
+                color = if (fineBusy) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
         why?.let {
             Text(
                 it,
@@ -1353,7 +1504,13 @@ private fun AddSuggestionCard(
         if (adds.isNotEmpty()) {
             Spacer(Modifier.height(Sp.sm))
             adds.forEach { t ->
-                AddCheckRow(text = t, checked = t in selected) { onToggle(t) }
+                AddCheckRow(
+                    text = t,
+                    checked = t in selected,
+                    node = nodes.firstOrNull { it.title == t },
+                    picked = picks?.get(t),
+                    onToggle = { onToggle(t) },
+                )
             }
             Row(
                 Modifier.fillMaxWidth().padding(top = Sp.sm),
@@ -1367,9 +1524,13 @@ private fun AddSuggestionCard(
                 }
                 Spacer(Modifier.weight(1f))
                 ActionPill(
-                    if (applying) "加入中…" else "加入 ${selected.size} 个",
+                    when {
+                        applying -> "加入中…"
+                        fineBusy -> "正在挑条目…"
+                        else -> "加入 ${selected.size} 个"
+                    },
                     tone = PillTone.PRIMARY,
-                    enabled = selected.isNotEmpty() && !applying,
+                    enabled = selected.isNotEmpty() && !applying && !fineBusy,
                     onClick = onApply,
                 )
             }
@@ -1383,15 +1544,52 @@ private fun ClearChip(onClick: () -> Unit) {
     TextButton(onClick = onClick) { Text("清掉", style = Ty.caption()) }
 }
 
-/** 一条可勾选的建议。整行可点，勾选框是真的 M3 Checkbox——不靠字符猜状态。 */
+/**
+ * 一条可勾选的建议。整行可点（勾选），行尾箭头展开看**这个节点里挑中了哪几条**。
+ *
+ * S194：补目标接上细粒度之后，只勾「要不要这个节点」不够——用户得能核对
+ * 「它挑的是不是我要背的那几句」。展开内容与起草结果卡共用 [NodeItemsBlock]。
+ */
 @Composable
-private fun AddCheckRow(text: String, checked: Boolean, onToggle: () -> Unit) {
-    ListItem(
-        checked = checked,
-        onCheckedChange = { onToggle() },
-        leadingContent = { Checkbox(checked = checked, onCheckedChange = null) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    ) {
-        Text(text, style = Ty.row(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+private fun AddCheckRow(
+    text: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    node: com.qql2.condense.data.CondenseNode? = null,
+    picked: List<String>? = null,
+) {
+    var open by remember(text) { mutableStateOf(false) }
+    Column {
+        ListItem(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+            leadingContent = { Checkbox(checked = checked, onCheckedChange = null) },
+            trailingContent = if (node == null) {
+                null
+            } else {
+                {
+                    IconButton(onClick = { open = !open }) {
+                        Icon(
+                            if (open) Icons.Default.ExpandLess else Icons.Default.ChevronRight,
+                            contentDescription = if (open) "收起条目" else "看挑了哪些条目",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            },
+            // checked 会触发 M3 的 selectedContainerColor（默认灰紫）；勾选框本身已经说清
+            // 「选没选中」，整行再铺一块色只会和卡片底色叠成污渍（S194）。
+            colors = ListItemDefaults.colors(
+                containerColor = Color.Transparent,
+                selectedContainerColor = Color.Transparent,
+                selectedContentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+        ) {
+            Text(text, style = Ty.row(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (open && node != null) {
+            NodeItemsBlock(node, picked, Modifier.padding(start = 56.dp, bottom = 4.dp))
+        }
     }
 }

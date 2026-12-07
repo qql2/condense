@@ -636,7 +636,13 @@ private fun AppRoot(
             // 缓存命中 = 内容和磁盘上一模一样（目录指纹没变），**不换 state**（S181）。
             // 换的话 BrainScreen 会拿到一个「新对象」，重算边、重排布局、重绘 1000 个节点——
             // 而画面上的内容一个字都没变。切 Tab / 回前台触发的自动重扫都会走到这里。
-            val unchanged = s.cached && snapshot != null
+            //
+            // S194 补一个例外：`goals.json` 在**库根**、不在 nodes 目录里，
+            // 所以「补完目标 / 删了目标」不改 nodes 指纹，缓存照样命中——但 goals 变了。
+            // 只看 `cached` 就会把新 goals 连同旧目标列表一起丢掉，界面停在
+            // 「15 个节点 · 41 条」（实际已经是 25 个 · 77 条）。节点部分仍是缓存，
+            // 只有 goals 换成新的：多付的代价只是那一次 goals.json 的读取，已经在 load 里付过。
+            val unchanged = s.cached && snapshot != null && snapshot?.goals == s.goals
             if (!unchanged) snapshot = s
             loading = false
             // 刷新基线，但**跳过有未处理冲突副本的节点**：Syncthing 只在「两边都改过」
