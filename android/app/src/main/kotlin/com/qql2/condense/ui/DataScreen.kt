@@ -1943,13 +1943,6 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                                 onDelta = onDelta, thinking = true, stopOnPartial = true,
                                             )
                                         },
-                                        // 这一段的流还是被掐断 → 同一段关掉思考再跑（S192）。
-                                        callNoThinking = { system, userText, onDelta ->
-                                            api.complete(
-                                                system, userText, stream = true,
-                                                onDelta = onDelta, thinking = false, stopOnPartial = true,
-                                            )
-                                        },
                                         checkpoint = ckpt,
                                         onCheckpoint = saveCkpt,
                                         onChunk = { idx, total ->

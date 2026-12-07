@@ -27,13 +27,14 @@ class ExtractChunkedTest {
 
     private fun fire(
         stop: () -> Boolean = { false },
-        noThinking: ((String, String, (ChatDelta) -> Unit) -> ChatResult)? = null,
+        chunks: List<String> = this.chunks,
         call: (String, String, (ChatDelta) -> Unit) -> ChatResult,
     ) = runBlocking {
         runChunked(
             chunks = chunks,
             materialName = "材料.md",
-            promptFor = { idx, total, _ -> Result.success("sys$idx" to "user $idx/$total") },
+            // user 里带正文长度：子段（对半切之后）与父段能区分开
+            promptFor = { idx, total, text -> Result.success("sys$idx" to "user $idx/$total len=${text.length}") },
             call = call,
             checkpoint = ExtractCheckpoint(material = "材料.md", srcHash = "h"),
             onCheckpoint = {},
@@ -41,7 +42,6 @@ class ExtractChunkedTest {
             shouldStop = stop,
             isForeground = { true },
             onHold = {},
-            callNoThinking = noThinking,
         )
     }
 
@@ -67,7 +67,7 @@ class ExtractChunkedTest {
         val calls = AtomicInteger(0)
         // 第 2 段**每一次**都断（不是只断一次）：断点续跑救不了「连不上」的那种断。
         val r = fire { _, user, _ ->
-            if (user.contains(" 1/3")) {
+            if (user.contains("user 1/3")) {
                 calls.incrementAndGet()
                 ChatResult.Fail("网络断了", retryable = true, receivedFrames = 3)
             } else {
@@ -98,22 +98,34 @@ class ExtractChunkedTest {
     }
 
     @Test
-    fun `某段被掐断：同一段关掉思考重跑，整篇仍然跑完`() {
-        val doomed = setOf(" 0/3", " 2/3")   // 第 1 段与第 3 段（thinking 版）必断
+    fun `某段被掐断：把这段对半切重跑，思考档位不动，整篇仍然跑完`() {
+        // 每段 1200 字（≥ MIN_SPLIT_CHARS）：够长，断了之后有「对半切」的余地。
+        val big = List(3) { i -> "第${i}段".repeat(400) }
+        // 顶层第 1 段必断（user 里是 "0/3"，正文 1200 字）；
+        // 它的两个子段（"0/3"，正文约 600 字）能成。
         val r = fire(
-            noThinking = { _, _, _ -> ok("免思考节点") },
+            chunks = big,
             call = { _, user, _ ->
-                if (doomed.any { user.contains(it) }) {
+                if (user.contains("user 0/3") && user.endsWith("len=1200")) {
                     ChatResult.Fail("连接被系统掐断", retryable = true, receivedFrames = 5)
                 } else {
-                    ok("思考节点")
+                    ok("子段节点")
                 }
             },
         )
         assertEquals(3, r.done)
         assertEquals(3, r.total)
         assertNull(r.reason)
-        assertTrue(r.content!!.contains("免思考节点"))
+        assertTrue(r.content!!.contains("子段节点"))
+    }
+
+    @Test
+    fun `段太短切不动：直接报失败，不拿更小的段硬凑`() {
+        // 500 字 < MIN_SPLIT_CHARS：没有「对半切」的余地，老老实实失败
+        val r = fire { _, _, _ -> ChatResult.Fail("连接被系统掐断", retryable = true, receivedFrames = 5) }
+        assertEquals(0, r.done)
+        assertNotNull(r.reason)
+        assertTrue(r.reason!!.contains("第 1 / 3 段没跑完"))
     }
 
     @Test

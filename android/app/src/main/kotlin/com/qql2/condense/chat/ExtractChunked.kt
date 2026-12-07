@@ -9,13 +9,20 @@ import com.qql2.condense.data.Diagnostics
  *
  * 整篇一次提完质量最好：模型一眼看到全部材料，跨段的边自然就出来了。
  * 但它要跑三到五分钟，而真机上这条流活不了那么久（见下）。所以两种时候切段：
- * 1. **材料够长**（≥ [TextChunker] 那条约 1.5k 字）——整篇几乎注定跑不完，
- *    直接切段，省掉一次白花的整篇请求；
+ * 1. **材料够长**（≥1500 字）——整篇几乎注定跑不完，直接切段，省掉一次白花的整篇请求；
  * 2. **整篇跑失败且 0 个节点可捡**——短材料本来能整篇过，失败了再切段兜底。
  *
  * 真机现场（vivo PD2408，2026-12-07）：整篇请求在 11~100 秒之间被系统掐断，
  * 断的时候还在思考阶段、0 个节点可捡——再重发只是再买一次同样的失败。
  * 切段之后每次请求几十秒就能跑完，断也只断一段。
+ *
+ * ## 思考一律开到最大，不许关
+ *
+ * 降载手段**只有一种：缩短单次请求的正文**。
+ * - 网关只认 `thinking.type`，`enabled` 本身就是最大档（`budget_tokens` /
+ *   `reasoning_effort` 实测被忽略，见 ChatApi.complete 的注释）；
+ * - 所以某段仍被掐断时，做法是**把这一段对半再切**，用更小的段重跑，
+ *   思考照旧 enabled——不是「少想一点」，而是「少读一点」。
  *
  * ## 代价（写清楚，别装作没有）
  *
@@ -52,11 +59,17 @@ data class ChunkedResult(
     val singleContent: String? = null,
 )
 
+/** 小于这个字数的段不再对半切：再切每段只剩两三百字，提示词开销占比过高、边也更稀。 */
+private const val MIN_SPLIT_CHARS = 600
+
+/** 对半切最多几层：900 → 450 → 225 字，够小了。第一层成功率已经很高，第二层只是兜底。 */
+private const val MAX_SPLIT_DEPTH = 2
+
 /**
  * 跑完所有段。
  *
  * @param promptFor (段号从 0 开始, 总段数, 这一段正文) → (system, user)。失败返回 failure。
- * @param call 发一次请求（与 [ExtractStream] 的 call 同一个签名）。
+ * @param call 发一次请求（与 [ExtractStream] 的 call 同一个签名）。**思考档位由它决定，这里不改。**
  */
 suspend fun runChunked(
     chunks: List<String>,
@@ -70,21 +83,9 @@ suspend fun runChunked(
     shouldStop: () -> Boolean,
     isForeground: () -> Boolean,
     onHold: (String) -> Unit,
-    // 每段先试 2 次（含第一次）：第一次失败常见是网络抖一下；再失败就别再拿同一条
-    // 「思考三分钟」的请求赌第三次了，直接换关掉思考的版本（见 [callNoThinking]）。
+    // 每段先试 2 次（含第一次）：第一次失败常见是网络抖一下；
+    // 再失败就不拿同一条「思考几分钟」的请求赌第三次了，直接换成更小的段（见下）。
     maxAttemptsPerChunk: Int = 2,
-    /**
-     * 关掉思考的同一个 `call`（S192）。
-     *
-     * 为什么需要它：真机实测这一篇光「思考」就写了 66,580 字，正文 42,261 字，
-     * 整条流跑了 4 分 7 秒——而主力机那条流在 11~100 秒就被系统掐断。
-     * 也就是说：**思考占了这条流六成的时间**，而它全在被掐断之前。
-     *
-     * 所以每段失败之后还有一招：同一段正文、关掉思考再跑一次。
-     * 段小了、思考没了，一次请求 30~60 秒，落回实测能活下来的窗口里。
-     * 质量上确实差一点（少了一层自查），但总比「一个节点都没有」强。
-     */
-    callNoThinking: ((system: String, user: String, onDelta: (ChatDelta) -> Unit) -> ChatResult)? = null,
     onLog: (String) -> Unit = {},
 ): ChunkedResult {
     var cp = checkpoint
@@ -95,24 +96,40 @@ suspend fun runChunked(
     var lastReason: String? = null
     var single: String? = null
 
+    fun result(reason: String?, stopped: Boolean = false) = ChunkedResult(
+        content = mergeOrNull(cp, single, chunks.size),
+        done = done,
+        total = chunks.size,
+        attempts = attempts,
+        salvaged = cp.nodeCount,
+        inTok = inTok,
+        outTok = outTok,
+        reason = reason,
+        stopped = stopped,
+        singleContent = single,
+    )
+
     for ((idx, text) in chunks.withIndex()) {
-        if (shouldStop()) {
-            return ChunkedResult(
-                mergeOrNull(cp, single, chunks.size),
-                done, chunks.size, attempts, cp.nodeCount, inTok, outTok,
-                reason = "已停止（你点了停止）", stopped = true, singleContent = single,
-            )
-        }
+        if (shouldStop()) return result("已停止（你点了停止）", stopped = true)
         onChunk(idx, chunks.size)
-        val prompt = promptFor(idx, chunks.size, text).getOrElse { e ->
-            lastReason = "第 ${idx + 1} 段拼不出提示词：${e.message ?: e.javaClass.simpleName}"
-            break
-        }
-        // 每一段都是独立的一轮「整篇」：段内该有的重试、等前台、断点续跑一样不少。
-        fun runOne(useCall: (String, String, (ChatDelta) -> Unit) -> ChatResult, tries: Int) =
-            ExtractStream(
-                call = useCall,
-                maxAttempts = tries,
+
+        var stoppedInSeg = false
+
+        /**
+         * 跑一段；跑不通就把**这一段正文**对半切、用更小的段重跑。
+         *
+         * 绝不动思考开关：`thinking` 一律由调用方给（提取恒为 enabled）。
+         * 能压的只有「一次请求读多少字」。
+         *
+         * @return null = 这一段（连同它的所有子段）都跑完了；否则是失败原因。
+         */
+        suspend fun runSeg(text: String, depth: Int, label: String): String? {
+            val prompt = promptFor(idx, chunks.size, text).getOrElse { e ->
+                return "第 $label 段拼不出提示词：${e.message ?: e.javaClass.simpleName}"
+            }
+            val r = ExtractStream(
+                call = call,
+                maxAttempts = maxAttemptsPerChunk,
                 shouldStop = shouldStop,
                 isForeground = isForeground,
                 onHold = onHold,
@@ -126,61 +143,69 @@ suspend fun runChunked(
                     onCheckpoint(next)
                 },
             )
+            attempts += r.attempts
+            inTok += r.inTok
+            outTok += r.outTok
+            return when (r) {
+                is ExtractStream.Outcome.Done -> {
+                    single = r.content
+                    cp = cp.copy(
+                        nodes = PartialJson.dedupeNodes(cp.nodes + PartialJson.salvage(r.content).nodes),
+                        edges = PartialJson.dedupeEdges(cp.edges + PartialJson.salvage(r.content).edges),
+                        at = System.currentTimeMillis(),
+                    )
+                    onCheckpoint(cp)
+                    onLog("第 $label 段完成（${r.attempts} 次请求，${cp.nodeCount} 个节点）")
+                    null
+                }
 
-        var r = runOne(call, maxAttemptsPerChunk)
-        attempts += r.attempts
-        inTok += r.inTok
-        outTok += r.outTok
-        // 这一段的流还是被掐断了 → 同一段**关掉思考**再跑一次。
-        // 只换思考，不换别的：提示词、正文、断点全都一样，命中注定要比从头再来省。
-        if (r is ExtractStream.Outcome.Failed && callNoThinking != null && !shouldStop()) {
-            val why = r.reason
-            onLog("第 ${idx + 1} / ${chunks.size} 段被掐断（$why），关掉思考重跑这一段")
-            Diagnostics.append("extract 第 ${idx + 1} 段改不思考重跑：$why")
-            val again = runOne(callNoThinking, 2)
-            attempts += again.attempts
-            inTok += again.inTok
-            outTok += again.outTok
-            r = again
-        }
-        when (r) {
-            is ExtractStream.Outcome.Done -> {
-                done++
-                single = r.content
-                cp = cp.copy(
-                    nodes = PartialJson.dedupeNodes(cp.nodes + PartialJson.salvage(r.content).nodes),
-                    edges = PartialJson.dedupeEdges(cp.edges + PartialJson.salvage(r.content).edges),
-                    at = System.currentTimeMillis(),
-                )
-                onCheckpoint(cp)
-                onLog("第 ${idx + 1} / ${chunks.size} 段完成（${r.attempts} 次请求，${cp.nodeCount} 个节点）")
-            }
-            is ExtractStream.Outcome.Stopped -> {
-                return ChunkedResult(
-                    mergeOrNull(cp, single, chunks.size),
-                    done, chunks.size, attempts, cp.nodeCount, inTok, outTok,
-                    reason = r.reason, stopped = true, singleContent = single,
-                )
-            }
-            is ExtractStream.Outcome.Failed -> {
-                lastReason = "第 ${idx + 1} / ${chunks.size} 段没跑完：${r.reason}"
-                break
+                is ExtractStream.Outcome.Stopped -> {
+                    stoppedInSeg = true
+                    r.reason
+                }
+
+                is ExtractStream.Outcome.Failed -> {
+                    val subs = if (depth < MAX_SPLIT_DEPTH && text.length >= MIN_SPLIT_CHARS && !shouldStop()) {
+                        splitInHalf(text)
+                    } else {
+                        emptyList()
+                    }
+                    if (subs.size >= 2) {
+                        onLog(
+                            "第 $label 段被掐断（${r.reason}），对半切成 ${subs.size} 段重跑" +
+                                "（思考仍开到最大）",
+                        )
+                        Diagnostics.append("extract 第 $label 段对半切 ${subs.size} 段重跑：${r.reason}")
+                        for ((j, sub) in subs.withIndex()) {
+                            val why = runSeg(sub, depth + 1, "$label.${j + 1}")
+                            if (why != null) return why
+                        }
+                        null
+                    } else {
+                        "第 $label 段没跑完：${r.reason}"
+                    }
+                }
             }
         }
+
+        val why = runSeg(text, 0, "${idx + 1} / ${chunks.size}")
+        if (why == null) {
+            done++
+            continue
+        }
+        lastReason = why
+        if (stoppedInSeg) return result(why, stopped = true)
+        break
     }
 
-    val content = mergeOrNull(cp, single, chunks.size)
-    return ChunkedResult(
-        content = content,
-        done = done,
-        total = chunks.size,
-        attempts = attempts,
-        salvaged = cp.nodeCount,
-        inTok = inTok,
-        outTok = outTok,
-        reason = if (done == chunks.size) null else lastReason,
-        singleContent = single,
-    )
+    return result(if (done == chunks.size) null else lastReason)
+}
+
+/** 把一段再对半切（走同一套切段规则：标题跟下一段、不删内容）。切不开就返回空。 */
+private fun splitInHalf(text: String): List<String> {
+    val half = (text.length / 2).coerceAtLeast(MIN_SPLIT_CHARS / 2)
+    val subs = TextChunker.split(text, target = half, max = half + 200, minTail = MIN_SPLIT_CHARS / 2)
+    return if (subs.size >= 2) subs else emptyList()
 }
 
 /**

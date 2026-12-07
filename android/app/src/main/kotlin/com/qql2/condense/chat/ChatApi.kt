@@ -169,7 +169,7 @@ class ChatApi(
             append("}")
         }
 
-        return post(body, readTimeoutMs, stream, onDelta)
+        return post(body, readTimeoutMs, stream, onDelta, think = thinking)
     }
 
     /**
@@ -239,7 +239,7 @@ class ChatApi(
             }
             append('}')
         }
-        return post(body, timeoutMs, stream, onDelta, stopOnPartial)
+        return post(body, timeoutMs, stream, onDelta, stopOnPartial, think = thinking)
     }
 
     /** 网络层失败最多再试 1 次（见 [post]）。 */
@@ -329,6 +329,14 @@ class ChatApi(
         stream: Boolean = false,
         onDelta: ((ChatDelta) -> Unit)? = null,
         stopOnPartial: Boolean = false,
+        /**
+         * 这一条请求的思考档位，**只为写进日志**。
+         *
+         * 为什么值得单列：2026-12-08 用户问「你是不是把思考关了」。当时日志只有
+         * `stream=true`、body 长度，思考开没开在事后无法自证，只能回翻代码。
+         * 现在每行 `chat 开始` 都带档位，事后看日志就能答。
+         */
+        think: Boolean? = null,
     ): ChatResult {
         // S53：开始就要有一行账。以前只在结束时写，于是「跑了 84 分钟」那段时间
         // 日志里一片空白，事后分不清是发送卡住、还是已经发完在等。
@@ -336,8 +344,14 @@ class ChatApi(
         // 流式下实际生效的是 120 秒 idle（不是这里的总预算），日志必须说清哪个是真值，
         // 否则事后看「读超时=900s」会以为流式没生效。
         val effTimeout = if (stream) "120s(空闲)" else "${timeoutMs / 1000}s"
+        val thinkTag = when (think) {
+            true -> "思考=最大(enabled)"
+            false -> "思考=关(disabled)"
+            null -> "思考=网关默认"
+        }
         Diagnostics.append(
-            "chat 开始 host=$host body=${body.length}字 stream=$stream 读超时=$effTimeout 重试上限=$maxRetry",
+            "chat 开始 host=$host body=${body.length}字 stream=$stream $thinkTag " +
+                "读超时=$effTimeout 重试上限=$maxRetry",
         )
         var last: ChatResult.Fail? = null
         for (attempt in 0..maxRetry) {
