@@ -352,6 +352,18 @@ fun NodeSheet(
         headerCollapse.snapTo(0f)
     }
     val headerSwitchPx = with(LocalDensity.current) { HEADER_SWITCH_DP.dp.toPx() }
+    /**
+     * 目标归属的**本地先行**（S189）：点 chip 后立刻生效，不等整库 reload。
+     *
+     * 放在 NodeSheet 这一层而不是每个列表各存一份：头部那枚「2 / 2 条」读的是同一个集合，
+     * 两份状态必然对不上（chip 翻了、计数没变，看起来像只改了一半）。
+     * 快照一刷新就以服务端为准清空——那时写盘的改动已经包含在里面了。
+     */
+    var goalOverride by remember(node.title) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    LaunchedEffect(goalItemIds) { goalOverride = emptyMap() }
+    val goalIdsNow = remember(goalItemIds, goalOverride) {
+        (goalItemIds + goalOverride.filterValues { it }.keys) - goalOverride.filterValues { !it }.keys
+    }
 
     LaunchedEffect(hs) {
         height.snapTo(hs[snap])
@@ -664,7 +676,7 @@ fun NodeSheet(
                 // 它不存任何状态，只是替用户连点 N 次。
                 if (goalId != null) {
                     GoalNodeChip(
-                        marked = goalItemIds.size,
+                        marked = goalIdsNow.size,
                         total = node.statements.size + node.edges.size,
                         onPick = { inGoal ->
                             scope.launch {
@@ -760,6 +772,8 @@ fun NodeSheet(
                     actions = actions,
                     allNodes = allNodes,
                     tabState = tab,
+                    goalItemIds = goalIdsNow,
+                    onOptimisticGoal = { id, v -> goalOverride = goalOverride + (id to v) },
                     onJumpToNode = onJumpToNode,
                     onShortPage = {
                         // 这一屏根本滚不动（内容比一屏短）：操作条不该停在收起的位置，
@@ -772,7 +786,6 @@ fun NodeSheet(
                     },
                     // 目标粒度（S75）：逐条标注的入口在陈述页和关系页的行上
                     goalId = goalId,
-                    goalItemIds = goalItemIds,
                     onToggleItem = { itemId, next -> actions.setGoalItem(node, itemId, next) },
                     onHandoffToAgent = onHandoffToAgent,
                 )
@@ -1143,6 +1156,8 @@ private fun DetailBody(
     /** 当前目标 id / 在目标里的条目 / 切换归属（S75b）。目标为空时三屏都不显示 chip */
     goalId: String? = null,
     goalItemIds: Set<String> = emptySet(),
+    /** 本地先行：点 chip 时先翻 UI，再写盘（S189） */
+    onOptimisticGoal: (String, Boolean) -> Unit = { _, _ -> },
     onToggleItem: (suspend (String, Boolean) -> String)? = null,
     onHandoffToAgent: (String) -> Unit = {},
 ) {
@@ -1218,11 +1233,13 @@ private fun DetailBody(
             when (p) {
                 0 -> StatementList(
                     node, actions.replace, stmtState,
-                    goalId = goalId, goalItemIds = goalItemIds, onToggleItem = onToggleItem,
+                    goalId = goalId, goalItemIds = goalItemIds,
+                    onToggleItem = onToggleItem, onOptimisticGoal = onOptimisticGoal,
                 )
                 1 -> EdgeList(
                     node, relations, allNodes, actions, edgeState, onJumpToNode,
-                    goalId = goalId, goalItemIds = goalItemIds, onToggleItem = onToggleItem,
+                    goalId = goalId, goalItemIds = goalItemIds,
+                    onToggleItem = onToggleItem, onOptimisticGoal = onOptimisticGoal,
                 )
                 // S168：节点对话与 Agent Tab 同一套引擎——工具、提案确认都一样，
                 // 只是作用域默认在这个节点。提案执行完要刷新快照，否则脑图还是旧的。
@@ -1249,6 +1266,8 @@ private fun StatementList(
     goalItemIds: Set<String> = emptySet(),
     /** (条目 id, 是否进目标) → 内核给的人话 */
     onToggleItem: (suspend (String, Boolean) -> String)? = null,
+    /** 本地先行：点 chip 时先翻 UI，再写盘（S189） */
+    onOptimisticGoal: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val fn = node.statementFootnotes
     val view = LocalView.current
@@ -1357,17 +1376,22 @@ private fun StatementList(
                     // 这一句在不在这次目标里（S75b）：目标已经是条目粒度，
                     // 标注入口就在每一句上。没建目标的人不需要每行多一枚无关的按钮。
                     if (goalId != null) {
-                        val inGoal = st.footnoteId in goalItemIds
+                        val id = st.footnoteId
+                        val inGoal = id in goalItemIds
                         GoalInGoalChip(
                             inGoal = inGoal,
                             onToggle = {
                                 val set = onToggleItem
                                 if (set != null) {
-                                    val id = st.footnoteId
+                                    val next = !inGoal
+                                    onOptimisticGoal(id, next)
                                     scope.launch {
-                                        runCatching { set(id, !inGoal) }
+                                        runCatching { set(id, next) }
                                             .onSuccess { msg = it; isError = false }
-                                            .onFailure { msg = "改目标归属失败：${it.message}"; isError = true }
+                                            .onFailure {
+                                                onOptimisticGoal(id, !next)
+                                                msg = "改目标归属失败：${it.message}"; isError = true
+                                            }
                                     }
                                 }
                             },
@@ -1577,6 +1601,7 @@ private fun EdgeList(
     goalId: String? = null,
     goalItemIds: Set<String> = emptySet(),
     onToggleItem: (suspend (String, Boolean) -> String)? = null,
+    onOptimisticGoal: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -1780,17 +1805,22 @@ private fun EdgeList(
                             // 这条关系说明在目标里的档位（S75）。入边的说明写在对面那个节点里，
                             // 标不标它属于「那次学习」的意图，不该在这一侧凭空多一个可点控件。
                             if (goalId != null && editable && r.noteId != null) {
-                                val inGoal = r.noteId in goalItemIds
+                                val id = r.noteId
+                                val inGoal = id in goalItemIds
                                 GoalInGoalChip(
                                     inGoal = inGoal,
                                     onToggle = {
                                         val set = onToggleItem
                                         if (set != null) {
-                                            val id = r.noteId
+                                            val next = !inGoal
+                                            onOptimisticGoal(id, next)
                                             scope.launch {
-                                                runCatching { set(id, !inGoal) }
+                                                runCatching { set(id, next) }
                                                     .onSuccess { msg = it; isError = false }
-                                                    .onFailure { msg = "改目标归属失败：${it.message}"; isError = true }
+                                                    .onFailure {
+                                                        onOptimisticGoal(id, !next)
+                                                        msg = "改目标归属失败：${it.message}"; isError = true
+                                                    }
                                             }
                                         }
                                     },

@@ -466,9 +466,10 @@ fun GoalInGoalChip(
     FilterChip(
         selected = inGoal,
         onClick = onToggle,
-        // 文案原来是「✓ / ＋」两个字符：读屏念出来是「对勾 / 加号」，等于没给名字。
-        // 换成真图标 + contentDescription，念出来才是这件事的名字。
-        label = {},
+        // 空 label 的 FilterChip 在 M3 里是「只有图标的开关」，看起来像一个来路不明的圆点，
+        // 点完也不知道自己改了什么（S189）。补上「目标」两个字：
+        // 图标说状态（✓/＋），文字说对象（它管的是"这条在不在目标里"）。
+        label = { Text("目标", style = Ty.caption()) },
         leadingIcon = {
             Icon(
                 if (inGoal) Icons.Default.Check else Icons.Default.Add,
