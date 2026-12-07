@@ -1167,7 +1167,15 @@ private fun DetailBody(
         }
         if (!scrollable) onShortPage()
     }
-    LaunchedEffect(tab) { if (pager.currentPage != tab) pager.animateScrollToPage(tab) }
+    // 切页的时长（S188）。默认 `animateScrollToPage` 走 pager 自己的弹簧，
+    // 跨两页要 600~900ms；再叠上目标页**第一次组合**（对话页要建 ChatPane），
+    // 真机上就是「点了标签，内容过一会儿才来」，读起来像标签本身慢半拍。
+    // 这里只把**过渡**压短，不动任何视觉样式；三页提前组合好，滚动时不再付组合成本。
+    LaunchedEffect(tab) {
+        if (pager.currentPage != tab) {
+            pager.animateScrollToPage(tab, animationSpec = tween(180))
+        }
+    }
     // **比的是 tabState.value，不是上面那个 val tab**。
     // val tab 是本次组合的快照值，被 collect 闭包捕获后永远是旧值：
     // 拉开抽屉（tab=0）→ 右滑到关系（tabState=1）→ 再左滑回陈述，
@@ -1187,7 +1195,12 @@ private fun DetailBody(
     Column(Modifier.fillMaxSize()) {
         // 标签行已经搬到 NodeSheet（S23）：它要和操作条**一起**按滚动比例折叠，
         // 两栏在同一个可裁剪的容器里才好算「隐藏了百分之多少」。
-        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { p ->
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier.fillMaxSize(),
+            // 三页都常驻组合：切页只剩滚动，不再在动画途中做第一次组合（S188）。
+            beyondViewportPageCount = labels.size,
+        ) { p ->
             when (p) {
                 0 -> StatementList(
                     node, actions.replace, stmtState,
