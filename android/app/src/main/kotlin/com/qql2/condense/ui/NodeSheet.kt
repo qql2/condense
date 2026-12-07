@@ -1328,7 +1328,12 @@ private fun StatementList(
     // overscrollEffect = null：拉伸回弹会在列表内部吃掉「滚到头之后剩下的位移」，
     // 抽屉的 nestedScroll 就只能看到 available=0，分不清「滚到头」和「滚不动」。
     // 详见 NodeSheet 里 contentNested 的注释。
-    LazyColumn(Modifier.fillMaxSize(), overscrollEffect = null) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        overscrollEffect = null,
+        // 与关系页一致（S190）：展开多一行操作时，最后那行会落到导航栏底下点不到
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 72.dp),
+    ) {
         itemsIndexed(node.statements) { i, st ->
             val f = fn[st.footnoteId]
             val shown = replaced[st.footnoteId] ?: st.text
@@ -1373,31 +1378,6 @@ private fun StatementList(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    // 这一句在不在这次目标里（S75b）：目标已经是条目粒度，
-                    // 标注入口就在每一句上。没建目标的人不需要每行多一枚无关的按钮。
-                    if (goalId != null) {
-                        val id = st.footnoteId
-                        val inGoal = id in goalItemIds
-                        GoalInGoalChip(
-                            inGoal = inGoal,
-                            onToggle = {
-                                val set = onToggleItem
-                                if (set != null) {
-                                    val next = !inGoal
-                                    onOptimisticGoal(id, next)
-                                    scope.launch {
-                                        runCatching { set(id, next) }
-                                            .onSuccess { msg = it; isError = false }
-                                            .onFailure {
-                                                onOptimisticGoal(id, !next)
-                                                msg = "改目标归属失败：${it.message}"; isError = true
-                                            }
-                                    }
-                                }
-                            },
-                        )
-                        Spacer(Modifier.width(6.dp))
-                    }
                     // 已引用的常驻标记（S128）：不标出来，"引用过"这件事只存在于另一个 Tab
                     if (quoted) {
                         QuoteMark(quoted = true, onToggle = {
@@ -1465,14 +1445,45 @@ private fun StatementList(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    TextButton(
-                        onClick = {
-                            editingId = st.footnoteId
-                            draft = shown
-                            msg = null
-                        },
-                        contentPadding = ButtonDefaults.TextButtonContentPadding,
-                    ) { Text("改成我的话", style = MaterialTheme.typography.labelMedium) }
+                    // 两个动作并排一行（S190）：竖着排会多占一行，展开后最后一行
+                    // 正好落到导航栏底下——看得见、点不到。
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                editingId = st.footnoteId
+                                draft = shown
+                                msg = null
+                            },
+                            contentPadding = ButtonDefaults.TextButtonContentPadding,
+                        ) { Text("改成我的话", style = MaterialTheme.typography.labelMedium) }
+                        // 目标归属（S190）：从行头挪进来。行头那枚 chip 每行占一格、
+                        // 把正文挤短；"这条算不算这次学习"是一次判断，不是随手切换的状态。
+                        if (goalId != null && onToggleItem != null) {
+                            val id = st.footnoteId
+                            val inGoal = id in goalItemIds
+                            TextButton(
+                                onClick = {
+                                    val set = onToggleItem
+                                    val next = !inGoal
+                                    onOptimisticGoal(id, next)
+                                    scope.launch {
+                                        runCatching { set(id, next) }
+                                            .onSuccess { msg = it; isError = false }
+                                            .onFailure {
+                                                onOptimisticGoal(id, !next)
+                                                msg = "改目标归属失败：${it.message}"; isError = true
+                                            }
+                                    }
+                                },
+                                contentPadding = ButtonDefaults.TextButtonContentPadding,
+                            ) {
+                                Text(
+                                    if (inGoal) "移出这次目标" else "加入这次目标",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // 编辑态
@@ -1802,31 +1813,6 @@ private fun EdgeList(
                                 // 把真正有用的「关系是什么」淹掉了；方向图标已经说明了方向，
                                 // 想过去改点开这颗关系就有「跳到「X」」——该说的话在那一步说。
                             }
-                            // 这条关系说明在目标里的档位（S75）。入边的说明写在对面那个节点里，
-                            // 标不标它属于「那次学习」的意图，不该在这一侧凭空多一个可点控件。
-                            if (goalId != null && editable && r.noteId != null) {
-                                val id = r.noteId
-                                val inGoal = id in goalItemIds
-                                GoalInGoalChip(
-                                    inGoal = inGoal,
-                                    onToggle = {
-                                        val set = onToggleItem
-                                        if (set != null) {
-                                            val next = !inGoal
-                                            onOptimisticGoal(id, next)
-                                            scope.launch {
-                                                runCatching { set(id, next) }
-                                                    .onSuccess { msg = it; isError = false }
-                                                    .onFailure {
-                                                        onOptimisticGoal(id, !next)
-                                                        msg = "改目标归属失败：${it.message}"; isError = true
-                                                    }
-                                            }
-                                        }
-                                    },
-                                )
-                                Spacer(Modifier.width(6.dp))
-                            }
                             if (quoted && selfQuote != null) {
                                 QuoteMark(quoted = true, onToggle = {
                                     QuoteBasket.remove(selfQuote.key)
@@ -1885,6 +1871,31 @@ private fun EdgeList(
                                     ) { Text("改说明", style = MaterialTheme.typography.labelMedium) }
                                     TextButton(onClick = { buildChainId = r.noteId }) {
                                         Text("改动历史", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    // 目标归属（S190）：与陈述页同一条——从行头挪进展开区
+                                    if (goalId != null && onToggleItem != null && r.noteId != null) {
+                                        val id = r.noteId
+                                        val inGoal = id in goalItemIds
+                                        TextButton(
+                                            onClick = {
+                                                val set = onToggleItem
+                                                val next = !inGoal
+                                                onOptimisticGoal(id, next)
+                                                scope.launch {
+                                                    runCatching { set(id, next) }
+                                                        .onSuccess { msg = it; isError = false }
+                                                        .onFailure {
+                                                            onOptimisticGoal(id, !next)
+                                                            msg = "改目标归属失败：${it.message}"; isError = true
+                                                        }
+                                                }
+                                            },
+                                        ) {
+                                            Text(
+                                                if (inGoal) "移出这次目标" else "加入这次目标",
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                        }
                                     }
                                     Spacer(Modifier.weight(1f))
                                     TextButton(
