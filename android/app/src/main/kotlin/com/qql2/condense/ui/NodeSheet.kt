@@ -1171,9 +1171,17 @@ private fun DetailBody(
     // 跨两页要 600~900ms；再叠上目标页**第一次组合**（对话页要建 ChatPane），
     // 真机上就是「点了标签，内容过一会儿才来」，读起来像标签本身慢半拍。
     // 这里只把**过渡**压短，不动任何视觉样式；三页提前组合好，滚动时不再付组合成本。
+    // 代码发起的翻页标记（S188b）：只有它开着时，下面的「跟着 pager 回写」才让路。
+    // 否则点标签 → 动画第一帧 currentPage 还是旧页 → 回写旧值 → 动画被取消、来回抖。
+    var animatingByCode by remember { mutableStateOf(false) }
     LaunchedEffect(tab) {
         if (pager.currentPage != tab) {
-            pager.animateScrollToPage(tab, animationSpec = tween(180))
+            animatingByCode = true
+            try {
+                pager.animateScrollToPage(tab, animationSpec = tween(180))
+            } finally {
+                animatingByCode = false
+            }
         }
     }
     // **比的是 tabState.value，不是上面那个 val tab**。
@@ -1186,10 +1194,16 @@ private fun DetailBody(
     // 回写让上面的 `LaunchedEffect(tab)` 重启 → 正在跑的 animateScrollToPage 被取消，
     // 翻页停在中途（真机症状：点「对话」，内容卡在两页之间、左边露出半截「关系」）。
     // 现在滚动中一律不回写，动画跑完再对齐；用户手动横滑也照样在手势结束时同步。
+    // 勾选**跟着手指走**（S188b）。
+    //
+    // 原来是「等滚动停下（isScrollInProgress=false）才回写」，而 fling 动画期间这个标志
+    // 一直是 true —— 于是松手后先播完翻页动画，勾选才姗姗来迟，读起来就是
+    // 「动画播完了才切 Tab」。现在只要不是代码发起的翻页，currentPage 一变就回写：
+    // 手指拖过半页，勾选立刻跳过去；松手后的 fling 途中也照样跟到目标页。
     LaunchedEffect(pager) {
-        snapshotFlow { pager.currentPage to pager.isScrollInProgress }
-            .collect { (page, scrolling) ->
-                if (!scrolling && page != tabState.value) tabState.value = page
+        snapshotFlow { pager.currentPage }
+            .collect { page ->
+                if (!animatingByCode && page != tabState.value) tabState.value = page
             }
     }
     Column(Modifier.fillMaxSize()) {
