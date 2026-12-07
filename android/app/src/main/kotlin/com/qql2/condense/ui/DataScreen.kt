@@ -1385,7 +1385,7 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
 private const val EXTRACT_HARD_TIMEOUT_MS = 20 * 60 * 1000L
 
 /**
- * 材料正文超过这么多字就**直接分段**（S187）。
+ * 材料正文超过这么多字就**直接分段**（S192）。
  *
  * 1.5k 字 = 一次请求两分钟起步。真机实测（vivo PD2408，2026-12-07）：
  * 8k 字的整篇请求在 11~100 秒之间被系统掐断、0 个节点可捡；
@@ -1747,7 +1747,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     extract = extract?.copy(stage = ExtractStage.WAIT)
                     pushNotif(extractNotifLine(i, targets.size, ExtractStage.WAIT, 0, 0))
                     val sentAt = System.currentTimeMillis()
-                    // S187：先决定这篇走哪条路。
+                    // S192：先决定这篇走哪条路。
                     //
                     // **长材料直接分段**：真机实测（vivo PD2408，2026-12-07）整篇 8k 字的请求
                     // 在 11~100 秒之间被系统掐断，同一时期 13 秒内跑完的请求一次都没断。
@@ -1789,7 +1789,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // 明确标成超时：用户没点停止，报「已取消」会让他以为自己取消了
                         api.cancel(ChatApi.CancelReason.TIMEOUT)
                     }
-                    // S187：断点与流式回调提到 try 外面——分段兜底在 try 之后就发生，
+                    // S192：断点与流式回调提到 try 外面——分段兜底在 try 之后就发生，
                     // 它要用同一个断点、同一个回调。放里面的话「整篇失败 → 切段」那一步
                     // 根本拿不到这些，编译期就报「未解析的引用」（比运行期发现好）。
                     try {
@@ -1831,7 +1831,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                 extract = extract?.copy(holdNote = note.ifBlank { null })
                             },
                         )
-                        // 流式回调只写一份：整篇路径与分段兜底共用（S187）。
+                        // 流式回调只写一份：整篇路径与分段兜底共用（S192）。
                         // 写两份的下场是「分段的字数不进面板、通知停在段末」——
                         // 用户看到的是卡住，不是失败。
                         onStreamDelta = { d ->
@@ -1902,7 +1902,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         watchdog.cancel()
                     }
                     }
-                    // ── S187：整篇一次都没跑通 → 切成几段再跑 ──
+                    // ── S192：整篇一次都没跑通 → 切成几段再跑 ──
                     //
                     // 判据刻意窄：**失败且一个节点都没捡回来**。捞到过节点说明这条流
                     // 至少跑出过东西，续跑比切段更省；而「0 节点」意味着模型还在思考阶段
@@ -1943,7 +1943,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                                 onDelta = onDelta, thinking = true, stopOnPartial = true,
                                             )
                                         },
-                                        // 这一段的流还是被掐断 → 同一段关掉思考再跑（S187）。
+                                        // 这一段的流还是被掐断 → 同一段关掉思考再跑（S192）。
                                         callNoThinking = { system, userText, onDelta ->
                                             api.complete(
                                                 system, userText, stream = true,
@@ -2118,7 +2118,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             runCatching {
                                 CoreOps.extractApply(
                                     rawDir, nodesDir, Materials.outDir(ctx), m.name, reply, cfg.model,
-                                    // S187：分段没跑完就**不写缓存**——缓存就是「已提取」的物证，
+                                    // S192：分段没跑完就**不写缓存**——缓存就是「已提取」的物证，
                                     // 少了几段却标成已提取，那几段的知识会被静默跳过（S112 同一个坑）。
                                     // 节点照常入库，下次重提会接着补（同一材料已贡献的陈述不会重复）。
                                     noCache = chunksInfo != null && chunksInfo.done < chunksInfo.total,

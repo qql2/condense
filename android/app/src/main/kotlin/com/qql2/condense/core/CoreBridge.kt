@@ -32,7 +32,7 @@ object CoreBridge {
         if (loadError != null) null else runCatching { nativeExtractPrompt(rawDir, nodesDir, name) }.getOrNull()
 
     /**
-     * 提取第 1 段（分段版，S187）：正文由调用方给，用于长材料切段后逐段提取。
+     * 提取第 1 段（分段版，S192）：正文由调用方给，用于长材料切段后逐段提取。
      *
      * 为什么不复用 [extractPrompt]：那条路要求正文以文件形式躺在 rawDir 里。
      * 为了切段去伪造「材料名#段2.md」，材料列表会多出一堆假材料、

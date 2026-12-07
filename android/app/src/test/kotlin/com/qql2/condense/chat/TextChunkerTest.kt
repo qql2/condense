@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [TextChunker] 的判据（S187）：切出来的段拼回去还是原文，且不留「只有标题的段」。
+ * [TextChunker] 的判据（S192）：切出来的段拼回去还是原文，且不留「只有标题的段」。
  *
  * 为什么这两条最重要：
  * - **拼回去等于原文** = 切段没有偷偷丢内容。丢内容是最难发现的一种错：

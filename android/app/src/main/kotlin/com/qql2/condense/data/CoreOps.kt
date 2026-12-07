@@ -329,7 +329,7 @@ object CoreOps {
     }
 
     /**
-     * 分段提示词（S187）：正文由调用方给（切出来的一段），其余与 [extractPrompt] 同源。
+     * 分段提示词（S192）：正文由调用方给（切出来的一段），其余与 [extractPrompt] 同源。
      *
      * [name] 只进「原材料文件：」那一行（用来告诉模型这是哪份材料的第几段），
      * 落盘仍按真材料名对账——见 [extractApply]。
@@ -361,7 +361,7 @@ object CoreOps {
         name: String,
         content: String,
         model: String,
-        /** true = 只入库、**不写缓存**（= 不把这篇标成「已提取」）。分段没跑完时用（S187）。 */
+        /** true = 只入库、**不写缓存**（= 不把这篇标成「已提取」）。分段没跑完时用（S192）。 */
         noCache: Boolean = false,
     ): Result<ExtractResult> {
         CoreBridge.loadError?.let { return Result.failure(IllegalStateException("内核未加载：$it")) }

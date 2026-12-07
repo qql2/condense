@@ -9,7 +9,7 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * [runChunked] 的编排判据（S187）：整篇跑不通时，切段能一段段把活干完。
+ * [runChunked] 的编排判据（S192）：整篇跑不通时，切段能一段段把活干完。
  *
  * 这里不连网：`call` 换成假的，只验「第几次发、哪段失败、失败之后留下什么」。
  */

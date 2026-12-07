@@ -3,7 +3,7 @@ package com.qql2.condense.chat
 import com.qql2.condense.data.Diagnostics
 
 /**
- * 分段提取（S187）：把一篇材料切成几段，**每段一次请求**，段与段之间串行。
+ * 分段提取（S192）：把一篇材料切成几段，**每段一次请求**，段与段之间串行。
  *
  * ## 什么时候走这条
  *
@@ -74,7 +74,7 @@ suspend fun runChunked(
     // 「思考三分钟」的请求赌第三次了，直接换关掉思考的版本（见 [callNoThinking]）。
     maxAttemptsPerChunk: Int = 2,
     /**
-     * 关掉思考的同一个 `call`（S187）。
+     * 关掉思考的同一个 `call`（S192）。
      *
      * 为什么需要它：真机实测这一篇光「思考」就写了 66,580 字，正文 42,261 字，
      * 整条流跑了 4 分 7 秒——而主力机那条流在 11~100 秒就被系统掐断。

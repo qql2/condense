@@ -1563,7 +1563,7 @@ pub fn prepare_prompt(raw_dir: &Path, nodes_dir: &Path, name: &str) -> Result<Pr
     prepare_prompt_for_text(raw_dir, nodes_dir, name, &text)
 }
 
-/// 准备**一段正文**的提示词（S187 分段提取）。
+/// 准备**一段正文**的提示词（S192 分段提取）。
 ///
 /// 与 [`prepare_prompt`] 的唯一区别是正文由调用方给：长材料在真机上一次生成要 3~4 分钟，
 /// 而这条链路在后台会被系统掐断（实测 11~100 秒），所以要把正文切段、每段单独发一次。

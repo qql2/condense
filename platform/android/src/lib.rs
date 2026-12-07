@@ -50,7 +50,7 @@ pub fn extract_prompt(raw_dir: &str, nodes_dir: &str, name: &str) -> Result<Stri
     prompt_reply(&p)
 }
 
-/// 提取第 1 段（分段版，S187）：正文由调用方给，用于把长材料切段后逐段提取。
+/// 提取第 1 段（分段版，S192）：正文由调用方给，用于把长材料切段后逐段提取。
 ///
 /// 返回形状与 [`extract_prompt`] 完全一致——切段只是「材料换小了」，
 /// 判据、known_concepts、行号都还是同一条 `prompt_parts`。
@@ -1087,7 +1087,7 @@ mod jni_bridge {
         to_jstring(&mut env, guarded(|| extract_prompt(&r, &n, &f)))
     }
 
-    /// S187：分段提示词（正文由 Kotlin 传进来）。
+    /// S192：分段提示词（正文由 Kotlin 传进来）。
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeExtractPromptText(
         mut env: JNIEnv,
