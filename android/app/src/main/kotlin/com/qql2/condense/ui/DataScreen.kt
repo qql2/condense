@@ -1756,8 +1756,69 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     // 不再先白花一次整篇的钱。
                     //
                     // 短材料仍然整篇提（质量最好），只有整篇失败且 0 个节点时才切段兜底。
-                    var onStreamDelta: (ChatDelta) -> Unit = {}
-                    var saveCkpt: (ExtractCheckpoint) -> Unit = {}
+                    // 流式回调只写一份：整篇路径与分段兜底共用（S192）。
+                    // 写两份的下场是「分段的字数不进面板、通知停在段末」——
+                    // 用户看到的是卡住，不是失败。
+                    var onStreamDelta: (ChatDelta) -> Unit = { d ->
+                        lastDeltaSeen = d
+                        // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写。
+                        // attempt 变了 = 网关断线重连、模型从头重发：缓冲必须清空，
+                        // 否则用户会看到同一段字出现两遍。
+                        if (d.attempt != lastAttempt) {
+                            lastAttempt = d.attempt
+                            thinkingBuf.clear()
+                            textBuf.clear()
+                            lastDeltaPush = 0L
+                        }
+                        val isThink = d.kind == ChatDelta.Kind.THINK
+                        appendTail(if (isThink) thinkingBuf else textBuf, d.chunk)
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastDeltaPush >= 600) {
+                            lastDeltaPush = nowMs
+                            val think = thinkingBuf.toString()
+                            val out = textBuf.toString()
+                            val tChars = d.textChars
+                            val hChars = d.thinkingChars
+                            val phase = if (isThink) StreamPhase.THINKING else StreamPhase.WRITING
+                            val gen = streamGen.get()
+                            mainHandler.post {
+                                // 迟到的旧快照不能覆盖篇末 flush 的最终值。
+                                if (gen == streamGen.get()) {
+                                    extract = extract?.copy(
+                                        streamChars = tChars,
+                                        streamTail = if (isThink) (extract?.streamTail.orEmpty())
+                                        else d.chunk.takeLast(90),
+                                        thinkingChars = hChars,
+                                        thinkingText = think,
+                                        streamText = out,
+                                        streamPhase = phase,
+                                        hasThinking = hChars > 0,
+                                        // 又收到帧了 = 已经从「等前台」里恢复
+                                        holdNote = null,
+                                    )
+                                }
+                            }
+                        }
+                        // 通知 5 秒一推：任务在后台、面板收起时也要看得见状态在动。
+                        // 不跟着 600ms 刷——通知栏频繁重绘会被系统限流。
+                        if (nowMs - lastNotifPush >= 5_000) {
+                            lastNotifPush = nowMs
+                            pushNotif(
+                                extractNotifLine(
+                                    i, targets.size, ExtractStage.WAIT,
+                                    d.thinkingChars, d.textChars,
+                                ),
+                            )
+                        }
+                    }
+                    // 断点必须**在这里**就绑到盘上（S193 修正）：以前只在「整篇」分支里赋值，
+                    // 而长材料（≥1500 字）走的是分段分支——分段路径拿到的 saveCkpt 是空 lambda，
+                    // 节点只在内存里滚，盘上一个断点都没有。实测（RMX3357, 2026-12-08 00:42）
+                    // 提取到一半 force-stop 后 `files/extract_ckpt` 目录根本不存在，
+                    // 冷启动续跑无从谈起。也就是「杀后台就白跑」坏在这一行。
+                    var saveCkpt: (ExtractCheckpoint) -> Unit = { cp ->
+                        ExtractCheckpointStore.save(ctx.filesDir, cp)
+                    }
                     val srcHash = ExtractCheckpointStore.hashOf(srcText)
                     val ckpt = ExtractCheckpointStore.load(ctx.filesDir, m.name, srcHash)
                         ?: ExtractCheckpoint(material = m.name, srcHash = srcHash)
@@ -1831,64 +1892,6 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                 extract = extract?.copy(holdNote = note.ifBlank { null })
                             },
                         )
-                        // 流式回调只写一份：整篇路径与分段兜底共用（S192）。
-                        // 写两份的下场是「分段的字数不进面板、通知停在段末」——
-                        // 用户看到的是卡住，不是失败。
-                        onStreamDelta = { d ->
-                                    lastDeltaSeen = d
-                                    // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写。
-                                    // attempt 变了 = 网关断线重连、模型从头重发：缓冲必须清空，
-                                    // 否则用户会看到同一段字出现两遍。
-                                    if (d.attempt != lastAttempt) {
-                                        lastAttempt = d.attempt
-                                        thinkingBuf.clear()
-                                        textBuf.clear()
-                                        lastDeltaPush = 0L
-                                    }
-                                    val isThink = d.kind == ChatDelta.Kind.THINK
-                                    appendTail(if (isThink) thinkingBuf else textBuf, d.chunk)
-                                    val nowMs = System.currentTimeMillis()
-                                    if (nowMs - lastDeltaPush >= 600) {
-                                        lastDeltaPush = nowMs
-                                        val think = thinkingBuf.toString()
-                                        val out = textBuf.toString()
-                                        val tChars = d.textChars
-                                        val hChars = d.thinkingChars
-                                        val phase = if (isThink) StreamPhase.THINKING else StreamPhase.WRITING
-                                        val gen = streamGen.get()
-                                        mainHandler.post {
-                                            // 迟到的旧快照不能覆盖篇末 flush 的最终值。
-                                            if (gen == streamGen.get()) {
-                                                extract = extract?.copy(
-                                                    streamChars = tChars,
-                                                    streamTail = if (isThink) (extract?.streamTail.orEmpty())
-                                                    else d.chunk.takeLast(90),
-                                                    thinkingChars = hChars,
-                                                    thinkingText = think,
-                                                    streamText = out,
-                                                    streamPhase = phase,
-                                                    hasThinking = hChars > 0,
-                                                    // 又收到帧了 = 已经从「等前台」里恢复
-                                                    holdNote = null,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    // 通知 5 秒一推：任务在后台、面板收起时也要看得见状态在动。
-                                    // 不跟着 600ms 刷——通知栏频繁重绘会被系统限流。
-                                    if (nowMs - lastNotifPush >= 5_000) {
-                                        lastNotifPush = nowMs
-                                        pushNotif(
-                                            extractNotifLine(
-                                                i, targets.size, ExtractStage.WAIT,
-                                                d.thinkingChars, d.textChars,
-                                            ),
-                                        )
-                                    }
-                                }
-                        saveCkpt = { cp ->
-                            ExtractCheckpointStore.save(ctx.filesDir, cp)
-                        }
                         withContext(Dispatchers.IO + NonCancellable) {
                             runner.run(
                                 checkpoint = ckpt,
@@ -2241,28 +2244,61 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     LaunchedEffect(ExtractRunner.resumeRequested.value) {
         if (!ExtractRunner.resumeRequested.value) return@LaunchedEffect
         ExtractRunner.resumeRequested.value = false
-        if (busy || ExtractRunner.running()) return@LaunchedEffect
-        val pending = ExtractCheckpointStore.pending(ctx.filesDir)
-        if (pending.isEmpty()) return@LaunchedEffect
-        val now = withContext(Dispatchers.IO) { Materials.list(ctx) }
+        // 扫描 + 续跑交给**进程级 scope**（S193）。
+        //
+        // 真机现场（RMX3357, 2026-12-08 00:50）：冷启动时这张卡片会先离开组合再重建
+        // （首帧数据没到、Pager 重排），LaunchedEffect 的协程当场被取消，抛
+        // `ExitedCompositionCancellationException`——日志停在「断点 1 个」，续跑静默消失。
+        // 挂在这张卡片上的协程本来就不该承载「必须跑完」的活（同 S59 的道理）。
+        ExtractRunner.scope.launch {
+            if (busy || ExtractRunner.running()) return@launch
+            // S193：这条链以前是静默的——冷启动扫到断点没有、扫到了为什么没续，
+            // 事后只能靠猜。真机复现时日志里只有 reload，无处可查。
+            Diagnostics.append(
+                "extract 续跑检查：收到请求 busy=$busy job=${ExtractRunner.running()}",
+            )
+            val pending = ExtractCheckpointStore.pending(ctx.filesDir)
+            Diagnostics.append(
+                "extract 续跑检查：断点 ${pending.size} 个" +
+                    pending.joinToString("") {
+                        " · ${it.material}（${it.nodeCount} 节点 / at=${it.at} / tries=${it.autoTries}）"
+                    },
+            )
+            if (pending.isEmpty()) return@launch
+            // S193：整段包起来记异常。LaunchedEffect 里抛出去的异常是**静默**的
+            // （只取消这个协程），真机上表现为「启动 App 什么都不发生、日志停在上一行」。
+            val now = try {
+                withContext(Dispatchers.IO) { Materials.list(ctx) }
+            } catch (e: Throwable) {
+                Diagnostics.append("extract 续跑读材料失败：${e.javaClass.simpleName}: ${e.message}")
+                return@launch
+        }
+        Diagnostics.append("extract 续跑检查：材料 ${now.size} 篇")
         var target: Pair<CoreOps.Material, ExtractCheckpoint>? = null
         for (cp in pending) {
             val m = now.firstOrNull { it.name == cp.material }
             if (m == null || m.extracted) {
+                Diagnostics.append("extract 续跑跳过：${cp.material}（材料不存在或已提取）")
                 ExtractCheckpointStore.clear(ctx.filesDir, cp.material)
                 continue
             }
             // 自动续跑最多 3 次：落库一直失败时，不能每次打开 App 都再买一次。
             if (cp.autoTries >= 3) {
+                Diagnostics.append("extract 续跑跳过：${cp.material}（自动续跑已试 3 次）")
                 ExtractCheckpointStore.markPaused(ctx.filesDir, cp.material)
                 continue
             }
             target = m to cp
             break // 只续最近的一篇，避免一次把整批都重新发出去
         }
-        target?.let { (m, cp) ->
-            ExtractCheckpointStore.save(ctx.filesDir, cp.copy(autoTries = cp.autoTries + 1))
-            runExtract(listOf(m))
+        val t = target
+        if (t == null) {
+            Diagnostics.append("extract 续跑：没有可续的材料")
+        } else {
+            Diagnostics.append("extract 续跑启动：${t.first.name}（从 ${t.second.nodeCount} 节点接着跑）")
+            ExtractCheckpointStore.save(ctx.filesDir, t.second.copy(autoTries = t.second.autoTries + 1))
+            runExtract(listOf(t.first))
+        }
         }
     }
 
