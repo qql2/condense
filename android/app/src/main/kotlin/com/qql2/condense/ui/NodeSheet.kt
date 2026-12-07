@@ -239,6 +239,11 @@ fun NodeSheet(
      * 空集合 = 这个节点一条都没进目标（或者压根没选目标）。
      */
     goalItemIds: Set<String> = emptySet(),
+    /**
+     * 每个节点在目标里的条目 id（标题 → 条目集合）。入边要按**它主人**的目标归属判断（S191），
+     * 拿当前节点那一份去查会永远查不到。
+     */
+    goalItemsByNode: Map<String, Set<String>> = emptyMap(),
     /** 关系列表里「跳到那个节点」：脑图中心切过去，抽屉收起让出画面。 */
     onJumpToNode: (String) -> Unit = {},
     /**
@@ -361,8 +366,15 @@ fun NodeSheet(
      */
     var goalOverride by remember(node.title) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     LaunchedEffect(goalItemIds) { goalOverride = emptyMap() }
-    val goalIdsNow = remember(goalItemIds, goalOverride) {
-        (goalItemIds + goalOverride.filterValues { it }.keys) - goalOverride.filterValues { !it }.keys
+    // 覆盖的 key 是「节点标题\u0000条目 id」：条目的 e-3 这种编号**每个节点各自从 1 数**，
+    // 只用 id 做 key 会把 A 节点的覆盖套到 B 节点上（S191）。
+    val overridePrefix = node.title + "\u0000"
+    val goalIdsNow = remember(goalItemIds, goalOverride, node.title) {
+        val added = goalOverride.filter { it.value && it.key.startsWith(overridePrefix) }
+            .keys.map { it.removePrefix(overridePrefix) }
+        val removed = goalOverride.filter { !it.value && it.key.startsWith(overridePrefix) }
+            .keys.map { it.removePrefix(overridePrefix) }
+        (goalItemIds + added) - removed.toSet()
     }
 
     LaunchedEffect(hs) {
@@ -773,6 +785,8 @@ fun NodeSheet(
                     allNodes = allNodes,
                     tabState = tab,
                     goalItemIds = goalIdsNow,
+                    goalItemsByNode = goalItemsByNode,
+                    goalOverride = goalOverride,
                     onOptimisticGoal = { id, v -> goalOverride = goalOverride + (id to v) },
                     onJumpToNode = onJumpToNode,
                     onShortPage = {
@@ -1156,6 +1170,9 @@ private fun DetailBody(
     /** 当前目标 id / 在目标里的条目 / 切换归属（S75b）。目标为空时三屏都不显示 chip */
     goalId: String? = null,
     goalItemIds: Set<String> = emptySet(),
+    goalItemsByNode: Map<String, Set<String>> = emptyMap(),
+    /** 本地先行覆盖（key = 节点标题\u0000条目 id），入边要按 owner 查（S191） */
+    goalOverride: Map<String, Boolean> = emptyMap(),
     /** 本地先行：点 chip 时先翻 UI，再写盘（S189） */
     onOptimisticGoal: (String, Boolean) -> Unit = { _, _ -> },
     onToggleItem: (suspend (String, Boolean) -> String)? = null,
@@ -1239,6 +1256,8 @@ private fun DetailBody(
                 1 -> EdgeList(
                     node, relations, allNodes, actions, edgeState, onJumpToNode,
                     goalId = goalId, goalItemIds = goalItemIds,
+                    goalItemsByNode = goalItemsByNode,
+                    goalOverride = goalOverride,
                     onToggleItem = onToggleItem, onOptimisticGoal = onOptimisticGoal,
                 )
                 // S168：节点对话与 Agent Tab 同一套引擎——工具、提案确认都一样，
@@ -1465,12 +1484,12 @@ private fun StatementList(
                                 onClick = {
                                     val set = onToggleItem
                                     val next = !inGoal
-                                    onOptimisticGoal(id, next)
+                                    onOptimisticGoal("${node.title}\u0000$id", next)
                                     scope.launch {
                                         runCatching { set(id, next) }
                                             .onSuccess { msg = it; isError = false }
                                             .onFailure {
-                                                onOptimisticGoal(id, !next)
+                                                onOptimisticGoal("${node.title}\u0000$id", !next)
                                                 msg = "改目标归属失败：${it.message}"; isError = true
                                             }
                                     }
@@ -1611,6 +1630,8 @@ private fun EdgeList(
     onJumpToNode: (String) -> Unit = {},
     goalId: String? = null,
     goalItemIds: Set<String> = emptySet(),
+    goalItemsByNode: Map<String, Set<String>> = emptyMap(),
+    goalOverride: Map<String, Boolean> = emptyMap(),
     onToggleItem: (suspend (String, Boolean) -> String)? = null,
     onOptimisticGoal: (String, Boolean) -> Unit = { _, _ -> },
 ) {
@@ -1622,7 +1643,7 @@ private fun EdgeList(
     // 长按那条关系弹出的引用抽屉（S128）
     var quoteKey by remember(node.title) { mutableStateOf<String?>(null) }
     // S129：哪条关系的改动链开着（按边 note_id）
-    var buildChainId by remember(node.title) { mutableStateOf<String?>(null) }
+    var buildChain by remember(node.title) { mutableStateOf<Pair<CondenseNode, String>?>(null) }
     var draft by remember(node.title) { mutableStateOf("") }
     var draftType by remember(node.title) { mutableStateOf<String?>(null) }
     var busy by remember(node.title) { mutableStateOf(false) }
@@ -1709,12 +1730,12 @@ private fun EdgeList(
     }
 
     // S129：关系的改动链。放在 LazyColumn 外面，和陈述历史同一个道理（Dialog 会被回收）。
-    buildChainId?.let { id ->
+    buildChain?.let { (owner, id) ->
         BuildChainSheet(
-            node = node,
+            node = owner,
             targetId = id,
-            subtitle = "${node.title} · 关系 $id",
-            onDismiss = { buildChainId = null },
+            subtitle = "${owner.title} · 关系 $id",
+            onDismiss = { buildChain = null },
         )
     }
 
@@ -1735,7 +1756,10 @@ private fun EdgeList(
             ) {
                 itemsIndexed(relations) { _, r ->
                     val key = "${r.dir}:${r.noteId ?: r.target}"
-                    val editable = r.dir == "out" && r.noteId != null
+                    // 两端一样（S191）：边写在哪个节点里，owner 就是那个节点。
+                    // 入边以前整行只读，同一个关系在另一端却能改——方向不同不等于权限不同。
+                    val owner = allNodes.firstOrNull { it.title == r.ownerTitle } ?: node
+                    val editable = r.noteId != null
                     val open = openKey == key
                     val editing = editingKey == key
                     // 入边没有本地 noteId → 造不出引用（Quotes.edge 返回 null），只保留复制
@@ -1857,7 +1881,8 @@ private fun EdgeList(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            // 出边才归本节点管：入边写在别人的文件里，这里不给改不给删
+                            // 两端一致（S191）：入边写在 owner（对面那个节点）的文件里，
+                            // 改/删/历史都落到 owner 上——同一个关系在哪一端看都该能改。
                             if (editable) {
                                 Spacer(Modifier.height(2.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1869,23 +1894,26 @@ private fun EdgeList(
                                             msg = null
                                         },
                                     ) { Text("改说明", style = MaterialTheme.typography.labelMedium) }
-                                    TextButton(onClick = { buildChainId = r.noteId }) {
+                                    TextButton(onClick = { buildChain = owner to r.noteId!! }) {
                                         Text("改动历史", style = MaterialTheme.typography.labelMedium)
                                     }
-                                    // 目标归属（S190）：与陈述页同一条——从行头挪进展开区
-                                    if (goalId != null && onToggleItem != null && r.noteId != null) {
+                                    // 目标归属（S190/S191）：入边按 **owner** 的目标归属算，
+                                    // 写盘也写 owner；用当前节点那一份永远查不到。
+                                    if (goalId != null && r.noteId != null) {
                                         val id = r.noteId
-                                        val inGoal = id in goalItemIds
+                                        val boss = owner.title
+                                        val key = "$boss\u0000$id"
+                                        val inGoal = goalOverride[key]
+                                            ?: (id in goalItemsByNode[boss].orEmpty())
                                         TextButton(
                                             onClick = {
-                                                val set = onToggleItem
                                                 val next = !inGoal
-                                                onOptimisticGoal(id, next)
+                                                onOptimisticGoal(key, next)
                                                 scope.launch {
-                                                    runCatching { set(id, next) }
+                                                    runCatching { actions.setGoalItem(owner, id, next) }
                                                         .onSuccess { msg = it; isError = false }
                                                         .onFailure {
-                                                            onOptimisticGoal(id, !next)
+                                                            onOptimisticGoal(key, !next)
                                                             msg = "改目标归属失败：${it.message}"; isError = true
                                                         }
                                                 }
@@ -1903,7 +1931,7 @@ private fun EdgeList(
                                             val nid = r.noteId
                                             if (nid != null) {
                                                 run("已删掉这条关系") {
-                                                    actions.removeEdge(node, nid)
+                                                    actions.removeEdge(owner, nid)
                                                 }
                                             }
                                         },
@@ -1948,7 +1976,7 @@ private fun EdgeList(
                                         val nid = r.noteId
                                         if (nid != null) {
                                             run("改好了") {
-                                                actions.editEdge(node, nid, draftType, draft)
+                                                actions.editEdge(owner, nid, draftType, draft)
                                                 editingKey = null
                                             }
                                         }

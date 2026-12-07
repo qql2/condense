@@ -31,6 +31,14 @@ data class Relation(
     val noteId: String? = null,
     /** 原始类型（Child/Base/…）。label 是给人看的词，type 才是写回磁盘的值。 */
     val type: String? = null,
+    /**
+     * **这条边写在哪个节点的文件里**（S191）。
+     *
+     * 出边就是当前节点；入边是「对面那个节点」。改/删/看历史都要落到这个节点上——
+     * 以前入边把 noteId 置空、整行只读，同一个关系在两端一能改一不能改，
+     * 用户看到的就是「入度这边点开什么都没有」。方向不同不等于权限不同。
+     */
+    val ownerTitle: String = "",
 )
 
 /**
@@ -61,17 +69,22 @@ private val LABEL_IN = mapOf(
 
 fun relationsOf(node: CondenseNode, all: List<CondenseNode>): List<Relation> {
     val out = node.edges.map { e ->
-        Relation(LABEL_OUT[e.type] ?: e.type, e.to, e.noteText, e.status, "out", e.noteId, e.type)
+        Relation(
+            LABEL_OUT[e.type] ?: e.type, e.to, e.noteText, e.status, "out",
+            e.noteId, e.type, ownerTitle = node.title,
+        )
     }
     val inEdges = all.asSequence()
         .filter { it.title != node.title }
         .flatMap { other -> other.edges.asSequence().map { other to it } }
         .filter { (_, e) -> e.to == node.title }
         .map { (other, e) ->
-            // 入边不带 noteId：它写在别人的文件里，在这个节点上改不了
-            // type 一定要带上：入边只是「写在别人的文件里」，关系类型仍是同一个。
-            // 以前漏传，抽屉里所有入边都拿不到类型，也就没法跟脑图那条线同色。
-            Relation(LABEL_IN[e.type] ?: e.type, other.title, e.noteText, e.status, "in", type = e.type)
+            // 入边的 noteId 与 owner 都要带上（S191）：它写在 **other** 的文件里，
+            // 改/删/历史都该落到 other 上，而不是让这一端整行只读。
+            Relation(
+                LABEL_IN[e.type] ?: e.type, other.title, e.noteText, e.status, "in",
+                e.noteId, e.type, ownerTitle = other.title,
+            )
         }
         .toList()
     // 出边在前（这是节点文件里自己写的），入边在后

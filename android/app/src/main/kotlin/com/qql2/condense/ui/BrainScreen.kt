@@ -1786,6 +1786,7 @@ fun BrainScreen(
                         goalId = goalId,
                         goalTitle = goalTitle,
                         goalItemIds = activeGoal?.items?.get(sn.title)?.toSet().orEmpty(),
+                        goalItemsByNode = activeGoal?.items?.mapValues { it.value.toSet() }.orEmpty(),
                         actions = actions.copy(
                             // 改名后中心切到新名字、抽屉跟过去：旧 title 已经不存在了
                             onRenamed = { newTitle ->
