@@ -253,6 +253,11 @@ fun NodeSheet(
      */
     visible: Boolean = true,
     /**
+     * 打开时停在哪一屏（S184）：0 陈述 / 1 关系 / 2 对话。
+     * 从 Agent 历史点「节点里的对话」进来时是 2——用户要看的是对话，不是陈述。
+     */
+    initialTab: Int = 0,
+    /**
      * 手指正拉着抽屉时的**开启进度**（0 = 完全收起，1 = 完全展开）。null = 让抽屉自己弹。
      *
      * 上滑开抽屉要跟手（S103）：手指往上带多少，抽屉就露多少，松手才决定吸附。
@@ -314,7 +319,9 @@ fun NodeSheet(
      * 标题行的横滑也要能切屏，而标题行在 DetailBody 外面。
      * 状态留在子组件里就只能靠回调传出来，多一层以后必然出现「两处各有一份」。
      */
-    val tab = remember { mutableStateOf(0) }
+    val tab = remember(node.title) { mutableStateOf(initialTab) }
+    // 同一个节点、但外面又要求「看对话」时（历史里再点一次），也得切过去
+    LaunchedEffect(initialTab) { if (tab.value != initialTab) tab.value = initialTab }
 
     /**
      * 操作条 + 标签行的**收起比例**（S23；S176 改判为「过阈值立即执行」）。

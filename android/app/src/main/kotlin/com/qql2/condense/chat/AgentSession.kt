@@ -30,6 +30,14 @@ import kotlinx.serialization.json.Json
 data class AgentSessionFile(
     val id: String = "",
     val title: String = "",
+    /**
+     * 这段会话属于哪个节点（S184）。空 = Agent Tab 里的普通会话。
+     *
+     * 统一之后节点对话就是**带节点引用的 Agent 会话**：同一份存储、同一套引擎、
+     * 同一个历史列表。旧版把它另存到 `agent/node-sessions/`，历史里看不见，
+     * 于是不得不再加一个「对话」Tab 补入口。
+     */
+    val nodeTitle: String = "",
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
     /** 已摘要覆盖的轮数（turns 的前 N 条由 [summary] 代表）。 */
@@ -127,9 +135,11 @@ object AgentSessionStore {
      * 迟早不一致（删了文件没删索引 = 点进去空白）。
      */
     fun list(root: File): List<AgentSessionFile> {
+        migrateLegacyNodeSessions(root)
         val files = dir(root).listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return emptyList()
         return files
             .mapNotNull { f -> runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull() }
+            .map(::repairNodeBinding)
             .sortedByDescending { it.updatedAt }
             .take(MAX_KEPT)
     }
@@ -140,6 +150,7 @@ object AgentSessionStore {
         return runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }
             .getOrNull()
             ?.let(::hideStrayMarkup)
+            ?.let(::repairNodeBinding)
     }
 
     /** 全量覆盖写。失败返回 false（调用方要显示出来，不能静默丢）。 */
@@ -177,11 +188,8 @@ object AgentSessionStore {
     }
 
     fun loadNode(root: File, title: String): AgentSessionFile? {
-        val f = nodeFile(root, title)
-        if (!f.isFile) return null
-        return runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }
-            .getOrNull()
-            ?.let(::hideStrayMarkup)
+        migrateLegacy(root, title)
+        return load(root, nodeId(title))?.takeIf { it.nodeTitle == title }
     }
 
     /**
@@ -224,6 +232,19 @@ object AgentSessionStore {
      * 只动 agent 那侧：user 的原文一个字都不许改（那是他自己的话）。
      * 磁盘上不动，下次正常落盘时自然写成干净的（[AgentTurn] 是不可变数据类，这里只是换了一份）。
      */
+    /**
+     * 修补「节点绑定丢了」的会话（S184）。
+     *
+     * 节点会话的 id 一定是 `node-…`（[nodeId]），标题就是节点名。
+     * 中间那几版 Agent 会把它当普通会话自动保存一次，而那时 `nodeTitle` 还是空、
+     * 序列化时默认值被省略——绑定就这么被抹掉了。id 前缀是唯一可靠的证据：
+     * 有前缀、没绑定 → 补回来。普通会话的 id 是时间戳，不会被误判。
+     */
+    private fun repairNodeBinding(s: AgentSessionFile): AgentSessionFile =
+        if (s.nodeTitle.isBlank() && s.id.startsWith("node-") && s.title.isNotBlank()) {
+            s.copy(nodeTitle = s.title)
+        } else s
+
     private fun hideStrayMarkup(s: AgentSessionFile): AgentSessionFile =
         s.copy(
             turns = s.turns.map { t ->
@@ -231,12 +252,39 @@ object AgentSessionStore {
             },
         )
 
-    fun saveNode(root: File, title: String, s: AgentSessionFile): Boolean = runCatching {
+    fun saveNode(root: File, title: String, s: AgentSessionFile): Boolean = save(
+        root,
+        s.copy(id = nodeId(title), nodeTitle = title, title = s.title.ifBlank { title }),
+    )
+
+    /** 节点会话的稳定 id（S184）：一个节点一段进行中的对话。 */
+    fun nodeId(title: String): String = "node-" + Integer.toHexString(title.hashCode())
+
+    /** 把旧 `agent/node-sessions/` 下的 .json 并进 `agent/sessions/`（S184，一次性，迁完改名）。 */
+    private fun migrateLegacy(root: File, title: String) {
         val f = nodeFile(root, title)
-        f.parentFile?.mkdirs()
-        FsUtil.atomicWrite(f, json.encodeToString(s), "node-session")
-        true
-    }.getOrDefault(false)
+        if (f.isFile) importLegacy(root, f)
+    }
+
+    private fun migrateLegacyNodeSessions(root: File) {
+        val d = nodeDir(root)
+        val files = d.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return
+        files.forEach { importLegacy(root, it) }
+    }
+
+    private fun importLegacy(root: File, f: File) {
+        val s = runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull()
+        if (s == null) {
+            f.renameTo(File(f.parentFile, f.name + ".broken"))
+            return
+        }
+        val title = s.title.ifBlank { nodeTitleOf(f.name) }
+        // 新格式已存在就不覆盖：那一份是用户之后继续聊出来的，比旧的更全
+        if (s.turns.isNotEmpty() && load(root, nodeId(title)) == null) {
+            save(root, s.copy(id = nodeId(title), nodeTitle = title, title = title))
+        }
+        f.renameTo(File(f.parentFile, f.name + ".migrated"))
+    }
 
     fun delete(root: File, id: String): Boolean = runCatching {
         val f = file(root, id)

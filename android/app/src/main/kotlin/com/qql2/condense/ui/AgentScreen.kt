@@ -69,6 +69,7 @@ import com.qql2.condense.chat.AgentProposal
 import com.qql2.condense.chat.AgentProtocol
 import com.qql2.condense.chat.AgentSessionFile
 import com.qql2.condense.chat.AgentSessionStore
+import com.qql2.condense.chat.Coach
 import com.qql2.condense.chat.AgentStep
 import com.qql2.condense.chat.AgentTools
 import com.qql2.condense.chat.AgentTurn
@@ -166,14 +167,18 @@ fun AgentScreen(
      */
     var planFirst by remember { mutableStateOf(false) }
 
-    // ── 两个 Tab（S173）──
-    // 0 = 任务（现在这一轮作业），1 = 对话（所有说过的话，含节点里的）。
-    // 用 Tab 而不是再加一枚「历史」药丸：历史与会话列表是同一件事，
-    // 原来它藏在抽屉里，节点里的对话则根本没有入口。
-    var chatTab by remember { mutableStateOf(0) }
-    var nodeSessions by remember { mutableStateOf(listOf<AgentSessionFile>()) }
-    /** 从「节点里的对话」点进来的那一段：只读回放，不接管当前会话。 */
-    var transcript by remember { mutableStateOf<AgentSessionFile?>(null) }
+    // S184：不再分「任务 / 对话」两个 Tab。
+    //
+    // 节点里的对话就是**带节点引用的 Agent 会话**——同一份存储、同一个历史列表。
+    // 原来它另存 `agent/node-sessions/`，历史里看不见，只好加一个 Tab 补入口；
+    // 统一之后，「历史」一处就能看到全部，节点那段标一行「节点 · 名字」。
+
+    /**
+     * 这段会话绑在哪个节点上（S184）。空 = 普通 Agent 会话。
+     * 从「节点里的对话」打开时设上，之后每一轮都带 NodeScope 发出去——
+     * 和节点抽屉里的对话是**同一份会话、同一个作用域**。
+     */
+    var scopeNode by remember { mutableStateOf<String?>(null) }
 
     /** 多选导出（S173）：跟着会话重置——换了会话还勾着上一段的消息 id 就会串。 */
     val selection = rememberChatSelection(sessionId)
@@ -189,6 +194,7 @@ fun AgentScreen(
         summarized = summarized,
         summary = summary,
         turns = turns,
+        nodeTitle = scopeNode.orEmpty(),
     )
 
     // 进入这一页：恢复最近一个会话。**恢复的是会话，不是"上一次的界面"**——
@@ -206,27 +212,10 @@ fun AgentScreen(
         sessionTitle = s.title
         summarized = s.summarized
         summary = s.summary
+        scopeNode = s.nodeTitle.ifBlank { null }
         turns = s.turns.map { t -> t.copy(id = AgentRunner.newTurnId()) }
     }
 
-    /**
-     * 对话 Tab（S173）：进来才读节点会话。
-     *
-     * 不在启动时读：几百个节点里可能存着几十份会话，App 一开就扫盘是在为
-     * 「用户可能永远不点的那一页」付启动成本。切回任务 Tab 也不清空——
-     * 再来一次时列表先有内容、再有刷新，不会闪一下白屏。
-     */
-    LaunchedEffect(chatTab, libraryRoot) {
-        if (chatTab == 1) {
-            // 顺手刷新全局会话：用户在任务里聊完再切过来，列表必须是新的，
-            // 而不是"下次打开历史才更新"。
-            val loaded = withContext(Dispatchers.IO) {
-                AgentSessionStore.list(libraryRoot) to AgentSessionStore.listNodeSessions(libraryRoot)
-            }
-            sessions = loaded.first
-            nodeSessions = loaded.second
-        }
-    }
 
     // 自动保存：turns / 提案状态变化后落盘。防抖 400ms——一轮循环里 turns 只变两次，
     // 但提案状态可能连续变（确认三张卡），没必要每次都写文件。
@@ -249,6 +238,7 @@ fun AgentScreen(
         sessionTitle = ""
         summarized = 0
         summary = ""
+        scopeNode = null
         turns = emptyList()
         err = null
         showHistory = false
@@ -261,6 +251,7 @@ fun AgentScreen(
         sessionTitle = s.title
         summarized = s.summarized
         summary = s.summary
+        scopeNode = s.nodeTitle.ifBlank { null }
         turns = s.turns.map { t -> t.copy(id = AgentRunner.newTurnId()) }
         err = null
         showHistory = false
@@ -304,7 +295,11 @@ fun AgentScreen(
             planFirst = planFirst,
             onTogglePlan = { planFirst = it },
             onNew = { newSession() },
-            onOpen = ::openSession,
+            onOpen = { s ->
+                // 节点里的那段：回到**那个节点的对话**（同一份会话，接着聊）；
+                // 普通会话就地打开。
+                openSession(s)
+            },
             onDelete = ::deleteSession,
             onRename = ::renameSession,
             onDismiss = { showHistory = false },
@@ -319,18 +314,6 @@ fun AgentScreen(
         )
     }
 
-    // 节点对话的回放（S173）：只读，不接管当前会话——用户点开一段旧记录，
-    // 不该把正在说的这件事顶掉。
-    transcript?.let { s ->
-        NodeTranscriptSheet(
-            session = s,
-            onDismiss = { transcript = null },
-            onOpenNode = { title ->
-                transcript = null
-                onOpenNodeChat(title)
-            },
-        )
-    }
 
     LaunchedEffect(prefillSeq) {
         if (prefillSeq > 0 && !prefill.isNullOrBlank()) draft = prefill
@@ -448,6 +431,13 @@ fun AgentScreen(
             summary = summary,
             summarized = summarized,
             nodes = nodes,
+            scope = scopeNode?.let { t ->
+                nodes.firstOrNull { it.title == t }?.let {
+                    AgentRunner.NodeScope(t, Coach.buildContext(it))
+                }
+            },
+            usageTagPrefix = if (scopeNode != null) "节点对话" else "Agent",
+            usageNote = (scopeNode ?: task).take(24),
         )
         AiJobs.scope.launch {
             // 循环已抽到 AgentRunner（S168）：节点里的对话跑的是同一份。
@@ -518,17 +508,16 @@ fun AgentScreen(
             Column(Modifier.weight(1f)) {
                 Text("Agent", style = Ty.screen())
                 Text(
-                    // 副标题只留库名。「能查也能改，改动逐条确认」是 Agent 的自我宣传——
-                    // 确认这道门由提案卡本身把守，写在标题里是同一信息说两遍。
-                    if (chatTab == 0) libraryLabel else "所有对话，含节点里的",
+                    // 普通会话：副标题只留库名。节点会话：写明它绑在哪个节点上——
+                    // 这是它和节点抽屉里那段「同一份」的唯一可见证据。
+                    if (scopeNode != null) "节点 · $scopeNode" else libraryLabel,
                     style = Ty.caption(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            // 记忆/历史是「任务」这一侧的入口：对话 Tab 里它们本身就是内容，
-            // 再并排三枚药丸会把标题挤成一截，而且点进去会看到同一个列表两次。
-            if (chatTab == 0) {
+            // 记忆 / 历史：历史里已经是全部会话（含节点里的），不再有第二个入口。
+            run {
                 ActionPill(text = "记忆", onClick = {
                     memoryText = AgentMemory.read(libraryRoot)
                     showMemory = true
@@ -542,47 +531,7 @@ fun AgentScreen(
                     }
                     showHistory = true
                 })
-            } else {
-                ActionPill(text = "新对话", tone = PillTone.PRIMARY, onClick = {
-                    newSession()
-                    chatTab = 0
-                })
             }
-        }
-
-        // ── 任务 / 对话 ──
-        // 两档是两种**看同一份数据的方式**：任务 = 接着上次那件事说下去，
-        // 对话 = 回头翻所有说过的话（包括散在节点里的那些）。
-        val tabLabels = listOf("任务", "对话")
-        SingleChoiceSegmentedButtonRow(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-        ) {
-            tabLabels.forEachIndexed { i, label ->
-                SegmentedButton(
-                    selected = chatTab == i,
-                    onClick = { chatTab = i },
-                    shape = SegmentedButtonDefaults.itemShape(i, tabLabels.size),
-                ) { Text(label, style = MaterialTheme.typography.labelLarge) }
-            }
-        }
-
-        // ── 对话 Tab：只读的一页 ──
-        // 提前返回而不是把下面整段包进 if：任务那一侧有二十几个变量、七个区块，
-        // 包一层会让缩进把 diff 糊成整页；这里只关心「显示另一个东西」这一件事。
-        if (chatTab == 1) {
-            ConversationTab(
-                sessions = sessions,
-                nodeSessions = nodeSessions,
-                currentId = sessionId,
-                onNew = { newSession(); chatTab = 0 },
-                onOpenSession = { s ->
-                    openSession(s)
-                    chatTab = 0
-                },
-                onOpenNode = { s -> transcript = s },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
-            return@Column
         }
 
         if (!isOnline(ctx)) {
@@ -1430,7 +1379,8 @@ private fun AgentHistorySheet(
                 // 底色走容器角色（Surface2.accent 选中 / 透明未选），不再 surfaceVariant 直铺。
                 RowItem(
                     title = (if (current) "· " else "") + s.title,
-                    hint = AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
+                    hint = (if (s.nodeTitle.isNotBlank()) "节点里的对话 · " else "") +
+                        AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
                         (if (toolSteps > 0) " · ${toolSteps} 次工具" else "") +
                         (if (s.summary.isNotBlank()) " · 已压缩" else ""),
                     onClick = { onOpen(s) },
@@ -1510,213 +1460,6 @@ private fun AgentMemorySheet(root: File, onDismiss: () -> Unit, onChanged: (Stri
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
-    }
-}
-
-/* ────────────────── 对话 Tab（S173） ────────────────── */
-
-/**
- * 「对话」Tab：把这台库里**所有说过的话**收进一处。
- *
- * 两段列表，口径不同：
- * - **Agent 会话**：`agent/sessions/` 下的作业记录，点开接回任务 Tab 继续；
- * - **节点里的对话**：`agent/node-sessions/` 下的记录，一行就是"某个节点里聊过什么"，
- *   所以标题必须是**节点名**、副文案必须写「来自节点」——这正是原来手机端完全看不到的那部分
- *   （数据页的"对话记录"是 Web 那套 `sessions/`，不是 Agent 引擎的）。
- *
- * 只读：点节点会话先回放，不切换当前会话。
- */
-@Composable
-private fun ConversationTab(
-    sessions: List<AgentSessionFile>,
-    nodeSessions: List<AgentSessionFile>,
-    currentId: String,
-    onNew: () -> Unit,
-    onOpenSession: (AgentSessionFile) -> Unit,
-    onOpenNode: (AgentSessionFile) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var q by remember { mutableStateOf("") }
-    val key = q.trim()
-    val hits = remember(sessions, nodeSessions, key) {
-        fun match(s: AgentSessionFile) =
-            key.isEmpty() || AgentSessionStore.searchText(s).contains(key, ignoreCase = true)
-        sessions.filter(::match) to nodeSessions.filter(::match)
-    }
-
-    Column(modifier) {
-        Hairline()
-        // 搜的是正文与工具轨迹，不只标题：用户往往只记得"那次它扫出了重复"。
-        // 一条都没有时不画输入框——空列表上放一个搜索框等于让人搜空气。
-        if (sessions.isNotEmpty() || nodeSessions.isNotEmpty()) {
-            OutlinedTextField(
-                value = q,
-                onValueChange = { q = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                placeholder = { Text("搜对话内容或节点名", style = Ty.caption()) },
-                singleLine = true,
-                textStyle = Ty.row(),
-            )
-        }
-
-        if (hits.first.isEmpty() && hits.second.isEmpty()) {
-            EmptyState(
-                title = if (key.isEmpty()) "还没有对话" else "没有命中「$key」",
-                hint = if (key.isEmpty()) {
-                    "在任务 Tab 问它一件事，或在某个节点的「对话」里聊一句，都会出现在这里。"
-                } else {
-                    "换个说法，或只留节点名试试。"
-                },
-                action = if (key.isEmpty()) {
-                    { ActionPill("去问一件事", tone = PillTone.PRIMARY, onClick = onNew) }
-                } else {
-                    null
-                },
-            )
-            return@Column
-        }
-
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 16.dp),
-        ) {
-            if (hits.first.isNotEmpty()) {
-                item { ConversationSection("Agent 会话 ${hits.first.size} 个", "接着上次那件事说") }
-                items(hits.first, key = { "s-${it.id}" }) { s ->
-                    val current = s.id == currentId
-                    RowItem(
-                        title = s.title.ifBlank { "新会话" },
-                        hint = AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
-                            if (current) " · 当前" else "",
-                        onClick = { onOpenSession(s) },
-                        selected = current,
-                        containerColor = if (current) Surface2.accent() else Color.Transparent,
-                        modifier = Modifier.clip(Rd.inner),
-                    )
-                }
-            }
-            if (hits.second.isNotEmpty()) {
-                item { ConversationSection("节点里的对话 ${hits.second.size} 个", "标题就是它所在的节点") }
-                items(hits.second, key = { "n-${it.title}" }) { s ->
-                    // 「来自节点」四个字必须留在副文案里：这一段的标题是节点名，
-                    // 但用户看到一行字不会自动想到"这是那个节点里的聊天"，得说一次。
-                    RowItem(
-                        title = s.title.ifBlank { "（未命名节点）" },
-                        hint = "来自节点 · ${s.turns.size} 条 · " +
-                            AgentSessionStore.humanTime(s.updatedAt),
-                        onClick = { onOpenNode(s) },
-                        modifier = Modifier.clip(Rd.inner),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConversationSection(title: String, hint: String) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 6.dp, top = 10.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.width(6.dp))
-        Text(hint, style = Ty.caption())
-    }
-}
-
-/**
- * 一段节点对话的回放。
- *
- * 只画「谁说了什么 + 工具用了几次 + 提案标题」：这是回看时需要的全部。
- * 思考链与工具原文留在会话文件里，不往这一屏搬——回放的目标是**想起当时聊了什么**，
- * 不是重新读一遍日志。
- */
-@Composable
-private fun NodeTranscriptSheet(
-    session: AgentSessionFile,
-    onDismiss: () -> Unit,
-    onOpenNode: (String) -> Unit,
-) {
-    val ctx = LocalContext.current
-    var note by remember { mutableStateOf<String?>(null) }
-    val name = session.title.ifBlank { "节点对话" }
-
-    CondenseSheet(
-        title = name,
-        subtitle = "来自节点 · ${session.turns.size} 条 · ${AgentSessionStore.humanTime(session.updatedAt)}",
-        onDismiss = onDismiss,
-        fullHeight = true,
-        headerActions = {
-            // 导出整段：复用 ChatExport，和气泡里多选导出是同一份排版器。
-            TextButton(onClick = {
-                ChatExport.share(
-                    ctx,
-                    ChatExport.fileName(name),
-                    ChatExport.markdown(name, "节点 · $name", session.turns),
-                ).fold(
-                    onSuccess = { note = "已生成 Markdown 文件" },
-                    onFailure = { note = "导出失败：${it.message ?: it.javaClass.simpleName}" },
-                )
-            }) { Text("导出", style = Ty.caption()) }
-        },
-    ) {
-        note?.let {
-            Text(
-                it,
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
-            )
-        }
-        LazyColumn(
-            Modifier.fillMaxWidth().weight(1f),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            itemsIndexed(session.turns) { _, t ->
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        if (t.role == "user") "你" else "Agent",
-                        style = Ty.caption(),
-                        color = if (t.role == "user") MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.primary,
-                    )
-                    if (t.text.isNotBlank()) Text(t.text, style = Ty.body())
-                    val tools = t.steps.count { it.name != "思考" && it.name != "格式" }
-                    if (tools > 0) {
-                        Text("工具 $tools 次", style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    t.pendings.forEach { p ->
-                        Text(
-                            "提案：${p.proposal.headline}" +
-                                when (p.state) {
-                                    PendingState.DONE -> "（已执行）"
-                                    PendingState.SKIPPED -> "（已跳过）"
-                                    PendingState.FAILED -> "（失败）"
-                                    PendingState.PLANNED -> "（计划中）"
-                                    else -> "（待确认）"
-                                },
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ActionPill(
-                text = "去这个节点",
-                onClick = { onOpenNode(session.title) },
-                enabled = session.title.isNotBlank(),
-            )
-            ActionPill(text = "关闭", onClick = onDismiss)
         }
     }
 }

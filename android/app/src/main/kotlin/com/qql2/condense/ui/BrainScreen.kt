@@ -165,6 +165,12 @@ fun BrainScreen(
      */
     focus: String? = null,
     onFocusConsumed: () -> Unit = {},
+    /**
+     * 从 Agent 历史点了一段**节点里的对话**（S184）：定位到该节点并直接把抽屉开到「对话」屏。
+     * 只 focus 不够——用户点的是对话，落到脑图上看见一个选中的节点会以为点错了。
+     */
+    focusOpenChat: String? = null,
+    onFocusChatConsumed: () -> Unit = {},
     actions: NodeSheetActions = NodeSheetActions(),
     /**
      * 调试模式（S106）：解锁「全部」档——4 层 + 微缩字，**不受屏幕层数上限与配额钳制**。
@@ -296,6 +302,8 @@ fun BrainScreen(
     // 详情抽屉：点**中心**打开。为什么不是点邻居——点邻居的语义已经是「飞过去」，
     // 一个手势不能既飞又开抽屉（用户会分不清自己触发了哪个）。
     var sheetNode by remember { mutableStateOf<CondenseNode?>(null) }
+    /** 下一次拉开抽屉停在哪一屏；普通打开是 0（陈述）。 */
+    var sheetInitialTab by remember { mutableStateOf(0) }
     // 「收起」和「销毁」分开（S32）：收起只把抽屉滑到屏幕外，内容和状态都还在。
     var sheetVisible by remember { mutableStateOf(false) }
     /**
@@ -401,8 +409,29 @@ fun BrainScreen(
     LaunchedEffect(sheetOpen) { if (!sheetOpen) focusManager.clearFocus() }
     fun openSheet(n: CondenseNode?) {
         if (n == null) return
+        sheetInitialTab = 0
         sheetNode = n
         sheetVisible = true
+    }
+
+    // 必须等这一页真的在前台（active）再开抽屉：
+    // 切页那一刻 BrainScreen 已经在组合里但还没被激活，而 `LaunchedEffect(active)` 会在
+    // active=false 时把抽屉收起来——两个 effect 撞在一起，抽屉刚开就被收掉。
+    LaunchedEffect(focusOpenChat, active) {
+        val t = focusOpenChat ?: return@LaunchedEffect
+        if (!active) return@LaunchedEffect
+        val n = nodes.firstOrNull { it.title == t }
+        if (n != null) {
+            sheetInitialTab = 2
+            sheetNode = n
+            sheetVisible = true
+            if (center != t) {
+                from = center
+                prevCenter = center
+                center = t
+            }
+        }
+        onFocusChatConsumed()
     }
     // 这个页面被滑走/切走时把抽屉收起来：抽屉属于这张图，图不在屏幕上了再挂着没意义，
     // 而且不收起的话，切回来时顶部分页仍处于「锁住」状态。
@@ -1750,6 +1779,7 @@ fun BrainScreen(
                         topbarHeightPx = 0f,
                         onClose = { sheetVisible = false },
                         visible = sheetVisible,
+                        initialTab = sheetInitialTab,
                         openProgress = sheetPull,
                         goalId = goalId,
                         goalTitle = goalTitle,

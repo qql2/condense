@@ -613,6 +613,8 @@ private fun AppRoot(
     // 「从知识库点了一行，要去脑图看它」。单独一个状态，不复用 screen：
     // 它是**一次跳转请求**，用完置空——否则第二次点同一个节点就没有变化了。
     var brainFocus by remember { mutableStateOf<String?>(null) }
+    /** 要去**那个节点的对话**（S184）：与 brainFocus 分开，一个只定位，一个还要把抽屉开到第三屏。 */
+    var brainOpenChat by remember { mutableStateOf<String?>(null) }
     var snapshot by remember { mutableStateOf<KnowledgeSnapshot?>(null) }
     var loading by remember { mutableStateOf(true) }
 
@@ -907,6 +909,8 @@ private fun AppRoot(
                             },
                             focus = brainFocus,
                             onFocusConsumed = { brainFocus = null },
+                            focusOpenChat = brainOpenChat,
+                            onFocusChatConsumed = { brainOpenChat = null },
                             // 抽屉开着 → 锁住顶部分页的手指滑动（见 pagerScrollEnabled）
                             onSheetOpenChange = { brainSheetOpen = it },
                             layers = brainLayers,
@@ -1180,10 +1184,10 @@ private fun AppRoot(
                     onReload = { reload() },
                     prefill = agentPrefill,
                     prefillSeq = agentPrefillSeq,
-                    // 「对话」Tab 里的节点记录 → 回脑图看那个节点。与数据页同一个跳法：
-                    // 先记请求再切页，否则切过去时 BrainScreen 还没重组，请求会被丢掉。
+                    // 历史里的节点对话 → 回脑图，**并把抽屉开到「对话」屏**。
+                    // 只定位不开抽屉的话，用户点了一段对话却只看到一个选中的节点，会以为点错了。
                     onOpenNodeChat = { title ->
-                        brainFocus = title
+                        brainOpenChat = title
                         screen = Screen.BRAIN
                     },
                 )
