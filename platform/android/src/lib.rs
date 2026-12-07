@@ -47,6 +47,29 @@ pub fn extract_prompt(raw_dir: &str, nodes_dir: &str, name: &str) -> Result<Stri
         std::path::Path::new(nodes_dir),
         name,
     )?;
+    prompt_reply(&p)
+}
+
+/// 提取第 1 段（分段版，S187）：正文由调用方给，用于把长材料切段后逐段提取。
+///
+/// 返回形状与 [`extract_prompt`] 完全一致——切段只是「材料换小了」，
+/// 判据、known_concepts、行号都还是同一条 `prompt_parts`。
+pub fn extract_prompt_text(
+    raw_dir: &str,
+    nodes_dir: &str,
+    name: &str,
+    text: &str,
+) -> Result<String, String> {
+    let p = condense::extract::prepare_prompt_for_text(
+        std::path::Path::new(raw_dir),
+        std::path::Path::new(nodes_dir),
+        name,
+        text,
+    )?;
+    prompt_reply(&p)
+}
+
+fn prompt_reply(p: &condense::extract::PreparedPrompt) -> Result<String, String> {
     Ok(format!(
         "{{\"system\":{},\"user\":{},\"knownDropped\":{}}}",
         jstr(&p.system),
@@ -1062,6 +1085,23 @@ mod jni_bridge {
         let n: String = match env.get_string(&nodes_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
         let f: String = match env.get_string(&name) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:材料名不是合法 UTF-8".into()) };
         to_jstring(&mut env, guarded(|| extract_prompt(&r, &n, &f)))
+    }
+
+    /// S187：分段提示词（正文由 Kotlin 传进来）。
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_qql2_condense_core_CoreBridge_nativeExtractPromptText(
+        mut env: JNIEnv,
+        _class: JClass,
+        raw_dir: JString,
+        nodes_dir: JString,
+        name: JString,
+        text: JString,
+    ) -> jstring {
+        let r: String = match env.get_string(&raw_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
+        let n: String = match env.get_string(&nodes_dir) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:路径不是合法 UTF-8".into()) };
+        let f: String = match env.get_string(&name) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:材料名不是合法 UTF-8".into()) };
+        let t: String = match env.get_string(&text) { Ok(v) => v.into(), Err(_) => return to_jstring(&mut env, "ERR:正文不是合法 UTF-8".into()) };
+        to_jstring(&mut env, guarded(|| extract_prompt_text(&r, &n, &f, &t)))
     }
 
     #[unsafe(no_mangle)]
