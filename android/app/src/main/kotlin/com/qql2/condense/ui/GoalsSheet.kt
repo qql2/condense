@@ -237,7 +237,10 @@ internal fun GoalsSheet(
         }
         val cfg = com.qql2.condense.chat.ChatSettings.load(ctx)
         val plan = com.qql2.condense.chat.GoalDraftItems.plan(cores)
-        val api = com.qql2.condense.chat.ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+        val api = com.qql2.condense.chat.ChatApi(
+            cfg.endpoint, cfg.apiKey, cfg.model,
+            readTimeoutMs = GOALS_READ_TIMEOUT_MS,
+        )
         val root = com.qql2.condense.data.LibraryRoot.root(ctx)
         com.qql2.condense.chat.AiJobs.scope.launch {
             // 三个入口（脑图/知识库/复习）都弹这一个面板，参数传漏过一次——
@@ -290,11 +293,13 @@ internal fun GoalsSheet(
                     val sys = com.qql2.condense.chat.GoalDraftItems.system()
                     val usr = com.qql2.condense.chat.GoalDraftItems.user(ns, workTitle)
                     var r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        api.chat(sys, emptyList(), usr)
+                        // 思考显式开到最大：挑条目最容易「思考吃满、正文为空」，
+                        // 不靠网关默认（那是个会随模型/网关静默变的隐含约定）。
+                        api.chat(sys, emptyList(), usr, thinking = true)
                     }
                     if (r is com.qql2.condense.chat.ChatResult.Fail) {
                         r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            api.chat(sys, emptyList(), usr)
+                            api.chat(sys, emptyList(), usr, thinking = true)
                         }
                     }
                     when (r) {
@@ -377,8 +382,12 @@ internal fun GoalsSheet(
                     } else {
                         com.qql2.condense.data.CoreOps.goalDraftPrompt(dir, text)
                     }
-                    com.qql2.condense.chat.ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
-                        .chat(system, emptyList(), user)
+                    com.qql2.condense.chat.ChatApi(
+                        cfg.endpoint, cfg.apiKey, cfg.model,
+                        readTimeoutMs = GOALS_READ_TIMEOUT_MS,
+                    )
+                        // 思考显式开到最大（不靠网关默认）：挑节点/挑条目都要它。
+                        .chat(system, emptyList(), user, thinking = true)
                 }
             }.onSuccess { r ->
                 when (r) {
@@ -1315,6 +1324,16 @@ private fun DraftCard(
 
 /** 结果卡默认列几个节点，剩下的折叠（但要能点开）。 */
 private const val DRAFT_PREVIEW_CORES = 8
+
+/**
+ * 目标 AI 请求的读超时（2026-12-08）。
+ *
+ * `ChatApi` 默认 180s 是给「节点对话」定的：一轮问答几十秒。
+ * 目标起草 / 补目标不是——它要把整库节点清单 + 材料读完再推理，
+ * 真机实测 **202s 才断开**（`chat #1 等回复 202908ms SocketTimeoutException`），
+ * 180s 必然踩超时、白烧一遍思考再重试。这里按「一次长推理」给到 10 分钟。
+ */
+private const val GOALS_READ_TIMEOUT_MS = 600_000
 
 /** 展开节点行时最多预览几条（陈述+关系都算，细粒度下挑中的排前面），多了给「点开看全部」。 */
 private const val DRAFT_NODE_PREVIEW_ITEMS = 5

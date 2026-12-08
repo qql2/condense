@@ -52,7 +52,12 @@ class NamingEndToEndTest {
             val req = captured.get()
             assertTrue("系统提示词必须发出去", req.contains("起一个文件名"))
             assertTrue("正文开头必须发出去", req.contains("Hand tracking uses optical sensors"))
-            assertTrue("起名只要几十 token，别按提取的预算发：$req", req.contains("\"max_tokens\":32"))
+            // 2026-12-08：统一拉满（见 ChatApi.MAX_OUTPUT_TOKENS）。输出长度靠提示词，
+            // 不靠掐配额——思考与正文共用 max_tokens，掐小了一定会在某次长输入上翻车。
+            assertTrue(
+                "起名也要用统一上限：$req",
+                req.contains("\"max_tokens\":${ChatApi.MAX_OUTPUT_TOKENS}"),
+            )
         } finally {
             server.stop(0)
         }

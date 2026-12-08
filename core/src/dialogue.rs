@@ -515,8 +515,9 @@ pub fn organize(
         ),
         ("user".into(), format!("这是我的原话：\n{words}")),
     ];
-    // 16384：整理稿正文很短，但思考也计入配额（同 CHAT_MAX_TOKENS 的教训），8K 偶发被吃穿
-    call_chat(api_key, model, &msgs, 0.1, 16384, "organize")
+    // 一律用 CHAT_MAX_TOKENS（2026-12-08 用户要求「所有调用都调到最大」）：
+    // 整理稿正文很短，但思考也计入配额——按用途切上限这件事本身就会在长输入上翻车。
+    call_chat(api_key, model, &msgs, 0.1, CHAT_MAX_TOKENS, "organize")
 }
 
 /* ────────────────────── 覆盖判定（v0.9.37 口述去重） ────────────────────── */

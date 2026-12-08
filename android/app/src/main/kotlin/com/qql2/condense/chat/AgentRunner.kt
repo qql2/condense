@@ -126,7 +126,7 @@ object AgentRunner {
                 api.complete(
                     system = AgentCompact.digestSystem(),
                     user = input,
-                    maxTokens = 700,
+                    maxTokens = ChatApi.MAX_OUTPUT_TOKENS,
                     timeoutMs = 60_000,
                     thinking = false,
                 )

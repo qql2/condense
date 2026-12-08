@@ -275,7 +275,13 @@ class ChatApiTest {
         // S92：不靠"不传 = 默认开"这种隐含约定。命名只要一行标题，
         // 思考会把 max_tokens 吃光、正文为空 —— 这正是用户踩到的那个事故。
         assertTrue("请求体必须显式禁用思考：$body", body.contains("\"thinking\":{\"type\":\"disabled\"}"))
-        assertTrue("起名的 token 预算不能还是 32：$body", body.contains("\"max_tokens\":320"))
+        // 2026-12-08 用户裁定：**所有调用 max_tokens 一律拉满**，不再按用途切。
+        // 起名的长度由提示词约束（只输出文件名），不靠掐配额——掐一次就可能撞上
+        // 「思考吃满配额、正文为空」（S92 那次事故就是这么来的）。
+        assertTrue(
+            "起名也必须用统一上限：$body",
+            body.contains("\"max_tokens\":${ChatApi.MAX_OUTPUT_TOKENS}"),
+        )
     }
 
     @Test
@@ -288,7 +294,29 @@ class ChatApiTest {
         // 所以 enabled 就是最大级；这里连"不许塞假旋钮"一起钉住。
         assertTrue("提取必须显式开思考：$body", body.contains("\"thinking\":{\"type\":\"enabled\"}"))
         assertTrue("不许塞网关不认的档位参数：$body", !body.contains("budget_tokens") && !body.contains("reasoning_effort"))
-        assertTrue("提取的配额要顶到 65536：$body", body.contains("\"max_tokens\":65536"))
+        assertTrue(
+            "提取的配额要顶到统一上限：$body",
+            body.contains("\"max_tokens\":${ChatApi.MAX_OUTPUT_TOKENS}"),
+        )
+    }
+
+    /**
+     * 2026-12-08 事故复盘：对话路（`chat`）的配额被**写死 4000**，
+     * 而目标是思考模型、reasoning 也计进 max_tokens → 长材料的目标起草直接
+     * 「思考吃满、正文 0 字」，用户看到「输出配额太小」。
+     *
+     * 这条用例钉住两点：对话路必须用同一个上限；坏值不许回来。
+     */
+    @Test
+    fun `对话请求的配额也是统一上限_不许按用途切小`() {
+        val url = startServer(200, okBody("ok"))
+        ChatApi(url, "k", "m").chat("s", emptyList(), "u")
+        val body = lastBody.get()
+        assertTrue(
+            "对话路的 max_tokens 必须拉满：$body",
+            body.contains("\"max_tokens\":${ChatApi.MAX_OUTPUT_TOKENS}"),
+        )
+        assertTrue("不许再出现 4000 这种按用途切的小配额：$body", !body.contains("\"max_tokens\":4000"))
     }
 
     /**

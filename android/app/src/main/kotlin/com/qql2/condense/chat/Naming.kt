@@ -38,10 +38,12 @@ object Naming {
      *
      * **但 32 是个坑（S92 修）**：推理档模型会把思考也计进同一个 max_tokens，
      * 32 个字全烧在"嗯让我看看这段讲什么"上，正文一个字都没剩。
-     * 现在给 320：正常起名只花十几个 token，多出来的余量专门留给思考。
-     * 同时调用方显式发 `thinking=disabled`——能从源头省掉这笔浪费，就不靠余量兜。
+     * 现在一律用 [ChatApi.MAX_OUTPUT_TOKENS] 拉满（2026-12-08 用户要求「所有调用都调到最大」）：
+     * 配额只是上限，不按声明值计费；起名的长度由**提示词**约束（只输出文件名），
+     * 不靠掐配额——掐一次就可能撞上「思考吃满、正文为空」。
+     * 调用方仍显式发 `thinking=disabled`：能从源头省掉这笔浪费，就不靠余量兜。
      */
-    const val MAX_TOKENS = 320
+    const val MAX_TOKENS = ChatApi.MAX_OUTPUT_TOKENS
     const val TIMEOUT_MS = 25_000
 
     const val SYSTEM: String = """你在给一个人的资料库归档。他会给你一段材料的开头，你要给它起一个文件名。

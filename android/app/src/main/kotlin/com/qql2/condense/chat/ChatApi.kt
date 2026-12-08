@@ -161,7 +161,7 @@ class ChatApi(
                 append(",\"content\":").append(quote(m.text)).append('}')
             }
             append(",{\"role\":\"user\",\"content\":").append(quote(user)).append('}')
-            append("],\"temperature\":0.3,\"max_tokens\":4000")
+            append("],\"temperature\":0.3,\"max_tokens\":").append(MAX_OUTPUT_TOKENS)
             if (stream) append(",\"stream\":true")
             if (thinking != null) {
                 append(",\"thinking\":{\"type\":\"").append(if (thinking) "enabled" else "disabled").append("\"}")
@@ -175,14 +175,15 @@ class ChatApi(
     /**
      * 一次性补全（提取用，S10-6）：只要 system + user，token 预算与超时都比对话大得多。
      *
-     * 为什么不给 [chat] 加参数：提取和对话是两条预算完全不同的路——对话 4000 token / 180s
-     * 就够，提取要 65536 / 900s（单篇 15~20 个节点的 JSON）。共用一套默认值必然有一边被掐死。
-     * **模型调用参数按用途配，不是全局常数**（core-design §6.1）。
+     * 为什么不给 [chat] 加参数：提取和对话是两条预算完全不同的路——对话 180s
+     * 就够，提取要 900s（单篇 15~20 个节点的 JSON）；超时按用途配。
+     * **但 max_tokens 不按用途切**：思考也计进这个配额，任何一条路都可能被长输入
+     * 吃穿（2026-12-08 修的就是这条）。两处统一用 [MAX_OUTPUT_TOKENS] 拉满。
      */
     fun complete(
         system: String,
         user: String,
-        maxTokens: Int = 65536,
+        maxTokens: Int = MAX_OUTPUT_TOKENS,
         timeoutMs: Int = 900_000,
         /**
          * 流式（S63）。**提取默认开**。
@@ -850,6 +851,20 @@ class ChatApi(
     }
 
     companion object {
+        /**
+         * 输出上限：**所有模型调用一律拉满**（2026-12-08 用户要求）。
+         *
+         * 以前 [chat] 固定 4000：本网关是思考模型，推理 token **也计进 max_tokens**，
+         * 目标起草 / 补目标 / 细粒度挑条目一碰到长材料，思考就把 4000 吃光——
+         * 正文返回 0 字，用户看到的是「输出配额太小」。这不是某条路径的偶发，
+         * 是**上限按用途切分**这个设计本身错了：任何一条路都可能遇到长输入。
+         *
+         * 65536 是本网关实测接受的上限（提取一直用）。max_tokens 只是上限，
+         * 不按声明值计费、也不影响出字速度 → 拉满不会多花钱、不会变慢。
+         * 需要短输出的地方（起名、摘要）靠**提示词约束**，不靠掐配额。
+         */
+        const val MAX_OUTPUT_TOKENS = 65536
+
         /** JSON 字符串转义。只处理必须的几类——模型回复里的控制字符极少。 */
         fun quote(s: String): String {
             val sb = StringBuilder(s.length + 16)

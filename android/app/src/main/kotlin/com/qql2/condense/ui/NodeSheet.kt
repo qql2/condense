@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -65,14 +66,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -188,7 +187,11 @@ private const val HEADER_SWITCH_DP = 8
  * 为什么抽成 Modifier 而不是各写一遍：同方向同位移必须得到同一个结果，
  * 这条纪律在 SheetMath 里立过一次，这里同理。
  */
-private fun Modifier.swipeTabs(tab: MutableState<Int>, count: Int): Modifier =
+private fun Modifier.swipeTabs(
+    pager: PagerState,
+    scope: kotlinx.coroutines.CoroutineScope,
+    count: Int,
+): Modifier =
     pointerInput(count) {
         val threshold = 40.dp.toPx()
         var total = 0f
@@ -197,7 +200,9 @@ private fun Modifier.swipeTabs(tab: MutableState<Int>, count: Int): Modifier =
             onDragEnd = {
                 if (abs(total) > threshold) {
                     // 往左划 = 看下一屏（与 Pager 方向一致）
-                    tab.value = (tab.value + if (total < 0f) 1 else -1).coerceIn(0, count - 1)
+                    val target = (pager.currentPage + if (total < 0f) 1 else -1)
+                        .coerceIn(0, count - 1)
+                    scope.launch { pager.animateScrollToPage(target, animationSpec = tween(180)) }
                 }
             },
             onDragCancel = { total = 0f },
@@ -320,13 +325,24 @@ fun NodeSheet(
     }
 
     /**
-     * 当前是抽屉里的哪一屏。**状态在这里持有、DetailBody 只负责画**：
-     * 标题行的横滑也要能切屏，而标题行在 DetailBody 外面。
-     * 状态留在子组件里就只能靠回调传出来，多一层以后必然出现「两处各有一份」。
+     * 三屏的唯一真相（2026-12-08 重构，S195）。
+     *
+     * 以前是**两份状态**：`tabState`（标签/外部入口）与 pager 内部的 `currentPage`，
+     * 靠两个 `LaunchedEffect` 互相回写。回写会把对方的动画取消，于是要有
+     * `animatingByCode` 这个跨协程布尔锁——而锁本身有可见性竞态：点标签 → 动画刚起
+     * → 回写同一帧读到旧锁值 false → 把 tab 写回旧页 → 动画被取消 → 内容到了新页、
+     * 标签还停在旧页。跨节点时归位动画和用户点击更容易撞在一起，所以「第一个节点正常、
+     * 切到另一个节点就失效」；离开脑图再回来整套状态重建，于是又正常。
+     *
+     * 现在只有 pager 一份：标签 `selected` 读 `currentPage`，点击/横滑都只是
+     * `animateScrollToPage`。没有回写就没有互取消，也不可能再出现「内容切了标签没勾」。
      */
-    val tab = remember(node.title) { mutableStateOf(initialTab) }
-    // 同一个节点、但外面又要求「看对话」时（历史里再点一次），也得切过去
-    LaunchedEffect(initialTab) { if (tab.value != initialTab) tab.value = initialTab }
+    val pager = rememberPagerState(pageCount = { SHEET_TABS.size })
+    // 换节点 / 从历史点「对话」进来：**snap 到该页**，不播动画——
+    // 换了一个节点还带着上一屏的过渡，读起来像「新节点从关系页慢慢滑过来」。
+    LaunchedEffect(node.title, initialTab) {
+        pager.scrollToPage(initialTab.coerceIn(0, SHEET_TABS.size - 1))
+    }
 
     /**
      * 操作条 + 标签行的**收起比例**（S23；S176 改判为「过阈值立即执行」）。
@@ -478,17 +494,18 @@ fun NodeSheet(
      *
      * 搬家的理由是折叠：它要和操作条一起按滚动比例收起，两栏必须在同一个可裁剪容器里。
      *
-     * 触感挂在 `LaunchedEffect(tabState.value)` 上而不是点击回调里：
+     * 触感挂在 `LaunchedEffect(pager.currentPage)` 上而不是点击回调里：
      * 这样**点击标签、在标签行横滑、在内容区横滑**三条路都只有一处触发，
      * 不会出现「点有震动、滑没震动」这种一半的反馈。
      */
     @Composable
     fun sheetTabs() {
         val v = LocalView.current
-        var last by remember { mutableStateOf(tab.value) }
-        LaunchedEffect(tab.value) {
-            if (tab.value != last) {
-                last = tab.value
+        val page = pager.currentPage
+        var last by remember { mutableStateOf(page) }
+        LaunchedEffect(page) {
+            if (page != last) {
+                last = page
                 Haptics.segmentTick(v)
             }
         }
@@ -496,13 +513,19 @@ fun NodeSheet(
             Modifier
                 .fillMaxWidth()
                 // 横滑归自己，竖拖交给抽屉（S19 定的分工）
-                .swipeTabs(tab, SHEET_TABS.size)
+                .swipeTabs(pager, scope, SHEET_TABS.size)
                 .then(dragArea()),
         ) {
             SHEET_TABS.forEachIndexed { i, label ->
                 SegmentedButton(
-                    selected = tab.value == i,
-                    onClick = { tab.value = i },
+                    selected = page == i,
+                    // 点标签只是「滚过去」：状态由 pager 自己产生，
+                    // 不再有第二份 tabState 等着和它对齐。
+                    onClick = {
+                        scope.launch {
+                            pager.animateScrollToPage(i, animationSpec = tween(180))
+                        }
+                    },
                     shape = SegmentedButtonDefaults.itemShape(i, SHEET_TABS.size),
                 ) { Text(label, style = MaterialTheme.typography.labelLarge) }
             }
@@ -649,7 +672,7 @@ fun NodeSheet(
                     .fillMaxWidth()
                     // 横滑切三屏。和下面那条竖拖共存：谁先过 touch slop 谁赢，
                     // 方向不同的手势不会同时成立（横的走这里，竖的走 draggable）。
-                    .swipeTabs(tab, SHEET_TABS.size)
+                    .swipeTabs(pager, scope, SHEET_TABS.size)
                     .then(dragArea())
                     // 分段进场（S28 加，S29 撤）：位移只有 8dp + 220ms 淡入，
                     // 叠在「抽屉整个弹上来」上面，读起来是「内容在渐变出现」而不是「抽屉弹上来」。
@@ -783,7 +806,7 @@ fun NodeSheet(
                     relations = relations,
                     actions = actions,
                     allNodes = allNodes,
-                    tabState = tab,
+                    pager = pager,
                     goalItemIds = goalIdsNow,
                     goalItemsByNode = goalItemsByNode,
                     goalOverride = goalOverride,
@@ -1155,10 +1178,11 @@ private fun DetailBody(
     actions: NodeSheetActions,
     allNodes: List<CondenseNode>,
     /**
-     * 当前屏（0 陈述 / 1 关系 / 2 对话）。**由 NodeSheet 持有**：
-     * 标题行也要能横滑切屏，而标题行在本函数外面。
+     * 三屏的翻页状态。**由 NodeSheet 持有并传进来**（2026-12-08，S195）：
+     * 标签行在 NodeSheet 层，要读同一份 `currentPage` 才可能永远与内容一致。
+     * 这里不再自己 `rememberPagerState`——两份状态就是所有「标签没勾上」的来源。
      */
-    tabState: MutableState<Int>,
+    pager: PagerState,
     /**
      * 这一页内容短到不能滚时通知上层把两栏放出来（S24）。
      *
@@ -1178,11 +1202,10 @@ private fun DetailBody(
     onToggleItem: (suspend (String, Boolean) -> String)? = null,
     onHandoffToAgent: (String) -> Unit = {},
 ) {
-    // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签是同一份状态的两个入口。
+    // 三屏：陈述 / 关系 / 对话。**左右滑**与点标签都只是滚 pager。
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
     val labels = SHEET_TABS
-    val tab = tabState.value
-    val pager = rememberPagerState(pageCount = { labels.size })
+    val tab = pager.currentPage
     // 每页自己的滚动状态：用来判断「这一页到底能不能滚」
     val stmtState = androidx.compose.foundation.lazy.rememberLazyListState()
     val edgeState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -1199,45 +1222,10 @@ private fun DetailBody(
         }
         if (!scrollable) onShortPage()
     }
-    // 切页的时长（S188）。默认 `animateScrollToPage` 走 pager 自己的弹簧，
-    // 跨两页要 600~900ms；再叠上目标页**第一次组合**（对话页要建 ChatPane），
-    // 真机上就是「点了标签，内容过一会儿才来」，读起来像标签本身慢半拍。
-    // 这里只把**过渡**压短，不动任何视觉样式；三页提前组合好，滚动时不再付组合成本。
-    // 代码发起的翻页标记（S188b）：只有它开着时，下面的「跟着 pager 回写」才让路。
-    // 否则点标签 → 动画第一帧 currentPage 还是旧页 → 回写旧值 → 动画被取消、来回抖。
-    var animatingByCode by remember { mutableStateOf(false) }
-    LaunchedEffect(tab) {
-        if (pager.currentPage != tab) {
-            animatingByCode = true
-            try {
-                pager.animateScrollToPage(tab, animationSpec = tween(180))
-            } finally {
-                animatingByCode = false
-            }
-        }
-    }
-    // **比的是 tabState.value，不是上面那个 val tab**。
-    // val tab 是本次组合的快照值，被 collect 闭包捕获后永远是旧值：
-    // 拉开抽屉（tab=0）→ 右滑到关系（tabState=1）→ 再左滑回陈述，
-    // 此时 it=0、闭包里的 tab 还是 0，`it != tab` 为假 → 不回写 →
-    // 内容已经是陈述，标签却还高亮「关系」。这就是用户报的那个「滑回去不高亮」。
-    //
-    // S178：只在**手势停下**之后回写。原来只看 currentPage，动画跨过半页时它就变了，
-    // 回写让上面的 `LaunchedEffect(tab)` 重启 → 正在跑的 animateScrollToPage 被取消，
-    // 翻页停在中途（真机症状：点「对话」，内容卡在两页之间、左边露出半截「关系」）。
-    // 现在滚动中一律不回写，动画跑完再对齐；用户手动横滑也照样在手势结束时同步。
-    // 勾选**跟着手指走**（S188b）。
-    //
-    // 原来是「等滚动停下（isScrollInProgress=false）才回写」，而 fling 动画期间这个标志
-    // 一直是 true —— 于是松手后先播完翻页动画，勾选才姗姗来迟，读起来就是
-    // 「动画播完了才切 Tab」。现在只要不是代码发起的翻页，currentPage 一变就回写：
-    // 手指拖过半页，勾选立刻跳过去；松手后的 fling 途中也照样跟到目标页。
-    LaunchedEffect(pager) {
-        snapshotFlow { pager.currentPage }
-            .collect { page ->
-                if (!animatingByCode && page != tabState.value) tabState.value = page
-            }
-    }
+    // 切页时长（S188）：默认弹簧跨两页要 600~900ms，看着像标签慢半拍。
+    // 只压过渡时长，不动视觉；三页提前组合，滚动时不再付首次组合成本。
+    // **S195 起这里没有任何回写逻辑**：标签读的就是 pager.currentPage，
+    // 谁滚谁就是真相，不存在「两份状态谁先谁后」的问题。
     Column(Modifier.fillMaxSize()) {
         // 标签行已经搬到 NodeSheet（S23）：它要和操作条**一起**按滚动比例折叠，
         // 两栏在同一个可裁剪的容器里才好算「隐藏了百分之多少」。
