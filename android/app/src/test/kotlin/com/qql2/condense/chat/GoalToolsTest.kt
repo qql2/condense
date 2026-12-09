@@ -67,9 +67,10 @@ class GoalToolsTest {
         val out = AgentTools.runRead("goal.candidates", emptyMap(), emptyList(), c)!!
         assertTrue("要报总数（实际：$out）", out.contains("49"))
         assertTrue("要报新摄入", out.contains("34"))
-        assertTrue("要把人引到面板勾选", out.contains("补齐已有目标"))
+        // S201：这一档不再把人往面板推，而是明确告诉他「要清单就 full=1，自己挑」
+        assertTrue("要指向 full=1（实际：$out）", out.contains("full=1"))
         // 真机踩过：模型拿到「还差 1 个」就自己编「就是刚才移出的那个」，用户读到错解释
-        assertTrue("必须禁止模型猜是哪些节点（实际：$out）", out.contains("不要猜"))
+        assertTrue("必须禁止模型猜是哪些节点（实际：$out）", out.contains("别猜"))
         // 49 这个数的来源是内核候选，工具不该自己编清单
         assertTrue("不许把候选标题塞进上下文", !out.contains("专利"))
     }
@@ -126,12 +127,13 @@ class GoalToolsTest {
     }
 
     @Test
-    fun `工具目录里写清了禁止替用户挑候选`() {
+    fun `工具目录里写清了目标补齐的边界`() {
         val cat = AgentTools.catalog()
         assertTrue(cat.contains("goal.add") && cat.contains("goal.candidates"))
-        assertTrue("要点明候选不进上下文（实际不含这句）", cat.contains("候选清单不会进你的上下文"))
-        // S200：目录要把人指向那枚一键按钮，否则模型只会说「去面板里找」
-        assertTrue("要提到补齐目标按钮（实际：$cat）", cat.contains("「补齐目标」按钮"))
+        // S201：默认档仍是「不给清单」，只有 full=1 才给——目录要把这个开关写明
+        assertTrue("要写明 full 开关（实际：$cat）", cat.contains("full=1"))
+        // S201：补齐由 AI 自己做，不再把人指向按钮
+        assertTrue("要写「你自己做」（实际：$cat）", cat.contains("你自己做"))
     }
 
     @Test
@@ -159,5 +161,152 @@ class GoalToolsTest {
         val c = ctx(listOf(goal("g1", "QA目标", mapOf("甲" to listOf("甲-s1")))), "g1")
         val out = AgentTools.runRead("goal.list", emptyMap(), emptyList(), c)!!
         assertTrue("空排除表不该写「移出过 0 个」（实际：$out）", !out.contains("移出过"))
+    }
+
+    /* ─────────── S201：AI 自己补齐目标（候选清单 → 整批提案） ─────────── */
+
+    /** 与内核 `goal_maintain_messages` 逐字同构的提示词（截一段真实格式）。 */
+    private val maintainPrompt = """
+        ===== 目标 =====
+        QA目标
+
+        ===== 已在目标内（不要重复建议） =====
+        甲 · 2 条
+
+        ===== 候选：目前不在目标内的节点（* = 目标建立之后新摄入；标题 · 连接数） =====
+        * 戊 · 5
+        丙 · 3
+        丁 · 1
+        …还有 40 个节点未列出
+
+        ===== 学生补充说明（可为空） =====
+    """.trimIndent()
+
+    @Test
+    fun `候选清单能从提示词里拆出来`() {
+        val lines = AgentTools.parseCandidateLines(maintainPrompt)
+        assertEquals(listOf("戊", "丙", "丁"), lines.map { it.title })
+        assertEquals(listOf(true, false, false), lines.map { it.fresh })
+        assertEquals(listOf(5, 3, 1), lines.map { it.degree })
+        // 「…还有 N 个未列出」不是候选；已覆盖段不在候选块里
+        assertTrue("截断提示行不该被当成节点（实际：${lines.map { it.title }}）",
+            lines.none { it.title.contains("未列出") || it.title == "甲" })
+    }
+
+    @Test
+    fun `候选清单格式对不上时返回空_绝不猜`() {
+        assertTrue(AgentTools.parseCandidateLines("随便一段没有区块标记的话").isEmpty())
+        assertTrue(AgentTools.parseCandidateLines("").isEmpty())
+    }
+
+    @Test
+    fun `full 给清单_并写清零多勿缺与逐字复制的口径`() {
+        val c = ctx(listOf(goal("g1", "QA目标", emptyMap())), "g1") {
+            AgentTools.CandidateStat(
+                total = 3, fresh = 1, truncated = true,
+                lines = AgentTools.parseCandidateLines(maintainPrompt),
+            )
+        }
+        val out = AgentTools.runRead("goal.candidates", mapOf("full" to "1"), emptyList(), c)!!
+        assertTrue("要列标题（实际：$out）", out.contains("戊") && out.contains("丙") && out.contains("丁"))
+        assertTrue("要保留下新摄入的标记", out.contains("* 戊"))
+        assertTrue("要指向 goal.batch", out.contains("goal.batch"))
+        assertTrue("要写宁多勿缺（实际：$out）", out.contains("宁多勿缺"))
+        assertTrue("要写逐字复制（实际：$out）", out.contains("逐字复制"))
+        // 截断必须说出来（3 个里只列了 3 个，但内核报 truncated=true 时仍要提示）
+        assertTrue("截断要说（实际：$out）", out.contains("截断"))
+    }
+
+    @Test
+    fun `清单解析失败时不给假装有的清单`() {
+        val c = ctx(listOf(goal("g1", "QA目标", emptyMap())), "g1") {
+            AgentTools.CandidateStat(total = 3, fresh = 1, truncated = false, lines = emptyList())
+        }
+        val out = AgentTools.runRead("goal.candidates", mapOf("full" to "1"), emptyList(), c)!!
+        assertTrue("要明说没解析出来（实际：$out）", out.contains("没解析出来"))
+    }
+
+    @Test
+    fun `整批提案把目标与标题定死_并列出行上的条数`() {
+        val nodes = listOf(node("甲", 2), node("丙", 3), node("戊", 5))
+        val c = ctx(listOf(goal("g1", "QA目标", mapOf("甲" to listOf("甲-s1")))), "g1")
+        val ok = AgentTools.proposal(
+            "goal.batch",
+            mapOf("titles" to "丙\n戊"),
+            "用户说要准备考试，这几个是考纲里的",
+            nodes, c,
+        )
+        val p = (ok as AgentTools.ProposalResult.Ok).proposal
+        assertEquals("g1", p.args["goalId"])
+        assertEquals("丙\n戊", p.args["titles"])
+        val rows = AgentOps.batchRows(p.args)
+        assertEquals(listOf("丙" to 3, "戊" to 5), rows)
+        assertTrue("标题要能看出补进哪个目标（实际：${p.headline}）", p.headline.contains("QA目标"))
+        assertTrue("要写清会多几条（实际：${p.detail}）", p.detail.contains("8"))
+        assertEquals("卡上要写目标名，不是节点名", "QA目标", p.title)
+    }
+
+    @Test
+    fun `整批提案跳过已在目标里与用户移出过的_并把原因写在卡上`() {
+        val nodes = listOf(node("甲", 2), node("丙", 3), node("被移出", 1))
+        val c = ctx(
+            listOf(
+                goal(
+                    "g1", "QA目标", mapOf("甲" to listOf("甲-s1")),
+                    excludedNodes = listOf("被移出"),
+                ),
+            ),
+            "g1",
+        )
+        val ok = AgentTools.proposal(
+            "goal.batch",
+            mapOf("titles" to "甲\n被移出\n丙"),
+            "", nodes, c,
+        )
+        val p = (ok as AgentTools.ProposalResult.Ok).proposal
+        assertEquals("只留真能加的", "丙", p.args["titles"])
+        assertTrue("已在目标里要说出来（实际：${p.detail}）", p.detail.contains("已在目标里 甲"))
+        assertTrue("用户移出过要说出来（实际：${p.detail}）", p.detail.contains("你移出过 被移出"))
+    }
+
+    @Test
+    fun `整批提案容忍模型的分隔符花样`() {
+        val nodes = listOf(node("丙", 3), node("戊", 5))
+        val c = ctx(listOf(goal("g1", "QA目标", emptyMap())), "g1")
+        // 模型写参数的花样：顿号、竖线、带引号、带 * 前缀。拆错会变成"库里没有"而不是静默写错。
+        for (raw in listOf("丙、戊", "丙|戊", "\"丙\"\n\"戊\"", "* 丙\n* 戊", "丙; 戊")) {
+            val ok = AgentTools.proposal("goal.batch", mapOf("titles" to raw), "", nodes, c)
+            assertTrue("「$raw」应被拆成两个标题（实际：$ok）", ok is AgentTools.ProposalResult.Ok)
+            assertEquals(listOf("丙", "戊"), (ok as AgentTools.ProposalResult.Ok).proposal.args["titles"]!!.split('\n'))
+        }
+    }
+
+    @Test
+    fun `整批提案写错标题时拒绝_并让他回去读清单`() {
+        val nodes = listOf(node("丙", 3))
+        val c = ctx(listOf(goal("g1", "QA目标", emptyMap())), "g1")
+        val bad = AgentTools.proposal("goal.batch", mapOf("titles" to "丙丙"), "", nodes, c)
+        val msg = (bad as AgentTools.ProposalResult.Bad).reason
+        assertTrue("要说哪个找不到（实际：$msg）", msg.contains("丙丙"))
+        assertTrue("要让他重读清单（实际：$msg）", msg.contains("goal.candidates(full=1)"))
+    }
+
+    @Test
+    fun `勾选回写只改整批提案_勾空就是空`() {
+        val p = AgentProposal(op = AgentOps.GOAL_BATCH, args = mapOf("titles" to "甲\n乙", "goalId" to "g1"))
+        assertEquals("乙", AgentOps.withSelection(p, listOf("乙")).args["titles"])
+        assertEquals("勾空不能变回全加", "", AgentOps.withSelection(p, emptyList()).args["titles"])
+        // 别的提案不受影响（它们没有勾选区）
+        val other = AgentProposal(op = "stmt.delete", args = mapOf("title" to "甲"))
+        assertEquals(other, AgentOps.withSelection(other, listOf("乙")))
+    }
+
+    @Test
+    fun `目录写明补齐由 AI 自己做_不再把人推给面板`() {
+        val cat = AgentTools.catalog()
+        assertTrue("要列 goal.batch（实际：$cat）", cat.contains("goal.batch"))
+        assertTrue("要写清「你自己做」（实际：$cat）", cat.contains("你自己做"))
+        assertTrue("要写宁多勿缺（实际：$cat）", cat.contains("宁多勿缺"))
+        assertTrue("不该再教模型去点按钮", !cat.contains("补齐目标」按钮"))
     }
 }

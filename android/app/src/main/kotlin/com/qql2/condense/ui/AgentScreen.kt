@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -336,13 +337,15 @@ fun AgentScreen(
     }
 
     /** 确认一条提案：**只有这里会真的写盘**，而且只写用户点过的那一条。 */
-    fun confirm(turnId: Long, index: Int) {
+    fun confirm(turnId: Long, index: Int, selected: List<String> = emptyList()) {
         val turn = turns.firstOrNull { it.id == turnId } ?: return
         val p = turn.pendings.getOrNull(index) ?: return
         if (p.state != PendingState.WAITING) return
+        // 勾选只对整批卡有意义（S201）：用户在卡上取消了几个，写盘就只写勾上的
+        val proposal = AgentOps.withSelection(p.proposal, selected)
         AiJobs.scope.launch {
             val r = withContext(Dispatchers.IO) {
-                AgentOps.apply(p.proposal, nodesDir, libraryRoot)
+                AgentOps.apply(proposal, nodesDir, libraryRoot)
             }
             updatePending(turnId, index) {
                 it.copy(
@@ -584,7 +587,7 @@ fun AgentScreen(
                             // 「第几条」按用户消息编号（不含 AI 回合）：引用标签要能对上
                             // 人话里的「我第三条说的」，而不是数组下标。
                             ordinal = userOrdinal[t.id] ?: 0,
-                            onConfirm = { idx -> confirm(t.id, idx) },
+                            onConfirm = { idx, sel -> confirm(t.id, idx, sel) },
                             onSkip = { idx -> skip(t.id, idx) },
                             onConfirmAll = { confirmAll(t.id) },
                             onToggleQuote = { q ->
@@ -783,7 +786,7 @@ private fun AgentBubble(
     slot: Int,
     /** 第几条用户消息（只对 role=user 有意义，给「引用」的标签用） */
     ordinal: Int,
-    onConfirm: (Int) -> Unit,
+    onConfirm: (Int, List<String>) -> Unit,
     onSkip: (Int) -> Unit,
     onConfirmAll: () -> Unit,
     onToggleQuote: (Quote) -> Unit,
@@ -929,7 +932,11 @@ private fun AgentBubble(
             }
         }
         turn.pendings.forEachIndexed { i, p ->
-            PendingCard(p, onConfirm = { onConfirm(i) }, onSkip = { onSkip(i) })
+            PendingCard(
+                p,
+                onConfirm = { sel -> onConfirm(i, sel) },
+                onSkip = { onSkip(i) },
+            )
         }
         // 计划轮的「执行」入口不在这里：方案往往很长，按钮排在正文末尾就落到屏幕外了。
         // 它固定在输入区上方那条，见 AgentScreen 里的 planTurn。
@@ -1075,62 +1082,71 @@ private fun QuoteChips(
 @Composable
 internal fun StepStrip(steps: List<AgentStep>) {
     var open by remember(steps.size) { mutableStateOf(false) }
-    // 这一轮碰过目标面吗（S200）。碰过就在下面给一个直达勾选卡的按钮：
-    // Agent 只能「报数、把人指向面板」，候选清单刻意不进它的上下文——
-    // 用户读完「还差 N 个」到真看见勾选卡之间，原来还隔着切页 + 找入口 + 展开 + 点一次。
-    // 收起的步骤条里工具名也是藏的，所以按钮必须挂在**外面**，不能只放进展开区。
-    val goalTouched = steps.any { it.name.startsWith("goal.") }
-    Column(Modifier.fillMaxWidth()) {
-        // M3 重构：可点的一整块 → Surface(onClick=)（命中区/涟漪/role 由规范给）。
-        // 底色从 surfaceVariant 叠 55% 半透明改成容器角色 Surface2.inset()（surfaceContainerHigh 实色）：
-        // 步骤条压在消息流上，动态取色一换，半透明叠出来的层次就不成立了。
-        Surface(
-            onClick = { open = !open },
-            modifier = Modifier.fillMaxWidth(),
-            shape = Rd.inner,
-            color = Surface2.inset(),
-        ) {
-            Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                Text(
-                    "工具 ${steps.size} 次 · ${if (open) "收起" else "展开看过程"}",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (open) {
-                    Spacer(Modifier.height(6.dp))
-                    steps.forEach { s ->
-                        Text(
-                            "· ${s.summary}",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            s.result.lineSequence().take(6).joinToString("\n"),
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
-                        )
-                    }
+    // 步骤条**只报过程**，不放动作（S201）：目标补齐已经改成「对话里 AI 自己调工具、
+    // 完成后给勾选卡」，这里再挂一个「补齐目标」按钮就成了「先点按钮才跑」的老路。
+    //
+    // M3 重构：可点的一整块 → Surface(onClick=)（命中区/涟漪/role 由规范给）。
+    // 底色从 surfaceVariant 叠 55% 半透明改成容器角色 Surface2.inset()（surfaceContainerHigh 实色）：
+    // 步骤条压在消息流上，动态取色一换，半透明叠出来的层次就不成立了。
+    Surface(
+        onClick = { open = !open },
+        modifier = Modifier.fillMaxWidth(),
+        shape = Rd.inner,
+        color = Surface2.inset(),
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(
+                "工具 ${steps.size} 次 · ${if (open) "收起" else "展开看过程"}",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (open) {
+                Spacer(Modifier.height(6.dp))
+                steps.forEach { s ->
+                    Text(
+                        "· ${s.summary}",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        s.result.lineSequence().take(6).joinToString("\n"),
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
+                    )
                 }
             }
-        }
-        if (goalTouched) {
-            // autoStart = true 就是「一键」的全部含义：打开面板 → 直接按这个目标跑补齐 →
-            // 结果以勾选卡呈现。用户点的是「补齐目标」，进来还要再点一次「补齐」就白叫一键。
-            ActionPill(
-                text = "补齐目标 · 让 AI 挑节点",
-                onClick = { GoalPanel.open(maintain = true, autoStart = true) },
-                modifier = Modifier.padding(top = 6.dp),
-            )
         }
     }
 }
 
-/** 提案卡：改什么 / 为什么 / 影响，逐条确认。 */
+/**
+ * 提案卡：改什么 / 为什么 / 影响，逐条确认。
+ *
+ * 两种形态（S201）：
+ * - **单条**（其它所有写操作）：确认执行 / 跳过，`onConfirm` 收到空列表；
+ * - **整批补目标**（`goal.batch`）：每个节点一个勾选框，默认全勾，确认后只加勾上的。
+ *   为什么要勾选而不是「全加」：AI 的口径是宁多勿缺，多列出来的是它宁可错的判断，
+ *   勾选框就是用户纠正它的那一处——漏掉的他根本看不见。
+ */
 @Composable
-internal fun PendingCard(p: AgentPending, onConfirm: () -> Unit, onSkip: () -> Unit) {
+internal fun PendingCard(
+    p: AgentPending,
+    onConfirm: (List<String>) -> Unit,
+    onSkip: () -> Unit,
+) {
     val done = p.state != PendingState.WAITING
     val failed = p.state == PendingState.FAILED
+    val batch = p.proposal.op == AgentOps.GOAL_BATCH
+    // 卡片上限 30 行：候选可以上百个，一张卡铺 100 行等于把对话流顶到看不见底。
+    // 超出的部分**不进勾选集合**（withSelection 只写勾上的），所以不会悄悄多加入。
+    val rows = remember(p.proposal.args) {
+        if (batch) AgentOps.batchRows(p.proposal.args) else emptyList()
+    }
+    val shown = remember(rows) { rows.take(CARD_MAX_ROWS) }
+    var picked by remember(shown) {
+        mutableStateOf<Set<String>>(shown.mapTo(LinkedHashSet()) { it.first })
+    }
     // M3 重构：整张提案卡 → Surface（不可点，容器角色分层）。
     // 失败态底色从 errorContainer 叠 50% 半透明改成 errorContainer 实色，
     // 正常态从 surfaceVariant 改成 Surface2.card()——半透明叠在对话流上，动态取色一换层次就乱。
@@ -1154,6 +1170,45 @@ internal fun PendingCard(p: AgentPending, onConfirm: () -> Unit, onSkip: () -> U
             )
             if (p.proposal.why.isNotBlank()) {
                 Text("为什么：" + p.proposal.why, style = Ty.caption())
+            }
+            if (batch && !done && shown.isNotEmpty()) {
+                shown.forEach { (title, count) ->
+                    val on = title in picked
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            // 整行可点：勾选框本身只有 20dp 的视觉，命中区交给行
+                            .clickable {
+                                picked = if (on) picked - title else picked + title
+                            }
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = on, onCheckedChange = null)
+                        Text(
+                            title,
+                            style = Ty.row(),
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (count > 0) {
+                            Text(
+                                "$count 条",
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (rows.size > shown.size) {
+                    // 不静默：被折叠掉的那批这次不会加，用户要么再让它补一次，要么去面板
+                    Text(
+                        "…还有 ${rows.size - shown.size} 个这次不列（先加勾上的这批，剩下的可以再说一次「继续补」）",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Text(p.proposal.detail, style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (done) {
@@ -1195,13 +1250,39 @@ internal fun PendingCard(p: AgentPending, onConfirm: () -> Unit, onSkip: () -> U
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActionPill(text = "确认执行", tone = PillTone.PRIMARY, onClick = onConfirm)
+                    if (batch) {
+                        ActionPill(
+                            text = "加入选中的 ${picked.size} 个",
+                            tone = PillTone.PRIMARY,
+                            enabled = picked.isNotEmpty(),
+                            onClick = { onConfirm(picked.toList()) },
+                        )
+                    } else {
+                        ActionPill(
+                            text = "确认执行",
+                            tone = PillTone.PRIMARY,
+                            onClick = { onConfirm(emptyList()) },
+                        )
+                    }
                     ActionPill(text = "跳过", onClick = onSkip)
+                }
+                if (batch) {
+                    // 细到条目只有面板能做（要逐批读正文挑陈述）。这里留一个入口，
+                    // 不在卡片里再长一套：同一条路上两种粒度，UI 不该分叉两次。
+                    TextButton(
+                        onClick = { GoalPanel.open(maintain = true) },
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Text("要细到每条陈述？去目标面板挑", style = Ty.caption())
+                    }
                 }
             }
         }
     }
 }
+
+/** 整批卡最多铺几行（S201）。见 [PendingCard] 里的说明。 */
+private const val CARD_MAX_ROWS = 30
 
 @Composable
 private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
@@ -1209,6 +1290,9 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
         "给这个库做一次结构体检，先说结论" to "graph.lint",
         "找出内容重复的节点，按可疑程度排序，别急着改" to "redundancy",
         "检查父子节点有没有内容重复，该收的收" to "overlap",
+        // S201：目标补齐现在由 AI 自己调工具 → 批卡确认，这条要能被发现，
+        // 否则用户还是只会去面板里手挑。
+        "把新摄入的知识补进当前目标，缺的都列出来让我确认" to "goal.batch",
     )
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),

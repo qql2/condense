@@ -17,6 +17,15 @@ import java.io.File
  */
 object AgentOps {
 
+    /**
+     * 一次补一批节点进目标（S201）。
+     *
+     * 名字放在这里而不是各处写字面量：确认卡要按它走「勾选列表」这一支，
+     * 执行要按它走 `goalApplyAdditions`。两边认的必须是同一个字符串——
+     * 写歪一个字母的后果是「卡上勾了、确认后什么都没做」，而且不报错。
+     */
+    const val GOAL_BATCH = "goal.batch"
+
     data class Applied(val ok: Boolean, val note: String, val needsReload: Boolean = true)
 
     // S129：走到这一层的提案都是「用户已确认的 AI 提案」。内核把这些改动记成 actor=ai，
@@ -135,6 +144,39 @@ object AgentOps {
                 }
             }
 
+            GOAL_BATCH -> {
+                val goalId = proposal.args["goalId"].orEmpty()
+                val titles = proposal.args["titles"].orEmpty()
+                    .replace("\r", "")
+                    .split('\n')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (titles.isEmpty()) {
+                    Applied(false, "没有选中的节点", needsReload = false)
+                } else {
+                    val r = CoreOps.goalApplyAdditions(nodesDir, goalId, titles)
+                    if (r.added.isEmpty()) {
+                        // 全被跳过不是异常：AI 读的是旧快照、或者标题写错了。把原因原样交回去，
+                        // 模型下一轮自己会重读清单（静默成功会让它以为已经补完了）。
+                        Applied(false, "一个都没加进去：" + r.skipped.joinToString("；") {
+                            "${it.title}（${it.why}）"
+                        })
+                    } else {
+                        Applied(
+                            true,
+                            buildString {
+                                append("已补进 ").append(r.added.size).append(" 个节点（")
+                                append(r.items).append(" 条陈述进队列）")
+                                if (r.skipped.isNotEmpty()) {
+                                    append(" · 跳过 ").append(r.skipped.size).append(" 个：")
+                                    append(r.skipped.joinToString("；") { "${it.title}（${it.why}）" })
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
             "goal.remove" -> {
                 // by_user = true：这是**用户点过确认**的移出，按 S196 进排除列表，
                 // AI 以后补目标不再建议它。与「AI 自己批量剔除」不是一回事。
@@ -153,6 +195,37 @@ object AgentOps {
                 Applied(false, "失败：${e.message ?: e.javaClass.simpleName}")
             }
         }
+
+    /**
+     * 确认卡上的行（S201）：标题 + 该节点的陈述数。
+     *
+     * `counts` 是提议时写进去的 `标题\t条数`。为什么把它塞进 args 而不是让卡片现算：
+     * 卡片要能在**重开会话之后**照样显示「加进去会有多少条」——那时内存里的节点快照
+     * 可能已经不是同一份了，而 args 是随会话一起落盘的。
+     */
+    fun batchRows(args: Map<String, String>): List<Pair<String, Int>> {
+        val counts = args["counts"].orEmpty().lineSequence().mapNotNull { line ->
+            val i = line.lastIndexOf('\t')
+            if (i <= 0) null else line.substring(0, i) to (line.substring(i + 1).toIntOrNull() ?: 0)
+        }.toMap()
+        return args["titles"].orEmpty().lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { it to (counts[it] ?: 0) }
+            .toList()
+    }
+
+    /**
+     * 把用户在卡上勾的标题写回提案（S201）。
+     *
+     * 勾空就写空：执行层会回「没有选中的节点」。**不能**在空的时候回退到原提案——
+     * 那等于「全部取消」被理解成「全部加入」，是最坏的一种静默。
+     */
+    fun withSelection(proposal: AgentProposal, selected: List<String>): AgentProposal {
+        if (proposal.op != GOAL_BATCH) return proposal
+        val keep = selected.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return proposal.copy(args = proposal.args + ("titles" to keep.joinToString("\n")))
+    }
 
     /** 记忆提案不碰图谱，走这条判断来决定要不要刷新快照。 */
     fun touchesGraph(op: String): Boolean = op != "memory.remember"

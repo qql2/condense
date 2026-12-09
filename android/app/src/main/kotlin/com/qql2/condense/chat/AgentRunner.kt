@@ -344,6 +344,15 @@ object AgentRunner {
                         finalText = "检测到连续重复提案，已停止继续调用；先按已记下的提案处理。"
                         break@loop
                     }
+                    // 提案记下、这一轮也给了正文 → 收尾（S201）。
+                    //
+                    // 真机：模型提完 goal.batch 之后又去把目标清单和候选清单各读了两遍
+                    // （11 次工具调用换一张卡），因为它不确定「卡已出、还要不要继续」。
+                    // 用户此刻该做的是点卡，不是等它再跑三轮；这里给一个明确的终点。
+                    if (!req.planOnly && addedProposal && reply.visible.isNotBlank()) {
+                        finalText = reply.visible
+                        break@loop
+                    }
                     if (req.planOnly && planReady) {
                         finalText = reply.visible
                         if (steps.lastOrNull()?.name == "思考") {
@@ -356,7 +365,12 @@ object AgentRunner {
                         break@loop
                     }
                     if (repeatedRead) {
-                        finalText = "检测到同一个工具用相同参数反复调用，已停止继续拉取；先基于已有结果给结论。"
+                        // 熔断别把用户扔在一句系统提示上（S201 真机就是这样：卡片好好地在，
+                        // 正文却只有「检测到重复调用」）。模型这一轮已经说过判断，就在「思考」步里，
+                        // 拿它当正文；真没有才退回提示。
+                        val said = steps.lastOrNull { it.name == "思考" && it.result.isNotBlank() }?.result
+                        finalText = said
+                            ?: "检测到同一个工具用相同参数反复调用，已停止继续拉取；先基于已有结果给结论。"
                         break@loop
                     }
                     val stop = AgentLoop.stopReason(step, reply.calls.size, seenChars)

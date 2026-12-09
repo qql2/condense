@@ -202,13 +202,15 @@ fun ChatPane(
     }
 
     /** 提案确认：与 Agent Tab 同一条路（AgentOps.apply → 刷新快照）。 */
-    fun applyPending(turnId: Long, index: Int) {
+    fun applyPending(turnId: Long, index: Int, selected: List<String> = emptyList()) {
         val turn = turns.firstOrNull { it.id == turnId } ?: return
         val p = turn.pendings.getOrNull(index) ?: return
         if (p.state != PendingState.WAITING) return
+        // 整批卡：只写用户在卡上勾着的（S201）
+        val proposal = AgentOps.withSelection(p.proposal, selected)
         AiJobs.scope.launch {
             val applied = withContext(Dispatchers.IO) {
-                runCatching { AgentOps.apply(p.proposal, nodesDir, root) }
+                runCatching { AgentOps.apply(proposal, nodesDir, root) }
             }
             val next = applied.getOrNull()
             val state = when {
@@ -388,7 +390,7 @@ fun ChatPane(
                                 t.pendings.forEachIndexed { i, p ->
                                     PendingCard(
                                         p = p,
-                                        onConfirm = { applyPending(t.id, i) },
+                                        onConfirm = { sel -> applyPending(t.id, i, sel) },
                                         onSkip = { skipPending(t.id, i) },
                                     )
                                 }
