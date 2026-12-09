@@ -67,10 +67,16 @@ pub struct Goal {
     /// 用 BTreeMap 而不是 Vec：写出来的 JSON 键序稳定（diff 才看得懂）。
     /// 值用 Vec<String> 而不是 Set：保持文件里的顺序，界面上「第几条」才对得上正文。
     pub items: BTreeMap<String, Vec<String>>,
-    /// 旧文件里的节点档（`nodes` 字段）。**只读、只在迁移时用，写侧不再产出**
+    /// 旧文件里的节点档（`nodes` 字段）。**只读、只在迁移时用，正常写侧不产出**
     ///
-    /// 解析时如果 `items` 非空，这里会被清空——两个来源同时存在的话，
-    /// 「以哪个为准」迟早会变成一个谁也说不清的问题。
+    /// 但有**一个例外**（S197 补）：界面上的「+ 目标」只给节点级信息（没有条目 id），
+    /// 这时会先记成待展开的 legacy；如果这个目标已经有 `items`，两边会同时非空。
+    ///
+    /// 老实现的处理是「items 非空就把 legacy 整个丢掉」——那等于用户刚点完加入，
+    /// 下一个写盘周期它就消失了（真机上就这么丢了一个节点）。
+    /// 现在的口径：**两边都写，读回时按标题去重**（同一个节点既在 items 又在 legacy，
+    /// 以 items 为准）。两个来源的「真相冲突」只可能发生在同一个标题上，
+    /// 不同标题的两条记录不是冲突，是两条不同的东西。
     pub legacy_nodes: Vec<(String, i64)>,
     /// S196：**用户手动**移出过的整节点 —— 永久排除，AI 补目标不再建议它。
     ///
@@ -280,10 +286,10 @@ impl GoalsFile {
                     }
                     legacy_nodes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 }
-                // 两个来源同时存在时**以条目为准**，旧节点档直接丢掉：
-                // 留着它就等于留着第二个真相，迟早会有人问「到底听谁的」。
+                // 两个来源同时存在时**按标题去重**：同一个节点以条目为准，
+                // 其余标题各算各的（S197：以前是「items 非空就整个丢掉」，真机上丢过节点）。
                 if !items.is_empty() {
-                    legacy_nodes.clear();
+                    legacy_nodes.retain(|(t, _)| !items.contains_key(t));
                 }
                 let log = g
                     .get("log")
@@ -354,17 +360,12 @@ impl GoalsFile {
             .goals
             .iter()
             .map(|g| {
-                // 写侧只产出 `items`；但**还没迁移的旧目标**要原样写回 `nodes`，
+                // 写侧的主产物是 `items`；**还没展开的旧节点档**要原样写回 `nodes`，
                 // 否则「读一次 + 存一次」就会把用户的档位悄悄抹掉。
-                // 迁移跑过之后 legacy_nodes 就是空的，这个分支自然消失。
-                let weights = if g.items.is_empty() {
-                    let nodes: Vec<String> = g
-                        .legacy_nodes
-                        .iter()
-                        .map(|(t, w)| format!(r#""{}":{}"#, json_escape(t), w))
-                        .collect();
-                    format!(r#""nodes":{{{}}}"#, nodes.join(","))
-                } else {
+                // S197：两段可以同时出现（界面「+ 目标」只给节点级信息 → 先记 legacy），
+                // 所以这里拼在一起，不再二选一。
+                let mut parts: Vec<String> = Vec::new();
+                if !g.items.is_empty() {
                     // 条目写成**数组**：`"编码":["编码-s1","编码-s3"]`。
                     // 比 `{"id":3}` 少一层嵌套，也让「在/不在」一眼看得出
                     // ——文件是给人看的（会进 git、会被手改）。
@@ -377,8 +378,22 @@ impl GoalsFile {
                             format!(r#""{}":[{}]"#, json_escape(node), one.join(","))
                         })
                         .collect();
-                    format!(r#""items":{{{}}}"#, nodes.join(","))
-                };
+                    parts.push(format!(r#""items":{{{}}}"#, nodes.join(",")));
+                }
+                if !g.legacy_nodes.is_empty() {
+                    let nodes: Vec<String> = g
+                        .legacy_nodes
+                        .iter()
+                        .map(|(t, w)| format!(r#""{}":{}"#, json_escape(t), w))
+                        .collect();
+                    parts.push(format!(r#""nodes":{{{}}}"#, nodes.join(",")));
+                }
+                // 两头都空（空目标）也要占一个字段位：这里后面紧跟 `,"log"`，
+                // 少一段就成了 `,,`——文件立刻不是 JSON。
+                if parts.is_empty() {
+                    parts.push(r#""items":{}"#.to_string());
+                }
+                let weights = parts.join(",");
                 // S196 排除列表：**只在有内容时写**。老目标不该因为升级凭空多出一个
                 // 空字段（文件是给人看、会进 git 的），没排除过就当作没有这一段。
                 let excluded = if g.excluded_nodes.is_empty() && g.excluded_items.is_empty() {
@@ -662,7 +677,9 @@ pub fn expand_legacy_at(
     let mut missed: Vec<String> = Vec::new();
 
     for g in &mut gf.goals {
-        if !g.items.is_empty() || g.legacy_nodes.is_empty() {
+        // S197：以前是「有 items 就整条跳过」——界面「+ 目标」加进来的待展开节点
+        // 就永远等不到展开（真机上它在下一次写盘时还丢过一次）。现在只看 legacy 有没有。
+        if g.legacy_nodes.is_empty() {
             continue;
         }
         let legacy = std::mem::take(&mut g.legacy_nodes);
@@ -1635,5 +1652,81 @@ mod goal_exclude_tests {
         let back = load_at(&p);
         assert_eq!(back.goals[0].excluded_nodes, vec!["乙"]);
         let _ = nodes;
+    }
+}
+
+#[cfg(test)]
+mod goal_legacy_mix_tests {
+    use super::*;
+
+    fn node(dir: &std::path::Path, title: &str) {
+        use crate::extract::{process_content, NodeStore};
+        use crate::node_file::{title_to_filename, write_node as wn};
+        let nodes_dir = dir.join("nodes");
+        fs::create_dir_all(&nodes_dir).unwrap();
+        let json = format!(
+            r#"{{"nodes":[{{"title":"{title}","statements":[{{"content":"{title}一","kind":"ai_written","citations":[{{"file":"m.md","line":1,"quote":"{title}一"}}]}}]}}],"edges":[]}}"#
+        );
+        let mut store = NodeStore::new();
+        process_content(&mut store, "m.md", &json, "m", "t", false).unwrap();
+        store.apply_edges();
+        for n in store.nodes.values() {
+            fs::write(
+                nodes_dir.join(format!("{}.md", title_to_filename(&n.title))),
+                wn(n).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+
+    /// 目标已经有条目时，「+ 目标」这种只带节点名的加入**必须能落盘**
+    ///
+    /// 真机复现过：点完「+ 目标」，log 记了「加进目标（待展开成条目）」，
+    /// 但下一次写盘它就从 goals.json 里消失了——因为写侧只在 items 为空时才写 legacy。
+    #[test]
+    fn 已有条目时节点级加入不被写盘丢掉_重启能展开() {
+        let dir = std::env::temp_dir().join("condense-legacymix");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("goals.json");
+        node(&dir, "甲");
+        node(&dir, "乙");
+        let nodes_dir = dir.join("nodes");
+
+        let mut gf = GoalsFile::default();
+        gf.goals.push(Goal {
+            id: "g1".into(),
+            title: "目标".into(),
+            created: "2026-11-01T10:00".into(),
+            note: None,
+            items: BTreeMap::new(),
+            legacy_nodes: Vec::new(),
+            excluded_nodes: Vec::new(),
+            excluded_items: BTreeMap::new(),
+            log: Vec::new(),
+        });
+        let ids = item_ids_at(&nodes_dir, "甲").unwrap();
+        set_node_items(&mut gf, "g1", "甲", true, &ids).unwrap();
+        save_at(&p, &gf).unwrap();
+
+        // 节点级加入（没有条目 id）→ 进 legacy
+        let mut gf = load_at(&p);
+        set_weight(&mut gf, "g1", "乙", 2).unwrap();
+        save_at(&p, &gf).unwrap();
+
+        let raw = fs::read_to_string(&p).unwrap();
+        assert!(raw.contains(r#""nodes":{"乙":2}"#), "节点级加入没落盘：{raw}");
+        assert!(raw.contains(r#""items":{"甲""#), "原有条目被写丢了：{raw}");
+
+        let back = load_at(&p);
+        assert!(back.goals[0].items.contains_key("甲"));
+        assert_eq!(back.goals[0].legacy_nodes, vec![("乙".to_string(), 2)]);
+
+        // 启动时的展开把待展开的乙补成条目，甲原样不动
+        assert!(expand_legacy_at(&p, &nodes_dir).unwrap().is_some());
+        let after = load_at(&p);
+        assert!(after.goals[0].items.contains_key("乙"), "展开后应进 items");
+        assert!(after.goals[0].items.contains_key("甲"), "展开不该动已有条目");
+        assert!(after.goals[0].legacy_nodes.is_empty(), "展开完 legacy 应清空");
     }
 }
