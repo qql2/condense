@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -28,8 +30,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.KnowledgeStore
@@ -185,42 +189,77 @@ fun QualityScreen(
  * 放在质检台最上面而不是塞进「更多」：它是这一页唯一一个**可以直接动手**的质量项
  * （提案只能逐条裁决）。缺得多的时候，用户第一眼该看到的是「还有 40 个节点没有被叫法」，
  * 而不是「今天没有待裁决提案」。
+ *
+ * ## 为什么缺口是**列表**而不是「缺别名：甲、乙、丙…」一句话（S205b）
+ *
+ * 上一版把最多 10 个节点名用顿号串成一句 `Ty.caption()`（M3 bodySmall + onSurfaceVariant）。
+ * 三处都不合 M3：
+ *  1. **字阶用错**——bodySmall 是「说明文字」的角色，节点名在这张卡上就是**内容本身**，
+ *     该走列表项的行标题（M3 里是 bodyLarge）；
+ *  2. **一行里塞多个实体**——M3 里「一组条目」的载体是 List（每行一项），不是句子；
+ *     顿号串在一起，读屏用户听到的是一整段谁也记不住的话；
+ *  3. **没有展开机制**——第 11 个以后只剩「…」，用户既看不到是谁，也没法让它出现。
+ * 现在每项一行 M3 [ListItem]（56dp 最小高度、contentPadding 归零与卡标题对齐），
+ * 先列 [MISSING_PREVIEW] 个，「还有 N 个」是一枚可点的展开开关——和起草卡同一个规矩。
+ *
+ * **已有别名的节点不出现**（S204）：这页是待办，不是台账。
  */
 @Composable
 private fun AliasCard(
     summary: com.qql2.condense.data.AliasCoverage.Summary,
     onAskAgent: (String) -> Unit,
 ) {
+    var showAll by remember { mutableStateOf(false) }
     SectionCard(
         title = "别名覆盖",
         subtitle = "${summary.covered} / ${summary.total} 个节点有别名",
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            // 只列缺口（S204）。已有别名的节点不出现：这页是待办，不是台账，
-            // 每一个出现的节点都应该能配一个「下一步」。
-            when {
-                summary.total == 0 -> Text("这个库还没有节点", style = Ty.caption())
-                summary.missing.isEmpty() -> Text("全部节点都有别名", style = Ty.caption())
-                else -> {
-                    // 一行铺开而不是每个节点一个 48dp 的按钮：12 个缺口会把整页顶满，
-                    // 「建议补别名」的按钮反而被挤到屏幕外。要看某一个，用下面的按钮去 Agent，
-                    // 那里有完整清单，也能直接在卡上确认。
-                    Text(
-                        "缺别名：" + summary.missing.take(10).joinToString("、") +
-                            if (summary.missing.size > 10) "…" else "",
-                        style = Ty.caption(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    ActionPill(
-                        text = "让 Agent 补 ${summary.missing.size} 个别名",
-                        tone = PillTone.PRIMARY,
-                        onClick = { onAskAgent(com.qql2.condense.data.AliasCoverage.agentTask(summary.missing.size)) },
-                    )
+        when {
+            summary.total == 0 -> Text("这个库还没有节点", style = Ty.caption())
+            summary.missing.isEmpty() -> Text("全部节点都有别名", style = Ty.caption())
+            else -> {
+                val shown =
+                    if (showAll) summary.missing else summary.missing.take(MISSING_PREVIEW)
+                shown.forEach { name ->
+                    // 只读行不挂 onClick：这不是待办列表，点它没有下一步（S4 不做假按钮）。
+                    // 文字**不传 style**：M3 的 ListItem 自己给行标题的 bodyLarge + onSurface
+                    // （见 ListItemDefaults 的 LocalTextStyle）；手写 `Ty.caption()` 会把
+                    // 正文降成"说明文字"那一档——这正是上一版不符规范的地方。
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                    ) {
+                        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
+                if (summary.missing.size > MISSING_PREVIEW) {
+                    TextButton(
+                        onClick = { showAll = !showAll },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                    ) {
+                        Text(
+                            if (showAll) {
+                                "收起"
+                            } else {
+                                "还有 ${summary.missing.size - MISSING_PREVIEW} 个 · 点开看全部"
+                            },
+                            style = Ty.caption(),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Sp.sm))
+                ActionPill(
+                    text = "让 Agent 补 ${summary.missing.size} 个别名",
+                    tone = PillTone.PRIMARY,
+                    onClick = { onAskAgent(com.qql2.condense.data.AliasCoverage.agentTask(summary.missing.size)) },
+                )
             }
         }
     }
 }
+
+/** 缺口预览条数：3 行 = 168dp，再往后整页就没地方放提案卡了。 */
+private const val MISSING_PREVIEW = 3
 
 @Composable
 private fun EmptyProposals() {
