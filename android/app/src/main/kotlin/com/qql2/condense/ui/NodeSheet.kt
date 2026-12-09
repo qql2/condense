@@ -1206,6 +1206,10 @@ private fun DetailBody(
     // 抽屉本体是竖向拖的（改高度），横向留给这里，两者不打架。
     val labels = SHEET_TABS
     val tab = pager.currentPage
+    // 隐式提及索引（S202）：整库节点只建一次。三屏都能用，但只有陈述与关系两屏会读它。
+    val mentions = remember(allNodes) {
+        if (allNodes.isEmpty()) null else com.qql2.condense.data.Mentions.build(allNodes)
+    }
     // 每页自己的滚动状态：用来判断「这一页到底能不能滚」
     val stmtState = androidx.compose.foundation.lazy.rememberLazyListState()
     val edgeState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -1238,11 +1242,16 @@ private fun DetailBody(
             when (p) {
                 0 -> StatementList(
                     node, actions.replace, stmtState,
+                    // 陈述正文里的隐式提及要能跳（S202）：这个回调原来没传给陈述页，
+                    // 只有关系页的「跳到…」在用
+                    onJumpToNode = onJumpToNode,
+                    mentions = mentions,
                     goalId = goalId, goalItemIds = goalItemIds,
                     onToggleItem = onToggleItem, onOptimisticGoal = onOptimisticGoal,
                 )
                 1 -> EdgeList(
                     node, relations, allNodes, actions, edgeState, onJumpToNode,
+                    mentions = mentions,
                     goalId = goalId, goalItemIds = goalItemIds,
                     goalItemsByNode = goalItemsByNode,
                     goalOverride = goalOverride,
@@ -1267,6 +1276,8 @@ private fun StatementList(
     /** 外部传入：上层要靠它判断这一页能不能滚（见 onShortPage） */
     listState: androidx.compose.foundation.lazy.LazyListState,
     onJumpToNode: (String) -> Unit = {},
+    /** 隐式提及索引（S202）。null = 不渲染链接，正文原样显示 */
+    mentions: com.qql2.condense.data.Mentions.Index? = null,
     /** 当前目标 id（null = 没选目标，逐条档位 chip 不出现） */
     goalId: String? = null,
     /** 这个节点里在目标中的条目 id */
@@ -1400,7 +1411,14 @@ private fun StatementList(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(shown, style = MaterialTheme.typography.bodyMedium)
+                // 正文里的节点名/别名可点（S202）：不建边，只跳转
+                MentionText(
+                    text = shown,
+                    mentions = mentions,
+                    selfTitle = node.title,
+                    onOpenNode = onJumpToNode,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 val cites = f?.citations?.size ?: 0
                 // 「依据 N 处 · 来源」只在**展开后**显示（S175）。
                 // 收起时它是每条陈述下面一行灰字：每条都挂一句，一屏十几行副标题，
@@ -1616,6 +1634,8 @@ private fun EdgeList(
     listState: androidx.compose.foundation.lazy.LazyListState,
     /** 展开区「跳到那个节点」：脑图中心切过去，不是本页自己改数据。 */
     onJumpToNode: (String) -> Unit = {},
+    /** 隐式提及索引（S202）：关系说明里的节点名也可点，与陈述页同一套规则 */
+    mentions: com.qql2.condense.data.Mentions.Index? = null,
     goalId: String? = null,
     goalItemIds: Set<String> = emptySet(),
     goalItemsByNode: Map<String, Set<String>> = emptyMap(),
@@ -1812,8 +1832,13 @@ private fun EdgeList(
                                     }
                                 }
                                 if (r.note.isNotBlank()) {
-                                    Text(
-                                        r.note,
+                                    // 关系说明里的隐式提及（S202）：说明是自由文本，
+                                    // 和陈述正文一样按标题/别名找可跳的地方
+                                    MentionText(
+                                        text = r.note,
+                                        mentions = mentions,
+                                        selfTitle = node.title,
+                                        onOpenNode = onJumpToNode,
                                         style = Ty.caption(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = if (open) Int.MAX_VALUE else 2,
