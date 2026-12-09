@@ -31,6 +31,16 @@ data class Goal(
     /** 旧文件的节点档（还没迁移时非空）。只在 `nodes` 的兜底里用得上 */
     val legacyNodes: Map<String, Int>,
     val logCount: Int,
+    /**
+     * 用户**手动移出**过的节点（S196，与内核 `excluded.nodes` 同一份）。
+     *
+     * 为什么不只是界面上的一行小字：Agent 的 `goal.list` 要报它。模型不知道
+     * 「这几个是用户明确不要的」，就会把刚移出的节点当成「还差一个候选」再建议一次——
+     * 用户每次都得再点一遍移出，等于排除列表白做。
+     */
+    val excludedNodes: List<String> = emptyList(),
+    /** 用户逐条移出过的条目（节点 → 条目 id）。AI 挑剩的不算，只有用户点的才进 */
+    val excludedItems: Map<String, List<String>> = emptyMap(),
 ) {
     /**
      * 节点级视图：这个节点在不在目标里。
@@ -54,6 +64,11 @@ data class Goal(
 
     /** 标了多少条（目标规模的真实口径） */
     val itemTotal: Int get() = items.values.sumOf { it.size }
+
+    /** 用户移出过多少条（节点级移出不算在内，那是 [excludedNodes]） */
+    val excludedItemTotal: Int get() = excludedItems.values.sumOf { it.size }
+
+    fun isExcludedNode(node: String): Boolean = excludedNodes.contains(node)
 }
 
 /** 目标集合 + 当前激活的 id（`active` 可以指向一个不存在的目标，解析时按「没有」处理） */
@@ -104,6 +119,25 @@ fun parseGoals(json: String): GoalsFile {
                 if (w != null) k to w else null
             }?.toMap() ?: emptyMap()
         }.getOrDefault(emptyMap())
+        // 排除表（S196）。内核只在非空时写，缺字段是常态，不是坏文件。
+        // 容器本身类型不对（手改成字符串了）就当没有；里面单条坏掉只跳那一条。
+        val excludedObj = runCatching { o["excluded"]?.jsonObject }.getOrNull()
+        val excludedNodes = runCatching {
+            excludedObj?.get("nodes")?.jsonArray
+                ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                ?: emptyList()
+        }.getOrDefault(emptyList())
+        val excludedItems = runCatching {
+            excludedObj?.get("items")?.jsonObject?.mapNotNull { (node, v) ->
+                // 单条坏掉只跳过这一条：excluded 是手改过的概率不比 items 低
+                val ids = runCatching {
+                    v.jsonArray.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                }.getOrNull()?.filter { it.isNotEmpty() } ?: emptyList()
+                if (ids.isEmpty()) null else node to ids.distinct()
+            }?.toMap() ?: emptyMap()
+        }.getOrDefault(emptyMap())
         Goal(
             id = id,
             title = title,
@@ -112,6 +146,8 @@ fun parseGoals(json: String): GoalsFile {
             items = items,
             legacyNodes = if (items.isEmpty()) legacy else emptyMap(),
             logCount = runCatching { o["log"]?.jsonArray?.size ?: 0 }.getOrDefault(0),
+            excludedNodes = excludedNodes,
+            excludedItems = excludedItems,
         )
     }
     // active 指向一个不存在的目标时按「没有激活目标」处理（不崩、不猜）

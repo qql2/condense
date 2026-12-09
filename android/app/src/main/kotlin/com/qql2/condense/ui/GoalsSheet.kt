@@ -114,6 +114,13 @@ internal fun GoalsSheet(
     onDelete: (String) -> Unit,
     /** 起草出目标并保存后调用方的重扫（快照里的 goals 才会更新） */
     onReload: () -> Unit = {},
+    /**
+     * 从别处带过来的打开参数（S200，见 [GoalPanel]）。null = 页面自己的入口。
+     *
+     * 只影响「进来时是什么样」：AI 区是否展开、输入框预填什么、要不要直接开跑。
+     * 进来之后的一切交互与其它入口完全一致——面板只有这一份实现。
+     */
+    request: GoalPanel.Request? = null,
     onDismiss: () -> Unit,
 ) {
     // ── 新建（S86：默认收起，按钮点开）──
@@ -140,10 +147,16 @@ internal fun GoalsSheet(
     // S85：知识库会持续摄入新知识，所以同一个入口也能「补齐已有目标」——
     // AI 看目标已覆盖什么，只从没纳入的节点里挑该补的，且**只建议新增**（用户裁决）。
     // 两种模式共用同一套请求 / 解析 / 确认链路，不另长一块 UI。
-    var aiOpen by remember { mutableStateOf(false) }
+    //
+    // S200：从 Agent 步骤条带请求进来时（[request]）直接展开这一区——用户点的是
+    // 「补齐目标」，进来再让他找一遍折叠按钮，那一下就不叫一键了。
+    // remember 的 key 是请求序号：同一个面板收到**新**请求要能重来一遍，
+    // 不能沿用上一轮的输入与结果。
+    val reqSeq = request?.seq ?: 0
+    var aiOpen by remember(reqSeq) { mutableStateOf(request != null) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    var ask by remember { mutableStateOf("") }
+    var ask by remember(reqSeq) { mutableStateOf(request?.prefill.orEmpty()) }
     var drafting by remember { mutableStateOf(false) }
     var aiDraft by remember { mutableStateOf<com.qql2.condense.chat.DraftGoal?>(null) }
     var draftErr by remember { mutableStateOf<String?>(null) }
@@ -151,8 +164,9 @@ internal fun GoalsSheet(
 
     // 当前有激活目标时默认就是「补齐它」：知识库新摄入之后，最常做的就是给手头
     // 这个目标补节点，不该让用户每次先选一遍。
-    var aiMaintain by remember {
-        mutableStateOf(currentGoalId != null && goals.isNotEmpty())
+    // S200：请求里明确说了哪一档就以请求为准（Agent 那条路可能想起草新目标）。
+    var aiMaintain by remember(reqSeq) {
+        mutableStateOf(request?.maintain ?: (currentGoalId != null && goals.isNotEmpty()))
     }
     var maintainGoalId by remember { mutableStateOf(currentGoalId) }
     var goalMenuOpen by remember { mutableStateOf(false) }
@@ -470,6 +484,15 @@ internal fun GoalsSheet(
             }.onFailure { draftErr = it.message ?: it.javaClass.simpleName }
             drafting = false
         }.also { job -> job.invokeOnCompletion { drafting = false } }
+    }
+
+    // 一键：请求里带 autoStart 就直接开跑（S200）。
+    //
+    // 只有用户主动点「补齐目标」才会走到这里。放在 runDraft 之后是因为要复用同一份
+    // 入口——自动开跑不该是一条绕过 UI 的第二条链路（节流、错误文案、配置检查都会分叉）。
+    // 模型没配 / 没有目标时 runDraft 自己会在 draftErr 里说清楚，不静默。
+    LaunchedEffect(reqSeq) {
+        if (request?.autoStart == true) runDraft()
     }
 
     /**

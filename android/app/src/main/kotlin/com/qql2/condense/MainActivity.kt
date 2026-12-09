@@ -118,6 +118,7 @@ import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.ExtractRunner
 import com.qql2.condense.ui.GoalsSheet
+import com.qql2.condense.ui.GoalPanel
 import com.qql2.condense.ui.HapticsLab
 import com.qql2.condense.ui.LoadingBlock
 import com.qql2.condense.ui.NodeSheet
@@ -1245,6 +1246,31 @@ private fun AppRoot(
             .navigationBarsPadding()
             .padding(bottom = Sp.navBar + 12.dp),
     )
+
+    // 目标面板的**第四入口**（S200）：Agent 步骤条 →「补齐目标」。
+    //
+    // 为什么挂在这里而不是 Agent 页里：面板是 ModalBottomSheet，挂在 Activity 根部
+    // 才能盖住底部导航、也才能同时服务 Agent 页与脑图抽屉里的对话（两处都有步骤条）。
+    // 回调复用上面那四个（switch/create/rename/delete）——第四入口不该长出第二套动作。
+    //
+    // request 为 null 就不进组合：这里**只**服务「从别处带参数打开」，
+    // 三个原有入口的 state 保持原样，不动它们的开合逻辑。
+    GoalPanel.request?.let { req ->
+        val s = snapshot
+        GoalsSheet(
+            goals = s?.goals?.goals.orEmpty(),
+            // 细粒度补齐要读正文（S158）：不传 nodes 就只能按整节点补
+            nodes = s?.nodes.orEmpty(),
+            currentGoalId = goalId,
+            onSwitch = switchGoal,
+            onCreate = createGoal,
+            onRename = renameGoal,
+            onDelete = deleteGoal,
+            onReload = { reload() },
+            request = req,
+            onDismiss = { GoalPanel.close() },
+        )
+    }
     }
     }
 }

@@ -31,8 +31,11 @@ class GoalToolsTest {
         id: String,
         title: String,
         items: Map<String, List<String>>,
+        excludedNodes: List<String> = emptyList(),
+        excludedItems: Map<String, List<String>> = emptyMap(),
     ) = Goal(id = id, title = title, created = "2026-11-01T09:00", note = null,
-        items = items, legacyNodes = emptyMap(), logCount = 0)
+        items = items, legacyNodes = emptyMap(), logCount = 0,
+        excludedNodes = excludedNodes, excludedItems = excludedItems)
 
     private fun ctx(
         goals: List<Goal>,
@@ -127,5 +130,34 @@ class GoalToolsTest {
         val cat = AgentTools.catalog()
         assertTrue(cat.contains("goal.add") && cat.contains("goal.candidates"))
         assertTrue("要点明候选不进上下文（实际不含这句）", cat.contains("候选清单不会进你的上下文"))
+        // S200：目录要把人指向那枚一键按钮，否则模型只会说「去面板里找」
+        assertTrue("要提到补齐目标按钮（实际：$cat）", cat.contains("「补齐目标」按钮"))
+    }
+
+    @Test
+    fun `目标清单报用户移出过的节点与条目`() {
+        val c = ctx(
+            listOf(
+                goal(
+                    "g1", "QA目标", mapOf("甲" to listOf("甲-s1")),
+                    excludedNodes = listOf("专利入门", "乙"),
+                    excludedItems = mapOf("甲" to listOf("甲-s2", "甲-s3")),
+                ),
+            ),
+            "g1",
+        )
+        val out = AgentTools.runRead("goal.list", emptyMap(), emptyList(), c)!!
+        assertTrue("要名单（实际：$out）", out.contains("专利入门") && out.contains("乙"))
+        assertTrue("要报条目数（实际：$out）", out.contains("2 条"))
+        // 关键：模型不知道这是用户否决的，就会把刚移出的节点当「还差的候选」再建议一次
+        assertTrue("要禁止主动加回（实际：$out）", out.contains("不要建议把它们加回来"))
+        assertTrue("用户点名要加时仍允许（实际：$out）", out.contains("除非用户这一轮点名"))
+    }
+
+    @Test
+    fun `没有排除表时不出现那一段噪音`() {
+        val c = ctx(listOf(goal("g1", "QA目标", mapOf("甲" to listOf("甲-s1")))), "g1")
+        val out = AgentTools.runRead("goal.list", emptyMap(), emptyList(), c)!!
+        assertTrue("空排除表不该写「移出过 0 个」（实际：$out）", !out.contains("移出过"))
     }
 }

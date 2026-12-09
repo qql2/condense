@@ -1075,37 +1075,53 @@ private fun QuoteChips(
 @Composable
 internal fun StepStrip(steps: List<AgentStep>) {
     var open by remember(steps.size) { mutableStateOf(false) }
-    // M3 重构：可点的一整块 → Surface(onClick=)（命中区/涟漪/role 由规范给）。
-    // 底色从 surfaceVariant 叠 55% 半透明改成容器角色 Surface2.inset()（surfaceContainerHigh 实色）：
-    // 步骤条压在消息流上，动态取色一换，半透明叠出来的层次就不成立了。
-    Surface(
-        onClick = { open = !open },
-        modifier = Modifier.fillMaxWidth(),
-        shape = Rd.inner,
-        color = Surface2.inset(),
-    ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-            Text(
-                "工具 ${steps.size} 次 · ${if (open) "收起" else "展开看过程"}",
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (open) {
-                Spacer(Modifier.height(6.dp))
-                steps.forEach { s ->
-                    Text(
-                        "· ${s.summary}",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        s.result.lineSequence().take(6).joinToString("\n"),
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
-                    )
+    // 这一轮碰过目标面吗（S200）。碰过就在下面给一个直达勾选卡的按钮：
+    // Agent 只能「报数、把人指向面板」，候选清单刻意不进它的上下文——
+    // 用户读完「还差 N 个」到真看见勾选卡之间，原来还隔着切页 + 找入口 + 展开 + 点一次。
+    // 收起的步骤条里工具名也是藏的，所以按钮必须挂在**外面**，不能只放进展开区。
+    val goalTouched = steps.any { it.name.startsWith("goal.") }
+    Column(Modifier.fillMaxWidth()) {
+        // M3 重构：可点的一整块 → Surface(onClick=)（命中区/涟漪/role 由规范给）。
+        // 底色从 surfaceVariant 叠 55% 半透明改成容器角色 Surface2.inset()（surfaceContainerHigh 实色）：
+        // 步骤条压在消息流上，动态取色一换，半透明叠出来的层次就不成立了。
+        Surface(
+            onClick = { open = !open },
+            modifier = Modifier.fillMaxWidth(),
+            shape = Rd.inner,
+            color = Surface2.inset(),
+        ) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                Text(
+                    "工具 ${steps.size} 次 · ${if (open) "收起" else "展开看过程"}",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (open) {
+                    Spacer(Modifier.height(6.dp))
+                    steps.forEach { s ->
+                        Text(
+                            "· ${s.summary}",
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            s.result.lineSequence().take(6).joinToString("\n"),
+                            style = Ty.caption(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
+                        )
+                    }
                 }
             }
+        }
+        if (goalTouched) {
+            // autoStart = true 就是「一键」的全部含义：打开面板 → 直接按这个目标跑补齐 →
+            // 结果以勾选卡呈现。用户点的是「补齐目标」，进来还要再点一次「补齐」就白叫一键。
+            ActionPill(
+                text = "补齐目标 · 让 AI 挑节点",
+                onClick = { GoalPanel.open(maintain = true, autoStart = true) },
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
     }
 }

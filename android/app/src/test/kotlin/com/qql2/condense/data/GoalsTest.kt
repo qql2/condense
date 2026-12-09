@@ -105,4 +105,48 @@ class GoalsTest {
     fun `没有 goals 字段返回空`() {
         assertTrue(parseGoals("""{"other":1}""").goals.isEmpty())
     }
+
+    @Test
+    fun `排除表解析_缺字段是常态不是坏文件`() {
+        // 内核只在非空时写 excluded（S196），所以缺字段的占比很高
+        val none = parseGoals("""{"goals":[{"id":"a","title":"T","items":{}}],"active":"a"}""")
+        val g0 = none.activeGoal!!
+        assertTrue(g0.excludedNodes.isEmpty())
+        assertEquals(0, g0.excludedItemTotal)
+
+        val withEx = parseGoals(
+            """
+            {"goals":[{"id":"a","title":"T","items":{"甲":["甲-s1"]},
+            "excluded":{"nodes":["被移出的","另一个"],"items":{"甲":["甲-s2","甲-s3"]}}}],"active":"a"}
+            """.trimIndent(),
+        )
+        val g = withEx.activeGoal!!
+        assertEquals(listOf("被移出的", "另一个"), g.excludedNodes)
+        assertEquals(2, g.excludedItemTotal)
+        assertTrue(g.isExcludedNode("被移出的"))
+        assertFalse(g.isExcludedNode("甲"))
+        // 排除表不能反过来污染「在目标里」的判断
+        assertEquals(1, g.itemTotal)
+        assertTrue(g.inGoal("甲"))
+    }
+
+    @Test
+    fun `排除表里坏一条只跳那一条`() {
+        val g = parseGoals(
+            """
+            {"goals":[{"id":"a","title":"T","items":{},
+            "excluded":{"nodes":["好的"],"items":{"甲":["甲-s1"],"乙":"也不是数组"}}}],"active":"a"}
+            """.trimIndent(),
+        ).activeGoal!!
+        assertEquals(listOf("好的"), g.excludedNodes)
+        assertEquals("乙 那条坏掉不影响甲", listOf("甲-s1"), g.excludedItems["甲"])
+        assertNull(g.excludedItems["乙"])
+
+        // 容器整体类型错了（手改坏）：当没有，不抛、也不连累 items 解析
+        val bad = parseGoals(
+            """{"goals":[{"id":"a","title":"T","items":{"甲":["甲-s1"]},"excluded":"x"}],"active":"a"}""",
+        ).activeGoal!!
+        assertTrue(bad.excludedNodes.isEmpty() && bad.excludedItems.isEmpty())
+        assertEquals(1, bad.itemTotal)
+    }
 }

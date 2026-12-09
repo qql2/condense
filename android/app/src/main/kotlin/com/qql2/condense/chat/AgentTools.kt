@@ -111,7 +111,8 @@ object AgentTools {
 - goal.remove(title) 把节点移出当前目标（同时进排除表：以后补目标不再建议它）
 
 目标这几件只做「加/减一个节点」和「看还差多少」。要用户从一堆候选里挑（起草新目标、补齐已有目标），
-别自己替用户筛：候选清单不会进你的上下文，让用户去「目标面板 → 让 AI 挑节点」里勾。
+别自己替用户筛：候选清单不会进你的上下文。让用户点回答下方那个「补齐目标」按钮（一步就开到勾选卡），
+或去「目标面板 → 让 AI 挑节点」里勾。
 """.trim()
 
     /* ────────────────── 只读工具 ────────────────── */
@@ -209,6 +210,26 @@ object AgentTools {
             else titles.take(60).joinToString("、") +
                 if (titles.size > 60) " …还有 ${titles.size - 60} 个" else "",
         )
+        // 排除表（S200）：用户**手动移出**过的节点 / 条目。
+        //
+        // 这一段不写，模型就会把刚移出的节点当成「还差的那个候选」再建议一遍，
+        // 用户得每次再点一次移出——排除列表在数据上生效、在对话里白做。
+        // 只报标题不报条目 id：条目 id 对模型没有用处，只是占上下文。
+        if (cur.excludedNodes.isNotEmpty() || cur.excludedItemTotal > 0) {
+            sb.append("\n用户手动移出过：")
+            if (cur.excludedNodes.isNotEmpty()) {
+                sb.append(cur.excludedNodes.take(20).joinToString("、"))
+                if (cur.excludedNodes.size > 20) {
+                    sb.append(" …还有 ${cur.excludedNodes.size - 20} 个")
+                }
+                if (cur.excludedItemTotal > 0) {
+                    sb.append("（另有 ${cur.excludedItemTotal} 条陈述/关系被单独移出）")
+                }
+            } else {
+                sb.append("${cur.excludedItemTotal} 条陈述/关系")
+            }
+            sb.append("\n这些是用户明确不要的：不要建议把它们加回来，除非用户这一轮点名要加。")
+        }
         return sb.toString().trimEnd()
     }
 
@@ -233,8 +254,8 @@ object AgentTools {
             if (stat.truncated) append("（候选太多，内核只发了前一段，可能还有没进清单的。）")
             append("\n目标内现有 ").append(cur.items.size).append(" 个节点 / ")
                 .append(cur.itemTotal).append(" 条。")
-            append("\n要挑具体哪些，让用户打开「目标面板 → 让 AI 挑节点 → 补齐已有目标」，")
-            append("在那里逐节点勾选或取消。")
+            append("\n要挑具体哪些，让用户点回答下方的「补齐目标」按钮（自动开到这个目标的勾选卡），")
+            append("或打开「目标面板 → 让 AI 挑节点 → 补齐已有目标」，在那里逐节点勾选或取消。")
             // 真机踩过：模型拿到「还差 1 个」会自己编出「这 1 个就是刚才移出的那个」，
             // 用户读到的解释是错的。数字之外的推断一律禁止——它没有清单，猜不出来。
             append("\n注意：候选清单**不在**你的上下文里。不要猜是哪些节点，")
