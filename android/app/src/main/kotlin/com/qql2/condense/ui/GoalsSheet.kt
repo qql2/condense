@@ -782,9 +782,14 @@ internal fun GoalsSheet(
 
                 // 输入框和主按钮**同一行**（S86 实测修）：上下排的时候，键盘弹起来
                 // 会把抽屉底顶到输入框下沿，按钮正好落在键盘后面——打完字找不到「挑节点」。
+                //
+                // S198：框改成**动态高度**（1~6 行）——这里会贴考纲、大纲、书目录这类长提示词，
+                // 单行框里只能看见最后几个字，等于盲打。超过 6 行在框内自己滚，不再往上长，
+                // 否则键盘一弹就把抽屉里的建议卡挤没了。按钮跟着改底部对齐：框变高时
+                // 它贴着下沿，不会在输入过程中上下漂。
                 Row(
                     Modifier.fillMaxWidth().padding(top = Sp.sm),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                 ) {
                     OutlinedTextField(
                         value = ask,
@@ -802,7 +807,9 @@ internal fun GoalsSheet(
                                 style = Ty.caption(),
                             )
                         },
-                        singleLine = true,
+                        // S198：minLines=1 时高度与原来的单行框一致，只是能长了
+                        minLines = 1,
+                        maxLines = 6,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(Sp.sm))
