@@ -506,7 +506,10 @@ internal fun GoalsSheet(
                             // 该剔哪几条由 chat/GoalDraftItems.toDrop 一份算，起草与补目标共用。
                             for (item in com.qql2.condense.chat.GoalDraftItems.toDrop(n, fine[t])) {
                                 runCatching {
-                                    com.qql2.condense.data.CoreOps.goalSetItemIn(dir, gid, t, item, false)
+                                    // byAi = true：这是 AI 挑剩的，不进排除列表（S196）
+                                    com.qql2.condense.data.CoreOps.goalSetItemIn(
+                                        dir, gid, t, item, false, byAi = true,
+                                    )
                                 }
                                 dropped++
                             }
@@ -882,8 +885,9 @@ internal fun GoalsSheet(
                                                 for (item in all) {
                                                     if (item in keep) continue
                                                     runCatching {
+                                                        // byAi = true：起草后 AI 挑剩的条目，不算用户否决（S196）
                                                         com.qql2.condense.data.CoreOps.goalSetItemIn(
-                                                            dir, id, t, item, false,
+                                                            dir, id, t, item, false, byAi = true,
                                                         )
                                                     }
                                                     dropped++

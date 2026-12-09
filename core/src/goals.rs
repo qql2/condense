@@ -72,6 +72,17 @@ pub struct Goal {
     /// 解析时如果 `items` 非空，这里会被清空——两个来源同时存在的话，
     /// 「以哪个为准」迟早会变成一个谁也说不清的问题。
     pub legacy_nodes: Vec<(String, i64)>,
+    /// S196：**用户手动**移出过的整节点 —— 永久排除，AI 补目标不再建议它。
+    ///
+    /// 为什么需要：移出只从 `items` 里删，下次补目标它又回到候选池，
+    /// AI 会把一条用户已经明确否决过的节点再推一遍。用户点过一次「不要」，
+    /// 就是一次确定的判断，不该被模型反复挑战。
+    ///
+    /// **只记用户动作**（界面 chip / 复习页改归属）。AI 细粒度挑剩的条目不记——
+    /// 那是模型这次的判断，不是用户的裁决；记下来等于把模型的误差永久化。
+    pub excluded_nodes: Vec<String>,
+    /// 同上，条目级：节点 → 用户手动移出过的条目 id（陈述脚注 id / 边 note id）
+    pub excluded_items: BTreeMap<String, Vec<String>>,
     pub log: Vec<GoalLog>,
 }
 
@@ -107,6 +118,53 @@ impl Goal {
     /// 这个目标一共标了多少条（界面显示规模用）
     pub fn item_total(&self) -> usize {
         self.items.values().map(|v| v.len()).sum()
+    }
+
+    /* ── S196 排除列表：用户手动移出过的东西 ── */
+
+    /// 用户手动移出过这个节点吗（整节点）
+    pub fn is_node_excluded(&self, node: &str) -> bool {
+        self.excluded_nodes.iter().any(|t| t == node)
+    }
+
+    /// 用户手动移出过这条吗
+    pub fn is_item_excluded(&self, node: &str, item: &str) -> bool {
+        self.excluded_items
+            .get(node)
+            .is_some_and(|v| v.iter().any(|x| x == item))
+    }
+
+    /// 用户手动排除了这个节点下的几条
+    pub fn excluded_items_of(&self, node: &str) -> &[String] {
+        self.excluded_items.get(node).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    fn exclude_node(&mut self, node: &str) {
+        if !self.is_node_excluded(node) {
+            self.excluded_nodes.push(node.to_string());
+        }
+    }
+
+    fn include_node(&mut self, node: &str) {
+        self.excluded_nodes.retain(|t| t != node);
+    }
+
+    fn exclude_item(&mut self, node: &str, item: &str) {
+        let v = self.excluded_items.entry(node.to_string()).or_default();
+        if !v.iter().any(|x| x == item) {
+            v.push(item.to_string());
+        }
+    }
+
+    fn include_item(&mut self, node: &str, item: &str) {
+        if let Some(v) = self.excluded_items.get_mut(node) {
+            v.retain(|x| x != item);
+            if v.is_empty() {
+                self.excluded_items.remove(node);
+            }
+        }
+        // 条目被明确要回来，说明整个节点也不是「不要」了
+        self.include_node(node);
     }
 }
 
@@ -242,6 +300,38 @@ impl GoalsFile {
                             .collect()
                     })
                     .unwrap_or_default();
+                // S196 排除列表：老文件没有这一段，缺字段就是「没有排除过任何东西」，
+                // 不能因为升级把所有历史节点当成用户否决过。
+                let mut excluded_nodes: Vec<String> = Vec::new();
+                let mut excluded_items: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                if let Some(ex) = g.get("excluded") {
+                    if let Some(JsonValue::Arr(ns)) = ex.get("nodes") {
+                        for v in ns {
+                            if let Some(t) = v.as_str().filter(|s| !s.is_empty()) {
+                                if !excluded_nodes.iter().any(|x| x == t) {
+                                    excluded_nodes.push(t.to_string());
+                                }
+                            }
+                        }
+                    }
+                    if let Some(JsonValue::Obj(map)) = ex.get("items") {
+                        for (node, v) in map {
+                            let mut one: Vec<String> = Vec::new();
+                            if let JsonValue::Arr(ids) = v {
+                                for id in ids {
+                                    if let Some(id) = id.as_str().filter(|s| !s.is_empty()) {
+                                        if !one.iter().any(|x| x == id) {
+                                            one.push(id.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                            if !one.is_empty() {
+                                excluded_items.insert(node.clone(), one);
+                            }
+                        }
+                    }
+                }
                 out.goals.push(Goal {
                     id,
                     title: g.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
@@ -249,6 +339,8 @@ impl GoalsFile {
                     note: g.get("note").and_then(|v| v.as_str()).map(String::from),
                     items,
                     legacy_nodes,
+                    excluded_nodes,
+                    excluded_items,
                     log,
                 });
             }
@@ -287,6 +379,27 @@ impl GoalsFile {
                         .collect();
                     format!(r#""items":{{{}}}"#, nodes.join(","))
                 };
+                // S196 排除列表：**只在有内容时写**。老目标不该因为升级凭空多出一个
+                // 空字段（文件是给人看、会进 git 的），没排除过就当作没有这一段。
+                let excluded = if g.excluded_nodes.is_empty() && g.excluded_items.is_empty() {
+                    String::new()
+                } else {
+                    let ns: Vec<String> = g
+                        .excluded_nodes
+                        .iter()
+                        .map(|t| format!(r#""{}""#, json_escape(t)))
+                        .collect();
+                    let its: Vec<String> = g
+                        .excluded_items
+                        .iter()
+                        .map(|(node, ids)| {
+                            let one: Vec<String> =
+                                ids.iter().map(|i| format!(r#""{}""#, json_escape(i))).collect();
+                            format!(r#""{}":[{}]"#, json_escape(node), one.join(","))
+                        })
+                        .collect();
+                    format!(r#","excluded":{{"nodes":[{}],"items":{{{}}}}}"#, ns.join(","), its.join(","))
+                };
                 let log: Vec<String> = g
                     .log
                     .iter()
@@ -304,13 +417,14 @@ impl GoalsFile {
                     None => "null".into(),
                 };
                 format!(
-                    r#"{{"id":"{}","title":"{}","created":"{}","note":{},{},"log":[{}]}}"#,
+                    r#"{{"id":"{}","title":"{}","created":"{}","note":{},{},"log":[{}]{}}}"#,
                     json_escape(&g.id),
                     json_escape(&g.title),
                     json_escape(&g.created),
                     note,
                     weights,
-                    log.join(",")
+                    log.join(","),
+                    excluded
                 )
             })
             .collect();
@@ -335,6 +449,21 @@ pub fn set_item(
     item_id: &str,
     in_goal: bool,
 ) -> Result<String, String> {
+    set_item_by(gf, goal_id, node_title, item_id, in_goal, true)
+}
+
+/// [set_item] 的带来源版本（S196）。`by_user = true` 才把「移出」记进排除列表。
+///
+/// AI 细粒度挑剩的条目走 `by_user = false`：那是模型这次的判断，不是用户的裁决。
+/// 若也记账，模型漏挑一次就等于用户永远失去这条——错误被永久化，还查不出来。
+pub fn set_item_by(
+    gf: &mut GoalsFile,
+    goal_id: &str,
+    node_title: &str,
+    item_id: &str,
+    in_goal: bool,
+    by_user: bool,
+) -> Result<String, String> {
     if item_id.trim().is_empty() {
         return Err("条目 id 不能为空".into());
     }
@@ -347,17 +476,28 @@ pub fn set_item(
         return Err("这个目标还是旧的节点粒度，先跑一次迁移（goals_expand）".into());
     }
     let what = if in_goal {
-        let v = goal.items.entry(node_title.to_string()).or_default();
-        if !v.iter().any(|x| x == item_id) {
-            v.push(item_id.to_string());
+        {
+            let v = goal.items.entry(node_title.to_string()).or_default();
+            if !v.iter().any(|x| x == item_id) {
+                v.push(item_id.to_string());
+            }
         }
-        format!("「{node_title}」加了一条进目标（共 {} 条）", v.len())
+        // 明确要回来 = 撤销之前的否决（S196）：排除列表必须可逆，
+        // 否则用户改主意之后 AI 永远不会再提这条。
+        goal.include_item(node_title, item_id);
+        format!(
+            "「{node_title}」加了一条进目标（共 {} 条）",
+            goal.item_count(node_title)
+        )
     } else {
         if let Some(v) = goal.items.get_mut(node_title) {
             v.retain(|x| x != item_id);
             if v.is_empty() {
                 goal.items.remove(node_title);
             }
+        }
+        if by_user {
+            goal.exclude_item(node_title, item_id);
         }
         format!("「{node_title}」移出一条")
     };
@@ -377,18 +517,54 @@ pub fn set_node_items(
     in_goal: bool,
     item_ids: &[String],
 ) -> Result<String, String> {
+    set_node_items_by(gf, goal_id, node_title, in_goal, item_ids, true)
+}
+
+/// [set_node_items] 的带来源版本（S196）。规则的落点：
+/// - **加入**：跳过用户此前手动排除的条目（不吃掉他的否决），并撤销「整节点排除」
+/// - **移出**：用户手动移出 → 整个节点进排除列表，AI 不再建议它
+pub fn set_node_items_by(
+    gf: &mut GoalsFile,
+    goal_id: &str,
+    node_title: &str,
+    in_goal: bool,
+    item_ids: &[String],
+    by_user: bool,
+) -> Result<String, String> {
     let goal = gf
         .find_mut(goal_id)
         .ok_or_else(|| format!("目标 {goal_id} 不存在"))?;
     let what = if in_goal {
-        if item_ids.is_empty() {
-            return Err(format!("「{node_title}」里一条可标的条目都没有"));
+        let kept: Vec<String> = item_ids
+            .iter()
+            .filter(|i| !goal.is_item_excluded(node_title, i))
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            return Err(if item_ids.is_empty() {
+                format!("「{node_title}」里一条可标的条目都没有")
+            } else {
+                format!("「{node_title}」的条目都被你移出过，整节点加进来也是空的")
+            });
         }
-        goal.items.insert(node_title.to_string(), item_ids.to_vec());
-        format!("「{node_title}」整个加进目标（{} 条）", item_ids.len())
+        let skipped = item_ids.len() - kept.len();
+        goal.items.insert(node_title.to_string(), kept.clone());
+        goal.include_node(node_title);
+        if skipped > 0 {
+            format!(
+                "「{node_title}」整个加进目标（{} 条，跳过你移出过的 {} 条）",
+                kept.len(),
+                skipped
+            )
+        } else {
+            format!("「{node_title}」整个加进目标（{} 条）", kept.len())
+        }
     } else {
         goal.items.remove(node_title);
         goal.legacy_nodes.retain(|(t, _)| t != node_title);
+        if by_user {
+            goal.exclude_node(node_title);
+        }
         format!("「{node_title}」移出目标")
     };
     goal.log.push(stamp_log(&what));
@@ -409,6 +585,18 @@ pub fn set_weight(
     node_title: &str,
     weight: i64,
 ) -> Result<String, String> {
+    set_weight_by(gf, goal_id, node_title, weight, true)
+}
+
+/// [set_weight] 的带来源版本（S196）。与 [set_item_by] 同一个理由：
+/// 只有用户的动作才进排除列表，AI 批量剔除不算。
+pub fn set_weight_by(
+    gf: &mut GoalsFile,
+    goal_id: &str,
+    node_title: &str,
+    weight: i64,
+    by_user: bool,
+) -> Result<String, String> {
     let in_goal = weight >= 2;
     // 已有的条目就按「整节点」处理（不新增条目：凭空补条目等于替用户决定他哪些句子要背）
     let existing: Vec<String> = gf
@@ -426,11 +614,12 @@ pub fn set_weight(
             .ok_or_else(|| format!("目标 {goal_id} 不存在"))?;
         goal.legacy_nodes.retain(|(t, _)| t != node_title);
         goal.legacy_nodes.push((node_title.to_string(), 2));
+        goal.include_node(node_title);
         let what = format!("「{node_title}」加进目标（待展开成条目）");
         goal.log.push(stamp_log(&what));
         return Ok(what);
     }
-    set_node_items(gf, goal_id, node_title, in_goal, &existing)
+    set_node_items_by(gf, goal_id, node_title, in_goal, &existing, by_user)
 }
 
 /// 一个节点里所有可标条目的 id：陈述的脚注 id + 边的 note id（S75）。
@@ -596,6 +785,8 @@ pub fn save_goal_at(
         note,
         items,
         legacy_nodes: if all_ok { Vec::new() } else { nodes },
+        excluded_nodes: Vec::new(),
+        excluded_items: BTreeMap::new(),
         log,
     });
     gf.active = gf.goals.last().map(|g| g.id.clone());
@@ -703,7 +894,11 @@ pub fn maintain_digest_at(
 
     // 两遍：一遍收节点 + 出边，一遍算入度（与 node_digest_at 同款，不重复实现排序口径）
     let mut ind: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut raw: Vec<(String, usize, bool)> = Vec::new();
+    // S196：用户手动否决过的节点/条目不再当候选。raw 多带一列「还剩几条没被否决」——
+    // 一条可用条目都没有的节点，建议了也加不进去（加了也是空节点），干脆不列。
+    let excluded_nodes = goal.excluded_nodes.clone();
+    let excluded_items = goal.excluded_items.clone();
+    let mut raw: Vec<(String, usize, bool, usize)> = Vec::new();
     let rd = fs::read_dir(nodes_dir).map_err(|e| format!("读 nodes 目录: {e}"))?;
     for p in rd.filter_map(|e| e.ok().map(|e| e.path())) {
         if !is_node_path(&p) {
@@ -715,12 +910,25 @@ pub fn maintain_digest_at(
             *ind.entry(e.to.clone()).or_insert(0) += 1;
         }
         let earliest = n.built.iter().map(|b| b.at.as_str()).min().unwrap_or("");
-        raw.push((n.title, n.edges.len(), is_after(earliest, &created)));
+        let usable = n
+            .statements
+            .iter()
+            .map(|s| s.footnote_id.as_str())
+            .chain(n.edges.iter().map(|e| e.note_id.as_str()))
+            .filter(|id| !id.is_empty())
+            .filter(|id| {
+                !excluded_items
+                    .get(&n.title)
+                    .is_some_and(|v| v.iter().any(|x| x == id))
+            })
+            .count();
+        raw.push((n.title, n.edges.len(), is_after(earliest, &created), usable));
     }
     let mut cand: Vec<(String, usize, bool)> = raw
         .into_iter()
-        .filter(|(t, _, _)| !in_titles.contains(t))
-        .map(|(t, out, fresh)| {
+        .filter(|(t, _, _, usable)| !in_titles.contains(t) && *usable > 0)
+        .filter(|(t, _, _, _)| !excluded_nodes.iter().any(|x| x == t))
+        .map(|(t, out, fresh, _)| {
             let deg = out + ind.get(&t).copied().unwrap_or(0);
             (t, deg, fresh)
         })
@@ -803,9 +1011,26 @@ pub fn apply_additions_at(
         }
         match item_ids_at(nodes_dir, t) {
             Ok(ids) if !ids.is_empty() => {
+                // S196：用户手动移出过的条目不吃回来——「只增不减」管的是 AI 不覆盖用户的判断，
+                // 而排除列表就是用户最明确的那次判断。
+                let excl: Vec<String> = gf
+                    .goals
+                    .iter()
+                    .find(|g| g.id == goal_id)
+                    .map(|g| g.excluded_items_of(t).to_vec())
+                    .unwrap_or_default();
+                let kept: Vec<String> =
+                    ids.iter().filter(|i| !excl.iter().any(|x| x == *i)).cloned().collect();
+                if kept.is_empty() {
+                    skipped.push((
+                        t.to_string(),
+                        format!("它的 {} 条条目都被你移出过，加进来也是空的", excl.len()),
+                    ));
+                    continue;
+                }
                 // 复用整节点展开（新建目标走的也是它），不发明第二套写盘逻辑
-                set_node_items(&mut gf, goal_id, t, true, &ids)?;
-                items_added += ids.len();
+                set_node_items(&mut gf, goal_id, t, true, &kept)?;
+                items_added += kept.len();
                 added.push(t.to_string());
             }
             _ => skipped.push((t.to_string(), "库里没这个节点，或它没有可标条目".into())),
@@ -968,6 +1193,8 @@ mod save_goal_tests {
             note: None,
             items: BTreeMap::new(),
             legacy_nodes: Vec::new(),
+            excluded_nodes: Vec::new(),
+            excluded_items: BTreeMap::new(),
             log: Vec::new(),
         });
         set_item(&mut gf, "g1", "编码", "编码-s1", true).unwrap();
@@ -998,7 +1225,8 @@ mod save_goal_tests {
         let mut gf = GoalsFile::default();
         gf.goals.push(Goal {
             id: "g1".into(), title: "t".into(), created: "".into(), note: None,
-            items: BTreeMap::new(), legacy_nodes: Vec::new(), log: Vec::new(),
+            items: BTreeMap::new(), legacy_nodes: Vec::new(),
+            excluded_nodes: Vec::new(), excluded_items: BTreeMap::new(), log: Vec::new(),
         });
         set_item(&mut gf, "g1", "编码", "编码-s1", true).unwrap();
         assert!(gf.goals[0].in_goal("编码"));
@@ -1100,6 +1328,8 @@ mod save_goal_tests {
                 note: None,
                 items,
                 legacy_nodes: Vec::new(),
+            excluded_nodes: Vec::new(),
+            excluded_items: BTreeMap::new(),
                 log: vec![stamp_log("种子")],
             });
         }
@@ -1249,11 +1479,161 @@ mod save_goal_tests {
             note: None,
             items: BTreeMap::new(),
             legacy_nodes: vec![("编码".into(), 2)],
+            excluded_nodes: Vec::new(), excluded_items: BTreeMap::new(),
             log: Vec::new(),
         });
         save_at(&p, &gf).unwrap();
         assert!(apply_additions_at(&p, &nodes, "old", &["新概念甲".into()])
             .unwrap_err()
             .contains("先跑一次迁移"));
+    }
+}
+
+#[cfg(test)]
+mod goal_exclude_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("condense-goalex-{name}"));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p.join("goals.json")
+    }
+
+    fn node(dir: &std::path::Path, title: &str, stmts: &[&str]) {
+        use crate::extract::{process_content, NodeStore};
+        use crate::node_file::{title_to_filename, write_node as wn};
+        let nodes_dir = dir.join("nodes");
+        fs::create_dir_all(&nodes_dir).unwrap();
+        let st: Vec<String> = stmts
+            .iter()
+            .map(|s| {
+                format!(
+                    r#"{{"content":"{s}","kind":"ai_written","citations":[{{"file":"m.md","line":1,"quote":"{s}"}}]}}"#
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{"nodes":[{{"title":"{title}","statements":[{}]}}],"edges":[]}}"#,
+            st.join(",")
+        );
+        let mut store = NodeStore::new();
+        process_content(&mut store, "m.md", &json, "m", "t", false).unwrap();
+        store.apply_edges();
+        for n in store.nodes.values() {
+            fs::write(
+                nodes_dir.join(format!("{}.md", title_to_filename(&n.title))),
+                wn(n).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+
+    /// 一个目标 + 两个节点：甲（3 条陈述，都在目标里）、乙（1 条，候选）
+    fn seed(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let p = tmp(name);
+        let root = p.parent().unwrap().to_path_buf();
+        node(&root, "甲", &["甲一", "甲二", "甲三"]);
+        node(&root, "乙", &["乙一"]);
+        let mut gf = GoalsFile::default();
+        gf.goals.push(Goal {
+            id: "g1".into(),
+            title: "目标".into(),
+            created: "2026-11-01T10:00".into(),
+            note: None,
+            items: BTreeMap::new(),
+            legacy_nodes: Vec::new(),
+            excluded_nodes: Vec::new(),
+            excluded_items: BTreeMap::new(),
+            log: Vec::new(),
+        });
+        let ids = item_ids_at(&root.join("nodes"), "甲").unwrap();
+        set_node_items(&mut gf, "g1", "甲", true, &ids).unwrap();
+        save_at(&p, &gf).unwrap();
+        (p, root.join("nodes"))
+    }
+
+    #[test]
+    fn 用户移出整节点后不再当候选_加回来又出现() {
+        let (p, nodes) = seed("node");
+        let mut gf = load_at(&p);
+        set_weight_by(&mut gf, "g1", "乙", 0, true).unwrap();
+        save_at(&p, &gf).unwrap();
+        assert_eq!(load_at(&p).goals[0].excluded_nodes, vec!["乙"]);
+
+        let d = maintain_digest_at(&p, &nodes, "g1", 100).unwrap();
+        assert!(!d.candidates.contains("乙"), "用户否决过的节点不许再当候选：{}", d.candidates);
+        assert_eq!(d.candidate_total, 0);
+
+        // 改主意加回来 → 排除撤销，候选恢复
+        let mut gf = load_at(&p);
+        set_weight_by(&mut gf, "g1", "乙", 2, true).unwrap();
+        save_at(&p, &gf).unwrap();
+        assert!(load_at(&p).goals[0].excluded_nodes.is_empty(), "加回来必须撤销否决");
+        let d = maintain_digest_at(&p, &nodes, "g1", 100).unwrap();
+        assert!(d.candidates.contains("乙"), "撤销之后要恢复候选：{}", d.candidates);
+    }
+
+    #[test]
+    fn 条目全被用户移出后节点不列候选_也不被_ai_加回() {
+        let (p, nodes) = seed("items");
+        let ids = item_ids_at(&nodes, "乙").unwrap();
+        let mut gf = load_at(&p);
+        // 用户把乙的唯一一条移出（节点被整节点移出）
+        set_weight_by(&mut gf, "g1", "乙", 0, true).unwrap();
+        save_at(&p, &gf).unwrap();
+
+        // 就算排除列表允许它回来，条目级否决也不许被 AI 吃掉
+        let mut gf = load_at(&p);
+        for i in &ids {
+            set_item_by(&mut gf, "g1", "乙", i, true, true).unwrap();
+            set_item_by(&mut gf, "g1", "乙", i, false, true).unwrap();
+        }
+        gf.goals[0].excluded_nodes.clear(); // 模拟只否决了条目、没否决节点
+        save_at(&p, &gf).unwrap();
+
+        let d = maintain_digest_at(&p, &nodes, "g1", 100).unwrap();
+        assert!(!d.candidates.contains("乙"), "一条可用条目都没有的节点不该当候选");
+
+        let r = apply_additions_at(&p, &nodes, "g1", &["乙".into()]).unwrap();
+        assert!(r.added.is_empty(), "不该把用户剔干净的节点加进来");
+        assert!(r.skipped.iter().any(|(t, why)| t == "乙" && why.contains("移出过")), "{:?}", r.skipped);
+    }
+
+    #[test]
+    fn ai_剔除不进排除列表() {
+        let (p, nodes) = seed("byai");
+        let ids = item_ids_at(&nodes, "甲").unwrap();
+        let mut gf = load_at(&p);
+        // AI 细粒度挑剩：by_user = false
+        set_item_by(&mut gf, "g1", "甲", &ids[0], false, false).unwrap();
+        save_at(&p, &gf).unwrap();
+        let g = &load_at(&p).goals[0];
+        assert!(g.excluded_items.is_empty(), "AI 的判断不许变成用户的否决");
+        assert!(!g.has_item("甲", &ids[0]), "条目本身还是移出了");
+
+        // 用户手动移出才记账
+        let mut gf = load_at(&p);
+        set_item_by(&mut gf, "g1", "甲", &ids[1], false, true).unwrap();
+        save_at(&p, &gf).unwrap();
+        let g = &load_at(&p).goals[0];
+        assert_eq!(g.excluded_items["甲"], vec![ids[1].clone()]);
+    }
+
+    #[test]
+    fn 排除列表能落盘读回_且不缺省写空字段() {
+        let (p, nodes) = seed("roundtrip");
+        let raw0 = fs::read_to_string(&p).unwrap();
+        assert!(!raw0.contains("excluded"), "没排除过就不该凭空多出字段：{raw0}");
+
+        let mut gf = load_at(&p);
+        set_weight_by(&mut gf, "g1", "乙", 0, true).unwrap();
+        save_at(&p, &gf).unwrap();
+        let raw = fs::read_to_string(&p).unwrap();
+        assert!(raw.contains(r#""excluded":{"nodes":["乙"],"items":{}}"#), "实际：{raw}");
+
+        let back = load_at(&p);
+        assert_eq!(back.goals[0].excluded_nodes, vec!["乙"]);
+        let _ = nodes;
     }
 }

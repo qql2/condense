@@ -370,6 +370,11 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
     };
+    // S196：这个动作是不是**用户手动**做的（决定「移出」要不要进排除列表）。
+    // 缺省 true：老调用方全是界面上的手动路径（chip / 复习页），AI 批量剔除必须显式传 by=ai。
+    let by_user = |a: &condense::json_mini::JsonValue| -> bool {
+        !matches!(a.get("by").and_then(|v| v.as_str()), Some("ai"))
+    };
 
     match name {
         // 知识库布局（S25）：**规则住内核**（condense::repo_layout），这里只做参数转换。
@@ -714,7 +719,13 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 .ok()
                 .and_then(|s| condense::goals::GoalsFile::parse(&s).ok())
                 .unwrap_or_default();
-            let what = condense::goals::set_weight(&mut gf, &goal_id, &node_title, weight)?;
+            let what = condense::goals::set_weight_by(
+                &mut gf,
+                &goal_id,
+                &node_title,
+                weight,
+                by_user(&a),
+            )?;
             let content = gf.to_json();
             condense::json_mini::parse_json(&content)
                 .map_err(|e| format!("goals 序列化非法，拒绝写盘: {e}"))?;
@@ -743,12 +754,13 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 .ok()
                 .and_then(|s| condense::goals::GoalsFile::parse(&s).ok())
                 .unwrap_or_default();
-            let what = condense::goals::set_item(
+            let what = condense::goals::set_item_by(
                 &mut gf,
                 &goal_id,
                 &node_title,
                 &item_id,
                 in_goal,
+                by_user(&a),
             )?;
             let content = gf.to_json();
             condense::json_mini::parse_json(&content)
@@ -896,6 +908,8 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 note: None,
                 items: std::collections::BTreeMap::new(),
                 legacy_nodes: Vec::new(),
+                excluded_nodes: Vec::new(),
+                excluded_items: std::collections::BTreeMap::new(),
                 log: vec![condense::goals::stamp_log("手机端新建")],
             });
             let content = gf.to_json();

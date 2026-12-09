@@ -649,9 +649,19 @@ object CoreOps {
      * 返回内核给的人话（「「X」设为核心」），界面直接显示。
      *
      * 实现在 core（`goals::set_weight`），Web 端 `/api/goal/adjust` 用的是同一份。
+     *
+     * @param byAi S196：AI 批量剔除 → true。只有**用户手动**移出才进排除列表
+     *   （进列表意味着 AI 以后不再建议它），模型这一次的判断不该被永久化。
      */
-    fun goalSetWeight(dir: File, goalId: String, title: String, weight: Int): String {
-        val args = "{\"goalId\":\"${esc(goalId)}\",\"title\":\"${esc(title)}\",\"weight\":$weight}"
+    fun goalSetWeight(
+        dir: File,
+        goalId: String,
+        title: String,
+        weight: Int,
+        byAi: Boolean = false,
+    ): String {
+        val by = if (byAi) ",\"by\":\"ai\"" else ""
+        val args = "{\"goalId\":\"${esc(goalId)}\",\"title\":\"${esc(title)}\",\"weight\":$weight$by}"
         val raw = call(dir, "goal_set_weight", args, "调目标权重")
         return decode<GoalWeightReply>(raw, "调目标权重").what
     }
@@ -666,6 +676,9 @@ object CoreOps {
      * 条目 id = 陈述的 footnoteId 或边说明的 noteId（节点文件里那两处 id）。
      * 实现在 core（`goals::set_item`）。op 名保留 `goal_set_item_weight`
      * 是为了不改内核里的路由表——参数已经换成语义化的 `in`。
+     *
+     * @param byAi S196：AI 细粒度挑剩后批量剔除 → true。用户手动点的移出才进
+     *   排除列表（AI 不再建议它）；模型的临时判断不进，否则它漏挑一次就成了永久结论。
      */
     fun goalSetItemIn(
         dir: File,
@@ -673,9 +686,11 @@ object CoreOps {
         title: String,
         itemId: String,
         inGoal: Boolean,
+        byAi: Boolean = false,
     ): String {
+        val by = if (byAi) ",\"by\":\"ai\"" else ""
         val args = "{\"goalId\":\"${esc(goalId)}\",\"title\":\"${esc(title)}\"," +
-            "\"itemId\":\"${esc(itemId)}\",\"in\":$inGoal}"
+            "\"itemId\":\"${esc(itemId)}\",\"in\":$inGoal$by}"
         val raw = call(dir, "goal_set_item_weight", args, "改目标归属")
         return decode<GoalWeightReply>(raw, "改目标归属").what
     }
