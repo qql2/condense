@@ -29,6 +29,9 @@ object AgentOps {
     /** 一批补别名（S203）。见 [GOAL_BATCH] 同款理由：卡与执行必须认同一个字符串。 */
     const val ALIAS_SET = "alias.set"
 
+    /** 从别的库搬节点（S204）。 */
+    const val LIB_COPY = "lib.copy"
+
     data class Applied(val ok: Boolean, val note: String, val needsReload: Boolean = true)
 
     // S129：走到这一层的提案都是「用户已确认的 AI 提案」。内核把这些改动记成 actor=ai，
@@ -214,6 +217,44 @@ object AgentOps {
                                 if (bad.isNotEmpty()) append(" · 失败：").append(bad.joinToString("；"))
                             },
                         )
+                    }
+                }
+            }
+
+            LIB_COPY -> {
+                val titles = proposal.args["titles"].orEmpty()
+                    .replace("\r", "")
+                    .split('\n')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val srcNodes = File(proposal.args["libRoot"].orEmpty(), "nodes")
+                when {
+                    titles.isEmpty() -> Applied(false, "没有要复制的节点", needsReload = false)
+                    !srcNodes.isDirectory -> Applied(false, "源库不在了：${srcNodes.parentFile?.absolutePath ?: "?"}（可能被删或正在同步）")
+                    else -> {
+                        val done = mutableListOf<String>()
+                        val bad = mutableListOf<String>()
+                        for (t in titles) {
+                            runCatching {
+                                // 读原文 → 交给 import_node：解析、撞名、留痕都在内核，
+                                // 复制与手动导入走的是同一条写路径（不是另一套裸写文件）
+                                val md = CoreOps.nodeRaw(srcNodes, t)
+                                CoreOps.importNode(nodesDir, md)
+                            }.onSuccess { done += t }
+                                .onFailure { bad += "$t：${it.message ?: "复制失败"}" }
+                        }
+                        if (done.isEmpty()) {
+                            Applied(false, "一个都没复制过来：" + bad.joinToString("；"))
+                        } else {
+                            Applied(
+                                true,
+                                buildString {
+                                    append("已从「").append(proposal.args["lib"].orEmpty()).append("」复制 ")
+                                    append(done.size).append(" 个节点：").append(done.joinToString("、"))
+                                    if (bad.isNotEmpty()) append(" · 失败：").append(bad.joinToString("；"))
+                                },
+                            )
+                        }
                     }
                 }
             }

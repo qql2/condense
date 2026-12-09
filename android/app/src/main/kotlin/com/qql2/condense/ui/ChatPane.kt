@@ -275,6 +275,11 @@ fun ChatPane(
             summary = summary,
             summarized = summarized,
             nodes = nodes,
+            // 节点对话也能跨库（S204）：同一套 lib.*，只是作用域默认在这个节点
+            libraries = {
+                LibraryRoot.libraries(ctx)
+                    .map { com.qql2.condense.chat.AgentTools.LibRef(it.label, it.root) }
+            },
             scope = AgentRunner.NodeScope(node.title, Coach.buildContext(node)),
             usageTagPrefix = "节点对话",
             usageNote = node.title.take(24),

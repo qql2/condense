@@ -448,6 +448,9 @@ object CoreOps {
     @Serializable
     private data class AliasReply(val ok: Boolean = false, val aliases: List<String> = emptyList())
 
+    @Serializable
+    private data class RawReply(val ok: Boolean = false, val title: String = "", val text: String = "")
+
     /**
      * 替换一条陈述。内核报错时文件未被修改（writeback 是「读-改-写」，出错在写之前），
      * 所以失败可以放心抛给界面——不会出现「改了一半」。
@@ -551,6 +554,17 @@ object CoreOps {
         val r = decode<ImportReply>(call(dir, "import_node", args, "导入节点"), "导入节点")
         if (!r.ok) throw IllegalStateException("导入失败（${r.kind}）")
         return r.title
+    }
+
+    /**
+     * 读节点 md 原文（S204）。**跨库复制**用：源库的节点要整份搬过来，
+     * 文件名规则在内核（`title_to_filename`），这里不另拼路径。
+     */
+    fun nodeRaw(dir: File, title: String): String {
+        val args = "{\"title\":\"${esc(title)}\"}"
+        val r = decode<RawReply>(call(dir, "node_raw", args, "读节点原文"), "读节点原文")
+        if (!r.ok) throw IllegalStateException("读节点原文失败")
+        return r.text
     }
 
     /**

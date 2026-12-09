@@ -130,6 +130,15 @@ fun AgentScreen(
      * 质检台「让 Agent 补别名」是一次点击，停成「输入框里有字，请再按发送」就白点了。
      */
     prefillSend: Boolean = false,
+    /**
+     * 「这次交接我已经用掉了」（S204 补）。
+     *
+     * **必须有这一步**：自动开跑只 key 了 `prefillSeq`，而界面重新进组合时（切页、进程重启后
+     * 恢复、`remember` 被回收）`LaunchedEffect` 会再跑一遍——用户看到的是**同一件事被重跑第二遍**。
+     * 2026-12-09 真机就是这么翻的：补别名的任务在重装后被重放，还因为重复调用同一个工具被
+     * 防死循环拦下来，留了一页看不懂的记录。所以「开跑」这个动作要回传给持有方清掉标记。
+     */
+    onPrefillSent: () -> Unit = {},
     /** 「对话」Tab 里点某段节点记录 → 去脑图看那个节点（S173）。默认什么都不做。 */
     onOpenNodeChat: (String) -> Unit = {},
 ) {
@@ -439,6 +448,10 @@ fun AgentScreen(
             summary = summary,
             summarized = summarized,
             nodes = nodes,
+            libraries = {
+                com.qql2.condense.data.LibraryRoot.libraries(ctx)
+                    .map { com.qql2.condense.chat.AgentTools.LibRef(it.label, it.root) }
+            },
             scope = scopeNode?.let { t ->
                 nodes.firstOrNull { it.title == t }?.let {
                     AgentRunner.NodeScope(t, Coach.buildContext(it))
@@ -490,6 +503,8 @@ fun AgentScreen(
     LaunchedEffect(prefillSeq) {
         if (prefillSend && prefillSeq > 0 && !prefill.isNullOrBlank() && !busy) {
             draft = ""
+            // 先记账再开跑：run 里会挂起几十秒，等它回来再清标记就可能被又一次重组抢跑。
+            onPrefillSent()
             run(prefill, planOnly = false)
         }
     }

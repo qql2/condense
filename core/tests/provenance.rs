@@ -404,6 +404,16 @@ fn 导入走内核_留痕且拒绝同名() {
 }
 
 #[test]
+fn 读节点原文用内核的文件名规则_不存在就报错() {
+    let dir = seed("node-md", "原文节点");
+    let md = writeback::node_markdown(&dir, "原文节点").unwrap();
+    assert!(md.starts_with("---"), "应是完整 frontmatter：{md}");
+    assert!(md.contains("title: 原文节点"));
+    assert!(writeback::node_markdown(&dir, "没有这个").is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn 补别名是并集_跳过标题重复与空串_且幂等不记假账() {
     let dir = tmp("alias");
     let md = write_node(&legacy_node()).unwrap();

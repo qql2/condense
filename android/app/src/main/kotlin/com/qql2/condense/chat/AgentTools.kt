@@ -45,6 +45,9 @@ object AgentTools {
         "goal.list",
         "goal.candidates",
         "alias.list",
+        "lib.list",
+        "lib.search",
+        "lib.node",
     )
 
     /** 写工具名。每一个都只产提案，不执行。 */
@@ -62,6 +65,7 @@ object AgentTools {
         "goal.remove",
         "goal.batch",
         "alias.set",
+        "lib.copy",
     )
 
     /**
@@ -97,6 +101,41 @@ object AgentTools {
     /** 一行候选。`fresh` = 目标建立之后才摄入的（内核用 `* ` 标出来的那批）。 */
     data class CandidateLine(val title: String, val fresh: Boolean, val degree: Int)
 
+    /** 一个可读的知识库（S204）。 */
+    data class LibRef(val label: String, val root: File)
+
+    /**
+     * 多库面（S204）：让 Agent 能看/搬别的知识库里的东西。
+     *
+     * 三个闭包在 **IO 线程**上执行（`AgentRunner` 已把工具调用包进 `withContext(IO)`）：
+     * - [load] 懒加载另一个库的节点并缓存——一轮对话里搜三次不该解析三遍；
+     * - [count] 只数文件，用于 `lib.list`（不能为了报个数把每个库都解析一遍）；
+     * - [raw] 取源文件原文，复制时交给 `import_node` 走同一条校验与留痕路径。
+     *
+     * 闭包为 null 或返回 null = 那一路打不开（库被删、正在同步），工具照实说，不编内容。
+     *
+     * [broken] 是**第四种状态**：库读得出来，但里面有个别文件解析失败。内核的快照一直是
+     * 「坏的跳过、好的照给」，`errors` 里带着文件名与原因；如果工具不看这一栏，
+     * 就会出现「明明有这个文件，工具却说没有这个节点」——用户以为 AI 瞎了，其实文件坏了。
+     * 所以任何「没找到」的结论都必须先问一遍 broken 才能说出口。
+     */
+    data class LibCtx(
+        val currentLabel: String,
+        val currentRoot: File,
+        val libs: List<LibRef>,
+        val load: (label: String) -> List<CondenseNode>?,
+        val count: (label: String) -> Int,
+        val raw: (label: String, title: String) -> String?,
+        /** 这个库里读不出来的文件，形如 `CopySource.md：edges[0].note 缺失或不是字符串`。 */
+        val broken: (label: String) -> List<String> = { emptyList() },
+    ) {
+        fun others(): List<LibRef> = libs.filter { it.root.absolutePath != currentRoot.absolutePath }
+
+        fun find(label: String): LibRef? =
+            libs.firstOrNull { it.label == label }
+                ?: libs.firstOrNull { it.label.equals(label.trim(), ignoreCase = true) }
+    }
+
     /**
      * 给模型的工具清单。**写短**：这份文本每轮都进 system prompt，
      * 冗长的说明会挤掉真正的知识上下文。参数格式靠示例，不靠长篇定义。
@@ -116,6 +155,9 @@ object AgentTools {
 - goal.candidates(full=1) 当前目标还差哪些节点没纳入。不带 full 只给数量；
   带 full=1 给**标题清单**（* = 目标建立后新摄入；标题 · 连接数）
 - alias.list(full=1) 别名覆盖：多少个节点有别名、哪些还没有。不带 full 只给数量
+- lib.list() 有哪些知识库（当前 / 其它），各自节点数
+- lib.search(q, lib?) 在**别的库**里按标题/别名/陈述找节点（不给 lib 就搜其它全部）
+- lib.node(lib, title) 读别的库里一个节点的陈述与关系（只读）
 
 可以提出写操作（**不会立即执行**，要用户逐条确认）：${WRITE.joinToString(" / ")}
 - stmt.absorb(title, text, absorbs=脚注id换行分隔, question?) 把几条陈述融合成一条（旧陈述进历史，不丢内容）
@@ -130,6 +172,7 @@ object AgentTools {
 - goal.remove(title) 把节点移出当前目标（同时进排除表：以后补目标不再建议它）
 - goal.batch(titles=["标题1","标题2"]) 一次把**一批**节点补进当前目标（用户在一张卡上勾选确认）
 - alias.set(entries="标题|别名1、别名2" 换行分隔) 一次给一批节点补别名（一张卡确认）
+- lib.copy(lib, titles=["标题1","标题2"]) 把别的库的节点**整棵**复制过来（陈述 + 别名 + 出边）
 
 **补齐目标这件事你自己做，不要只让用户去面板**：用户说「把新学的补进来」「帮我补齐目标」
 「这个库该进目标的有哪些」这类意思时，直接 goal.list() + goal.candidates(full=1)，挑出该补的，
@@ -140,6 +183,13 @@ object AgentTools {
 **别名**是隐式提及与检索的匹配源：动词、形容词不能当别名，要「别处会怎么称呼这个东西」——
 全称、缩写、英文名、旧称。一两个字的别名在正文里太容易误中，**至少 2 个字**（英文至少 2 个字符）。
 别名不能和别的节点标题/别名撞（撞了就不知道往哪跳），撞的会被拒并说明。
+
+**跨库**：别的知识库默认不读。用户点名某个库、或说「把 X 库的东西拿过来」时：
+lib.list() 看有哪些库 → lib.search 找 → lib.node 看内容 → lib.copy 提卡。
+lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有同名节点会跳过并说明。
+单条陈述/单条关系的跨库摘取还没有工具，别假装能做。
+工具说「没找到」时会带上「那个库里还有几个文件读不出来」——那是 frontmatter 坏了，
+不是节点不存在；这种情况把原因原样告诉用户，不要改口说「确实没有」。
 """.trim()
 
     /* ────────────────── 只读工具 ────────────────── */
@@ -155,6 +205,8 @@ object AgentTools {
         nodes: List<CondenseNode>,
         /** 目标面（S199）。为空 = 这一路拿不到 goals.json，目标工具照实说拿不到。 */
         goal: GoalCtx? = null,
+        /** 多库面（S204）。为空 = 这一路拿不到库列表，lib.* 照实说拿不到。 */
+        lib: LibCtx? = null,
     ): String? =
         when (name) {
             "graph.overview" -> overview(nodes)
@@ -182,6 +234,14 @@ object AgentTools {
                 nodes,
                 args["full"]?.let { it == "1" || it.equals("true", true) } == true,
             )
+            "lib.list" -> libList(lib)
+            "lib.search" -> libSearch(
+                lib,
+                args["q"].orEmpty(),
+                args["lib"].orEmpty(),
+                args["limit"]?.toIntOrNull() ?: 12,
+            )
+            "lib.node" -> libNode(lib, args["lib"].orEmpty(), args["title"].orEmpty())
             else -> null
         }
 
@@ -211,6 +271,49 @@ object AgentTools {
                 )
             }.getOrNull()
         }
+    }
+
+    /**
+     * 装多库面（S204）。库列表由 UI 传进来（`LibraryRoot.libraries` 要 Context），
+     * 这里只管「按需读」与缓存——工具可能在同一个回合里被调好几次。
+     */
+    fun loadLibCtx(libs: List<LibRef>, libraryRoot: File): LibCtx {
+        val byLabel = libs.associateBy { it.label }
+        // 当前库名**按根路径认**：节点对话里的 libraryLabel 是节点标题，不能拿去当库名
+        val currentLabel = libs.firstOrNull {
+            it.root.absolutePath == libraryRoot.absolutePath
+        }?.label ?: "当前库"
+        // 缓存的是**整份快照结果**而不是节点表：`errors` 与 `nodes` 必须来自同一次读盘，
+        // 否则会出现「节点说没有、错误表说有」的两套口径。
+        val snaps = HashMap<String, com.qql2.condense.data.CoreSnapshot.Result?>()
+        val counts = HashMap<String, Int>()
+        val snapOf: (String) -> com.qql2.condense.data.CoreSnapshot.Result? = { label ->
+            snaps.getOrPut(label) {
+                val ref = byLabel[label] ?: return@getOrPut null
+                com.qql2.condense.data.CoreSnapshot.load(File(ref.root, "nodes"))
+            }
+        }
+        return LibCtx(
+            currentLabel = currentLabel,
+            currentRoot = libraryRoot,
+            libs = libs,
+            load = { label -> snapOf(label)?.nodes?.sortedBy { it.title } },
+            count = { label ->
+                counts.getOrPut(label) {
+                    val ref = byLabel[label]
+                    ref?.let { File(it.root, "nodes").listFiles()?.count { f -> f.isFile && f.name.endsWith(".md") } } ?: 0
+                }
+            },
+            raw = { label, title ->
+                byLabel[label]?.let { ref ->
+                    runCatching { CoreOps.nodeRaw(File(ref.root, "nodes"), title) }.getOrNull()
+                }
+            },
+            broken = { label ->
+                snapOf(label)?.errors.orEmpty()
+                    .map { "${it.file}：${it.message}" }
+            },
+        )
     }
 
     private fun currentGoal(goal: GoalCtx?) =
@@ -389,6 +492,163 @@ object AgentTools {
             append("\n要补就提 alias.set：entries 一行一个节点，写成 `标题|别名1、别名2`。")
             append("别名至少 2 个字，别用动词/形容词，也别和其它节点标题撞。")
             append("（清单这一次就够，不要重复调本工具；直接提 alias.set。）")
+        }
+    }
+
+    /* ────────────────── 多库（S204）────────────────── */
+
+    private fun libMissing() =
+        "拿不到知识库列表（这一路没有库信息）。让用户在「知识库」页确认库还在，再试一次。"
+
+    /**
+     * 「没找到」之前必须问一句：**是不是文件名对上了、文件本身读不出来**。
+     *
+     * 快照的语义是「坏的跳过、好的照给」，所以一个 frontmatter 写坏的文件在工具眼里
+     * 和「不存在」长得一模一样。2026-12-09 真机上就是这么翻车的：`CopySource.md`
+     * 的 edges 写成 `noteId:` 而格式要求 `note: "[^id]"`，内核正确地拒了它，
+     * 而工具回了一句「「qa_src」里没有：CopySource」——用户看到的是 AI 睁眼说瞎话。
+     *
+     * 两类提示分开说，因为处置完全不同：
+     * - 标题能对上文件名 → 「文件在，是它坏了」，请用户修文件（或换个库）；
+     * - 对不上 → 「这个库另有 N 个文件读不出来」，只提醒别把「没有」当结论。
+     */
+    private fun brokenHint(c: LibCtx, label: String, wanted: List<String>): String {
+        val broken = c.broken(label)
+        if (broken.isEmpty()) return ""
+        fun stemOf(s: String) = s.substringBefore('：').removeSuffix(".md").trim().lowercase()
+        val asked = wanted.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val named = broken.filter { b -> asked.any { it == stemOf(b) } }
+        val sb = StringBuilder()
+        if (named.isNotEmpty()) {
+            sb.append("\n注意：要找的「").append(wanted.joinToString("、"))
+                .append("」**文件在、但读不出来**——")
+            sb.append(named.take(3).joinToString("；"))
+            sb.append("。这不是没这个节点，是那个文件格式坏了；")
+            sb.append("让用户按别的节点的样子修 frontmatter，或先去「知识库」页看报错。")
+        } else {
+            sb.append("\n注意：这个库另有 ").append(broken.size).append(" 个文件读不出来（")
+            sb.append(broken.take(3).joinToString("；"))
+            if (broken.size > 3) sb.append("…")
+            sb.append("），要找的东西可能就在里面——「没有」这个结论现在还说不准。")
+        }
+        return sb.toString()
+    }
+
+    /**
+     * 有哪些库。**只报名字与节点数**：把别的库的节点清单全倒出来，上下文立刻被占满，
+     * 而用户此刻往往只是想知道「还有哪些库」。
+     */
+    private fun libList(lib: LibCtx?): String {
+        val c = lib ?: return libMissing()
+        if (c.libs.isEmpty()) return "没有可读的知识库。"
+        return buildString {
+            append("知识库（当前：").append(c.currentLabel).append("）：\n")
+            for (r in c.libs) {
+                append("· ").append(r.label)
+                if (r.root.absolutePath == c.currentRoot.absolutePath) append("（当前）")
+                append(" — ").append(c.count(r.label)).append(" 个节点\n")
+            }
+            if (c.others().isEmpty()) {
+                append("\n只有这一个库，没有别处可读。")
+            } else {
+                append("\n别的库默认不读：用户点名某个库、或要「把别处的东西拿过来」时才用 ")
+                append("lib.search / lib.node / lib.copy。")
+            }
+        }.trimEnd()
+    }
+
+    /**
+     * 在别的库里找。**默认搜所有其它库**：用户说「另一个库里有个讲 X 的」，
+     * 往往不记得库名；让他先 lib.list 再重问一遍是白跑一趟。
+     */
+    private fun libSearch(lib: LibCtx?, q: String, only: String, limit: Int): String {
+        val c = lib ?: return libMissing()
+        val query = q.trim()
+        if (query.isEmpty()) return "q 为空：给个关键词（标题、别名或陈述里的词都行）。"
+        val targets: List<LibRef> = if (only.isNotBlank()) {
+            val ref = c.find(only) ?: return "没有叫「$only」的库。现有：${c.libs.joinToString("、") { it.label }}"
+            listOf(ref)
+        } else {
+            c.others()
+        }
+        if (targets.isEmpty()) return "只有当前这一个库（「${c.currentLabel}」），没有别处可搜。"
+        val cap = limit.coerceIn(1, 30)
+        val sb = StringBuilder()
+        var found = 0
+        var left = cap
+        for (ref in targets) {
+            val nodes = c.load(ref.label)
+            if (nodes == null) {
+                sb.append("「").append(ref.label).append("」读不出来（库可能被删或正在同步）。\n")
+                continue
+            }
+            val hits = nodes.filter { n ->
+                n.title.contains(query, ignoreCase = true) ||
+                    n.aliases.any { it.contains(query, ignoreCase = true) } ||
+                    n.statements.any { it.text.contains(query, ignoreCase = true) }
+            }
+            if (hits.isEmpty()) continue
+            sb.append("「").append(ref.label).append("」命中 ").append(hits.size).append(" 个：\n")
+            for (n in hits.take(left)) {
+                sb.append("- ").append(n.title).append("（").append(n.statements.size)
+                    .append(" 条陈述 / ").append(n.edges.size).append(" 条出边）")
+                n.statements.firstOrNull()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    sb.append("｜").append(it.take(40))
+                }
+                sb.append('\n')
+            }
+            found += hits.size
+            left -= min(hits.size, left)
+            if (left <= 0) {
+                sb.append("…还有 ").append(found - cap).append(" 个没列出来（加 q 或指定 lib）。\n")
+                break
+            }
+        }
+        if (found == 0) {
+            val sb2 = StringBuilder("在 ${targets.joinToString("、") { it.label }} 里没找到「$query」。")
+            for (ref in targets) {
+                val hint = brokenHint(c, ref.label, listOf(query))
+                if (hint.isNotBlank()) sb2.append(hint)
+            }
+            return sb2.toString()
+        }
+        sb.append("\n要看某个：lib.node(lib=库名, title=标题)；要搬过来：lib.copy。")
+        return sb.toString().trimEnd()
+    }
+
+    /** 读别的库里的一个节点。**只读**：要拿过来用 lib.copy（那才是写，且要确认）。 */
+    private fun libNode(lib: LibCtx?, label: String, title: String): String {
+        val c = lib ?: return libMissing()
+        if (label.isBlank()) return "要指定库名：lib.node(lib=..., title=...)。现有：${c.libs.joinToString("、") { it.label }}"
+        val ref = c.find(label) ?: return "没有叫「$label」的库。"
+        if (title.isBlank()) return "要指定节点标题。"
+        val nodes = c.load(ref.label) ?: return "「${ref.label}」读不出来（库可能被删或正在同步）。"
+        val n = nodes.firstOrNull { it.title == title }
+            ?: return "「${ref.label}」里没有节点「$title」。" + brokenHint(c, ref.label, listOf(title))
+        return buildString {
+            append("「").append(ref.label).append("」的《").append(n.title).append("》")
+            append("（").append(n.status).append(" · ").append(n.statements.size)
+                .append(" 条陈述 · ").append(n.edges.size).append(" 条出边）\n")
+            if (n.aliases.isNotEmpty()) append("别名：").append(n.aliases.joinToString("、")).append('\n')
+            if (n.statements.isEmpty()) {
+                append("（没有陈述）\n")
+            } else {
+                append("陈述：\n")
+                n.statements.take(40).forEachIndexed { i, st ->
+                    append(i + 1).append(". ").append(st.text.trim()).append('\n')
+                }
+                if (n.statements.size > 40) append("…还有 ${n.statements.size - 40} 条没列\n")
+            }
+            if (n.edges.isNotEmpty()) {
+                append("出边（写在它自己文件里；入边不在这里）：\n")
+                n.edges.take(40).forEach { e ->
+                    append("- ").append(e.type).append(" → ").append(e.to)
+                    if (e.noteText.isNotBlank()) append("：").append(e.noteText.trim().take(60))
+                    append('\n')
+                }
+                if (n.edges.size > 40) append("…还有 ${n.edges.size - 40} 条\n")
+            }
+            append("\n这是只读内容。要搬进当前库就提 lib.copy(lib=..., titles=[\"").append(n.title).append("\"])。")
         }
     }
 
@@ -755,6 +1015,8 @@ object AgentTools {
         goal: GoalCtx? = null,
         /** 当前记忆全文（`agent/memory.md`）。只用于去重，不参与其它判断。 */
         knownMemory: String = "",
+        /** 多库面（S204）。只有 `lib.copy` 用它。 */
+        lib: LibCtx? = null,
     ): ProposalResult {
         val byTitle = nodes.associateBy { it.title }
         fun node(t: String?) = t?.let { byTitle[it] }
@@ -1193,6 +1455,92 @@ object AgentTools {
                 )
             }
 
+            "lib.copy" -> {
+                // 跨库复制（S204）。搬的是**整个节点文件**：陈述、别名、出边一起。
+                // 不是懒：单条陈述跨库要重编脚注 id、重挂依据，那是另一条写路径；
+                // 先把「整棵搬」做对，比做一个会丢引文的部分复制强。
+                val c = lib ?: return ProposalResult.Bad(libMissing())
+                val label = args["lib"].orEmpty().trim()
+                if (label.isEmpty()) {
+                    return ProposalResult.Bad("要指定从哪个库复制：lib=库名。现有：${c.libs.joinToString("、") { it.label }}")
+                }
+                val ref = c.find(label)
+                    ?: return ProposalResult.Bad("没有叫「$label」的库。现有：${c.libs.joinToString("、") { it.label }}")
+                if (ref.root.absolutePath == c.currentRoot.absolutePath) {
+                    return ProposalResult.Bad("「$label」就是当前库；当前库里的节点已经在这里了。")
+                }
+                val src = c.load(ref.label)
+                    ?: return ProposalResult.Bad("「${ref.label}」读不出来（库可能被删或正在同步）。")
+                val rawTitles = args["titles"].orEmpty()
+                    .replace("\r", "")
+                    .split('\n', '、', ';', '；')
+                    .map { it.trim().trim('"', '\'').removePrefix("* ").trim() }
+                    .filter { it.isNotEmpty() }
+                if (rawTitles.isEmpty()) {
+                    return ProposalResult.Bad("titles 为空：要复制哪些节点？一行一个标题")
+                }
+                val picked = mutableListOf<CondenseNode>()
+                val unknown = mutableListOf<String>()
+                val dup = mutableListOf<String>()
+                for (t in rawTitles.distinct()) {
+                    val hit = src.firstOrNull { it.title == t }
+                    when {
+                        hit == null -> unknown += t
+                        byTitle.containsKey(t) -> dup += t
+                        else -> picked += hit
+                    }
+                }
+                if (picked.isEmpty()) {
+                    return ProposalResult.Bad(
+                        buildString {
+                            append("这批节点一个都搬不过来。")
+                            if (unknown.isNotEmpty()) append("「${ref.label}」里没有：").append(unknown.joinToString("、")).append("。")
+                            if (dup.isNotEmpty()) append("当前库已有同名节点：").append(dup.joinToString("、")).append("。")
+                            if (unknown.isNotEmpty()) append(brokenHint(c, ref.label, unknown))
+                            append("先 lib.search 找准确的标题。")
+                        },
+                    )
+                }
+                // 出边指向的节点如果当前库没有，复制过去就是悬空边——卡上先说出数量。
+                val dangling = picked.flatMap { n -> n.edges.map { it.to } }
+                    .filter { to -> to.isNotBlank() && !byTitle.containsKey(to) }
+                    .distinct()
+                val detail = buildString {
+                    append("从「").append(ref.label).append("」搬到「").append(c.currentLabel).append("」：\n")
+                    picked.forEach { n ->
+                        append("· ").append(n.title).append("（").append(n.statements.size)
+                            .append(" 条陈述 · ").append(n.edges.size).append(" 条出边）\n")
+                    }
+                    append("陈述、别名、出边一起搬；同一条陈述的依据/脚注原样保留。")
+                    if (dangling.isNotEmpty()) {
+                        append("\n注意：有 ").append(dangling.size).append(" 条出边指向当前库还没有的节点（")
+                        append(dangling.take(5).joinToString("、"))
+                        if (dangling.size > 5) append("…")
+                        append("），复制后会暂时悬空——之后再把这些节点也搬过来就会接上。")
+                    }
+                    val skipped = buildList {
+                        if (unknown.isNotEmpty()) add("「${ref.label}」里没有 " + unknown.joinToString("、"))
+                        if (dup.isNotEmpty()) add("当前库已有 " + dup.joinToString("、"))
+                    }
+                    if (skipped.isNotEmpty()) append("\n已略过：").append(skipped.joinToString("；"))
+                }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name,
+                        title = "跨库 · ${picked.size} 个节点",
+                        headline = "从「${ref.label}」复制 ${picked.size} 个节点过来",
+                        detail = detail,
+                        args = args + mapOf(
+                            "lib" to ref.label,
+                            // 执行时不再解析库名：库可能被改名/删除，卡上写的是哪份就来哪份
+                            "libRoot" to ref.root.absolutePath,
+                            "titles" to picked.joinToString("\n") { it.title },
+                        ),
+                        why = why,
+                    ),
+                )
+            }
+
             else -> ProposalResult.Bad("未知工具「$name」。可用写工具：${WRITE.joinToString(" / ")}")
         }
     }
@@ -1240,6 +1588,10 @@ object AgentTools {
             "看别名覆盖"
         }
         "alias.set" -> "给 ${args["entries"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点补别名"
+        "lib.list" -> "看有哪些知识库"
+        "lib.search" -> "在「${args["lib"].orEmpty().ifBlank { "其它库" }}」搜「${args["q"].orEmpty()}」"
+        "lib.node" -> "读「${args["lib"].orEmpty()}」的《${args["title"].orEmpty()}》"
+        "lib.copy" -> "从「${args["lib"].orEmpty()}」复制 ${args["titles"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点"
         else -> name
     }
 

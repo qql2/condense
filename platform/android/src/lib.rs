@@ -617,6 +617,18 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 Err(e) => Err(e.0),
             }
         }
+        "node_raw" => {
+            // S204：跨库复制要源文件原文。文件名规则在内核，Kotlin 不重写一遍。
+            let title = str_arg("title")?;
+            match writeback::node_markdown(d, &title) {
+                Ok(text) => Ok(format!(
+                    "{{\"ok\":true,\"title\":{},\"text\":{}}}",
+                    jstr(&title),
+                    jstr(&text)
+                )),
+                Err(e) => Err(e.0),
+            }
+        }
         "material_list" => {
             let out = str_arg("outDir")?;
             let items = condense::materials::list(

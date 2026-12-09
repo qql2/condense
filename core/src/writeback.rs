@@ -330,6 +330,18 @@ pub fn import_node(dir: &Path, text: &str, by: &str) -> Result<String, NodeFileE
     Ok(title)
 }
 
+/// 读一个节点文件的**原文**（S204）。
+///
+/// 跨库复制要先拿到源文件的字节，而「标题 → 文件名」的转义规则只有内核这一处
+/// （`title_to_filename`）。Kotlin 侧自己拼一遍，遇到 `:`、`/`、控制字符这些转义就会指错文件。
+pub fn node_markdown(dir: &Path, title: &str) -> Result<String, NodeFileError> {
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!("找不到节点文件（title={title}）: {}", p.display())));
+    }
+    fs::read_to_string(&p).map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))
+}
+
 /// 给节点补别名（S203），返回写盘后的完整别名表。
 ///
 /// **并集而不是覆盖**：节点上除了用户/AI 补的别名，还有提取时自动收进来的旧名（D20，

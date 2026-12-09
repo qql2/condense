@@ -55,6 +55,11 @@ object AgentRunner {
         val scope: NodeScope? = null,
         /** 工具面读的那份图（快照） */
         val nodes: List<CondenseNode> = emptyList(),
+        /**
+         * 可读的其它知识库（S204）。由 UI 传（`LibraryRoot.libraries` 要 Context）。
+         * 空 = 这一路拿不到库列表，lib.* 工具照实说拿不到。
+         */
+        val libraries: () -> List<AgentTools.LibRef> = { emptyList() },
         /** 用量账本的 tag（"Agent·步骤N" / "节点对话·步骤N"） */
         val usageTagPrefix: String = "Agent",
         /** 账本里的备注（任务前 24 字） */
@@ -100,6 +105,10 @@ object AgentRunner {
         // 每次重读盘就会出现「同一个回合前后看到的目标不一样」。
         val goalCtx = withContext(Dispatchers.IO) {
             AgentTools.loadGoalCtx(req.libraryRoot, File(req.libraryRoot, "nodes"))
+        }
+        // 多库面（S204）：库列表来自 UI（闭包在 IO 线程上求值——它要列目录、问内核）
+        val libCtx = withContext(Dispatchers.IO) {
+            AgentTools.loadLibCtx(req.libraries(), req.libraryRoot)
         }
 
         val system = buildString {
@@ -256,7 +265,11 @@ object AgentRunner {
                     var addedProposal = false
                     var dupProposal = false
                     for (call in reply.calls) {
-                        val read = AgentTools.runRead(call.name, call.args, req.nodes, goalCtx)
+                        // 工具调用放到 IO：`goal.candidates` 要扫 nodes/，lib.* 要解析别的库，
+                        // 都是在主线程上会卡住界面的活。只读工具没有 UI 状态，挪走是安全的。
+                        val read = withContext(Dispatchers.IO) {
+                            AgentTools.runRead(call.name, call.args, req.nodes, goalCtx, libCtx)
+                        }
                         if (read != null) {
                             val callKey = call.name + "\u0000" + call.args.entries
                                 .sortedBy { it.key }
@@ -277,6 +290,7 @@ object AgentRunner {
                             when (
                                 val pr = AgentTools.proposal(
                                     call.name, call.args, call.why, req.nodes, goalCtx, knownMemory,
+                                    libCtx,
                                 )
                             ) {
                                 is AgentTools.ProposalResult.Ok -> {

@@ -1209,6 +1209,7 @@ private fun AppRoot(
                     prefill = agentPrefill,
                     prefillSeq = agentPrefillSeq,
                     prefillSend = agentPrefillSend,
+                    onPrefillSent = { agentPrefillSend = false },
                     // 历史里的节点对话 → 回脑图，**并把抽屉开到「对话」屏**。
                     // 只定位不开抽屉的话，用户点了一段对话却只看到一个选中的节点，会以为点错了。
                     onOpenNodeChat = { title ->
