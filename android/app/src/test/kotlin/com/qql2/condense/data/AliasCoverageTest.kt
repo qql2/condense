@@ -25,21 +25,6 @@ class AliasCoverageTest {
     }
 
     @Test
-    fun `样本只给前几条_别名用顿号连起来`() {
-        val s = AliasCoverage.of(
-            // 标题用 a/b/c 开头：样本按标题排序，用汉字时 Unicode 顺序不是阅读顺序
-            listOf(node("a甲", "A1", "A2"), node("b乙", "B1"), node("c丙", "C1")),
-            sampleLimit = 2,
-        )
-        assertEquals(2, s.samples.size)
-        // 样本按标题排序，别假设插入顺序
-        assertEquals("a甲" to "A1、A2", s.samples[0])
-        assertEquals("b乙", s.samples[1].first)
-        assertTrue("只取前 2 条（实际：${s.samples.map { it.first }}）",
-            s.samples.none { it.first == "c丙" })
-    }
-
-    @Test
     fun `空标题不算节点也不进缺口`() {
         val s = AliasCoverage.of(listOf(node(""), node("甲")))
         assertEquals(1, s.total)
@@ -47,17 +32,28 @@ class AliasCoverageTest {
     }
 
     @Test
-    fun `带上 Agent 的任务写清入口_批量上限与口径`() {
+    fun `已覆盖的节点不进缺口清单`() {
+        // S204：质检台只显示缺口，已有 alias 的节点一律不出现在清单里
+        val s = AliasCoverage.of(listOf(node("甲", "甲A"), node("乙")))
+        assertEquals(listOf("乙"), s.missing)
+    }
+
+    @Test
+    fun `带上 Agent 的任务写清入口_全量口径`() {
         val task = AliasCoverage.agentTask(12)
         assertTrue("要指向 alias.list(full=1)（实际：$task）", task.contains("alias.list(full=1)"))
-        assertTrue("要写先处理前 20 个", task.contains("前 20 个"))
-        assertTrue("要报总数（实际：$task）", task.contains("一共缺 12 个"))
+        assertTrue("要报总数（实际：$task）", task.contains("12 个全部补完"))
         assertTrue("要写别名口径", task.contains("至少 2 个字"))
     }
 
     @Test
-    fun `缺口超过一批时不写具体总数_免得和清单对不上`() {
-        val task = AliasCoverage.agentTask(40)
-        assertTrue("40 个不该说「一共缺 40 个」还只做 20", !task.contains("一共缺"))
+    fun `不分批_任务里不写死批次上限`() {
+        // S204：批次由 Agent 的 REACT 循环自己拆，提示词不再限制「前 20 个」
+        listOf(12, 40, 200).forEach { n ->
+            val task = AliasCoverage.agentTask(n)
+            assertTrue("$n 个不该出现「前 20 个」（实际：$task）", !task.contains("前 20 个"))
+            assertTrue("$n 个也要报总数（实际：$task）", task.contains("$n 个全部补完"))
+            assertTrue("$n 个要说明可以自己分批（实际：$task）", task.contains("按你自己的节奏分批做"))
+        }
     }
 }

@@ -196,6 +196,8 @@ private fun AliasCard(
         subtitle = "${summary.covered} / ${summary.total} 个节点有别名",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // 只列缺口（S204）。已有别名的节点不出现：这页是待办，不是台账，
+            // 每一个出现的节点都应该能配一个「下一步」。
             when {
                 summary.total == 0 -> Text("这个库还没有节点", style = Ty.caption())
                 summary.missing.isEmpty() -> Text("全部节点都有别名", style = Ty.caption())
@@ -214,16 +216,6 @@ private fun AliasCard(
                         tone = PillTone.PRIMARY,
                         onClick = { onAskAgent(com.qql2.condense.data.AliasCoverage.agentTask(summary.missing.size)) },
                     )
-                }
-            }
-            if (summary.samples.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text("已有别名", style = Ty.caption())
-                summary.samples.forEach { (title, aliases) ->
-                    Text("$title · $aliases", style = Ty.caption())
-                }
-                if (summary.covered > summary.samples.size) {
-                    Text("…共 ${summary.covered} 个", style = Ty.caption())
                 }
             }
         }

@@ -14,20 +14,22 @@ package com.qql2.condense.data
 object AliasCoverage {
 
     /**
-     * @param samples 已覆盖节点的样本（标题 → 别名串），给质检台「已有别名」那段用。
-     * 只取前几条：这一栏是让人看见「别名长什么样」，不是清单。
+     * `covered` 只用来算覆盖率那一行（"12 / 40 个节点有别名"）。
+     *
+     * **不列已覆盖的节点**（S204）：质检台是待办清单，不是台账。已经有别名的节点
+     * 在这页上没有下一步动作可做，列出来只会把真正的缺口挤下去——用户扫这页时
+     * 要的是「还差谁」，不是「谁已经好了」。
      */
     data class Summary(
         val total: Int,
         val covered: Int,
         val missing: List<String>,
-        val samples: List<Pair<String, String>>,
     ) {
         val missingCount: Int get() = missing.size
     }
 
-    fun of(nodes: List<CondenseNode>, sampleLimit: Int = 5): Summary {
-        val covered = nodes.filter { n -> n.aliases.any { it.isNotBlank() } }
+    fun of(nodes: List<CondenseNode>): Summary {
+        val covered = nodes.count { n -> n.title.isNotBlank() && n.aliases.any { it.isNotBlank() } }
         val missing = nodes
             .filter { n -> n.aliases.none { it.isNotBlank() } }
             .map { it.title }
@@ -35,28 +37,28 @@ object AliasCoverage {
             .sorted()
         return Summary(
             total = nodes.count { it.title.isNotBlank() },
-            covered = covered.count { it.title.isNotBlank() },
+            covered = covered,
             missing = missing,
-            samples = covered
-                .sortedBy { it.title }
-                .take(sampleLimit)
-                .map { it.title to it.aliases.filter { a -> a.isNotBlank() }.joinToString("、") },
         )
     }
 
     /**
      * 从质检台「让 Agent 补别名」带过去的任务文本。
      *
-     * 写清三件事：先读清单、一次别贪多、口径是什么。不写这些，模型常见的两种走偏是
-     * 「凭标题猜别名」（猜出来的近义词会把隐式提及带偏）和「一次提两百个节点」
-     * （一张卡铺不下，用户也没法一条条看）。
+     * 写清三件事：先读清单、全部补完、口径是什么。不写这些，模型常见的两种走偏是
+     * 「凭标题猜别名」（猜出来的近义词会把隐式提及带偏）和「只挑了清单开头几个就收工」
+     * （缺口 40 个、实际补了 5 个，用户还得再点一次按钮）。
+     *
+     * **不分批**（S204）：以前这里写死「这次先处理前 20 个」，把「一次能做多少」的
+     * 判断权钉在了手机上。Agent 自己有 REACT 循环，缺口一百个它也会按轮次拆开做，
+     * 中途卡住会自己续——批次由它决定，不是由这句提示词决定。
      */
     fun agentTask(missing: Int): String = buildString {
         append("帮我给缺别名的节点补别名。先用 alias.list(full=1) 读清单，")
         append("再按「标题|别名1、别名2」提 alias.set。")
-        append("这次先处理前 20 个")
-        if (missing in 1..19) append("（库里一共缺 $missing 个）")
-        append("。别名至少 2 个字，用别处会怎么称呼它——全称、缩写、英文名、旧称；")
+        if (missing > 0) append("清单里 $missing 个全部补完，")
+        append("不要只挑前面几个，按你自己的节奏分批做。")
+        append("别名至少 2 个字，用别处会怎么称呼它——全称、缩写、英文名、旧称；")
         append("不要动词/形容词，也不能和其它节点的标题或别名重复。")
     }
 }
