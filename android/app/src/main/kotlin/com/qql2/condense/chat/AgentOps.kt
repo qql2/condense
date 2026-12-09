@@ -120,6 +120,33 @@ object AgentOps {
                 }
             }
 
+            "goal.add" -> {
+                // 走 goalApplyAdditions 而不是 goalSetWeight：后者在「节点还不在目标里」时
+                // 只记一条待展开的 legacy，要等下次启动才生效（S197 的坑就在这）。
+                // apply 这条路当场展开成条目，而且会跳过用户逐条移出过的条目。
+                val goalId = proposal.args["goalId"].orEmpty()
+                val title = proposal.args["title"].orEmpty()
+                val r = CoreOps.goalApplyAdditions(nodesDir, goalId, listOf(title))
+                val why = r.skipped.firstOrNull { it.title == title }?.why
+                if (r.added.contains(title)) {
+                    Applied(true, "已加进目标（$title · ${r.items} 条陈述进队列）")
+                } else {
+                    Applied(false, "没加进去：${why ?: "内核没说明原因"}")
+                }
+            }
+
+            "goal.remove" -> {
+                // by_user = true：这是**用户点过确认**的移出，按 S196 进排除列表，
+                // AI 以后补目标不再建议它。与「AI 自己批量剔除」不是一回事。
+                val what = CoreOps.goalSetWeight(
+                    nodesDir,
+                    proposal.args["goalId"].orEmpty(),
+                    proposal.args["title"].orEmpty(),
+                    0,
+                )
+                Applied(true, what)
+            }
+
                 else -> Applied(false, "这个操作手机端还没有实现：${proposal.op}", needsReload = false)
                 }
             } catch (e: Exception) {

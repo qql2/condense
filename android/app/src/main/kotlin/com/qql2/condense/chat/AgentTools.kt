@@ -1,6 +1,10 @@
 package com.qql2.condense.chat
 
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.CoreOps
+import com.qql2.condense.data.GoalsFile
+import com.qql2.condense.data.parseGoals
+import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 
@@ -38,6 +42,8 @@ object AgentTools {
         "graph.lint",
         "graph.audit",
         "graph.edges",
+        "goal.list",
+        "goal.candidates",
     )
 
     /** 写工具名。每一个都只产提案，不执行。 */
@@ -51,7 +57,28 @@ object AgentTools {
         "edge.remove",
         "edge.edit",
         "memory.remember",
+        "goal.add",
+        "goal.remove",
     )
+
+    /**
+     * 目标面的读输入（S199）。
+     *
+     * 单独立一个入参而不是让工具自己读盘：一轮对话里工具会被调很多次，
+     * 每次都重读 `goals.json` 就会出现「同一个回合前后看到的目标不一样」。
+     * 由 [AgentRunner] 在开跑时读一次，整轮共用这一份。
+     */
+    data class GoalCtx(
+        val goals: GoalsFile = GoalsFile.EMPTY,
+        /**
+         * 拉候选统计：内核算 digest（读 nodes/，不调模型）。
+         * null / 抛异常 = 这条路拿不到（例如库目录不在了），工具照实说，不编数字。
+         */
+        val candidates: ((goalId: String) -> CandidateStat?)? = null,
+    )
+
+    /** 候选的三个人口：总数、其中目标建立后新摄入的、以及有没有被 limit 截断。 */
+    data class CandidateStat(val total: Int, val fresh: Int, val truncated: Boolean)
 
     /**
      * 给模型的工具清单。**写短**：这份文本每轮都进 system prompt，
@@ -68,6 +95,8 @@ object AgentTools {
 - graph.lint() 孤立节点 / 悬空边 / 候选积压
 - graph.audit(scope=isolated|all) 一次给全孤立节点（或全部节点）的陈述 + 全库标题（补边/全量检查先用它，别逐个 node.read）
 - graph.edges() 全库关系清单（from/type/to/noteId/说明），纠类型先用它
+- goal.list() 当前学习目标覆盖了哪些节点（动目标之前先看边界）
+- goal.candidates() 当前目标还差多少节点没纳入（只给数量，**清单不进上下文**）
 
 可以提出写操作（**不会立即执行**，要用户逐条确认）：${WRITE.joinToString(" / ")}
 - stmt.absorb(title, text, absorbs=脚注id换行分隔, question?) 把几条陈述融合成一条（旧陈述进历史，不丢内容）
@@ -78,6 +107,11 @@ object AgentTools {
 - edge.add(from, to, type, note?) / edge.remove(from, noteId) / edge.edit(from, noteId, type?, note?)
   type 只能是 Base（基础/构成）/ Child（上下级）/ Use（使用）/ Mention（提及）/ Contradicts（矛盾）
 - memory.remember(text, section?) 记一条**跨会话仍然成立**的约定或术语（用户确认后写入 agent/memory.md）
+- goal.add(title) 把节点加进**当前**学习目标（立即展开成条目；用户移出过的条目会跳过）
+- goal.remove(title) 把节点移出当前目标（同时进排除表：以后补目标不再建议它）
+
+目标这几件只做「加/减一个节点」和「看还差多少」。要用户从一堆候选里挑（起草新目标、补齐已有目标），
+别自己替用户筛：候选清单不会进你的上下文，让用户去「目标面板 → 让 AI 挑节点」里勾。
 """.trim()
 
     /* ────────────────── 只读工具 ────────────────── */
@@ -87,7 +121,13 @@ object AgentTools {
      *
      * @return null = 这个名字不是只读工具（调用方据此判定是不是写工具或未知工具）
      */
-    fun runRead(name: String, args: Map<String, String>, nodes: List<CondenseNode>): String? =
+    fun runRead(
+        name: String,
+        args: Map<String, String>,
+        nodes: List<CondenseNode>,
+        /** 目标面（S199）。为空 = 这一路拿不到 goals.json，目标工具照实说拿不到。 */
+        goal: GoalCtx? = null,
+    ): String? =
         when (name) {
             "graph.overview" -> overview(nodes)
             "graph.search" -> search(nodes, args["q"].orEmpty(), args["limit"]?.toIntOrNull() ?: 0)
@@ -105,8 +145,102 @@ object AgentTools {
                 args["limit"]?.toIntOrNull() ?: 0,
             )
             "graph.edges" -> edges(nodes, args["limit"]?.toIntOrNull() ?: 0)
+            "goal.list" -> goalList(goal)
+            "goal.candidates" -> goalCandidates(goal)
             else -> null
         }
+
+    /* ────────────────── 目标（S199）────────────────── */
+
+    /**
+     * 装目标面：读一次 `goals.json`，再挂一个「拉候选统计」的闭包。
+     *
+     * 刻意分成「读快照」与「按需算候选」两步：候选要扫一遍 `nodes/`，上千节点的库
+     * 不该在每次对话开头都付这个成本——只有模型真的调 `goal.candidates` 才算。
+     */
+    fun loadGoalCtx(libraryRoot: File, nodesDir: File): GoalCtx {
+        val goals = runCatching {
+            val f = File(libraryRoot, "goals.json")
+            if (f.isFile) parseGoals(f.readText()) else GoalsFile.EMPTY
+        }.getOrDefault(GoalsFile.EMPTY)
+        return GoalCtx(goals) { goalId ->
+            runCatching {
+                val p = CoreOps.goalMaintainPrompt(nodesDir, goalId, "")
+                CandidateStat(
+                    total = p.candidates,
+                    // 内核在候选清单里给新摄入的加了「* 」前缀，数一下就知道这批新知识有多少
+                    fresh = p.user.lineSequence().count { it.startsWith("* ") },
+                    truncated = p.truncated,
+                )
+            }.getOrNull()
+        }
+    }
+
+    private fun currentGoal(goal: GoalCtx?) =
+        goal?.goals?.goals?.firstOrNull { it.id == goal.goals.active }
+
+    /**
+     * 当前目标覆盖了什么。
+     *
+     * 节点标题**要列出来**（最多 60 个）：模型判断「这个节点该不该补进来」必须知道
+     * 目标里已经有什么，否则它会重复建议、或者把强相关的节点判成不相干。
+     * 60 这一个上限是给上千节点的大目标兜底，超了只报数字。
+     */
+    private fun goalList(goal: GoalCtx?): String {
+        val ctx = goal ?: return "拿不到 goals.json（这一路读不了目标），先让用户在目标面板确认库还在。"
+        if (ctx.goals.goals.isEmpty()) return "这个库还没有学习目标。要建的话让用户去「目标面板 → 新建目标」。"
+        val sb = StringBuilder()
+        sb.append("学习目标（共 ${ctx.goals.goals.size} 个）：\n")
+        ctx.goals.goals.forEach { g ->
+            sb.append("· ").append(g.title)
+            if (g.id == ctx.goals.active) sb.append("（当前）")
+            sb.append(" — ").append(g.items.size).append(" 个节点 / ")
+                .append(g.itemTotal).append(" 条\n")
+        }
+        val cur = currentGoal(ctx)
+        if (cur == null) {
+            sb.append("\n当前没有激活的目标。要动目标得先让用户选一个。")
+            return sb.toString().trimEnd()
+        }
+        val titles = cur.items.filterValues { it.isNotEmpty() }.keys.toList()
+        sb.append("\n「").append(cur.title).append("」里已覆盖：")
+        sb.append(
+            if (titles.isEmpty()) "（空目标）"
+            else titles.take(60).joinToString("、") +
+                if (titles.size > 60) " …还有 ${titles.size - 60} 个" else "",
+        )
+        return sb.toString().trimEnd()
+    }
+
+    /**
+     * 还差多少没补。
+     *
+     * **只给数量，不给清单**：几百个候选标题塞进上下文，后面几轮都在背着它，
+     * 而且模型得逐字复制标题才能点名——错一个字就匹配失败。挑的事留给面板的勾选卡。
+     */
+    private fun goalCandidates(goal: GoalCtx?): String {
+        val ctx = goal ?: return "拿不到 goals.json（这一路读不了目标）。"
+        val cur = currentGoal(ctx) ?: return "当前没有激活的目标，谈不上补齐。"
+        val stat = ctx.candidates?.invoke(cur.id)
+            ?: return "「${cur.title}」的候选统计拉不到（内核没返回），别猜数字。"
+        if (stat.total == 0) {
+            return "「${cur.title}」没有候选了：库里的节点都已经在目标里。"
+        }
+        return buildString {
+            append("「").append(cur.title).append("」还差 ").append(stat.total).append(" 个候选没纳入")
+            if (stat.fresh > 0) append("，其中 ").append(stat.fresh).append(" 个是目标建立后新摄入的")
+            append("。")
+            if (stat.truncated) append("（候选太多，内核只发了前一段，可能还有没进清单的。）")
+            append("\n目标内现有 ").append(cur.items.size).append(" 个节点 / ")
+                .append(cur.itemTotal).append(" 条。")
+            append("\n要挑具体哪些，让用户打开「目标面板 → 让 AI 挑节点 → 补齐已有目标」，")
+            append("在那里逐节点勾选或取消。")
+            // 真机踩过：模型拿到「还差 1 个」会自己编出「这 1 个就是刚才移出的那个」，
+            // 用户读到的解释是错的。数字之外的推断一律禁止——它没有清单，猜不出来。
+            append("\n注意：候选清单**不在**你的上下文里。不要猜是哪些节点，")
+            append("也不要推测这个数相对上一轮是涨还是跌；只报这里给出的数。")
+        }
+    }
 
     private fun overview(nodes: List<CondenseNode>): String {
         val known = nodes.mapTo(HashSet()) { it.title }
@@ -467,6 +601,8 @@ object AgentTools {
         args: Map<String, String>,
         why: String,
         nodes: List<CondenseNode>,
+        /** 目标面（S199）。goal.* 用它校验目标边界；其它工具用不到。 */
+        goal: GoalCtx? = null,
         /** 当前记忆全文（`agent/memory.md`）。只用于去重，不参与其它判断。 */
         knownMemory: String = "",
     ): ProposalResult {
@@ -686,6 +822,51 @@ object AgentTools {
                     ),
                 )
             }
+            "goal.add", "goal.remove" -> {
+                // 目标面（S199）：只做**当前目标**的加减一个节点。
+                // 起草新目标 / 从候选里挑一批不在这里——那是批量确认，候选项上百个，
+                // 塞进对话只会让模型替代用户做筛选，也会把上下文占满（见 goal.candidates 的注释）。
+                val ctx = goal ?: return ProposalResult.Bad("拿不到 goals.json，改不了目标")
+                val cur = currentGoal(ctx)
+                    ?: return ProposalResult.Bad("当前没有激活的学习目标：先让用户建一个或选一个")
+                val t = args["title"].orEmpty().trim()
+                if (t.isEmpty()) return ProposalResult.Bad("title 为空：要哪个节点？")
+                val n = node(t) ?: return ProposalResult.Bad("没有节点「$t」")
+                val already = cur.inGoal(t)
+                if (name == "goal.add" && already) {
+                    return ProposalResult.Bad("「$t」已经在目标「${cur.title}」里了")
+                }
+                if (name == "goal.remove" && !already) {
+                    return ProposalResult.Bad("「$t」不在目标「${cur.title}」里，不用移出")
+                }
+                val stmts = n.statements.size
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name,
+                        title = t,
+                        headline = if (name == "goal.add") {
+                            "把「$t」加进目标「${cur.title}」"
+                        } else {
+                            "把「$t」移出目标「${cur.title}」"
+                        },
+                        detail = buildString {
+                            append("目标现在：").append(cur.items.size).append(" 个节点 / ")
+                                .append(cur.itemTotal).append(" 条\n")
+                            if (name == "goal.add") {
+                                append("加进去后多 $stmts 条陈述进复习队列（少于这个数说明有被你移出过的条目，会跳过）")
+                            } else {
+                                append("移出后它的 $stmts 条陈述不再进复习队列\n")
+                                // 确认卡是纯文本，不认 Markdown——这里别用 ** 强调，会原样显示出来
+                                append("同时进排除列表：以后 AI 补目标不会再建议它")
+                            }
+                        },
+                        // goalId 在构造时就定死：执行时不再读一次盘，
+                        // 免得「确认卡上写的是一个目标、写进另一个」。
+                        args = args + ("goalId" to cur.id),
+                        why = why,
+                    ),
+                )
+            }
             else -> ProposalResult.Bad("未知工具「$name」。可用写工具：${WRITE.joinToString(" / ")}")
         }
     }
@@ -718,6 +899,10 @@ object AgentTools {
         "edge.remove" -> "删关系"
         "edge.edit" -> "改关系"
         "memory.remember" -> "记一条约定"
+        "goal.list" -> "看目标覆盖了什么"
+        "goal.candidates" -> "数还差多少候选"
+        "goal.add" -> "加进目标「${args["title"].orEmpty()}」"
+        "goal.remove" -> "移出目标「${args["title"].orEmpty()}」"
         else -> name
     }
 

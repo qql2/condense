@@ -96,6 +96,11 @@ object AgentRunner {
         val memBlock = withContext(Dispatchers.IO) { AgentMemory.promptBlock(req.libraryRoot) }
         // 记忆全文另读一份（promptBlock 可能被截断），给提案校验做去重用
         val knownMemory = withContext(Dispatchers.IO) { AgentMemory.read(req.libraryRoot) }
+        // 目标面（S199）：整轮共用一份 goals.json 快照。工具循环里会多次调目标工具，
+        // 每次重读盘就会出现「同一个回合前后看到的目标不一样」。
+        val goalCtx = withContext(Dispatchers.IO) {
+            AgentTools.loadGoalCtx(req.libraryRoot, File(req.libraryRoot, "nodes"))
+        }
 
         val system = buildString {
             append(AgentPrompt.system(memBlock, req.libraryLabel))
@@ -251,7 +256,7 @@ object AgentRunner {
                     var addedProposal = false
                     var dupProposal = false
                     for (call in reply.calls) {
-                        val read = AgentTools.runRead(call.name, call.args, req.nodes)
+                        val read = AgentTools.runRead(call.name, call.args, req.nodes, goalCtx)
                         if (read != null) {
                             val callKey = call.name + "\u0000" + call.args.entries
                                 .sortedBy { it.key }
@@ -271,7 +276,7 @@ object AgentRunner {
                         } else {
                             when (
                                 val pr = AgentTools.proposal(
-                                    call.name, call.args, call.why, req.nodes, knownMemory,
+                                    call.name, call.args, call.why, req.nodes, goalCtx, knownMemory,
                                 )
                             ) {
                                 is AgentTools.ProposalResult.Ok -> {
