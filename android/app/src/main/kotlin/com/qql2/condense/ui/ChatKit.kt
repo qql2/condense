@@ -199,7 +199,7 @@ fun rememberChatStream(): ChatStreamHandle {
  * 半截的工具协议在输出块里原样可见，但只有整段收齐才会被解析执行。
  */
 @Composable
-fun LiveStreamCard(s: ChatStream.Snapshot) {
+fun LiveStreamCard(s: ChatStream.Snapshot, title: String = "模型实时数据流") {
     Column(
         Modifier
             .fillMaxWidth()
@@ -209,7 +209,7 @@ fun LiveStreamCard(s: ChatStream.Snapshot) {
             .background(Surface2.inset(), Rd.inner)
             .padding(12.dp),
     ) {
-        Text("模型实时数据流 · ${s.phase.label}", style = Ty.body(), fontWeight = FontWeight.Medium)
+        Text("$title · ${s.phase.label}", style = Ty.body(), fontWeight = FontWeight.Medium)
         Text(
             "思考 ${s.thinkingChars} 字 / 输出 ${s.textChars} 字",
             style = Ty.caption(),

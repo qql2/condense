@@ -166,6 +166,18 @@ internal fun GoalsSheet(
     var fineProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     /** 失败批数。失败批按整节点降级，不拦住建目标。 */
     var fineFailed by remember { mutableStateOf(0) }
+    /**
+     * 目标 AI 的实时流（S197）。
+     *
+     * 为什么复用 ChatKit 那一份而不是在这里再写一个缓冲：目标起草 / 补目标 / 细粒度
+     * 都是「一次 chat，等几十秒」——和对话、提取是同一个问题（尾窗、600ms 节流、
+     * 重连清屏、迟到帧作废）。抄一份 = 三套节流参数，半年后没人记得哪套对。
+     *
+     * [goalStage] 是卡片标题的阶段名：同一个 handle 在「起草 → 细粒度逐批」之间复用，
+     * 光写「模型实时数据流」看不出现在在干哪一步（用户看到的是 20 秒一轮的静默）。
+     */
+    val goalStream = rememberChatStream()
+    var goalStage by remember { mutableStateOf(AI_STAGE_DRAFT) }
     /** 上次没跑完的断点（S159）。非空时面板顶部给一个「继续」入口。 */
     var checkpoint by remember { mutableStateOf<com.qql2.condense.chat.DraftCheckpoint?>(null) }
     var selectedAdds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -282,6 +294,11 @@ internal fun GoalsSheet(
             try {
                 todo.forEachIndexed { seq, idx ->
                     fineProgress = (seq + 1) to todo.size
+                    // S197：每批是**独立的请求、独立的回答**——上一批的思考尾巴不能留在
+                    // 这一批的开头，标题也要跟着换（否则「第 3/7 批」只出现在结果卡里，
+                    // 而用户正盯着实时流看字数在涨，却不知道涨的是哪一批）。
+                    goalStage = aiStageFine(seq + 1, todo.size)
+                    goalStream.reset()
                     val batch = plan.batches[idx]
                     val ns = batch.mapNotNull { t -> pool.firstOrNull { it.title == t } }
                     if (ns.isEmpty()) {
@@ -295,11 +312,22 @@ internal fun GoalsSheet(
                     var r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         // 思考显式开到最大：挑条目最容易「思考吃满、正文为空」，
                         // 不靠网关默认（那是个会随模型/网关静默变的隐含约定）。
-                        api.chat(sys, emptyList(), usr, thinking = true)
+                        // S197：流式只改读取方式——整段照样返回完整 ChatResult，
+                        // 下面的 GoalDraftItems.parse 一行不用动（半截 JSON 绝不会被 parse）。
+                        api.chat(
+                            sys, emptyList(), usr, thinking = true,
+                            stream = true, onDelta = goalStream::onDelta,
+                        )
                     }
                     if (r is com.qql2.condense.chat.ChatResult.Fail) {
+                        // S197：这是调用方自己再发一次——attempt 从 0 重来，ChatStream
+                        // 据 attempt 变化清屏的机制在这里不生效，不清就会出现两遍前缀。
+                        goalStream.reset()
                         r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            api.chat(sys, emptyList(), usr, thinking = true)
+                            api.chat(
+                                sys, emptyList(), usr, thinking = true,
+                                stream = true, onDelta = goalStream::onDelta,
+                            )
                         }
                     }
                     when (r) {
@@ -370,6 +398,11 @@ internal fun GoalsSheet(
         }
         drafting = true
         clearAiDraft()
+        // S197：起草 / 补目标是一次几十秒到几分钟的长推理。改之前界面上只有一个
+        // 「正在挑…」的按钮文案——用户分不清「在思考」和「卡死了」，也没法判断
+        // 这一次是不是白等。接上与对话/提取同一套实时流（思考链路 + 输出文本 + 字数）。
+        goalStage = if (aiMaintain) AI_STAGE_MAINTAIN else AI_STAGE_DRAFT
+        goalStream.reset()
         // 进程级作用域（S92）：关掉抽屉 / 切 Tab 时抽屉会被 dispose，
         // 挂在 rememberCoroutineScope 上的请求会被连带取消——钱花了、结果没了。
         com.qql2.condense.chat.AiJobs.scope.launch {
@@ -387,7 +420,12 @@ internal fun GoalsSheet(
                         readTimeoutMs = GOALS_READ_TIMEOUT_MS,
                     )
                         // 思考显式开到最大（不靠网关默认）：挑节点/挑条目都要它。
-                        .chat(system, emptyList(), user, thinking = true)
+                        // S197：流式只改读取方式，整段收齐后照样返回完整 ChatResult
+                        // ——GoalDraft.parse / GoalMaintain.parse 不用改一个字。
+                        .chat(
+                            system, emptyList(), user, thinking = true,
+                            stream = true, onDelta = goalStream::onDelta,
+                        )
                 }
             }.onSuccess { r ->
                 when (r) {
@@ -776,6 +814,16 @@ internal fun GoalsSheet(
                             !drafting && !saving && !applying,
                         onClick = { runDraft() },
                     )
+                }
+
+                // S197：正在跑的时候把模型的实时数据流摊开——思考链路 / 输出文本 / 累计字数。
+                //
+                // 为什么条件是两个而不是一个 `busy`：起草（drafting）结束到细粒度第一批
+                // 开始之间有个空档，`drafting` 已经变 false、`fineProgress` 已经非空。
+                // 只判 drafting 的话卡片会闪一下消失再出现；两个条件或起来才是**连续**的一条线。
+                // 「正在跑的时候」也要判：跑完不撤卡片，用户会以为它还在写。
+                if (drafting || fineProgress != null) {
+                    LiveStreamCard(goalStream.state, goalStage)
                 }
 
                 draftErr?.let {
@@ -1324,6 +1372,19 @@ private fun DraftCard(
 
 /** 结果卡默认列几个节点，剩下的折叠（但要能点开）。 */
 private const val DRAFT_PREVIEW_CORES = 8
+
+/**
+ * 目标 AI 实时流卡片的阶段名（S197）。
+ *
+ * 为什么不是一个固定的「模型实时数据流」：这里一个动作会发**多次**请求
+ * （起草 1 次，细粒度再来 N 批），用户看到的是「20 秒一轮、每轮都可能静默」。
+ * 标题要说清现在在第几步，否则字数在涨也不知道涨的是哪一段。
+ */
+private const val AI_STAGE_DRAFT = "AI 正在起草目标"
+private const val AI_STAGE_MAINTAIN = "AI 正在找要补的节点"
+
+/** 细粒度逐批挑条目：批次要进标题，不然「第 3/7 批」只出现在结果卡里，起草阶段看不到。 */
+private fun aiStageFine(seq: Int, total: Int) = "AI 正在读第 $seq/$total 批正文挑条目"
 
 /**
  * 目标 AI 请求的读超时（2026-12-08）。

@@ -133,9 +133,17 @@ class ChatApi(
         /**
          * S140：流式**只改读取方式**。整段收齐后照样返回完整的 [ChatResult]，
          * 所以 Agent 的 ReAct 判据、工具协议解析都不用碰（半截 ```condense 围栏
-         * 绝不能拿去 parse）。默认 false：节点对话 / 目标起草保持原样。
+         * 绝不能拿去 parse）。
+         *
+         * **默认 true（S197）**：用户明确要求「所有与大模型请求相关的地方都要像 Agent 对话 /
+         * 材料提取那样，把流式返回摊给用户看」。默认给流式，让「新写的调用点忘了传 stream」
+         * 这件事在类型层面不可能发生——与 max_tokens 拉满、[complete] 默认开思考是同一条
+         * 纪律：**不靠调用点自觉**。
+         *
+         * 真要非流式（例如只等一行标题的短请求），显式写 `false` 并在调用点说明理由；
+         * 不要靠「不传」来表达非流式，那和「忘了传」长得一模一样。
          */
-        stream: Boolean = false,
+        stream: Boolean = true,
         onDelta: ((ChatDelta) -> Unit)? = null,
     ): ChatResult {
         if (apiKey.isBlank()) return ChatResult.Fail("还没有填 API Key")
