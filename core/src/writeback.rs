@@ -115,6 +115,8 @@ pub const KNOWN_VIAS: &[&str] = &[
     "revoke_source",
     "revoke_edges",
     "import_node",
+    // S203：补/改别名。别名是隐式提及（S202）的匹配源，也是检索的另一种入口。
+    "alias",
     "sync_merge",
 ];
 
@@ -326,6 +328,51 @@ pub fn import_node(dir: &Path, text: &str, by: &str) -> Result<String, NodeFileE
     atomic_write(&target, out)
         .map_err(|e| NodeFileError(format!("写 {} 失败: {e}", target.display())))?;
     Ok(title)
+}
+
+/// 给节点补别名（S203），返回写盘后的完整别名表。
+///
+/// **并集而不是覆盖**：节点上除了用户/AI 补的别名，还有提取时自动收进来的旧名（D20，
+/// 改名时旧名自动进 aliases）。用覆盖语义会把那一批静默删掉——而那些旧名正是别处
+/// 检索/引用这个节点时用的词。所以这里只增不减；要删别名是另一个动作（还没做）。
+///
+/// 与标题相同的词、空白词、重复词（大小写不敏感）一律跳过。没有新增时不写盘，
+/// 免得给「什么都没改」的确认卡留一条假账。
+pub fn set_aliases(
+    dir: &Path,
+    title: &str,
+    aliases: &[String],
+    by: &str,
+) -> Result<Vec<String>, NodeFileError> {
+    let _write = write_guard();
+    let p = node_path(dir, title);
+    if !p.exists() {
+        return Err(NodeFileError(format!("找不到节点文件（title={title}）: {}", p.display())));
+    }
+    let md = fs::read_to_string(&p)
+        .map_err(|e| NodeFileError(format!("读 {} 失败: {e}", p.display())))?;
+    let mut node = read_node(&md)?;
+    let before = node.aliases.len();
+    for raw in aliases {
+        let a = raw.trim();
+        if a.is_empty() || a == node.title {
+            continue;
+        }
+        let key = a.to_lowercase();
+        if node.aliases.iter().any(|x| x.to_lowercase() == key) {
+            continue;
+        }
+        node.aliases.push(a.to_string());
+    }
+    if node.aliases.len() != before {
+        Event::new(by, "alias")
+            .after(&node.title)
+            .src("补别名")
+            .push(&mut node);
+        let out = write_node(&node)?;
+        atomic_write(&p, out).map_err(|e| NodeFileError(format!("写 {} 失败: {e}", p.display())))?;
+    }
+    Ok(node.aliases.clone())
 }
 
 /// 口述写回的结果。

@@ -592,6 +592,31 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 Err(e) => Err(e.0),
             }
         }
+        "aliases_set" => {
+            // S203：补别名。并集语义在内核（见 writeback::set_aliases），
+            // 这里只做「数组参数 → Vec<String> → JSON 回执」。
+            let title = str_arg("title")?;
+            let aliases: Vec<String> = a
+                .get("aliases")
+                .and_then(|v| v.as_arr())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let by = opt_str_arg("by").unwrap_or_else(|| "你".to_string());
+            match writeback::set_aliases(d, &title, &aliases, &by) {
+                Ok(list) => {
+                    let mut out = String::from("{\"ok\":true,\"aliases\":[");
+                    for (i, x) in list.iter().enumerate() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        out.push_str(&jstr(x));
+                    }
+                    out.push_str("]}");
+                    Ok(out)
+                }
+                Err(e) => Err(e.0),
+            }
+        }
         "material_list" => {
             let out = str_arg("outDir")?;
             let items = condense::materials::list(

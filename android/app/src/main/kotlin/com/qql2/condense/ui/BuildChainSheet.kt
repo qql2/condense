@@ -160,6 +160,7 @@ internal fun viaLabel(via: String): String = when (via) {
     "revoke_source" -> "撤销材料贡献"
     "revoke_edges" -> "撤销关系"
     "import_node" -> "导入节点"
+    "alias" -> "补别名"
     "sync_merge" -> "冲突合并"
     else -> via.ifBlank { "未知动作" }
 }

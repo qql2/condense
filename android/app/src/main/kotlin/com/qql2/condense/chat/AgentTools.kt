@@ -44,6 +44,7 @@ object AgentTools {
         "graph.edges",
         "goal.list",
         "goal.candidates",
+        "alias.list",
     )
 
     /** 写工具名。每一个都只产提案，不执行。 */
@@ -60,6 +61,7 @@ object AgentTools {
         "goal.add",
         "goal.remove",
         "goal.batch",
+        "alias.set",
     )
 
     /**
@@ -113,6 +115,7 @@ object AgentTools {
 - goal.list() 当前学习目标覆盖了哪些节点（动目标之前先看边界）
 - goal.candidates(full=1) 当前目标还差哪些节点没纳入。不带 full 只给数量；
   带 full=1 给**标题清单**（* = 目标建立后新摄入；标题 · 连接数）
+- alias.list(full=1) 别名覆盖：多少个节点有别名、哪些还没有。不带 full 只给数量
 
 可以提出写操作（**不会立即执行**，要用户逐条确认）：${WRITE.joinToString(" / ")}
 - stmt.absorb(title, text, absorbs=脚注id换行分隔, question?) 把几条陈述融合成一条（旧陈述进历史，不丢内容）
@@ -126,12 +129,17 @@ object AgentTools {
 - goal.add(title) 把节点加进**当前**学习目标（立即展开成条目；用户移出过的条目会跳过）
 - goal.remove(title) 把节点移出当前目标（同时进排除表：以后补目标不再建议它）
 - goal.batch(titles=["标题1","标题2"]) 一次把**一批**节点补进当前目标（用户在一张卡上勾选确认）
+- alias.set(entries="标题|别名1、别名2" 换行分隔) 一次给一批节点补别名（一张卡确认）
 
 **补齐目标这件事你自己做，不要只让用户去面板**：用户说「把新学的补进来」「帮我补齐目标」
 「这个库该进目标的有哪些」这类意思时，直接 goal.list() + goal.candidates(full=1)，挑出该补的，
 再提一个 goal.batch。挑的口径是**宁多勿缺**：用户会在卡上取消不想要的，你漏掉的他看不见。
 标题必须从候选清单里**逐字复制**（不要带 * 和连接数），写错一个整批都可能被拒。
 用户移出过的节点不要再列。起草全新目标仍要用户去「目标面板 → 新建目标」。
+
+**别名**是隐式提及与检索的匹配源：动词、形容词不能当别名，要「别处会怎么称呼这个东西」——
+全称、缩写、英文名、旧称。一两个字的别名在正文里太容易误中，**至少 2 个字**（英文至少 2 个字符）。
+别名不能和别的节点标题/别名撞（撞了就不知道往哪跳），撞的会被拒并说明。
 """.trim()
 
     /* ────────────────── 只读工具 ────────────────── */
@@ -168,6 +176,10 @@ object AgentTools {
             "goal.list" -> goalList(goal)
             "goal.candidates" -> goalCandidates(
                 goal,
+                args["full"]?.let { it == "1" || it.equals("true", true) } == true,
+            )
+            "alias.list" -> aliasList(
+                nodes,
                 args["full"]?.let { it == "1" || it.equals("true", true) } == true,
             )
             else -> null
@@ -350,6 +362,34 @@ object AgentTools {
             if (title.isNotEmpty()) out += CandidateLine(title, fresh, degree)
         }
         return out
+    }
+
+    /**
+     * 别名覆盖（S203）。质检台那块「别名覆盖」卡与 Agent 读的是同一份口径：
+     * **一个节点有任何非空别名就算覆盖**，不看条数。
+     *
+     * 默认只给数字：上千节点的库把缺别名标题全塞进上下文，后面几轮都在背着它。
+     * `full=1` 才给清单——「让 AI 补别名」这条路上，模型必须拿到准确的标题才能提别名。
+     */
+    private fun aliasList(nodes: List<CondenseNode>, full: Boolean): String {
+        if (nodes.isEmpty()) return "这个库里还没有节点。"
+        val missing = nodes.filter { n -> n.aliases.none { it.isNotBlank() } }.map { it.title }
+        val covered = nodes.size - missing.size
+        val head = "别名覆盖：$covered/${nodes.size} 个节点有别名" +
+            if (missing.isEmpty()) "（全都有）。" else "（缺 ${missing.size} 个）。"
+        if (!full) {
+            return head + "\n要清单就 alias.list(full=1)，别猜是哪些节点。"
+        }
+        if (missing.isEmpty()) return head + "\n没有要补的。"
+        return buildString {
+            append(head)
+            append("\n缺别名（最多列 60 个，按标题）：\n")
+            missing.take(60).forEach { append("- ").append(it).append('\n') }
+            if (missing.size > 60) append("…还有 ${missing.size - 60} 个没列出来\n")
+            append("\n要补就提 alias.set：entries 一行一个节点，写成 `标题|别名1、别名2`。")
+            append("别名至少 2 个字，别用动词/形容词，也别和其它节点标题撞。")
+            append("（清单这一次就够，不要重复调本工具；直接提 alias.set。）")
+        }
     }
 
     private fun overview(nodes: List<CondenseNode>): String {
@@ -1049,6 +1089,110 @@ object AgentTools {
                     ),
                 )
             }
+            "alias.set" -> {
+                // 别名是隐式提及（S202）的匹配源，所以校验比「改个字符串」严：
+                // - 别名撞上别的节点的标题/别名 → 那个词在正文里指向谁就不确定了，拒；
+                // - 一两个字 → 正文里到处都是，链上只会误伤（Mentions 也只认 ≥2 字）；
+                // - 已存在/与标题相同 → 静默跳过，不算错。
+                val rawLines = args["entries"].orEmpty()
+                    .replace("\r", "")
+                    .split('\n')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (rawLines.isEmpty()) {
+                    return ProposalResult.Bad("entries 为空：一行一个「标题|别名1、别名2」")
+                }
+                // 词 → 目前占用它的节点。同批内新增的别名也要进来，防止一张卡里自己撞自己
+                val claims = HashMap<String, MutableSet<String>>()
+                for (n in nodes) {
+                    val t = n.title.trim()
+                    if (t.isEmpty()) continue
+                    claims.getOrPut(t.lowercase()) { mutableSetOf() }.add(t)
+                    n.aliases.forEach { a ->
+                        val w = a.trim()
+                        if (w.isNotEmpty()) claims.getOrPut(w.lowercase()) { mutableSetOf() }.add(t)
+                    }
+                }
+                val picked = LinkedHashMap<String, MutableList<String>>()
+                val unknown = mutableListOf<String>()
+                val short = mutableListOf<String>()
+                val clash = mutableListOf<String>()
+                val malformed = mutableListOf<String>()
+                for (line in rawLines) {
+                    val cut = line.indexOfFirst { it == '|' || it == '｜' }
+                    if (cut <= 0) {
+                        malformed += line
+                        continue
+                    }
+                    val title = line.substring(0, cut).trim().removePrefix("* ").trim()
+                    val n = byTitle[title]
+                    if (n == null) {
+                        unknown += title
+                        continue
+                    }
+                    for (part in line.substring(cut + 1).split('、', ',', '，', ';', '；', '/')) {
+                        val a = part.trim().trim('"', '\'')
+                        if (a.isEmpty()) continue
+                        // 与标题相同、或已经是它的别名：这次不用做，但不算错误
+                        if (a == n.title || n.aliases.any { it.equals(a, ignoreCase = true) }) continue
+                        if (picked[n.title].orEmpty().any { it.equals(a, ignoreCase = true) }) continue
+                        if (a.length < 2) {
+                            short += "「$a」（$title）"
+                            continue
+                        }
+                        val owners = claims[a.lowercase()].orEmpty()
+                        if (owners.any { it != n.title }) {
+                            clash += "「$a」已被 ${owners.joinToString("、")} 占用"
+                            continue
+                        }
+                        picked.getOrPut(n.title) { mutableListOf() }.add(a)
+                        claims.getOrPut(a.lowercase()) { mutableSetOf() }.add(n.title)
+                    }
+                }
+                if (picked.isEmpty()) {
+                    return ProposalResult.Bad(
+                        buildString {
+                            append("这批别名一个都用不上。")
+                            if (malformed.isNotEmpty()) append("格式不对：").append(malformed.take(3).joinToString("；")).append("。")
+                            if (unknown.isNotEmpty()) append("库里没有：").append(unknown.joinToString("、")).append("。")
+                            if (short.isNotEmpty()) append("太短（至少 2 个字）：").append(short.joinToString("、")).append("。")
+                            if (clash.isNotEmpty()) append(clash.joinToString("；")).append("。")
+                            append("先 alias.list(full=1) 读一遍标题，再按「标题|别名」重写。")
+                        },
+                    )
+                }
+                val detail = buildString {
+                    picked.forEach { (t, list) ->
+                        val cur = byTitle[t]?.aliases.orEmpty().filter { it.isNotBlank() }
+                        append("· ").append(t).append("：").append(list.joinToString("、"))
+                        if (cur.isNotEmpty()) append("（现有：").append(cur.joinToString("、")).append("）")
+                        append('\n')
+                    }
+                    append("别名只影响检索与文字里的隐式提及，不改节点标题。")
+                    val skipped = buildList {
+                        if (unknown.isNotEmpty()) add("库里没有 " + unknown.joinToString("、"))
+                        if (short.isNotEmpty()) add("太短 " + short.joinToString("、"))
+                        if (clash.isNotEmpty()) add(clash.joinToString("；"))
+                        if (malformed.isNotEmpty()) add("格式不对 " + malformed.size + " 行")
+                    }
+                    if (skipped.isNotEmpty()) append("\n已略过：").append(skipped.joinToString("；"))
+                }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name,
+                        title = "别名 · ${picked.size} 个节点",
+                        headline = "给 ${picked.size} 个节点补别名",
+                        detail = detail,
+                        args = args + mapOf(
+                            "entries" to picked.entries.joinToString("\n") { (t, l) ->
+                                t + "|" + l.joinToString("、")
+                            },
+                        ),
+                        why = why,
+                    ),
+                )
+            }
+
             else -> ProposalResult.Bad("未知工具「$name」。可用写工具：${WRITE.joinToString(" / ")}")
         }
     }
@@ -1090,6 +1234,12 @@ object AgentTools {
         "goal.add" -> "加进目标「${args["title"].orEmpty()}」"
         "goal.remove" -> "移出目标「${args["title"].orEmpty()}」"
         "goal.batch" -> "补 ${args["titles"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点进目标"
+        "alias.list" -> if (args["full"]?.let { it == "1" || it.equals("true", true) } == true) {
+            "读缺别名清单"
+        } else {
+            "看别名覆盖"
+        }
+        "alias.set" -> "给 ${args["entries"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点补别名"
         else -> name
     }
 

@@ -445,6 +445,9 @@ object CoreOps {
     @Serializable
     private data class ImportReply(val ok: Boolean = false, val kind: String = "", val title: String = "")
 
+    @Serializable
+    private data class AliasReply(val ok: Boolean = false, val aliases: List<String> = emptyList())
+
     /**
      * 替换一条陈述。内核报错时文件未被修改（writeback 是「读-改-写」，出错在写之前），
      * 所以失败可以放心抛给界面——不会出现「改了一半」。
@@ -548,6 +551,20 @@ object CoreOps {
         val r = decode<ImportReply>(call(dir, "import_node", args, "导入节点"), "导入节点")
         if (!r.ok) throw IllegalStateException("导入失败（${r.kind}）")
         return r.title
+    }
+
+    /**
+     * 给节点补别名（S203），返回写盘后的**完整**别名表。
+     *
+     * 并集语义在内核：只增不减。别名的另一个来源是改名时自动收进来的旧名（D20），
+     * 覆盖语义会把那批静默删掉，所以这里不提供「设置成这几个」。
+     */
+    fun nodeSetAliases(dir: File, title: String, aliases: List<String>): List<String> {
+        val arr = aliases.joinToString(",") { "\"${esc(it)}\"" }
+        val args = "{\"title\":\"${esc(title)}\",\"aliases\":[$arr]}"
+        val r = decode<AliasReply>(call(dir, "aliases_set", args, "补别名"), "补别名")
+        if (!r.ok) throw IllegalStateException("补别名失败")
+        return r.aliases
     }
 
     /** 细颗粒评分（陈述/边）。内核回完整 srs，不是只有 due。 */

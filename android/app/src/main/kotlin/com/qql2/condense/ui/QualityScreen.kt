@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,7 +53,11 @@ import kotlinx.coroutines.withContext
 @Composable
 fun QualityScreen(
     nodesDir: java.io.File,
+    /** 整库节点（S203）：别名覆盖要从这里数，缺别名清单也来自这里 */
+    nodes: List<com.qql2.condense.data.CondenseNode> = emptyList(),
     onOpenNode: (String) -> Unit,
+    /** 「让 Agent 补别名」：带去 Agent 页并当场开跑（S203） */
+    onAskAgent: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -59,6 +65,7 @@ fun QualityScreen(
     var generatedAt by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableStateOf(0) }
+    val alias = remember(nodes) { com.qql2.condense.data.AliasCoverage.of(nodes) }
     // 进场窗口（S29）：和复习列表同一条规矩——只给第一屏，划进来的一律直接出现。
     var settled by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -111,17 +118,26 @@ fun QualityScreen(
 
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Sp.screen)) {
         val list = items
-        when {
-            list == null -> Text("读取中…", style = Ty.caption())
-            list.isEmpty() -> EmptyProposals()
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(Sp.sm)) {
-                item {
-                    Text(
-                        "${list.size} 条待裁决" + (generatedAt?.let { " · 比对于 $it" } ?: ""),
-                        style = Ty.caption(),
-                    )
-                }
-                itemsIndexed(list, key = { _, p -> p.id }) { i, p ->
+        // 别名是这一页的**常驻**内容（S203），不跟着提案的加载/空态消失：
+        // 「这个库有没有别名的习惯」跟「今天有没有待裁决提案」是两件独立的事。
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(Sp.sm)) {
+            item {
+                AliasCard(
+                    summary = alias,
+                    onAskAgent = onAskAgent,
+                )
+            }
+            when {
+                list == null -> item { Text("读取中…", style = Ty.caption()) }
+                list.isEmpty() -> item { EmptyProposals() }
+                else -> {
+                    item {
+                        Text(
+                            "${list.size} 条待裁决" + (generatedAt?.let { " · 比对于 $it" } ?: ""),
+                            style = Ty.caption(),
+                        )
+                    }
+                    itemsIndexed(list, key = { _, p -> p.id }) { i, p ->
                     ProposalCard(
                         p = p,
                         onOpenNode = onOpenNode,
@@ -141,8 +157,9 @@ fun QualityScreen(
                             }
                         },
                     )
+                    }
+                    item { Spacer(Modifier.height(Sp.xl)) }
                 }
-                item { Spacer(Modifier.height(Sp.xl)) }
             }
         }
         }
@@ -157,6 +174,57 @@ fun QualityScreen(
                 horizontalArrangement = if (hand.isLeft) Arrangement.Start else Arrangement.End,
             ) {
                 ActionPill(text = "重新读取", onClick = { tick++ })
+            }
+        }
+    }
+}
+
+/**
+ * 别名覆盖卡（S203）。
+ *
+ * 放在质检台最上面而不是塞进「更多」：它是这一页唯一一个**可以直接动手**的质量项
+ * （提案只能逐条裁决）。缺得多的时候，用户第一眼该看到的是「还有 40 个节点没有被叫法」，
+ * 而不是「今天没有待裁决提案」。
+ */
+@Composable
+private fun AliasCard(
+    summary: com.qql2.condense.data.AliasCoverage.Summary,
+    onAskAgent: (String) -> Unit,
+) {
+    SectionCard(
+        title = "别名覆盖",
+        subtitle = "${summary.covered} / ${summary.total} 个节点有别名",
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            when {
+                summary.total == 0 -> Text("这个库还没有节点", style = Ty.caption())
+                summary.missing.isEmpty() -> Text("全部节点都有别名", style = Ty.caption())
+                else -> {
+                    // 一行铺开而不是每个节点一个 48dp 的按钮：12 个缺口会把整页顶满，
+                    // 「建议补别名」的按钮反而被挤到屏幕外。要看某一个，用下面的按钮去 Agent，
+                    // 那里有完整清单，也能直接在卡上确认。
+                    Text(
+                        "缺别名：" + summary.missing.take(10).joinToString("、") +
+                            if (summary.missing.size > 10) "…" else "",
+                        style = Ty.caption(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ActionPill(
+                        text = "让 Agent 补 ${summary.missing.size} 个别名",
+                        tone = PillTone.PRIMARY,
+                        onClick = { onAskAgent(com.qql2.condense.data.AliasCoverage.agentTask(summary.missing.size)) },
+                    )
+                }
+            }
+            if (summary.samples.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text("已有别名", style = Ty.caption())
+                summary.samples.forEach { (title, aliases) ->
+                    Text("$title · $aliases", style = Ty.caption())
+                }
+                if (summary.covered > summary.samples.size) {
+                    Text("…共 ${summary.covered} 个", style = Ty.caption())
+                }
             }
         }
     }

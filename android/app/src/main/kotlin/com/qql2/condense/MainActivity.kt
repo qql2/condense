@@ -524,6 +524,9 @@ private fun AppRoot(
      */
     var agentPrefill by remember { mutableStateOf<String?>(null) }
     var agentPrefillSeq by remember { mutableStateOf(0) }
+    // 这次交接要不要**当场开跑**（S203）：质检台的「让 Agent 补别名」是一次点击，
+    // 停成「输入框里有一句话，请再按发送」就白点了。节点对话那条交接仍然只预填。
+    var agentPrefillSend by remember { mutableStateOf(false) }
     // 左右滑动切 Tab：和顶部胶囊是**同一份状态**的两个入口。
     // 用 Pager 而不是自己写手势：跟手位移、边缘阻尼、快速滑动翻页这些都是它替我们做的。
     //
@@ -939,6 +942,7 @@ private fun AppRoot(
                             onHandoffToAgent = { title ->
                                 agentPrefill = "帮我管理节点「$title」：先用 node.read 读它，" +
                                     "再看有没有结构问题或和别的节点重复。"
+                                agentPrefillSend = false
                                 agentPrefillSeq++
                                 scope.launch {
                                     pager.animateScrollToPage(
@@ -1172,11 +1176,24 @@ private fun AppRoot(
                 )
                 Screen.QUALITY -> QualityScreen(
                     nodesDir = KnowledgeStore.nodesDir(context),
+                    nodes = snapshot?.nodes.orEmpty(),
                     // 与数据页同一个跳法：先记请求再切页，否则切过去时 BrainScreen
                     // 还没重组，请求会被丢掉。
                     onOpenNode = { title ->
                         brainFocus = title
                         screen = Screen.BRAIN
+                    },
+                    // 质检台 → Agent（S203）：带任务过去并当场开跑。
+                    // 先写请求再切页，和上面两条交接同一条纪律。
+                    onAskAgent = { task ->
+                        agentPrefill = task
+                        agentPrefillSend = true
+                        agentPrefillSeq++
+                        scope.launch {
+                            pager.animateScrollToPage(
+                                visibleScreens.indexOf(Screen.AGENT).coerceAtLeast(0),
+                            )
+                        }
                     },
                 )
                 // Agent 工作台（S120）。它拿的是**同一份内存快照**：
@@ -1191,6 +1208,7 @@ private fun AppRoot(
                     onReload = { reload() },
                     prefill = agentPrefill,
                     prefillSeq = agentPrefillSeq,
+                    prefillSend = agentPrefillSend,
                     // 历史里的节点对话 → 回脑图，**并把抽屉开到「对话」屏**。
                     // 只定位不开抽屉的话，用户点了一段对话却只看到一个选中的节点，会以为点错了。
                     onOpenNodeChat = { title ->

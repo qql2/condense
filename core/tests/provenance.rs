@@ -404,6 +404,32 @@ fn 导入走内核_留痕且拒绝同名() {
 }
 
 #[test]
+fn 补别名是并集_跳过标题重复与空串_且幂等不记假账() {
+    let dir = tmp("alias");
+    let md = write_node(&legacy_node()).unwrap();
+    import_node(&dir, &md, "你").unwrap();
+
+    let got = writeback::set_aliases(
+        &dir,
+        "老节点",
+        &["旧称".to_string(), "老节点".to_string(), "旧称".to_string(), "  ".to_string()],
+        "你",
+    )
+    .unwrap();
+    assert_eq!(got, vec!["旧称".to_string()]);
+    let n = load(&dir, "老节点");
+    assert_eq!(n.aliases, vec!["旧称".to_string()]);
+    assert_eq!(n.built.last().unwrap().via, "alias");
+
+    // 重复提交同一批：别名不变，**不再记一笔账**（否则构建历史里全是空动作）
+    let before = n.built.len();
+    let again = writeback::set_aliases(&dir, "老节点", &["旧称".to_string()], "你").unwrap();
+    assert_eq!(again, vec!["旧称".to_string()]);
+    assert_eq!(load(&dir, "老节点").built.len(), before);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn 口述落款用调用方的by_不再硬编码user() {
     let dir = seed("speak-by", "口述落款");
     let _u = writeback::actor_scope(Actor::User);
@@ -441,6 +467,7 @@ fn via受控清单无重复且覆盖已知动作() {
         "rename",
         "rename_cascade",
         "import_node",
+        "alias",
         "sync_merge",
         "revoke_source",
         "revoke_edges",

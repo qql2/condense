@@ -20,9 +20,10 @@ import org.junit.Test
  */
 class GoalToolsTest {
 
-    private fun node(title: String, stmts: Int) = CondenseNode(
+    private fun node(title: String, stmts: Int, aliases: List<String> = emptyList()) = CondenseNode(
         title = title,
         status = NodeStatus.FORMAL,
+        aliases = aliases,
         statements = (1..stmts).map { Statement("$title 的第 $it 条", "$title-s$it") },
         footnotes = emptyList(),
     )
@@ -299,6 +300,81 @@ class GoalToolsTest {
         // 别的提案不受影响（它们没有勾选区）
         val other = AgentProposal(op = "stmt.delete", args = mapOf("title" to "甲"))
         assertEquals(other, AgentOps.withSelection(other, listOf("乙")))
+    }
+
+    /* ─────────── S203：别名覆盖 / 补别名 ─────────── */
+
+    @Test
+    fun `别名覆盖默认只给数量_不把清单塞进上下文`() {
+        val nodes = listOf(node("甲", 1, aliases = listOf("甲A")), node("乙", 1), node("丙", 1))
+        val out = AgentTools.runRead("alias.list", emptyMap(), nodes)!!
+        assertTrue("要报覆盖（实际：$out）", out.contains("1/3"))
+        assertTrue("要报缺几个", out.contains("缺 2 个"))
+        assertTrue("默认档不该列标题（实际：$out）", !out.contains("- 乙"))
+        assertTrue("要指向 full=1", out.contains("full=1"))
+    }
+
+    @Test
+    fun `别名覆盖 full 给缺别名清单_已覆盖的不列`() {
+        val nodes = listOf(node("甲", 1, aliases = listOf("甲A")), node("乙", 1), node("丙", 1))
+        val out = AgentTools.runRead("alias.list", mapOf("full" to "1"), nodes)!!
+        assertTrue("要列缺的（实际：$out）", out.contains("- 乙") && out.contains("- 丙"))
+        assertTrue("已覆盖的不该在缺别名清单里", !out.contains("- 甲"))
+        assertTrue("要指向 alias.set", out.contains("alias.set"))
+    }
+
+    @Test
+    fun `别名提案把条目规范化_并把已有别名写在卡上`() {
+        val nodes = listOf(node("甲", 2, aliases = listOf("甲A")), node("乙", 1))
+        val ok = AgentTools.proposal(
+            "alias.set",
+            mapOf("entries" to "乙|乙B、乙C\n甲|甲D"),
+            "用户要给节点补别名",
+            nodes,
+        )
+        val p = (ok as AgentTools.ProposalResult.Ok).proposal
+        assertEquals("乙|乙B、乙C\n甲|甲D", p.args["entries"])
+        assertTrue("要写清补哪些（实际：${p.detail}）", p.detail.contains("乙B") && p.detail.contains("甲D"))
+        assertTrue("现有别名要显示", p.detail.contains("现有：甲A"))
+        assertTrue("标题要有数量（实际：${p.headline}）", p.headline.contains("2 个节点"))
+    }
+
+    @Test
+    fun `别名撞到别的节点标题时拒掉那一条_其余照常`() {
+        val nodes = listOf(node("甲", 1), node("乙乙", 1))
+        val ok = AgentTools.proposal(
+            "alias.set",
+            mapOf("entries" to "甲|乙乙\n甲|甲甲"),
+            "",
+            nodes,
+        )
+        val p = (ok as AgentTools.ProposalResult.Ok).proposal
+        assertEquals("撞名的乙乙不能进提案", "甲|甲甲", p.args["entries"])
+        assertTrue("要说清为什么略过（实际：${p.detail}）", p.detail.contains("已被 乙乙 占用"))
+    }
+
+    @Test
+    fun `别名太短与不存在的标题都拒_给出可执行的下一步`() {
+        val nodes = listOf(node("甲", 1))
+        val bad = AgentTools.proposal(
+            "alias.set",
+            mapOf("entries" to "甲|A\n不存在|bb"),
+            "",
+            nodes,
+        )
+        val msg = (bad as AgentTools.ProposalResult.Bad).reason
+        assertTrue("要说太短（实际：$msg）", msg.contains("至少 2 个字"))
+        assertTrue("要说库里没有（实际：$msg）", msg.contains("不存在"))
+        assertTrue("要让他回读清单（实际：$msg）", msg.contains("alias.list(full=1)"))
+    }
+
+    @Test
+    fun `目录写明别名的口径`() {
+        val cat = AgentTools.catalog()
+        assertTrue("要列 alias.set（实际：$cat）", cat.contains("alias.set"))
+        assertTrue("要列 alias.list", cat.contains("alias.list"))
+        assertTrue("要写至少 2 个字（实际：$cat）", cat.contains("至少 2 个字"))
+        assertTrue("要写不能和别的节点撞", cat.contains("不能和别的节点标题"))
     }
 
     @Test

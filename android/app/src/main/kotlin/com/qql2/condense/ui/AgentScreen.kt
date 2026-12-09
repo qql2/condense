@@ -125,6 +125,11 @@ fun AgentScreen(
     prefill: String? = null,
     /** 每次交接自增：同一个节点连点两次也能触发（值没变就不会重组）。 */
     prefillSeq: Int = 0,
+    /**
+     * 交接后是否**当场开跑**（S203）。默认 false = 只预填。
+     * 质检台「让 Agent 补别名」是一次点击，停成「输入框里有字，请再按发送」就白点了。
+     */
+    prefillSend: Boolean = false,
     /** 「对话」Tab 里点某段节点记录 → 去脑图看那个节点（S173）。默认什么都不做。 */
     onOpenNodeChat: (String) -> Unit = {},
 ) {
@@ -476,6 +481,16 @@ fun AgentScreen(
             } finally {
                 busy = false
             }
+        }
+    }
+
+    // 预填 + 自动开跑（S203）。放在 run 定义**之后**：复用同一个入口，
+    // 另写一条「自动发送」的链路会分叉（引用条、计划模式、会话建档都会漏）。
+    // 先清输入框再跑，和点发送按钮的动作完全一致。
+    LaunchedEffect(prefillSeq) {
+        if (prefillSend && prefillSeq > 0 && !prefill.isNullOrBlank() && !busy) {
+            draft = ""
+            run(prefill, planOnly = false)
         }
     }
 

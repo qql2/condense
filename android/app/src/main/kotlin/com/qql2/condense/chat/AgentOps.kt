@@ -26,6 +26,9 @@ object AgentOps {
      */
     const val GOAL_BATCH = "goal.batch"
 
+    /** 一批补别名（S203）。见 [GOAL_BATCH] 同款理由：卡与执行必须认同一个字符串。 */
+    const val ALIAS_SET = "alias.set"
+
     data class Applied(val ok: Boolean, val note: String, val needsReload: Boolean = true)
 
     // S129：走到这一层的提案都是「用户已确认的 AI 提案」。内核把这些改动记成 actor=ai，
@@ -171,6 +174,44 @@ object AgentOps {
                                     append(" · 跳过 ").append(r.skipped.size).append(" 个：")
                                     append(r.skipped.joinToString("；") { "${it.title}（${it.why}）" })
                                 }
+                            },
+                        )
+                    }
+                }
+            }
+
+            ALIAS_SET -> {
+                val entries = proposal.args["entries"].orEmpty()
+                    .replace("\r", "")
+                    .split('\n')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .mapNotNull { line ->
+                        val cut = line.indexOfFirst { it == '|' || it == '｜' }
+                        if (cut <= 0) null else line.substring(0, cut).trim() to
+                            line.substring(cut + 1).split('、', ',', '，', ';', '；', '/')
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                    }
+                    .filter { it.second.isNotEmpty() }
+                if (entries.isEmpty()) {
+                    Applied(false, "没有可写的别名", needsReload = false)
+                } else {
+                    val done = mutableListOf<String>()
+                    val bad = mutableListOf<String>()
+                    for ((title, aliases) in entries) {
+                        runCatching { CoreOps.nodeSetAliases(nodesDir, title, aliases) }
+                            .onSuccess { done += "$title（${aliases.joinToString("、")}）" }
+                            .onFailure { bad += "$title：${it.message ?: "写入失败"}" }
+                    }
+                    if (done.isEmpty()) {
+                        Applied(false, "一个都没写成：" + bad.joinToString("；"))
+                    } else {
+                        Applied(
+                            true,
+                            buildString {
+                                append("已补别名：").append(done.joinToString("；"))
+                                if (bad.isNotEmpty()) append(" · 失败：").append(bad.joinToString("；"))
                             },
                         )
                     }
