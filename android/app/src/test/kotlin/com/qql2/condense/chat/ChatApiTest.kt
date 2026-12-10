@@ -18,6 +18,21 @@ import org.junit.Test
  */
 class ChatApiTest {
 
+    /**
+     * S211：一帧都没收到（连接层秒断）时预算更宽。
+     *
+     * 依据是真机台账：31 次 `BAD_RECORD_MAC` / 15 次成功，失败全部在 0.5–2.1 秒内返回。
+     * 那种失败再试一次的成本是 1 秒，而放弃的成本是整篇归零——所以多给两次。
+     * 收到过帧的情况**不动**（S164）：重发等于把已付的推理再买一遍。
+     */
+    @Test
+    fun `零帧失败给满预算，收到过帧只给一次`() {
+        val api = ChatApi("http://127.0.0.1:1/v1/chat/completions", "k", "m")
+        assertEquals(3, api.retryBudget(0))
+        assertEquals(1, api.retryBudget(1))
+        assertEquals(1, api.retryBudget(672))
+    }
+
     private var server: HttpServer? = null
     private val lastBody = AtomicReference<String>("")
     private val lastAuth = AtomicReference<String>("")

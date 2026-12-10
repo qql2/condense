@@ -122,7 +122,7 @@
 </h1>
 
 <div class="meta">
-  <div>时间锚点：截至 <b>2026-12-10 22:20</b>；抓取日期：<b>2026-12-10</b></div>
+  <div>时间锚点：截至 <b>2026-12-10 22:55</b>；抓取日期：<b>2026-12-10</b></div>
   <div>检索关键词：<b>Android 15 dataSync 前台服务 6 小时超时、cached apps freezer、am_app_frozen、ApplicationExitInfo、dumpsys deviceidle whitelist、vivo 后台高耗电、OriginOS 冻结、微信 Android 后台保活、QQ 保活、网易云音乐 前台服务、Android 保活 2025 有效性、WorkManager 兜底</b></div>
 </div>
 
@@ -138,6 +138,7 @@
   <a href="#l2">第二手 · 辩证结论</a>
   <a href="#l3">第三手 · 关注点</a>
   <a href="#wl">白名单更正</a>
+  <a href="#dev">主力机实验</a>
   <a href="#fix">改造清单</a>
   <a href="#caliber">口径</a>
 </div>
@@ -862,9 +863,116 @@ adb shell dumpsys deviceidle whitelist | grep clash</p>
 </section>
 
 <!-- ================= 改造清单 ================= -->
+<!-- ================= 追加：主力机受控实验 ================= -->
+<section class="pt" id="dev">
+  <div class="sec-h"><h3>受控实验 · 主力机上真正跑了一遍（2026-12-10 22:29–22:39）</h3><em>把「推断」换成「直读内核」</em></div>
+  <p class="note">
+    前几节全是只读日志反推。这一节是**在主力机上真做实验**：开一次长提取 → 按 HOME → 每 3 秒采三路信号 → 回到前台看日志。
+    结论有一条是此前所有版本都写错的：<b>前台服务拦不住冻结</b>。
+  </p>
+
+  <details open>
+    <summary><span class="g-title">D1 · 前台服务在跑，进程照样被冻：cgroup.freeze = 1</span><span class="g-sub">已定论 · 当前有效 · 直读内核状态</span></summary>
+    <div class="body">
+      <p>提取正在进行（前台服务已就位、通知栏在刷字数）时按 HOME，<b>8 秒后</b>通知字数停住。此时在 adb 上直接读内核的冻结开关：</p>
+      <pre style="font:12px/1.7 var(--mono);background:var(--chip);padding:10px 12px;border-radius:6px;overflow-x:auto">adb shell cat /sys/fs/cgroup/uid_10620/pid_8673/cgroup.freeze
+→ 1                                                    ← 1 = 已冻结
+
+adb shell dumpsys activity processes | grep curProcState
+→ curProcState=4                                       ← 4 = FOREGROUND_SERVICE
+
+adb shell cat /proc/8673/oom_score_adj → 200           ← 前台服务档位，不是 cached
+adb shell dumpsys activity | grep 'Apps frozen' → 34    ← 本机冻着 34 个进程</pre>
+      <p><b>三条同时成立</b>：前台服务在（procState=4）、没进 cached 档（oom=200）、进程被冻（freeze=1）。所以<b>「挂个前台服务就能在后台跑」在这台机上是假的</b>——vivo 的冻结器不看这个。</p>
+      <p class="note"><code>am_app_frozen</code> 事件<b>没有</b>记录这次冻结（事件缓冲已清空后实验）。也就是说：看 `logcat -b events` 判断「有没有被冻」会漏。要直读 <code>cgroup.freeze</code>，这是这本账里唯一不会骗人的字段。</p>
+    </div>
+  </details>
+
+  <details open>
+    <summary><span class="g-title">D2 · 冻结的同时，TCP 连接被收走；解冻瞬间才报超时</span><span class="g-sub">已定论 · 当前有效</span></summary>
+    <div class="body">
+      <p>冻结期间查这张网络命名空间里属于本应用（uid 10620）的 socket：</p>
+      <pre style="font:12px/1.7 var(--mono);background:var(--chip);padding:10px 12px;border-radius:6px;overflow-x:auto">/proc/net/tcp 里 uid=10620 的条目：0 条      ← 连接已经没了
+同时全局还有其他应用 20+ 条 ESTABLISHED     ← 不是断网，是只掐了我们</pre>
+      <p>回到前台（22:38:05）的第一条日志，是那条连接自己报的死讯：</p>
+      <pre style="font:12px/1.7 var(--mono);background:var(--chip);padding:10px 12px;border-radius:6px;overflow-x:auto">22:38:05.204 chat #1 等回复 540946ms 已发16218B 帧=1280 SocketTimeoutException: timeout</pre>
+      <p><b>540946 ms ≈ 541 秒</b>，正好等于「冻结的 8 分半 + 冻结前那几秒」。这不是「等满 120 秒才超时」，是<b>解冻的第一刻就发现连接早死了</b>——定时器在冻结期间根本没跑。用户看到的是：切后台 → 通知栏一动不动 → 切回来 → 立刻报错。</p>
+      <p class="note">与 AOSP 文档一致：若某应用所有进程被冻结，系统会终止它持有的活跃 TCP socket。这里补上了<b>实测证据</b>，不再只是引文档。</p>
+    </div>
+  </details>
+
+  <details open>
+    <summary><span class="g-title">D3 · 冻了 9 分钟，一分进展都没有；恢复后立刻撞上第二类故障</span><span class="g-sub">已定论 · 当前有效</span></summary>
+    <div class="body">
+      <p>22:29:30 按 HOME → 22:38:05 回前台，<b>8 分 35 秒</b>。这期间通知文案一直是同一句：</p>
+      <pre style="font:12px/1.7 var(--mono);background:var(--chip);padding:10px 12px;border-radius:6px;overflow-x:auto">22:29:38 … 22:37:36   每 3 秒采样，共 126 个点，思考字数恒为 7830</pre>
+      <p>回到前台后应用按断点续跑（这套机制是好的），但连续两次新连接都被网关打回：</p>
+      <pre style="font:12px/1.7 var(--mono);background:var(--chip);padding:10px 12px;border-radius:6px;overflow-x:auto">22:38:06.895 chat #1 等回复 626ms SSLProtocolException: BAD_RECORD_MAC
+22:38:06.896 chat 第 2 次尝试（重试上限 1）
+22:39:03.275 分段结果：完成 0/7 段 · 第 1 / 7.2 段没跑完
+22:39:03.440 extract 完成：失败 1</pre>
+      <p><b>两件事叠在一起才导致整篇归零</b>：冻结吃掉这一段的所有进展，恢复时那一次重试又正好落在网关 50% 的 TLS 失败里。只修一件都不够。</p>
+    </div>
+  </details>
+
+  <details open>
+    <summary><span class="g-title">D4 · 网关 TLS 失败的准确账：31 次失败 / 15 次成功，全在 2 秒内返回</span><span class="g-sub">已定论（计数）· 需限定（成因）</span></summary>
+    <div class="body">
+      <div class="lgrid">
+        <div class="x"><b>31</b><span>BAD_RECORD_MAC</span></div>
+        <div class="p"><b>15</b><span>HTTP 200 完成</span></div>
+        <div><b>6</b><span>SocketTimeout</span></div>
+        <div><b>11</b><span>失败发生在第 1 次尝试</span></div>
+        <div><b>7</b><span>失败发生在第 2 次尝试</span></div>
+        <div class="w"><b>1</b><span>旧的重试上限</span></div>
+      </div>
+      <p>单次尝试成功率约 <b>33%</b>（15 / 46）。旧策略只给 1 次重试 → 两次都失败的概率约 <b>45%</b>，那就是 D3 里「只跑完 0/7 段」。这类失败每次只花 0.5–2.1 秒，<b>多试两次的代价是一秒，放弃的代价是整篇</b>。</p>
+      <p class="note">成因仍未分离（是 TLS 会话复用、还是边缘节点、还是中间设备改包），所以判「需限定」。但「多试两次」这个动作不依赖成因判断。</p>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">D5 · 实验口径（可复制）</span><span class="g-sub">方法记录</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li>触发：<code>adb shell monkey -p com.qql2.condense -c android.intent.category.LAUNCHER 1</code>（App 无 intent 入口，选库选料只能手工点一次；启动会自动续跑上次断点）。</li>
+        <li>切后台：<code>adb shell input keyevent KEYCODE_HOME</code>，并先 <code>logcat -b events -c</code> 清缓冲。</li>
+        <li>采样：<code>android/scripts/bg-freeze-probe.sh</code> 每 3 秒读一次通知文案 + <code>oom_score_adj</code>；另起一路每 5 秒读 <code>/proc/net/tcp</code> 与 <code>cgroup.freeze</code>。</li>
+        <li>回前台：<code>adb shell am start -n com.qql2.condense/.MainActivity</code>，随后 <code>diff</code> 两次 <code>run-as cat files/diag.log</code> 取新增行。</li>
+        <li>判定闭环：<code>cgroup.freeze=1</code> 与 <code>SocketTimeoutException 540946ms</code> 两条互证，不需要推断。</li>
+      </ul>
+      <p class="note">局限：只跑了 1 次长提取（1 篇 / 7 段），样本 n=1；冻结延迟是「8 秒内」不是精确值（采样间隔 3 秒）。</p>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">D6 · 这一节推翻了什么</span><span class="g-sub">更正记录</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li><b>推翻「FGS 能保后台」：</b>procState=4 与 freeze=1 同时成立。原来改造清单里「dataSync → specialUse 换类型求豁免」这条，<b>收益从「中」直接归零</b>——换类型不改变冻结判定。</li>
+        <li><b>补上 S206 挂着的「未解」：</b>「FGS 期间到底有没有被冻」现在有答案：<b>被冻</b>，且 <code>am_app_frozen</code> 不记录，只能直读 cgroup。</li>
+        <li><b>确认既有判断：</b>S164 的「等回到前台」门没错，但它不是中断的原因——真凶是冻结，门只是把「恢复不了」变成了「等 10 分钟再放弃」。</li>
+        <li><b>新增可做项：</b>零帧网络失败的重试预算（见清单第 0 条，已实现）。</li>
+      </ul>
+    </div>
+  </details>
+</section>
+
 <section class="pt" id="fix">
   <div class="sec-h"><h3>改造清单 · 按投入产出排序</h3><em>1–5 可做 · 6 不做</em></div>
   <p class="note">每条注明依据的结论编号；都在现有代码结构里改，不引入新依赖。<b>顺序在 2026-12-10 补测后调整过</b>：先做「冻结无害化」，再做「求豁免」。</p>
+
+  <details open>
+    <summary><span class="g-title">0 · 零帧网络失败多给两次重试（投入 极小 / 收益 大）· 已实现</span><span class="g-sub">依据 D3、D4</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li class="do"><b>改了什么：</b><code>ChatApi</code> 的重试预算分两档——<b>一帧都没收到</b>（连接层秒断）允许 3 次尝试；<b>收到过帧</b>仍只 1 次（S164 的判据不能动，重发等于把已付的推理再买一遍）。</li>
+        <li>退避改成 1.5s / 3s / 6s 递增：连续秒断的连接再秒连一次，大概率落在同一台坏节点上。</li>
+        <li>判断依据是账：失败全在 0.5–2.1 秒返回，单次成功率 33%；两次都失败的概率 45%，而 4 次都失败只有约 20%（按独立事件粗估，未做精确置信区间）。</li>
+        <li>测试：<code>ChatApiTest.retryBudget</code> 三例（0 帧 → 3、1 帧 → 1、672 帧 → 1）；全量 705 例绿。</li>
+      </ul>
+    </div>
+  </details>
 
   <details>
     <summary><span class="g-title">1 · 白名单体检常驻可见（投入 小 / 收益 中）</span><span class="g-sub">依据 W1、W3（原 K4 已降级）</span></summary>
@@ -891,12 +999,13 @@ adb shell dumpsys deviceidle whitelist | grep clash</p>
   </details>
 
   <details>
-    <summary><span class="g-title">3 · 前台服务类型 dataSync → specialUse（投入 中 / 收益 中）</span><span class="g-sub">依据 E15、E16、K4</span></summary>
+    <summary><span class="g-title">3 · 前台服务类型 dataSync → specialUse（投入 中 / 收益 小）</span><span class="g-sub">依据 E15、E16、D1（收益下调）</span></summary>
     <div class="body">
       <ul class="acts">
         <li>dataSync 在 Android 15 有 6 小时/24h 上限，且语义是「同步」；本任务是本地长任务，用 <code>specialUse</code> 更贴，无运行时前置条件。</li>
         <li>清单加 <code>FOREGROUND_SERVICE_SPECIAL_USE</code> 权限与 <code>&lt;property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="…"/&gt;</code> 用例说明；<code>startForeground()</code> 传 <code>FOREGROUND_SERVICE_TYPE_SPECIAL_USE</code>，API&lt;34 时回退 dataSync。</li>
         <li class="risk">风险：上架应用市场时需说明用例；自用/侧载无影响。改这一条<b>不</b>能解决冻结，只去掉类型层面的额外限制，别当成保活手段。</li>
+        <li class="risk"><b>2026-12-10 实验后下调收益：</b>D1 实测 procState=4（前台服务）与 <code>cgroup.freeze=1</code> 同时成立——换类型改变不了冻结判定。这一条只剩「避开 Android 15 的 6 小时/24h 限额」这点用处。</li>
       </ul>
     </div>
   </details>

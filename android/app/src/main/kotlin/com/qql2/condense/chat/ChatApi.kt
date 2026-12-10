@@ -253,6 +253,20 @@ class ChatApi(
 
     /** 网络层失败最多再试 1 次（见 [post]）。 */
     private val maxRetry = 1
+
+    /**
+     * **一帧都没收到**的失败，多给几次机会（S211）。
+     *
+     * 真机台账（主力机 diag.log，31 次失败 / 15 次成功）里，失败几乎全是
+     * `SSLProtocolException: BAD_RECORD_MAC`，而且都在 0.5–2.1 秒内就断——
+     * 那是**连接没建起来**，不是模型慢。这类失败每次只花不到 1 秒，
+     * 多试两次的代价远小于「整篇归零」：实测 1 次重试后仍失败的概率约 45%，
+     * 两次连续失败就撞上「只跑完 0/7 段」。
+     *
+     * 只在 [ChatResult.Fail.receivedFrames] == 0 时生效：收到过帧说明连接跑起来过，
+     * 再发一遍等于重复购买同一段失败（S164 的判据），不给额外预算。
+     */
+    private val maxFastRetry = 2
     private val retryBackoffMs = 1_500L
 
     /**
@@ -314,6 +328,15 @@ class ChatApi(
      * 对话 / Agent 不受影响（[stopOnPartial]=false）：它们没有断点续跑，
      * 半截的工具调用协议本来也只能重来。
      */
+    /**
+     * 这条请求最多允许几次尝试（S211）。
+     *
+     * 分两档的理由见 [maxFastRetry]：一帧没收到 = 连接层就断了（秒断、免费），
+     * 值得多试；收到过帧 = 已经付过钱，重发只是再买一次同样的失败。
+     */
+    internal fun retryBudget(receivedFrames: Int): Int =
+        if (receivedFrames == 0) maxRetry + maxFastRetry else maxRetry
+
     internal fun shouldResendFromScratch(stopOnPartial: Boolean, fail: ChatResult.Fail): Boolean {
         if (!fail.retryable) return false
         if (!stopOnPartial) return true
@@ -360,10 +383,11 @@ class ChatApi(
         }
         Diagnostics.append(
             "chat 开始 host=$host body=${body.length}字 stream=$stream $thinkTag " +
-                "读超时=$effTimeout 重试上限=$maxRetry",
+                "读超时=$effTimeout 重试上限=$maxRetry(零帧可到 ${maxRetry + maxFastRetry})",
         )
         var last: ChatResult.Fail? = null
-        for (attempt in 0..maxRetry) {
+        var attempt = 0
+        while (true) {
             if (cancelled) {
                 return ChatResult.Fail(
                     when (cancelReason) {
@@ -374,7 +398,9 @@ class ChatApi(
             }
             if (attempt > 0) {
                 Diagnostics.append("chat 第 ${attempt + 1} 次尝试（上次：${last?.reason}）")
-                Thread.sleep(retryBackoffMs)
+                // 退避按次数递增（1.5s / 3s / 6s）：连续秒断的连接再秒连一次，
+                // 大概率落在同一台坏掉的边缘节点上。
+                Thread.sleep(retryBackoffMs * (1L shl (attempt - 1).coerceAtMost(2)))
             }
             when (val r = postOnce(body, timeoutMs, attempt, stream, onDelta)) {
                 is ChatResult.Ok -> return r
@@ -391,9 +417,15 @@ class ChatApi(
                     // 旧判据判定「没收到东西」，于是又发一遍；下一次还是同样被掐。
                     // 收到过帧说明连接跑起来过，断的是连接本身，重发只是再买一次同样的失败。
                     if (!shouldResendFromScratch(stopOnPartial, r)) return r
+                    // S211：预算分两档——收到过帧只多给 1 次；一帧没收到（连接层）
+                    // 多给 maxFastRetry 次。这类失败一秒就断，不占用户的时间。
+                    val budget = retryBudget(r.receivedFrames)
+                    attempt++
+                    if (attempt > budget) return r
                 }
             }
         }
+        @Suppress("UNREACHABLE_CODE")
         return last ?: ChatResult.Fail("请求失败（无详情）")
     }
 
