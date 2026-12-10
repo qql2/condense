@@ -59,7 +59,11 @@ APK="app/build/outputs/apk/debug/app-debug.apk"
 [ -f "$APK" ] || { echo "✗ 没找到 $APK"; read -n 1 -p "按任意键关闭…"; exit 1; }
 
 # 2) 找主力机：按型号认，不硬编码序列号（无线调试的端口每次都可能变）
-DEV="$(adb devices -l | awk '/model:V2408A|model:PD2408/ {print $1; exit}')"
+# S210：默认装主力机；要给测试机装就带 CONDENSE_DEV=<serial>。
+# 为什么要能指定：保活/冻结这类问题**只有特定机型才复现**，主力机（vivo 双冻结器）
+# 和测试机（realme，实测不冻结）跑出来的结论完全不同，两个都得能装。
+DEV="${CONDENSE_DEV:-}"
+[[ -z "$DEV" ]] && DEV="$(adb devices -l | awk '/model:V2408A|model:PD2408/ {print $1; exit}')"
 if [ -z "$DEV" ]; then
     # 主力机不在线时退回「唯一一台在线设备」：测试机也能用同一个脚本，
     # 省得为了换个机器去改脚本（多台在线就不猜，列出来让人自己决定）。
