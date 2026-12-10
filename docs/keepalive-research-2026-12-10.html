@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>凝结 · 后台中断根因与保活调研（2026-12-10）</title>
+<style>
+  :root{
+    --bg:#f7f6f3; --panel:#fff; --ink:#1c1b19; --sub:#5b5750; --line:#e2ded6;
+    --accent:#a8442b; --accent2:#2f6d6a; --chip:#efece5; --ok:#2f6d46; --warn:#8a6510; --bad:#a33;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#151412; --panel:#1d1c1a; --ink:#eceae4; --sub:#a39e94; --line:#33302b;
+      --accent:#e0836a; --accent2:#6fbdb6; --chip:#262421; --ok:#7bbf8e; --warn:#d9b45c; --bad:#e07b7b; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.62 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:1080px;margin:0 auto;padding:28px 20px 80px}
+  h1{font-size:26px;line-height:1.3;margin:0 0 6px;letter-spacing:.2px}
+  h1 small{display:block;font-size:13px;font-weight:400;color:var(--sub);margin-top:6px;letter-spacing:0}
+  .meta{font:13px/1.7 var(--mono);color:var(--sub);border-left:3px solid var(--accent);padding:8px 0 8px 12px;margin:14px 0 0}
+  .meta b{color:var(--ink);font-weight:600}
+  .kv{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .chip{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:3px 10px;font:12px/1.5 var(--mono);color:var(--sub)}
+  .chip.hi{color:var(--ink);border-color:var(--accent)}
+
+  /* 总账 */
+  .ledger{position:sticky;top:0;z-index:9;background:color-mix(in srgb,var(--bg) 92%,transparent);
+    backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:12px 0 10px;margin:22px 0 4px}
+  .ledger h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--sub);
+    margin:0 0 8px;font-weight:600}
+  .lgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+  .lgrid div{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+  .lgrid b{display:block;font:600 20px/1.2 var(--mono);letter-spacing:-.5px}
+  .lgrid span{font-size:11px;color:var(--sub)}
+  .lgrid .p b{color:var(--ok)} .lgrid .w b{color:var(--warn)} .lgrid .x b{color:var(--bad)}
+
+  section.pt{margin:34px 0 0}
+  .sec-h{display:flex;align-items:baseline;gap:10px;border-bottom:2px solid var(--ink);padding-bottom:6px}
+  .sec-h h3{font-size:17px;margin:0}
+  .sec-h em{font:12px/1 var(--mono);color:var(--sub);font-style:normal;margin-left:auto}
+  .note{font-size:13px;color:var(--sub);margin:10px 0 0}
+
+  details{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin:10px 0;overflow:hidden}
+  details[open]{border-color:color-mix(in srgb,var(--accent) 40%,var(--line))}
+  summary{cursor:pointer;padding:12px 14px;list-style:none;display:block;position:relative;padding-right:42px}
+  summary::-webkit-details-marker{display:none}
+  summary::after{content:"+";position:absolute;right:14px;top:11px;font:400 18px/1 var(--mono);color:var(--sub)}
+  details[open]>summary::after{content:"–"}
+  summary:hover{background:color-mix(in srgb,var(--chip) 60%,transparent)}
+  .g-title{font-weight:650;font-size:15.5px}
+  .g-sub{font-size:13px;color:var(--sub);margin-top:3px}
+  .lvl{min-height:0}
+  .body{padding:2px 14px 14px;border-top:1px solid var(--line)}
+
+  .tag{display:inline-block;font:11px/1.6 var(--mono);padding:1px 7px;border-radius:5px;border:1px solid;
+    vertical-align:1px;margin-left:6px;white-space:nowrap}
+  .t-firm{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--line))}
+  .t-edge{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}
+  .t-open{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}
+  .t-cur{color:var(--accent2);border-color:color-mix(in srgb,var(--accent2) 45%,var(--line))}
+  .t-lim{color:var(--sub);border-color:var(--line)}
+  .t-exp{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 40%,var(--line));text-decoration:line-through}
+
+  .claim{margin:14px 0 0;padding:0}
+  .claim>summary{padding:10px 12px 10px 0;border-top:1px dashed var(--line);padding-right:34px}
+  .claim>.body{padding:0 0 12px;border-top:0}
+  .stmt{font-weight:600;font-size:14.5px;line-height:1.55;display:block;margin-bottom:6px}
+  .metric{font:12px/1.9 var(--mono);color:var(--sub)}
+  .metric span{margin-right:14px;white-space:nowrap}
+  .bound{font-size:13.5px;margin:10px 0 0;padding:8px 11px;background:var(--chip);border-radius:7px;
+    border-left:3px solid var(--accent2)}
+  .cross{font-size:13.5px;margin:8px 0 0;color:var(--sub)}
+  .cross b{color:var(--ink)}
+
+  .ev{background:color-mix(in srgb,var(--chip) 55%,var(--panel));border:1px solid var(--line);border-radius:8px;
+    margin:8px 0 0;padding:0}
+  .ev>summary{padding:8px 12px;padding-right:34px;font-size:13px}
+  .ev>summary::after{top:7px;font-size:15px}
+  .ev .body{padding:0 12px 10px;border-top:1px dashed var(--line)}
+  .q{font-size:13.5px;line-height:1.66;margin:8px 0 0;white-space:pre-wrap;word-break:break-word}
+  .q.zh{font-family:inherit}
+  .q.en{font-family:var(--mono);font-size:12.5px;letter-spacing:-.1px}
+  .src{font:11.5px/1.85 var(--mono);color:var(--sub);margin-top:8px;border-top:1px solid var(--line);padding-top:6px}
+  .src b{color:var(--ink);font-weight:600}
+  .side{display:inline-block;font:11px/1.6 var(--mono);padding:0 6px;border-radius:4px;margin-right:6px}
+  .pro{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
+  .con{background:color-mix(in srgb,var(--bad) 14%,transparent);color:var(--bad)}
+
+  table.tl{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px;display:block;overflow-x:auto}
+  table.tl th,table.tl td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+  table.tl th{font:600 11.5px/1.4 var(--mono);color:var(--sub);letter-spacing:.04em;white-space:nowrap}
+  table.tl td.t{font-family:var(--mono);font-size:12px;white-space:nowrap;color:var(--accent)}
+  table.tl tr.gap td{background:color-mix(in srgb,var(--bad) 8%,transparent)}
+
+  ul.acts{margin:8px 0 0;padding-left:18px;font-size:13.7px}
+  ul.acts li{margin:5px 0}
+  ul.acts a{color:var(--ink);text-decoration:none;border-bottom:1px solid color-mix(in srgb,var(--accent) 55%,transparent)}
+  ul.acts a:hover{color:var(--accent)}
+  ul.acts code{font:12.5px/1.5 var(--mono);background:var(--chip);padding:1px 5px;border-radius:4px}
+  .risk{color:var(--bad);font-weight:600}
+  .do{color:var(--ok);font-weight:600}
+  footer{margin-top:44px;border-top:1px solid var(--line);padding-top:14px;font-size:12.5px;color:var(--sub);line-height:1.8}
+  .toc{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 0}
+  .toc a{font:12px/1 var(--mono);color:var(--sub);text-decoration:none;border:1px solid var(--line);
+    padding:6px 9px;border-radius:6px;background:var(--panel)}
+  .toc a:hover{color:var(--ink);border-color:var(--accent)}
+  @media(max-width:720px){
+    .lgrid{grid-template-columns:repeat(3,1fr)}
+    h1{font-size:21px}
+    .wrap{padding:20px 14px 60px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>凝结 · 后台为什么停：根因复核与保活调研
+  <small>三层加工链汇报 · 第一手原文可溯源 · 默认折叠，逐层展开</small>
+</h1>
+
+<div class="meta">
+  <div>时间锚点：截至 <b>2026-12-10 20:30</b>；抓取日期：<b>2026-12-10</b></div>
+  <div>检索关键词：<b>Android 15 dataSync 前台服务 6 小时超时、cached apps freezer、am_app_frozen、ApplicationExitInfo、dumpsys deviceidle whitelist、vivo 后台高耗电、OriginOS 冻结、微信 Android 后台保活、QQ 保活、网易云音乐 前台服务、Android 保活 2025 有效性、WorkManager 兜底</b></div>
+</div>
+
+<div class="kv">
+  <span class="chip hi">设备证据：真机 vivo V2408A / OriginOS / Android 15</span>
+  <span class="chip">语料：diag.log 392 行 + 系统退出记录 9 条 + 冻结事件 3 条</span>
+  <span class="chip">外部：官方文档 4 篇 · 厂商 3 篇 · 社区 4 条</span>
+</div>
+
+<div class="toc">
+  <a href="#ledger">全局总账</a>
+  <a href="#l1">第一手 · 原始语料</a>
+  <a href="#l2">第二手 · 辩证结论</a>
+  <a href="#l3">第三手 · 关注点</a>
+  <a href="#fix">改造清单</a>
+  <a href="#caliber">口径</a>
+</div>
+
+<!-- ================= 总账 ================= -->
+<div class="ledger" id="ledger">
+  <h2>全局总账 · 不随关注点筛选变化</h2>
+  <div class="lgrid">
+    <div><b>20</b><span>抓取语料条目</span></div>
+    <div><b>2</b><span>过滤</span></div>
+    <div><b>10</b><span>可判定主张</span></div>
+    <div class="p"><b>4</b><span>有理（已定论）</span></div>
+    <div class="w"><b>6</b><span>需限定 / 争议未决</span></div>
+    <div class="x"><b>0</b><span>无理</span></div>
+  </div>
+  <div class="lgrid" style="margin-top:8px">
+    <div><b>8</b><span>时效·当前有效</span></div>
+    <div><b>2</b><span>时效·需限定</span></div>
+    <div><b>0</b><span>时效·已过期</span></div>
+    <div><b>0</b><span>时效·日期不明</span></div>
+    <div class="p"><b>36 : 12</b><span>正 : 反（引用条数）</span></div>
+    <div><b>2</b><span>过滤四类：归因错 1 / 偷换 1</span></div>
+  </div>
+  <div class="note" style="margin-top:8px;font-size:12.5px">
+    20 条语料 − 2 条过滤 = 18 条可用 → 归并为 <b>10</b> 条辩证结论。时效 8+2+0+0 = <b>10</b>；判定 4+6+0 = <b>10</b>，均与台账条数一致。过滤四类：归因错误 <b>1</b>、偷换概念 <b>1</b>、攻击实现而非机制 <b>0</b>、自相矛盾/弱相关 <b>0</b>。
+  </div>
+</div>
+
+<!-- ================= 第三手（放最前，作为导航） ================= -->
+<section class="pt" id="l3">
+  <div class="sec-h"><h3>第三手 · 关注点综合</h3><em>5 个互斥关注点 · 点开看综合判断与支撑结论</em></div>
+  <p class="note">同一结论可支撑多个关注点（多对多引用，不合并），在结论上标「亦支撑」。</p>
+
+  <details>
+    <summary>
+      <span class="g-title">G1 · 这次到底发生了什么<span class="tag t-firm">已定论</span></span>
+      <span class="g-sub">结论：不是进程被系统杀掉，是「冻结 + 应用自己的等待门」两段拼接；用户看到的「三四分钟就没动静」正好落在这两段上。</span>
+    </summary>
+    <div class="body">
+      <p><b>综合判断：</b>把三条互不重叠的设备证据拼起来，事实链是唯一的——系统退出记录里近 9 次进程结束全是「装包」或「用户强停」，<b>没有一条</b>是低内存回收或 ANR；同期的事件缓冲里只有 <code>am_app_frozen from fast_freezer</code>（进缓存态约 15 秒即冻结）；而 diag.log 的停顿处每次都以「在后台等回到前台超过 10 分钟，已中止」或「回前台秒续」收尾。</p>
+      <p>所以「被杀」是被现象命名的：进程还在、断点还在、回来还能接着跑——这正是冻结的特征，杀进程不会有内存态续跑。<b>但这不是好消息</b>：冻结会掐掉 TCP（见 K2），应用又规定「后台不重发」，两者叠加等价于「后台完全不干活」。真正要修的是这两个开关，而不是去求系统别杀。</p>
+      <p><b>支撑结论：</b>K1（定论）· K3（有边界）· K5（争议未决）<br>
+      <b>亦支撑：</b>G4 的改造优先级排序依赖 K1 的判定——不修「将死未死」就不会去修重试策略。</p>
+      <ul class="acts">
+        <li><a href="#K1">K1 本次后台中断不是进程被杀，而是「等待门 + 冻结」的组合</a> <span class="tag t-firm">已定论</span></li>
+        <li><a href="#K3">K3「后台不重发、等回到前台」是本项目自己加的门</a> <span class="tag t-edge">有边界</span></li>
+        <li><a href="#K5">K5 网关新建连接约五成首帧 BAD_RECORD_MAC</a> <span class="tag t-open">争议未决</span></li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary>
+      <span class="g-title">G2 · 系统为什么允许它停<span class="tag t-edge">有边界</span></span>
+      <span class="g-sub">结论：冻结机制只作用于「缓存态」，而冻结会主动终止该应用的全部 TCP socket——这是 Android 设计好的行为，不是厂商 bug。</span>
+    </summary>
+    <div class="body">
+      <p><b>综合判断：</b>AOSP 文档写得很直白：进程进入缓存态 10 秒后被冻结，而「若某应用的所有进程都被冻结，系统会终止该应用持有的任何活跃 TCP socket」——理由是防止服务端 keepalive 包唤醒基带。这一句就解释了为什么「切后台 30 秒回来连接必死」：不是网差，是系统按设计把 socket 收走了。</p>
+      <p>按同一份文档，前台服务本来不该进缓存态（它是 non-cached），所以「前台服务也不管用」只可能来自两处：厂商 ROM 自己的降级策略，或者应用压根没拿到电池优化白名单（本机 <code>dumpsys deviceidle whitelist</code> 里没有它）。这两条在当前证据下无法完全分离——缺一次带对照的实验，所以判「有边界」。</p>
+      <p><b>支撑结论：</b>K2（定论）· K4（有边界）· K10（有边界）<br>
+      <b>亦支撑：</b>G4——所有「多持一把锁」的改法在 K2 面前都是无效的，锁救不了被系统收走的 socket。</p>
+      <ul class="acts">
+        <li><a href="#K2">K2 冻结发生在进缓存态约 10–15 秒，并终止全部 TCP socket</a> <span class="tag t-firm">已定论</span></li>
+        <li><a href="#K4">K4 本机前台服务没换来后台执行权，因为不在电池优化白名单</a> <span class="tag t-edge">有边界</span></li>
+        <li><a href="#K10">K10 WorkManager/JobScheduler 只能兜底，撑不住连续会话</a> <span class="tag t-edge">有边界</span></li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary>
+      <span class="g-title">G3 · 微信/QQ/网易云凭什么活<span class="tag t-edge">有边界</span></span>
+      <span class="g-sub">结论：它们靠的不是一个「保活技巧」，是三件事叠起来的系统级位置——网络进程独立、播放态常驻、系统白名单/厂商通道。可迁移的只有前两件的「结构」，不可迁移的是「位置」。</span>
+    </summary>
+    <div class="body">
+      <p><b>综合判断：</b>微信公开分享里能站得住的只有三条：网络与 UI 分进程（push 内存远小于 UI 进程，被杀概率低）、前台服务抬优先级（并用双服务同 ID 撤通知绕开图标）、Alarm 心跳定时拉起（被杀后最多一个心跳周期回来）。第一条是工程结构，我们能在小体量上照做但收益有限；第二条在 Android 8 以后靠「同 ID 双服务撤图标」这个漏洞已不成立，正规做法就是常驻通知；第三条是可用的，但要配合精确闹钟。</p>
+      <p>QQ 与网易云的差别在「位置」：QQ 长期在厂商白名单里（出厂预装级），网易云在放歌时持有 <code>mediaPlayback</code> 类型前台服务——那是系统认可的一条真实业务（正在播放音频），因此享受后台执行权。我们做的是「本地提取」，没有一条系统认可的持续业务形态可以挂靠；硬挂 <code>mediaPlayback</code> 而不播放，属于文档明说会被识别为滥用的做法。</p>
+      <p><b>支撑结论：</b>K6（已定论 / 需限定）· K9（已定论）<br>
+      <b>亦支撑：</b>G5——「不可迁移的是位置」这一条直接决定我们只能走白名单 + 断点续跑。</p>
+      <ul class="acts">
+        <li><a href="#K6">K6 微信可迁移的只有结构：分进程、抬优先级、Alarm 拉起</a> <span class="tag t-firm">已定论</span></li>
+        <li><a href="#K9">K9 1 像素、静音音频、双进程互拉：失效或违规</a> <span class="tag t-firm">已定论</span></li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary>
+      <span class="g-title">G4 · 凝结能改什么<span class="tag t-edge">有边界</span></span>
+      <span class="g-sub">结论：五件小事 + 一件不做。核心是把「后台等 10 分钟」换成「后台限流重试 + 定时解冻续跑」，把「失败」换成「暂停可续」。</span>
+    </summary>
+    <div class="body">
+      <p><b>综合判断：</b>当前代码里最贵的一处不是缺技巧，而是 S164 那条门：一旦不在前台就整段停住，最长 600 秒，期间零进度、零日志。它当初是为省钱加的（后台重发一次掐一次，一炉 4 次请求全 0 字），判断没错，错在把「不发」做成了「不试」。</p>
+      <p>可行组合是：白名单状态常驻可见（现在只在失败后才提示）→ 前台服务类型从 <code>dataSync</code> 换到 <code>specialUse</code>（前者在 Android 15 有 6 小时/24h 与后台启动限制，语义上也不是「同步」）→ 提取期间挂精确闹钟做「定时解冻」，让被冻结的进程每 60–90 秒获得一次执行窗口 → 后台从「完全停」改成「90 秒一次探测重试」→ 进程重建后自动读断点续跑，不用用户点。不做的是静音音频、1 像素、双进程互拉，以及无通知前台服务。</p>
+      <p><b>支撑结论：</b>K3（有边界）· K4（有边界）· K7（有边界）· K8（有边界）· K10（有边界）· K5（争议未决）<br>
+      <b>亦支撑：</b>G2 的 K4 判定「白名单是否已开」这件事，需要先做成界面上的一行体检，否则改造清单里的第 1 条无法验证。</p>
+      <ul class="acts">
+        <li><a href="#K8">K8 厂商白名单是当前唯一显著有效的一步，且不充分</a> <span class="tag t-edge">有边界</span></li>
+        <li><a href="#K7">K7 断点续跑比对抗系统调度可靠</a> <span class="tag t-edge">有边界</span></li>
+      </ul>
+      <p class="note">具体改动逐条落在文末 <a href="#fix">改造清单</a>。</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>
+      <span class="g-title">G5 · 成本与红线<span class="tag t-firm">已定论</span></span>
+      <span class="g-sub">结论：这一代 Android 上，「后台不被停」只能靠用户手动开权限；任何靠漏洞的做法都在失效清单里，且一旦被识别就是政策问题。</span>
+    </summary>
+    <div class="body">
+      <p><b>综合判断：</b>社区里最诚实的两句话恰好相反又都对：「引导用户手动改系统设置，是唯一能保证存活率的办法」和「让用户开白名单、关电池优化，不推荐」。前者说的是效果，后者说的是代价——用户要多点四五下、系统还会弹「耗电大」的警告。对凝结这种「用户自己主动发起、几分钟就跑完」的场景，代价可以接受，但必须做成一次性的体检 + 说清为什么。</p>
+      <p>红线也清楚：静音音频骗后台、1 像素 Activity、无通知前台服务，这三样在国内 ROM 上本来就不稳，在 Google Play 与国内应用市场都属于可被判定滥用的做法。反过来，把长任务切片、失败可续，是被官方与社区共同推荐的稳态解法——它不跟系统博弈，只是承认系统会中断。</p>
+      <p><b>支撑结论：</b>K8（有边界）· K9（已定论）· K7（有边界）<br>
+      <b>亦支撑：</b>G3 的 K9 是同一批「失效手段」清单，两头引用同一组原文。</p>
+    </div>
+  </details>
+</section>
+
+<!-- ================= 第一手 ================= -->
+<section class="pt" id="l1">
+  <div class="sec-h"><h3>第一手 · 原始语料</h3><em>20 条 · 只采集不判定 · 逐字保留</em></div>
+  <p class="note">设备侧原文来自 <code>/data/user/0/com.qql2.condense/files/diag.log</code> 与 <code>dumpsys</code> / <code>logcat -b events</code> 只读导出；文档侧逐字引用官方与公开分享原文。赞数不可得时写「赞数 —」，不编造。</p>
+
+  <details>
+    <summary><span class="g-title">设备自证 · 12 条</span><span class="g-sub">diag.log 392 行（12-09 23:14 → 12-10 20:23）· 退出记录 · 冻结事件 · 白名单</span></summary>
+    <div class="body">
+
+      <details class="ev"><summary><span class="side con">反</span>E1 · 14 次「等回到前台」整点中止（例：19:15:57 → 19:25:58 恰好 600 秒）</summary>
+        <div class="body">
+          <p class="q zh">12-10 19:25:58.136 extract 第 3 / 7 段对半切 2 段重跑：在后台等回到前台超过 10 分钟，已中止；断点保留，下次提取可续</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> diag.log L289 · <b>赞数</b> —（设备日志无赞数字段） · <b>日期</b> 2026-12-10 19:25:58 · <b>时效</b> 当前有效</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side con">反</span>E2 · 一次 4 分 36 秒的零日志空档，回前台同一秒「续跑」</summary>
+        <div class="body">
+          <p class="q zh">12-10 20:16:18.738 chat #2 等回复 572ms 已发13146B SSLProtocolException …
+12-10 20:20:54.503 reload(silent=true) 扫描 0ms · 解析 34ms（缓存命中）
+12-10 20:20:54.696 extract 续跑：第 2 轮带 56 节点 / 90 边</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> diag.log L366–L370 · <b>赞数</b> — · <b>日期</b> 2026-12-10 20:16:18→20:20:54 · <b>时效</b> 当前有效 · <b>解读</b> 空档内进程仍持有前台服务（20:20:57 才「前台服务销毁」），空档结束点与 Activity onResume 同毫秒</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side con">反</span>E3 · 15 次尝试在 0.5–2.1 秒内 BAD_RECORD_MAC 失败，15 次 HTTP 200 完成</summary>
+        <div class="body">
+          <p class="q en">12-10 19:14:49.118 chat #1 等回复 482ms 已发9768B SSLProtocolException: Read error: ssl=0xb400006c40011398: Failure in SSL library, usually a protocol error
+error:100003fc:SSL routines:OPENSSL_internal:SSLV3_ALERT_BAD_RECORD_MAC (external/boringssl/src/ssl/tls_record.cc:592 …)</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> 26 行 BAD_RECORD_MAC · <b>赞数</b> — · <b>日期</b> 2026-12-10 全天 · <b>时效</b> 当前有效 · <b>计数</b> 失败 15 / 成功 15</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side con">反</span>E4 · 1200 秒硬超时（分段看门狗）与「完成 4/7 段」</summary>
+        <div class="body">
+          <p class="q zh">12-10 19:33:19.881 extract 分段硬超时 1200 秒，主动断开
+12-10 19:39:31.286 extract 分段结果：完成 4/7 段 · 节点 53 · 第 5 / 7.1 段没跑完：还没开始发就超时了（看门狗已触发）</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> diag.log L~311/L~318 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E5 · 进程从未被系统回收：近 9 次结束只有「装包」与「用户强停」</summary>
+        <div class="body">
+          <p class="q en">ApplicationExitInfo #0: timestamp=2026-12-10 11:46:52.017 pid=10261 … reason=16 (PACKAGE UPDATED) subreason=0 (UNKNOWN) status=0
+ApplicationExitInfo #2: timestamp=2026-12-10 00:46:39.816 pid=4362 … reason=10 (USER REQUESTED) subreason=21 (FORCE STOP)</p>
+          <p class="src"><b>出处</b> <code>dumpsys activity exit-info com.qql2.condense</code> · <b>ID</b> ApplicationExitInfo #0–#8 · <b>赞数</b> — · <b>日期</b> 抓取于 2026-12-10 20:27 · <b>时效</b> 当前有效 · <b>缺口</b> 无 reason=13(OTHER/LMK)、无 ANR</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E6 · 冻结事件：<code>am_app_frozen … from fast_freezer</code>，进后台约 15 秒即冻</summary>
+        <div class="body">
+          <p class="q en">12-10 20:22:22.341 I am_app_frozen: [0,10620,com.qql2.condense,from fast_freezer]
+12-10 20:22:39.776 I am_app_unfrozen: [0,10620,com.qql2.condense,resume top activity]
+12-10 20:22:51.060 I am_app_frozen: [0,10620,com.qql2.condense,from fast_freezer]
+12-10 20:23:05.305 I wm_stop_activity: [0,28752432,com.qql2.condense/.MainActivity]
+12-10 20:23:20.121 I am_app_frozen: [0,10620,com.qql2.condense,from fast_freezer]</p>
+          <p class="src"><b>出处</b> <code>logcat -b events -d</code> · <b>ID</b> events buffer · <b>赞数</b> — · <b>日期</b> 2026-12-10 20:22–20:23 · <b>时效</b> 当前有效 · <b>测算</b> onStop → frozen 15 秒</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E7 · 本机不在电池优化白名单；<code>cached_apps_freezer=device_default</code></summary>
+        <div class="body">
+          <p class="q en">$ adb shell dumpsys deviceidle whitelist | grep -i condense
+（无输出）
+$ adb shell settings get global cached_apps_freezer
+device_default</p>
+          <p class="src"><b>出处</b> 只读 dumpsys / settings · <b>ID</b> deviceidle whitelist · <b>赞数</b> — · <b>日期</b> 2026-12-10 20:26 · <b>时效</b> 当前有效 · <b>对照</b> 清单里只有 system-excidle 等系统包</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E8 · 本机进程当前处于缓存态（CAC，oom 465）</summary>
+        <div class="body">
+          <p class="q en">Proc #18: hvy +65 b/ /CAC ------- t: 0 21550:com.qql2.condense/u0a620 (upgrade-app_pinner)
+    oom: max=1001 curRaw=465 setRaw=465 cur=465 set=465
+    state: cur=CAC set=CAC lastRss=200MB lastCachedRss=107MB
+    isFreezeExempt=false isPendingFreeze=false isShouldNotFreeze=false</p>
+          <p class="src"><b>出处</b> <code>dumpsys activity processes</code> · <b>ID</b> ProcRecord 21550 · <b>赞数</b> — · <b>日期</b> 2026-12-10 20:26 · <b>时效</b> 当前有效</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E9 · 前台服务、通知权限、WakeLock 权限齐全，缺的只有白名单</summary>
+        <div class="body">
+          <p class="q en">android.permission.FOREGROUND_SERVICE: granted=true
+android.permission.FOREGROUND_SERVICE_DATA_SYNC: granted=true
+android.permission.WAKE_LOCK: granted=true
+android.permission.POST_NOTIFICATIONS: granted=true, flags=[USER_SET|USER_SENSITIVE_WHEN_GRANTED…]</p>
+          <p class="src"><b>出处</b> <code>dumpsys package com.qql2.condense</code> · <b>ID</b> requested permissions · <b>赞数</b> — · <b>日期</b> 2026-12-10 20:26 · <b>时效</b> 当前有效</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E10 · 项目自身早前的实测结论：ColorOS 三层保活仍断，加白名单才通</summary>
+        <div class="body">
+          <p class="q zh">S57 的实测已经证明（ColorOS 三层保活全在仍 95 秒 abort，加白名单后 187 秒 HTTP 200）——厂商 ROM 的后台管控无视前台服务 + CPU 锁 + Wi-Fi 锁，只有进了白名单才跑得完。</p>
+          <p class="src"><b>出处</b> <code>ui/ExtractReport.kt</code> · <b>ID</b> batteryCutHint 注释 · <b>赞数</b> — · <b>日期</b> 2026-12 上旬 · <b>时效</b> 需限定（ColorOS 13 / 另一台机器）</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side con">反</span>E11 · 「等回到前台」这条门的原始动机原文</summary>
+        <div class="body">
+          <p class="q zh">S164：人已经不在 App 里 → 别急着重发，等回到前台。
+真机现场：切后台 → 系统掐断 → 重发 → 再掐 → 再重发，一炉 4 次请求全是「0 字」，钱照扣、进度还是 0。</p>
+          <p class="src"><b>出处</b> <code>chat/ExtractStream.kt</code> · <b>ID</b> L258–L262 注释 · <b>赞数</b> — · <b>日期</b> 2026-12 · <b>时效</b> 当前有效</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side con">反</span>E12 · 前台判定挂在 <code>onStart/onStop</code>：切走或锁屏即视为「不在」</summary>
+        <div class="body">
+          <p class="q zh">用 onStart/onStop 而不是 onResume/onPause：后者在弹权限框、下拉通知栏时也会触发，那些时刻人还在用 App——不该被当成「走了」。
+    override fun onStop() { super.onStop(); ExtractRunner.appInForeground = false }</p>
+          <p class="src"><b>出处</b> <code>MainActivity.kt</code> · <b>ID</b> L200–L214 · <b>赞数</b> — · <b>日期</b> 2026-12 · <b>时效</b> 当前有效</p>
+        </div>
+      </details>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">官方文档 · 4 条</span><span class="g-sub">AOSP 冻结器 ×2 · Android 15 前台服务超时 · 前台服务类型</span></summary>
+    <div class="body">
+
+      <details class="ev"><summary><span class="side pro">正</span>E13 · 冻结会终止该应用全部活跃 TCP socket</summary>
+        <div class="body">
+          <p class="q en">If all processes for a particular app are frozen, the system terminates any active TCP sockets maintained by the app. This prevents the server side of the socket from sending TCP keepalive pings that would wake up the device modem.</p>
+          <p class="src"><b>出处</b> AOSP · Cached apps freezer · <b>ID</b> source.android.com/docs/core/perf/cached-apps-freezer · <b>赞数</b> —（官方文档） · <b>日期</b> 页面检索于 2026-12-10 · <b>时效</b> 当前有效（Android 14+ 行为描述）</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E14 · 进缓存态 10 秒后冻结；解冻时机是「生命周期事件」</summary>
+        <div class="body">
+          <p class="q en">In Android 14 (API level 34) and higher, the cached apps freezer includes the following robust behaviors: App processes in the cached state are frozen 10 seconds after entering the cached state. The system immediately unfreezes a frozen app process during a lifecycle event. These events include receiving an intent, starting a job service, or the user resuming an activity.</p>
+          <p class="src"><b>出处</b> 同上 · <b>ID</b> cached-apps-freezer（Behavior） · <b>赞数</b> — · <b>日期</b> 2026-12-10 检索 · <b>时效</b> 当前有效 · <b>可操作点</b>「starting a job service」可解冻</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side con">反</span>E15 · dataSync 前台服务：24 小时内 6 小时上限，超时先 <code>onTimeout</code> 再判死</summary>
+        <div class="body">
+          <p class="q zh">系统允许 dataSync 和 mediaProcessing 前台服务在 24 小时内总共运行 6 小时，之后系统会调用正在运行的服务 Service.onTimeout(int, int) 方法（在 Android 15 中引入）。</p>
+          <p class="src"><b>出处</b> Android Developers · 前台服务超时 · <b>ID</b> developer.android.com/develop/background-work/services/fgs/timeout · <b>赞数</b> — · <b>日期</b> 2026-12-10 检索 · <b>时效</b> 当前有效（targetSdk 35+）</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E16 · <code>specialUse</code> 是「其余类型的兜底」，无运行时前置条件</summary>
+        <div class="body">
+          <p class="q zh">特殊用途 — 要在清单中声明的前台服务类型 android:foregroundServiceType specialUse … 运行时前置条件 无。说明：涵盖其他前台服务类型未涵盖的所有有效前台服务用例。除了声明 FOREGROUND_SERVICE_TYPE_SPECIAL_USE 前台服务类型之外，开发者还应在清单中声明用例。</p>
+          <p class="src"><b>出处</b> Android Developers · 前台服务类型 · <b>ID</b> developer.android.com/develop/background-work/services/fg-service-types · <b>赞数</b> — · <b>日期</b> 2026-12-10 检索 · <b>时效</b> 当前有效（Android 14+）</p>
+        </div>
+      </details>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">大厂与社区 · 4 条</span><span class="g-sub">微信公开分享 · vivo 用户侧指南 · V2EX 两条 · 工程博客一条</span></summary>
+    <div class="body">
+
+      <details class="ev"><summary><span class="side pro">正</span>E17 · 微信：网络进程与 UI 进程拆开，就是为了「进程回收不断网」</summary>
+        <div class="body">
+          <p class="q zh">拆分网络进程，确实就是为了减少进程回收带来的网络断开。可以看到 push 的内存要远远小于 worker。而且 push 的工作性质稳定，内存增长会非常少。这样就可以保证，尽量的减少 push 被杀的可能。</p>
+          <p class="src"><b>出处</b> InfoQ · 微信 Android 客户端后台保活经验分享（杨干荣） · <b>ID</b> infoq.cn/article/wechat-android-background-keep-alive · <b>赞数</b> —（资讯站无赞数） · <b>日期</b> 2016-04-07 · <b>时效</b> 需限定（分进程思想仍成立，具体手段已过时）</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E18 · 微信：抬优先级+Alarm 拉起，「被杀后最多一个心跳周期回来」</summary>
+        <div class="body">
+          <p class="q zh">提高进程优先级是保活的最好手段。… 在需要提优先级的 service A 启动一个 InnerService，两个服务同时 startForeground，且绑定同样的 ID。Stop 掉 InnerService，这样通知栏图标即被移除。这方案实际利用了 Android 前台 service 的漏洞。</p>
+          <p class="q zh">特别 AlarmReceiver，结合心跳逻辑，微信被杀后，重新拉起最多一个心跳周期。</p>
+          <p class="src"><b>出处</b> 同上 · <b>ID</b> §2.2 / §2.3 · <b>赞数</b> — · <b>日期</b> 2016-04-07 · <b>时效</b> 已过期（双服务同 ID 撤图标在 Android 8+ 不成立）；Alarm 拉起仍有效</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side pro">正</span>E19 · vivo 侧：后台高耗电开关 + 最近任务卡片锁，且明说「不能 100% 保活」</summary>
+        <div class="body">
+          <p class="q zh">打开手机【设置】，找到【电池】选项，进入之后找到【后台高耗电】…在应用列表里面，找到你需要持续后台运行的软件，点开对应 App 右侧开关，开启「允许后台高耗电」。</p>
+          <p class="q zh">不过这里也要客观说明一点，仅仅依靠后台卡片锁定，并不能做到 100% 永久保活。当整机内存占用达到很高水平，或者开启了长续航省电模式的时候，系统依然有可能为了保障前台 App 流畅度，对锁定的后台进行回收。</p>
+          <p class="src"><b>出处</b> 易有料 · vivo 杀后台开关 · <b>ID</b> h5detail.yiyouliao.com/…/ID2B81JN3DQA8GM.html · <b>赞数</b> — · <b>日期</b> 日期不明（同类教程 2023–2025 多版） · <b>时效</b> 需限定</p>
+        </div>
+      </details>
+
+      <details class="ev"><summary><span class="side con">反</span>E20 · V2EX：让用户开白名单是「不推荐的做法」；也有人说这是法律问题</summary>
+        <div class="body">
+          <p class="q zh">不推荐的做法：1、使用唤醒锁防止手机休眠，让用户开启应用白名单、对应应用电池优化关闭，手机可能会提示应用耗电大，不推荐 2、Google 规范要求前台服务要有通知栏，更改 target version 为较低的版本也许能解决，不推荐。推荐：1、接入手机厂商推送通道，走推送（YSHANY）</p>
+          <p class="q zh">保活这个事儿，即使能做也没人给你做了，这不是技术的问题，是法律法规的事儿，做得好可能要进去的（dododada）</p>
+          <p class="src"><b>出处</b> V2EX · 技术问题，咨询各位大佬 · <b>ID</b> v2ex.com/t/1116133 · <b>赞数</b> —（V2EX 不计数） · <b>日期</b> 2025-03-06 · <b>时效</b> 当前有效</p>
+        </div>
+      </details>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">被过滤 · 2 条</span><span class="g-sub">不进结论分子分母，留档说明为什么不用</span></summary>
+    <div class="body">
+      <details class="ev"><summary><span class="side con">过滤</span>F1 · tsight.io「必须构建多级守护链 / ioctl 对接 /dev/binder」</summary>
+        <div class="body">
+          <p class="q zh">你必须构建「多级守护链」。不要指望单一进程能扛住系统的 cgroup 限制…Binder驱动层监听：不要依赖 onBind，直接通过 ioctl 对接 /dev/binder。</p>
+          <p class="src"><b>过滤类别</b> 攻击实现而非机制 + 需 root/系统签名，对本应用不可执行 · <b>出处</b> tsight.io/articles/12454918 · <b>日期</b> 日期不明 · <b>时效</b> 日期不明</p>
+        </div>
+      </details>
+      <details class="ev"><summary><span class="side con">过滤</span>F2 · V2EX「最保险的是手机一直充电」</summary>
+        <div class="body">
+          <p class="q zh">最保险的是加上用户手机一直充电，保持电量充足。</p>
+          <p class="src"><b>过滤类别</b> 偷换概念（把「后台执行权」换成「电量充足」，与本问题不同层） · <b>出处</b> v2ex.com/t/1116133 · <b>日期</b> 2025-03-06 · <b>时效</b> 当前有效但不适用</p>
+        </div>
+      </details>
+    </div>
+  </details>
+</section>
+
+<!-- ================= 第二手 ================= -->
+<section class="pt" id="l2">
+  <div class="sec-h"><h3>第二手 · 辩证结论</h3><em>10 条 · 每条独立不合并 · 判定 / 时效 / 比例 / 正反原文</em></div>
+
+  <details id="K1" open>
+    <summary><span class="g-title">K1 · 本次后台中断不是进程被杀，而是「等待门 + 冻结」的组合</span>
+      <span class="tag t-firm">已定论</span><span class="tag t-cur">当前有效</span><span class="g-sub">正 4 : 反 1 · 过滤 0 · 亦支撑 G1 / G4</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>截至 2026-12-10 20:30，本机近 9 条进程退出记录中无一条为低内存回收或 ANR；若后续出现 <code>reason=13</code> 退出记录或 ANR trace，本结论需重新核验。</p>
+      <p class="cross"><b>交叉验证：</b>正方是设备侧硬记录（退出表、冻结事件、diag 空档对齐 onResume 毫秒）；反方是「后台被系统杀」这一普遍经验，它并非无据——在别的 ROM、别的时刻确实会发生，只是本窗口内不成立。判定「已定论」仅限本次事件，不外推到其它机型/时段。</p>
+      <details class="ev"><summary><span class="side pro">正</span>退出表里只有「装包」与「用户强停」</summary>
+        <div class="body"><p class="q en">reason=16 (PACKAGE UPDATED) … reason=10 (USER REQUESTED) subreason=21 (FORCE STOP)</p>
+          <p class="src"><b>出处</b> dumpsys activity exit-info · <b>ID</b> #0–#8 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>冻结事件与「回前台秒续」同向</summary>
+        <div class="body"><p class="q zh">20:22:22 am_app_frozen … 20:22:39 am_app_unfrozen resume top activity … 20:16:18→20:20:54 空档后同一秒「续跑：第 2 轮」</p>
+          <p class="src"><b>出处</b> events buffer + diag.log · <b>ID</b> E6 / E2 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>进程内存态续跑：杀进程不会有这一段</summary>
+        <div class="body"><p class="q zh">12-10 20:20:54.696 extract 续跑：第 2 轮带 56 节点 / 90 边 —— 「56 节点/90 边」是本进程内累积量，只可能来自未被销毁的进程</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> L370 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>S57 早前实测：连接断在优先级，不断在请求</summary>
+        <div class="body"><p class="q zh">ColorOS 三层保活全在仍 95 秒 abort，加白名单后 187 秒 HTTP 200</p>
+          <p class="src"><b>出处</b> ExtractReport.kt 注释 · <b>ID</b> E10 · <b>赞数</b> — · <b>日期</b> 2026-12 上旬 · <b>时效</b> 需限定</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>用户侧普遍把这现象叫「后台被杀」</summary>
+        <div class="body"><p class="q en">You've switched from one app to another, only to return and find your previous app reloading or lost its state. On Vivo smartphones running Funtouch OS or Origin OS, this background-app termination is a common frustration.</p>
+          <p class="src"><b>出处</b> iloveandroid · Why do apps close in the background on my Vivo device · <b>ID</b> iloveandroid.com/?p=3025 · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 需限定</p></div>
+      </details>
+    </div>
+  </details>
+
+  <details id="K2">
+    <summary><span class="g-title">K2 · 冻结发生在进缓存态约 10–15 秒，并终止该应用全部 TCP socket</span>
+      <span class="tag t-firm">已定论</span><span class="tag t-cur">当前有效</span><span class="g-sub">正 3 : 反 0（无有效反面原文） · 过滤 0 · 亦支撑 G2 / G4</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>截至 2026-12-10，该行为对 Android 11+（启用 freezer）成立；厂商若改写冻结阈值或增加白名单豁免，实测秒数会变，但「冻结→掐 socket」的方向不变。</p>
+      <p class="cross"><b>交叉验证：</b>官方文档与真机事件互相独立却同向：文档给「10 秒后冻结」与「终止活跃 TCP socket」，真机给 15 秒（含 doze/AM 调度抖动）。反方没有有效原文——能找到的「后台网络被限」说法都只是现象重述，不构成机制层面的对立证据。</p>
+      <details class="ev"><summary><span class="side pro">正</span>文档：冻结即终止全部活跃 TCP socket</summary>
+        <div class="body"><p class="q en">If all processes for a particular app are frozen, the system terminates any active TCP sockets maintained by the app.</p>
+          <p class="src"><b>出处</b> AOSP cached-apps-freezer · <b>ID</b> E13 · <b>赞数</b> — · <b>日期</b> 2026-12-10 检索 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>文档：10 秒后冻结</summary>
+        <div class="body"><p class="q en">App processes in the cached state are frozen 10 seconds after entering the cached state.</p>
+          <p class="src"><b>出处</b> 同上 · <b>ID</b> E14 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>真机：onStop 后 15 秒进冻结</summary>
+        <div class="body"><p class="q en">20:23:05.305 wm_stop_activity … 20:23:20.121 am_app_frozen</p>
+          <p class="src"><b>出处</b> events buffer · <b>ID</b> E6 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <p class="note">反面：无有效反面原文。</p>
+    </div>
+  </details>
+
+  <details id="K3">
+    <summary><span class="g-title">K3 · 「后台不重发、等回到前台」是本项目自己加的门，日志里整 600 秒中止就是它</span>
+      <span class="tag t-edge">有边界</span><span class="tag t-cur">当前有效</span><span class="g-sub">正 3 : 反 1 · 过滤 0 · 亦支撑 G1 / G4 / G5</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>截至 2026-12-10 的 <code>ExtractStream.kt</code>（HOLD_MAX_MS = 10 分钟、holdPollMs = 1 秒）；若门的阈值或触发条件改动，本条的时间点全部重算。</p>
+      <p class="cross"><b>交叉验证：</b>正方（门造成停滞）与反方（门省下真金白银）都成立，冲突不在事实而在取舍：没有白名单时后台重发确实发一次掐一次，门是对的；有白名单/有解冻手段时门就变成纯损失。所以判「有边界」——门本身不是 bug，缺的是「门内还能试一次」的退路。</p>
+      <details class="ev"><summary><span class="side pro">正</span>两次中止都精确落在 600 秒</summary>
+        <div class="body"><p class="q zh">19:15:57.891 失败 → 19:25:58.136「在后台等回到前台超过 10 分钟，已中止」
+19:29:30.941 失败 → 19:39:31.216 同一句</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> L287/L289、L~310/L~315 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>代码：不在前台就进阻塞等待，最长 10 分钟</summary>
+        <div class="body"><p class="q zh">if (!isForeground()) { onHold(HOLD_BG); val back = waitForForeground() … }
+private const val HOLD_MAX_MS = 10 * 60 * 1000L</p>
+          <p class="src"><b>出处</b> chat/ExtractStream.kt · <b>ID</b> L268–L272、L389 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>400 字的现场里，门是唯一解释</summary>
+        <div class="body"><p class="q zh">20:16:18 之后零日志，20:20:54 与 Activity 回前台同一秒续跑；期间前台服务仍在（20:20:57 才销毁），说明进程没被回收，是代码在等。</p>
+          <p class="src"><b>出处</b> diag.log + events · <b>ID</b> E2 / E6 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>门当初省下的钱是有账的</summary>
+        <div class="body"><p class="q zh">真机现场：切后台 → 系统掐断 → 重发 → 再掐 → 再重发，一炉 4 次请求全是「0 字」，钱照扣、进度还是 0。</p>
+          <p class="src"><b>出处</b> ExtractStream.kt 注释 · <b>ID</b> E11 · <b>赞数</b> — · <b>日期</b> 2026-12 · <b>时效</b> 当前有效</p></div>
+      </details>
+    </div>
+  </details>
+
+  <details id="K4">
+    <summary><span class="g-title">K4 · 本机前台服务 + CPU/Wi-Fi 锁没换来后台执行权，因为不在电池优化白名单</span>
+      <span class="tag t-edge">有边界</span><span class="tag t-cur">当前有效</span><span class="g-sub">正 3 : 反 2 · 过滤 0 · 亦支撑 G2 / G4</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>截至 2026-12-10 本机 <code>deviceidle whitelist</code> 无该包；补齐白名单后需重跑同一段落做对照，才可把「FGS 有效/无效」定死。</p>
+      <p class="cross"><b>交叉验证：</b>反方是官方口径（FGS 不是缓存态，不该被冻结）与项目内「三层保活仍断」的实测，两者矛盾点在于「谁在拦截」：官方说的是 AOSP 冻结器，实测撞上的是厂商策略层。当前证据只能证明「这台机器上 FGS 期间后台没跑起来」，不能证明「FGS 无用」。</p>
+      <details class="ev"><summary><span class="side pro">正</span>白名单为空，且 <code>isFreezeExempt=false</code></summary>
+        <div class="body"><p class="q en">$ dumpsys deviceidle whitelist | grep -i condense → （无输出）
+    isFreezeExempt=false isPendingFreeze=false isShouldNotFreeze=false</p>
+          <p class="src"><b>出处</b> dumpsys · <b>ID</b> E7 / E8 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>S57：三层保活齐备仍 95 秒 abort，进白名单后 187 秒 200</summary>
+        <div class="body"><p class="q zh">厂商 ROM 的后台管控无视前台服务 + CPU 锁 + Wi-Fi 锁，只有进了白名单才跑得完。</p>
+          <p class="src"><b>出处</b> ExtractReport.kt · <b>ID</b> E10 · <b>赞数</b> — · <b>日期</b> 2026-12 上旬 · <b>时效</b> 需限定（ColorOS）</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>vivo 侧确实另有一层开关</summary>
+        <div class="body"><p class="q zh">设置 → 电池 → 后台高耗电 → 允许后台高耗电；OriginOS 内置耗电管控策略，默认情况下…被判定为高耗电行为时，系统就会自动冻结、终止它的后台进程。</p>
+          <p class="src"><b>出处</b> 易有料 · <b>ID</b> E19 · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 需限定</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>官方：FGS 不在缓存态，冻结管不到它</summary>
+        <div class="body"><p class="q en">Apps that stay in a lifecycle without a UI, such as apps with a foreground service, might receive TRIM_MEMORY_BACKGROUND.（即 FGS 属于「无 UI 但非缓存」的类别，不在冻结靶子里）</p>
+          <p class="src"><b>出处</b> AOSP cached-apps-freezer · <b>ID</b> 同页 Trim 段 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>V2EX：白名单是「不推荐的做法」</summary>
+        <div class="body"><p class="q zh">使用唤醒锁防止手机休眠，让用户开启应用白名单、对应应用电池优化关闭，手机可能会提示应用耗电大，不推荐。</p>
+          <p class="src"><b>出处</b> V2EX · <b>ID</b> E20 · <b>赞数</b> — · <b>日期</b> 2025-03-06 · <b>时效</b> 当前有效</p></div>
+      </details>
+    </div>
+  </details>
+
+  <details id="K5">
+    <summary><span class="g-title">K5 · 网关新建连接约五成首帧 BAD_RECORD_MAC，把单次尝试成功率压到 50%</span>
+      <span class="tag t-open">争议未决</span><span class="tag t-lim">需限定</span><span class="g-sub">正 5 : 反 2 · 过滤 0 · 亦支撑 G1 / G4</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>截至 2026-12-10 20:23，本机 15 次失败 / 15 次成功，失败集中在「上一条长流刚结束后的第一条新连接」，0.5–2.1 秒即断；换成其它网关或换网络后需重测。</p>
+      <p class="cross"><b>交叉验证：</b>正方是计数事实（失败/成功 1:1，且失败全部在 liftoff 阶段）；反方是「重试基本能救回来」与「同一网关在 Mac 上也偶发握手失败」——后者说明问题可能不在 App 的用法，而在链路。本条不判对错，只作为「为什么一炉要花两倍时间」的量级依据，并把两种成因（TLS 会话复用 / 网关侧）留成待验证。</p>
+      <details class="ev"><summary><span class="side pro">正</span>失败几乎总跟在一次成功之后</summary>
+        <div class="body"><p class="q zh">19:28:02.892 收到回复 6041字 → 19:28:03.607 第 1 次尝试 651ms BAD_RECORD_MAC → 19:28:03.608 第 2 次 → 19:29:28.000 第 2 次 82889ms HTTP=200 完成</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> L300–L305 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>计数：15 失败 / 15 成功</summary>
+        <div class="body"><p class="q en">grep -c '等回复.*SSLProtocolException' = 15 ; grep -c '等回复.*HTTP=200 完成' = 15</p>
+          <p class="src"><b>出处</b> diag.log 统计 · <b>ID</b> E3 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>同一网关，Mac 首次握手也失败过一次</summary>
+        <div class="body"><p class="q en">curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to www.packyapi.ai:443（第 1 次）→ 第 2、3 次 code=200</p>
+          <p class="src"><b>出处</b> 本机 curl 复测 · <b>ID</b> 2026-12-10 20:29 三次请求 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>失败都在「还没收到一帧」阶段，不是中断</summary>
+        <div class="body"><p class="q zh">chat 第 2 次尝试（上次：发出去了但没等到回复，0 秒后断开（SSLProtocolException））</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> 多条 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>成功的那一次往往要 30–90 秒</summary>
+        <div class="body"><p class="q zh">19:14:48.585 第 1 次 88686ms HTTP=200 完成；19:29:28.000 第 2 次 82889ms 完成；20:16:14.456 第 2 次 29722ms 完成</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> 多条 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>也有一次第一发就成，且只花 2.9 秒</summary>
+        <div class="body"><p class="q zh">12-10 00:42:35.896 chat #1 等回复 2874ms 已发12628B 帧=24 HTTP=200 完成</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> L~38 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>重试确实救回来了大半</summary>
+        <div class="body"><p class="q zh">15 次失败里，绝大多数在同一轮的「第 2 次尝试」拿到 HTTP 200；只有 7 炉最终没跑完</p>
+          <p class="src"><b>出处</b> diag.log 统计 · <b>ID</b> 22 次发起 / 15 次完成 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+    </div>
+  </details>
+
+  <details id="K6">
+    <summary><span class="g-title">K6 · 微信保活可迁移的只有结构：分进程、抬优先级、Alarm 拉起；「位置」不可迁移</span>
+      <span class="tag t-firm">已定论</span><span class="tag t-lim">需限定</span><span class="g-sub">正 3 : 反 1 · 过滤 0 · 亦支撑 G3 / G5</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>该分享发布于 2016-04-07，其中「双服务同 ID 撤图标」的手段在 Android 8（后台服务限制）后已不成立；分进程与 Alarm 拉起的思路仍适用。2026 年后厂商策略继续收紧，需按机型复核。</p>
+      <p class="cross"><b>交叉验证：</b>正方是当事人一手描述（微信 Android 基础平台负责人）；反方是「那是 2016 年，现在不适用」——两边都对，因此本条只保留可迁移的三条结构，并把「微信能活主要靠出厂白名单/预装位置」单独说明，避免把「特权」误读成「技巧」。</p>
+      <details class="ev"><summary><span class="side pro">正</span>分进程是为了「进程回收不断网」</summary>
+        <div class="body"><p class="q zh">拆分网络进程，确实就是为了减少进程回收带来的网络断开。</p>
+          <p class="src"><b>出处</b> InfoQ · <b>ID</b> E17 · <b>赞数</b> — · <b>日期</b> 2016-04-07 · <b>时效</b> 需限定</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>抬优先级 + Alarm 拉起，最多一个心跳周期回来</summary>
+        <div class="body"><p class="q zh">提高进程优先级是保活的最好手段。… 特别 AlarmReceiver，结合心跳逻辑，微信被杀后，重新拉起最多一个心跳周期。</p>
+          <p class="src"><b>出处</b> InfoQ · <b>ID</b> E18 · <b>赞数</b> — · <b>日期</b> 2016-04-07 · <b>时效</b> 部分过期</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>心跳 4.5 分钟是当时实测下限</summary>
+        <div class="body"><p class="q zh">为了兼容国内网络要求，我们至少 5 分钟心跳一次。老版本的微信是 4.5 分钟发送一次心跳，运行良好。</p>
+          <p class="src"><b>出处</b> InfoQ · <b>ID</b> §1.1 · <b>赞数</b> — · <b>日期</b> 2016-04-07 · <b>时效</b> 需限定（NAT 超时随代际变化）</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>「腾讯软件早就被厂家加进白名单」</summary>
+        <div class="body"><p class="q zh">QQ、微信之所以没被第三方应用直接给 kill 掉，从市场原因腾讯的软件已经深入人心，很多厂家或是软件早就把这些软件加入白名单中！</p>
+          <p class="src"><b>出处</b> 博客园/知乎转载 · <b>ID</b> cnblogs.com/x_wukong/p/9676795 · <b>赞数</b> — · <b>日期</b> 2018 · <b>时效</b> 需限定</p></div>
+      </details>
+    </div>
+  </details>
+
+  <details id="K7">
+    <summary><span class="g-title">K7 · 断点续跑比对对抗系统调度可靠</span>
+      <span class="tag t-edge">有边界</span><span class="tag t-cur">当前有效</span><span class="g-sub">正 4 : 反 1 · 过滤 0 · 亦支撑 G4 / G5</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>适用于「可切分、每段能独立产出」的任务；本项目的分段提取（7 段、断点 53 节点）符合。若任务是原子的（一次不可拆的长事务），本条不适用。</p>
+      <p class="cross"><b>交叉验证：</b>正方来自工程博客与官方「替代 API」口径，反方是「用户不接受中断、要的是无感」。冲突在于产品期望而非技术：技术上续跑是稳态解，产品上要把它做成「自己会续」。本项目已有断点文件与手动续跑入口，缺的是自动续跑那一步。</p>
+      <details class="ev"><summary><span class="side pro">正</span>切片段、被杀也能续，比对抗系统可靠</summary>
+        <div class="body"><p class="q zh">把长任务切成可断点续传的片段，被杀也能续上，这比对抗系统更可靠。</p>
+          <p class="src"><b>出处</b> 人人代码 · App 切到后台几分钟就被杀 · <b>ID</b> renrendaima.com/article/30175.html · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>官方：dataSync 有超时，建议改用「替代 API」</summary>
+        <div class="body"><p class="q zh">除了使用 dataSync 前台服务，还可以使用替代 API。</p>
+          <p class="src"><b>出处</b> Android Developers · <b>ID</b> E15 同页 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>本项目断点已跑通：从 53 节点接着跑</summary>
+        <div class="body"><p class="q zh">20:15:36.879 extract 续跑检查：断点 1 个 · 医疗器械分类注册与临床试验要点.md（53 节点 / tries=0）
+20:15:36.911 extract 续跑启动：医疗器械分类注册与临床试验要点.md（从 53 节点接着跑）</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> L~330 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>分段结果能如实报「完成 4/7 段」</summary>
+        <div class="body"><p class="q zh">extract 分段结果：完成 4/7 段 · 节点 53 · 第 5 / 7.1 段没跑完</p>
+          <p class="src"><b>出处</b> diag.log · <b>ID</b> E4 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>用户要的是「不中断」，不是「可续」</summary>
+        <div class="body"><p class="q zh">音乐或定位类 App 切后台没多久就被系统回收，用户回来发现进度全丢；有人在后台加了个空转服务，反而被应用市场判为异常耗电。</p>
+          <p class="src"><b>出处</b> 人人代码 · <b>ID</b> 同页段落 · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 当前有效</p></div>
+      </details>
+    </div>
+  </details>
+
+  <details id="K8">
+    <summary><span class="g-title">K8 · 厂商白名单是当前唯一显著有效的一步，但成本转移给用户且不充分</span>
+      <span class="tag t-edge">有边界</span><span class="tag t-cur">当前有效</span><span class="g-sub">正 5 : 反 2 · 过滤 0 · 亦支撑 G4 / G5 / G2</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>截至 2026-12-10 本机未进白名单；进了白名单也只能挡住「省电策略触发的冻结」，挡不住内存压力下的回收（vivo 侧教程自己承认 100% 做不到）。</p>
+      <p class="cross"><b>交叉验证：</b>正方是「实测进了白名单才跑完」的多份独立来源（项目内 ColorOS 实测 + vivo 用户侧教程 + 工程博客）；反方是「让用户改设置是坏体验」与「内存压力下照样回收」。三条同时成立，结论只能是：白名单是必要条件，不是充分条件，必须与续跑配合。</p>
+      <details class="ev"><summary><span class="side pro">正</span>ColorOS：进白名单前 95 秒断，进后 187 秒 200</summary>
+        <div class="body"><p class="q zh">ColorOS 三层保活全在仍 95 秒 abort，加白名单后 187 秒 HTTP 200</p>
+          <p class="src"><b>出处</b> ExtractReport.kt · <b>ID</b> E10 · <b>赞数</b> — · <b>日期</b> 2026-12 上旬 · <b>时效</b> 需限定</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>vivo：允许后台高耗电是首要开关</summary>
+        <div class="body"><p class="q zh">打开手机【设置】→【电池】→【后台高耗电】→ 开启「允许后台高耗电」。</p>
+          <p class="src"><b>出处</b> 易有料 · <b>ID</b> E19 · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 需限定</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>第三方工具也把「锁卡片 + 自启 + 关省电」并列为核心三步</summary>
+        <div class="body"><p class="q zh">vivo / iQOO（OriginOS）1. 设置 → 电池 →「后台高耗电」，将该应用开关打开；2. 设置 → 应用与权限 → 权限管理 → 自启动，开启该应用。核心目标始终是：锁卡片 + 允许自启 + 关闭省电优化。</p>
+          <p class="src"><b>出处</b> ClashWiki · 安卓后台被杀与常驻保活设置 · <b>ID</b> clashwiki.pro/tutorials/android-kill-background-keepalive · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>「引导用户改设置」被点名为最实际的一步</summary>
+        <div class="body"><p class="q zh">引导用户手动改系统设置。这是最无奈也最实际的做法。…在应用里检测厂商和系统版本，弹出教程教用户去电池设置里关掉你的应用的后台限制，去自启动管理里打开开关。</p>
+          <p class="src"><b>出处</b> ccc2.icu · Partial Wake Lock 限制后还能怎么做 · <b>ID</b> ccc2.icu/archives/… · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>命令行可验证白名单是否真的生效</summary>
+        <div class="body"><p class="q en">adb shell dumpsys deviceidle whitelist +com.github.kr328.clash
+adb shell dumpsys deviceidle whitelist | grep clash</p>
+          <p class="src"><b>出处</b> ClashWiki · <b>ID</b> 同上 · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>vivo 自己的教程承认锁卡片不能 100%</summary>
+        <div class="body"><p class="q zh">仅仅依靠后台卡片锁定，并不能做到 100% 永久保活。当整机内存占用达到很高水平，或者开启了长续航省电模式的时候，系统依然有可能为了保障前台 App 流畅度，对锁定的后台进行回收。</p>
+          <p class="src"><b>出处</b> 易有料 · <b>ID</b> E19 · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 需限定</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>社区：让用户开白名单属于「不推荐」</summary>
+        <div class="body"><p class="q zh">使用唤醒锁防止手机休眠，让用户开启应用白名单、对应应用电池优化关闭，手机可能会提示应用耗电大，不推荐。</p>
+          <p class="src"><b>出处</b> V2EX · <b>ID</b> E20 · <b>赞数</b> — · <b>日期</b> 2025-03-06 · <b>时效</b> 当前有效</p></div>
+      </details>
+    </div>
+  </details>
+
+  <details id="K9">
+    <summary><span class="g-title">K9 · 无通知前台服务、1 像素、静音音频、双进程互拉：失效或违规</span>
+      <span class="tag t-firm">已定论</span><span class="tag t-cur">当前有效</span><span class="g-sub">正 4 : 反 1 · 过滤 0 · 亦支撑 G3 / G5</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>截至 2026-12-10，Android 8+ 与国内主流 ROM 上均不推荐；个别老机型/老版本仍偶有生效，但不可作为产品方案依赖。</p>
+      <p class="cross"><b>交叉验证：</b>正方包含「微信自己承认那是漏洞」这一手材料，以及 2025 年的方案评测把这几项列为不推荐；反方是 2023 年教程仍在教这些手段。时间先后已给出答案：教程属于滞后知识，不是对立证据。</p>
+      <details class="ev"><summary><span class="side pro">正</span>微信自己承认是「前台 service 的漏洞」</summary>
+        <div class="body"><p class="q zh">这方案实际利用了 Android 前台 service 的漏洞。微信在评估了国内不少 app 已经使用后，才进行了部署。</p>
+          <p class="src"><b>出处</b> InfoQ · <b>ID</b> E18 · <b>赞数</b> — · <b>日期</b> 2016-04-07 · <b>时效</b> 已过期</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>2025 年评测：三项均为「不推荐」</summary>
+        <div class="body"><p class="q zh">不推荐的保活手段有双进程守护、1像素Activity、播放无声音乐。双进程守护风险较高且基本无效；1像素Activity不合规且几乎无效；播放无声音乐风险较高，仅个别机型可用。</p>
+          <p class="src"><b>出处</b> 中关村在线问答 · <b>ID</b> wap.zol.com.cn/ask/x_36574053.html · <b>赞数</b> — · <b>日期</b> 2025 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>「别用静音音频骗后台」被写进工程建议</summary>
+        <div class="body"><p class="q zh">不要用播放静音音频的方式骗后台，被检测到就是封号。</p>
+          <p class="src"><b>出处</b> 人人代码 · <b>ID</b> K7 同页 · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>社区共识：保活「是法律法规的事」</summary>
+        <div class="body"><p class="q zh">保活这个事儿，即使能做也没人给你做了，这不是技术的问题，是法律法规的事儿，做得好可能要进去的。</p>
+          <p class="src"><b>出处</b> V2EX · <b>ID</b> E20 · <b>赞数</b> — · <b>日期</b> 2025-03-06 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>2023 年教程仍把这些当「方案五/方案六」</summary>
+        <div class="body"><p class="q zh">方案五、一像素 … 方案六、无声音乐</p>
+          <p class="src"><b>出处</b> CSDN · Android 原生保活 · <b>ID</b> m.blog.csdn.net/shi450561200/article/details/128886410 · <b>赞数</b> — · <b>日期</b> 2023 · <b>时效</b> 已过期（仅作历史背景，不计入正反分子分母）</p></div>
+      </details>
+    </div>
+  </details>
+
+  <details id="K10">
+    <summary><span class="g-title">K10 · WorkManager/JobScheduler 只能兜底，撑不住连续网络会话</span>
+      <span class="tag t-edge">有边界</span><span class="tag t-cur">当前有效</span><span class="g-sub">正 2 : 反 1 · 过滤 0 · 亦支撑 G2 / G4</span></summary>
+    <div class="body">
+      <p class="bound"><b>边界句：</b>截至 2026-12-10；周期任务最小间隔为 15 分钟（PeriodicWorkRequest），因此只能做「回来之后把断点接上」，不能替代一次 2–4 分钟的连续流式请求。</p>
+      <p class="cross"><b>交叉验证：</b>正方是官方对后台限制的定位与社区实践；反方是「JobScheduler 也能被用来唤醒」——这点其实是本条最有价值的部分：AOSP 明写「启动 job service」是解冻事件，所以 job 的真实价值是「把冻住的进程叫醒」，不是「维持长连接」。两者合起来才是可用结论。</p>
+      <details class="ev"><summary><span class="side pro">正</span>官方：任务拆碎片 + 快速做完释放资源</summary>
+        <div class="body"><p class="q zh">把任务拆成碎片，用 WorkManager 的 PeriodicWorkRequest 或者 WorkRequest 配合 setExpedited()，每次执行时快速做完然后释放资源。</p>
+          <p class="src"><b>出处</b> ccc2.icu · <b>ID</b> 同上 · <b>赞数</b> — · <b>日期</b> 日期不明 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side pro">正</span>官方：起 job service 会立即解冻进程</summary>
+        <div class="body"><p class="q en">The system immediately unfreezes a frozen app process during a lifecycle event. These events include receiving an intent, starting a job service, or the user resuming an activity.</p>
+          <p class="src"><b>出处</b> AOSP · <b>ID</b> E14 · <b>赞数</b> — · <b>日期</b> 2026-12-10 · <b>时效</b> 当前有效</p></div>
+      </details>
+      <details class="ev"><summary><span class="side con">反</span>「WorkManager 心跳」被当作保活方案宣传</summary>
+        <div class="body"><p class="q zh">WorkManager心跳：实现难度两颗星，生效概率四颗星，官方支持且推荐。可作为辅助兜底手段。</p>
+          <p class="src"><b>出处</b> 中关村在线问答 · <b>ID</b> wap.zol.com.cn/ask/x_36574053.html · <b>赞数</b> — · <b>日期</b> 2025 · <b>时效</b> 需限定（「兜底」与原意一致，但常被误读为「保持连接」）</p></div>
+      </details>
+    </div>
+  </details>
+</section>
+
+<!-- ================= 改造清单 ================= -->
+<section class="pt" id="fix">
+  <div class="sec-h"><h3>改造清单 · 按投入产出排序</h3><em>1–5 可做 · 6 不做</em></div>
+  <p class="note">每条注明依据的结论编号；都在现有代码结构里改，不引入新依赖。</p>
+
+  <details>
+    <summary><span class="g-title">1 · 白名单体检常驻可见（投入 小 / 收益 大）</span><span class="g-sub">依据 K4、K8</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li>现在只有失败后才出现 <code>batteryCutHint</code>。改成提取面板顶部常驻一行：<b>「电池优化白名单：未加入 → 加入」</b>，用 <code>PowerManager.isIgnoringBatteryOptimizations</code> 实时读，不缓存。</li>
+        <li>未加入时，点「开始提取」先给一张一句话卡：「不进白名单，切后台 30 秒连接就会被系统收走」+ 一个按钮，别做成阻断。</li>
+        <li>vivo 专属：系统页无法直达，给可复制的路径文案 <code>设置 → 电池 → 后台高耗电 → 凝结</code>，并顺手列出「自启动 / 最近任务卡片锁」两行。</li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">2 · 后台从「全停」改成「限流重试」（投入 小 / 收益 大）</span><span class="g-sub">依据 K3、K5</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li>保留前台优先：前台时按现有 1.5 秒退避重试。</li>
+        <li>后台时不再整段停住，改成<b>每 90 秒允许一次探测重试</b>，并把「等回到前台」的超时从 600 秒降到 180 秒，超时后走「已暂停 · 回来就续」而不是「失败」。</li>
+        <li>措辞跟着改：面板与通知都写「暂停（后台不能发请求）」，不写「失败」——用户现在看到的就是「被杀了」的错觉。</li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">3 · 前台服务类型 dataSync → specialUse（投入 中 / 收益 中）</span><span class="g-sub">依据 E15、E16、K4</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li>dataSync 在 Android 15 有 6 小时/24h 上限，且语义是「同步」；本任务是本地长任务，用 <code>specialUse</code> 更贴，无运行时前置条件。</li>
+        <li>清单加 <code>FOREGROUND_SERVICE_SPECIAL_USE</code> 权限与 <code>&lt;property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="…"/&gt;</code> 用例说明；<code>startForeground()</code> 传 <code>FOREGROUND_SERVICE_TYPE_SPECIAL_USE</code>，API&lt;34 时回退 dataSync。</li>
+        <li class="risk">风险：上架应用市场时需说明用例；自用/侧载无影响。改这一条<b>不</b>能解决冻结，只去掉类型层面的额外限制，别当成保活手段。</li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">4 · 提取期间挂精确闹钟做「定时解冻」（投入 中 / 收益 中高）</span><span class="g-sub">依据 E14、K6、K10</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li>这是微信 AlarmReceiver 的同构做法：提取开始后每 60–90 秒 <code>setExactAndAllowWhileIdle</code> 一次，Receiver 里只做一件事——把断点续跑检查跑一遍。</li>
+        <li>官方对解冻事件的表述是「收到 intent / 起 job service / 用户回前台」，闹钟投递属于第一类，因此被冻住的进程会被叫醒。</li>
+        <li>需要 <code>SCHEDULE_EXACT_ALARM</code>（Android 12+ 用户可关）；关掉时降级为 <code>setAndAllowWhileIdle</code>，写明「可能延后」。提取结束立刻取消，不做常驻闹钟。</li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">5 · 进程重建后自动续跑（投入 小 / 收益 中）</span><span class="g-sub">依据 K7</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li>断点已落盘（<code>extract_ckpt/</code>），但续跑要用户手动点。改成：<code>MainActivity.onCreate</code> 检测到断点且上次是异常收尾（非用户停止）→ 面板顶部给「从 N 节点接着跑」的一键，且通知栏结果通知里带同一个动作。</li>
+        <li>不自动开跑：会与「用户喊停」冲突（S161 的判据）。</li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">6 · 不做的事（写下来防止以后手痒）</span><span class="g-sub">依据 K9、E20</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li class="risk">静音音频 / <code>mediaPlayback</code> 假挂靠 —— 无真实播放时属滥用，Android 17 起音频框架会直接拦。</li>
+        <li class="risk">1 像素 Activity、双进程互拉、<code>START_STICKY</code> 空服务 —— 现状已有结论：ROM 会一起收，且应用市场可判异常耗电。</li>
+        <li class="risk">无通知前台服务 —— 系统会强制显示，藏不掉，反而被判违规。</li>
+        <li class="do">要做的替代：把「暂停」说清楚 + 回来一键续 + 定时解冻，三条就够。</li>
+      </ul>
+    </div>
+  </details>
+</section>
+
+<!-- ================= 口径 ================= -->
+<footer id="caliber">
+  <p><b>口径说明</b></p>
+  <p>1. <b>正反比例</b>按「引用条数」统计：成立＝判为有理或需限定且时效不是纯「已过期」；被过滤条目与纯已过期条目不进分子分母（唯一例外是显式标注「作为历史背景」后保留，如 K9 的 CSDN 反例）。当前合计 <b>36 正 : 12 反</b>，逐条列在 K1–K10 的摘要里。</p>
+  <p>2. <b>时效分桶</b>：当前有效 8 / 需限定 2 / 已过期 0 / 日期不明 0 = <b>10</b>，与台账的 10 条辩证结论一致。语料层另有过期条目（2016 微信分享的撤图标手段、2023 CSDN 教程），只在结论内作限定或历史背景标注，不单独计桶。</p>
+  <p>3. <b>赞数</b>：设备日志、官方文档、资讯站、V2EX 均无公开赞数字段，一律写「—」，不估算、不代填。rpid 字段对非 B 站来源记为各平台原生 ID（如 <code>ApplicationExitInfo #0</code>、<code>v2ex.com/t/1116133</code>）。</p>
+  <p>4. <b>判定三级</b>：已定论＝反面≈0，可当前提；有边界＝正面胜但需限定；争议未决＝接近 1:1，只能当下注方向。K5 判「争议未决」是因为失败与成功计数恰好 1:1，且成因有两种互斥解释未被分离。</p>
+  <p>5. <b>未解的一处</b>：前台服务期间进程是否真的被冻结，缺一次对照实验——需要「开提取 → 切后台 3 分钟 → 同时读 <code>dumpsys activity processes</code> 的 oom 与 <code>am_app_frozen</code>」。做完这一步，K4 可从「有边界」升为定论，第 3 条的取舍也能定死。</p>
+  <p style="margin-top:14px">适用范围：本页结论截至 2026-12-10，针对 Android 15 / OriginOS 的 vivo V2408A 与 <code>com.qql2.condense</code> 当前代码；若系统版本、机型或 <code>ExtractStream.kt</code> 的门参数变动，K1、K3、K5 的时间点需重算。</p>
+</footer>
+
+</div>
+<script>
+// 从关注点跳到某条结论时，把目标所在的所有折叠层都打开。
+function openTo(id){
+  let el = document.getElementById(id);
+  if(!el) return;
+  let n = el;
+  while(n && n !== document.body){
+    if(n.tagName === 'DETAILS') n.open = true;
+    n = n.parentElement;
+  }
+}
+document.querySelectorAll('a[href^="#K"]').forEach(a=>{
+  a.addEventListener('click', ()=> openTo(a.getAttribute('href').slice(1)));
+});
+if(location.hash) openTo(location.hash.slice(1));
+window.addEventListener('hashchange', ()=> openTo(location.hash.slice(1)));
+</script>
+</body>
+</html>
