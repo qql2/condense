@@ -122,7 +122,7 @@
 </h1>
 
 <div class="meta">
-  <div>时间锚点：截至 <b>2026-12-10 22:55</b>；抓取日期：<b>2026-12-10</b></div>
+  <div>时间锚点：截至 <b>2026-12-11 00:05</b>；抓取日期：<b>2026-12-10</b></div>
   <div>检索关键词：<b>Android 15 dataSync 前台服务 6 小时超时、cached apps freezer、am_app_frozen、ApplicationExitInfo、dumpsys deviceidle whitelist、vivo 后台高耗电、OriginOS 冻结、微信 Android 后台保活、QQ 保活、网易云音乐 前台服务、Android 保活 2025 有效性、WorkManager 兜底</b></div>
 </div>
 
@@ -931,6 +931,31 @@ adb shell dumpsys activity | grep 'Apps frozen' → 34    ← 本机冻着 34 �
     </div>
   </details>
 
+  <details open>
+    <summary><span class="g-title">D7 · 新策略实测：22 次 TLS 秒断，7 段仍然全部跑完</span><span class="g-sub">已定论 · 当前有效 · 改动后验证</span></summary>
+    <div class="body">
+      <p>改完「零帧失败多试 + TLS 类退避 4s/8s/12s」后，在主力机重跑同一篇（23:54 → 00:03）：</p>
+      <pre style="font:12px/1.7 var(--mono);background:var(--chip);padding:10px 12px;border-radius:6px;overflow-x:auto">00:00:38 chat #1 562ms BAD_RECORD_MAC
+00:00:43 chat #2 584ms BAD_RECORD_MAC      ← +4s（新退避）
+00:00:51 chat #3 539ms BAD_RECORD_MAC      ← +8s
+00:01:04 chat #4 517ms BAD_RECORD_MAC      ← +12s
+00:01:21 chat #5 741ms BAD_RECORD_MAC      ← 这一轮 5 次全败
+00:01:21 extract 续跑：第 2 轮
+00:02:59 chat #4 72244ms HTTP=200 完成      ← 第 2 轮第 4 次，串过去了
+00:02:59 extract 分段结果：完成 7/7 段 · 节点 119 · 全部跑完</pre>
+      <div class="lgrid">
+        <div class="x"><b>22</b><span>本炉 TLS 秒断</span></div>
+        <div class="p"><b>7/7</b><span>完成段数</span></div>
+        <div class="p"><b>0</b><span>失败段数</span></div>
+        <div><b>9'35"</b><span>整篇耗时</span></div>
+        <div><b>+55</b><span>新增节点</span></div>
+        <div><b>+106</b><span>新增关系</span></div>
+      </div>
+      <p><b>关键：这一串持续了 57 秒，横跨 8 次尝试。</b>旧策略（只 1 次重试）必然在这一串里放弃，然后就撞上「只跑完 0/7 段」。新版不但扛住，还把那一段接上了——<b>「冻结/断流无害化」这条路是通的</b>，不需要向系统讨豁免。</p>
+      <p class="note">同一炉里也有 3 段是一次过（23:55:12、23:56:32、23:57:35 各 60–80 秒）。所以失败不是均匀分布的，而是<b>成串</b>——这解释了为什么「单次 50% 成功率」的估算一路偏乐观：真实形态是「几十秒里全败，然后突然全好」。</p>
+    </div>
+  </details>
+
   <details>
     <summary><span class="g-title">D5 · 实验口径（可复制）</span><span class="g-sub">方法记录</span></summary>
     <div class="body">
@@ -969,7 +994,8 @@ adb shell dumpsys activity | grep 'Apps frozen' → 34    ← 本机冻着 34 �
         <li class="do"><b>改了什么：</b><code>ChatApi</code> 的重试预算分两档——<b>一帧都没收到</b>（连接层秒断）允许 3 次尝试；<b>收到过帧</b>仍只 1 次（S164 的判据不能动，重发等于把已付的推理再买一遍）。</li>
         <li>退避改成 1.5s / 3s / 6s 递增：连续秒断的连接再秒连一次，大概率落在同一台坏节点上。</li>
         <li>判断依据是账：失败全在 0.5–2.1 秒返回，单次成功率 33%；两次都失败的概率 45%，而 4 次都失败只有约 20%（按独立事件粗估，未做精确置信区间）。</li>
-        <li>测试：<code>ChatApiTest.retryBudget</code> 三例（0 帧 → 3、1 帧 → 1、672 帧 → 1）；全量 705 例绿。</li>
+        <li><b>实测结果（D7）：</b>改后在主力机重跑同一篇，一炉里 22 次 TLS 秒断、其中一串连败 57 秒，最终 <b>7/7 段全完成</b>、失败段 0。旧策略在这个位置必然归零。</li>
+        <li>测试：<code>ChatApiTest.retryBudget</code>（0 帧 → 4、1 帧 → 1、672 帧 → 1）与 <code>nextBackoff</code>（TLS 4/8/12s、普通 1.5/3/6s）；全量 706 例绿。</li>
       </ul>
     </div>
   </details>

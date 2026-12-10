@@ -25,10 +25,27 @@ class ChatApiTest {
      * 那种失败再试一次的成本是 1 秒，而放弃的成本是整篇归零——所以多给两次。
      * 收到过帧的情况**不动**（S164）：重发等于把已付的推理再买一遍。
      */
+    /**
+     * S211：TLS 类失败退避更慢。
+     *
+     * 依据是成串的真机时间线（两串各四连败、每串 6 秒以上）：1.5/3/6 的四次尝试
+     * 全部落在串内，等于白试。4/8/12 才能让下一次尝试落到串外。
+     */
+    @Test
+    fun `TLS 类失败退避更慢，普通网络错误照旧`() {
+        val api = ChatApi("http://127.0.0.1:1/v1/chat/completions", "k", "m")
+        assertEquals(4_000L, api.nextBackoff(1, "SSLProtocolException: BAD_RECORD_MAC"))
+        assertEquals(8_000L, api.nextBackoff(2, "SSLProtocolException: BAD_RECORD_MAC"))
+        assertEquals(12_000L, api.nextBackoff(3, "SSLProtocolException: BAD_RECORD_MAC"))
+        assertEquals(1_500L, api.nextBackoff(1, "SocketException: connection abort"))
+        assertEquals(3_000L, api.nextBackoff(2, "SocketException: connection abort"))
+        assertEquals(6_000L, api.nextBackoff(4, "SocketException: connection abort"))
+    }
+
     @Test
     fun `零帧失败给满预算，收到过帧只给一次`() {
         val api = ChatApi("http://127.0.0.1:1/v1/chat/completions", "k", "m")
-        assertEquals(3, api.retryBudget(0))
+        assertEquals(4, api.retryBudget(0))
         assertEquals(1, api.retryBudget(1))
         assertEquals(1, api.retryBudget(672))
     }

@@ -266,7 +266,7 @@ class ChatApi(
      * 只在 [ChatResult.Fail.receivedFrames] == 0 时生效：收到过帧说明连接跑起来过，
      * 再发一遍等于重复购买同一段失败（S164 的判据），不给额外预算。
      */
-    private val maxFastRetry = 2
+    private val maxFastRetry = 3
     private val retryBackoffMs = 1_500L
 
     /**
@@ -329,6 +329,21 @@ class ChatApi(
      * 半截的工具调用协议本来也只能重来。
      */
     /**
+     * 下一次尝试前睡多久。
+     *
+     * 两档退避的理由来自真机时间线：`BAD_RECORD_MAC` **不是独立随机事件，是成串来的**。
+     * 23:40:13 → 23:40:19 四连败，23:42:40 → 23:42:46 又是四连败，每串持续 6 秒以上。
+     * 按 1.5/3/6 退避，四次尝试全部落在串里，等于白试——所以 TLS 类失败要退得更慢：
+     * 4s / 8s / 12s，让下一次尝试落到串外。普通网络错误仍用 1.5/3/6，别让用户白等。
+     */
+    internal fun nextBackoff(attempt: Int, lastReason: String): Long {
+        val tls = lastReason.contains("SSL", ignoreCase = true) ||
+            lastReason.contains("BAD_RECORD_MAC", ignoreCase = true)
+        if (tls) return 4_000L * attempt.coerceAtLeast(1)
+        return retryBackoffMs * (1L shl (attempt - 1).coerceAtMost(2))
+    }
+
+    /**
      * 这条请求最多允许几次尝试（S211）。
      *
      * 分两档的理由见 [maxFastRetry]：一帧没收到 = 连接层就断了（秒断、免费），
@@ -383,7 +398,7 @@ class ChatApi(
         }
         Diagnostics.append(
             "chat 开始 host=$host body=${body.length}字 stream=$stream $thinkTag " +
-                "读超时=$effTimeout 重试上限=$maxRetry(零帧可到 ${maxRetry + maxFastRetry})",
+                "读超时=$effTimeout 重试上限=$maxRetry(零帧可到 ${maxRetry + maxFastRetry}，TLS 类退避 4s/8s/12s)",
         )
         var last: ChatResult.Fail? = null
         var attempt = 0
@@ -398,9 +413,7 @@ class ChatApi(
             }
             if (attempt > 0) {
                 Diagnostics.append("chat 第 ${attempt + 1} 次尝试（上次：${last?.reason}）")
-                // 退避按次数递增（1.5s / 3s / 6s）：连续秒断的连接再秒连一次，
-                // 大概率落在同一台坏掉的边缘节点上。
-                Thread.sleep(retryBackoffMs * (1L shl (attempt - 1).coerceAtMost(2)))
+                Thread.sleep(nextBackoff(attempt, last?.reason.orEmpty()))
             }
             when (val r = postOnce(body, timeoutMs, attempt, stream, onDelta)) {
                 is ChatResult.Ok -> return r
