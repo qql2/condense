@@ -259,6 +259,51 @@ object AgentOps {
                 }
             }
 
+            "goal.items.add", "goal.items.drop" -> {
+                // 条目级（S208）：一条一条写 goals.json。
+                //
+                // 为什么不做成一次内核调用：内核已有的 op 就是单条（`goal_set_item_weight`），
+                // 它对「一次改三十条」没意见，只是要调用三十次。十条以内是几十毫秒，
+                // 犯不上为此在 FFI 上再加一个只给手机用的批量协议。
+                val goalId = proposal.args["goalId"].orEmpty()
+                val wantIn = proposal.args["mode"] == "add"
+                val lines = proposal.args["picks"].orEmpty().replace("\r", "")
+                    .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                var ok = 0
+                var bad = 0
+                val failed = mutableListOf<String>()
+                for (line in lines) {
+                    val cols = line.split('\t')
+                    if (cols.size < 3) continue
+                    val title = cols[0]
+                    val ids = cols[2].split('、').map { it.trim() }.filter { it.isNotEmpty() }
+                    for (id in ids) {
+                        val r = runCatching {
+                            CoreOps.goalSetItemIn(nodesDir, goalId, title, id, wantIn)
+                        }
+                        if (r.isSuccess) ok++ else {
+                            bad++
+                            failed += "$title|$id"
+                        }
+                    }
+                }
+                when {
+                    ok == 0 -> Applied(
+                        false,
+                        "一条也没改成：" + (failed.take(3).joinToString("；").ifBlank { "内核没返回原因" }),
+                    )
+                    else -> Applied(
+                        true,
+                        buildString {
+                            append(if (wantIn) "已加 " else "已移出 ").append(ok).append(" 条陈述/关系")
+                            if (bad > 0) append(" · ").append(bad).append(" 条失败：").append(
+                                failed.take(3).joinToString("；"),
+                            )
+                        },
+                    )
+                }
+            }
+
             "goal.remove" -> {
                 // by_user = true：这是**用户点过确认**的移出，按 S196 进排除列表，
                 // AI 以后补目标不再建议它。与「AI 自己批量剔除」不是一回事。

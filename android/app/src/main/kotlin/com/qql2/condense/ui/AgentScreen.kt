@@ -63,6 +63,7 @@ import com.qql2.condense.chat.AgentCompact
 import com.qql2.condense.chat.AgentLoop
 import com.qql2.condense.chat.AgentMemory
 import com.qql2.condense.chat.AgentOps
+import com.qql2.condense.chat.AgentChat
 import com.qql2.condense.chat.AgentRunner
 import com.qql2.condense.chat.AgentPending
 import com.qql2.condense.chat.AgentPrompt
@@ -145,29 +146,34 @@ fun AgentScreen(
     val ctx = LocalContext.current
     val view = LocalView.current
     val clipboard = LocalClipboardManager.current
-    var turns by remember { mutableStateOf(listOf<AgentTurn>()) }
-    var draft by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    // S207：这一炉对话的状态在**进程里**（[AgentChat]），不在组合里。
+    // Agent 页住在 Pager 的一页，切 Tab 就会被回收，`remember` 全部归零——而协程还在跑，
+    // 结果就是「切回来对话自己结束了」。状态搬出去之后，切页只是换了个观察者。
+    var turns by AgentChat.turns
+    var draft by AgentChat.draft
+    var busy by AgentChat.busy
     // S140/S155：当前这一轮的实时数据流。只存尾部窗口 + 累计字数，不进会话文件、不落盘。
     // 缓冲与节流在 ChatKit 里，节点对话共用同一份（否则两处手感会各走各的）。
-    val stream = rememberChatStream()
-    var err by remember { mutableStateOf<String?>(null) }
+    // stream 也搬进 AgentChat：`rememberChatStream()` 会在 onDispose 里 reset，
+    // 切页回来正好把还在写的流清空。
+    val stream = AgentChat.stream
+    var err by AgentChat.err
     var showMemory by remember { mutableStateOf(false) }
     var memoryText by remember { mutableStateOf("") }
     var cfg by remember { mutableStateOf(ChatSettings.load(ctx)) }
     val listState = rememberLazyListState()
 
     // ── 会话（S121）──
-    var sessionId by remember { mutableStateOf("") }
-    var createdAt by remember { mutableStateOf(0L) }
+    var sessionId by AgentChat.sessionId
+    var createdAt by AgentChat.createdAt
     /**
      * 会话标题（S125）。用户改过就一直用改过的；
      * 否则自动保存时 `titleOf(turns)` 会在下一次写入把名字覆盖回去。
      */
-    var sessionTitle by remember { mutableStateOf("") }
+    var sessionTitle by AgentChat.sessionTitle
     /** 已摘要覆盖的轮数 + 摘要正文。跟着会话落盘，决定了发给模型的 history 有多长。 */
-    var summarized by remember { mutableStateOf(0) }
-    var summary by remember { mutableStateOf("") }
+    var summarized by AgentChat.summarized
+    var summary by AgentChat.summary
     var sessions by remember { mutableStateOf(listOf<AgentSessionFile>()) }
     var showHistory by remember { mutableStateOf(false) }
     var saveErr by remember { mutableStateOf<String?>(null) }
@@ -193,24 +199,20 @@ fun AgentScreen(
      * 从「节点里的对话」打开时设上，之后每一轮都带 NodeScope 发出去——
      * 和节点抽屉里的对话是**同一份会话、同一个作用域**。
      */
-    var scopeNode by remember { mutableStateOf<String?>(null) }
+    var scopeNode by AgentChat.scopeNode
 
     /** 多选导出（S173）：跟着会话重置——换了会话还勾着上一段的消息 id 就会串。 */
     val selection = rememberChatSelection(sessionId)
     /** 正在「选字」的那一条：显式开关，长按才还给系统选择器（见 ChatExport 的注释）。 */
     var selectTextId by remember(sessionId) { mutableStateOf<Long?>(null) }
 
-    /** 把界面状态打包成一个可落盘的会话。 */
-    fun snapshot(): AgentSessionFile = AgentSessionFile(
-        id = sessionId,
-        title = sessionTitle.ifBlank { AgentSessionStore.titleOf(turns) },
-        createdAt = if (createdAt > 0) createdAt else System.currentTimeMillis(),
-        updatedAt = System.currentTimeMillis(),
-        summarized = summarized,
-        summary = summary,
-        turns = turns,
-        nodeTitle = scopeNode.orEmpty(),
-    )
+    /**
+     * 把界面状态打包成一个可落盘的会话。
+     *
+     * 实现在 [AgentChat] 里（S207）：状态已经搬出组合，打包也只能跟着搬——
+     * 否则「界面看不见的时候跑完的那一轮」打包出来还是旧的。
+     */
+    fun snapshot(): AgentSessionFile = AgentChat.snapshot()
 
     // 进入这一页：恢复最近一个会话。**恢复的是会话，不是"上一次的界面"**——
     // 用户关掉 App 再打开，要接着上次那件事说下去。
@@ -218,8 +220,15 @@ fun AgentScreen(
         // 只在这个库跟篮子的主人不一样时才清（S128 修正）：进来就清会把
         // 「在复习页引用完 → 切到 Agent 问」这条主路径毁掉（真机实测踩到）
         QuoteBasket.bind(libraryRoot.absolutePath)
+        // S207：换库才重置；同一个库切页回来，内存里那份就是最新的，别动它。
+        AgentChat.bind(libraryRoot.absolutePath)
         val list = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
         sessions = list
+        // S207：**两条早退，专治「切页回来对话自己结束了」**。
+        // 1. 正在跑：磁盘上还没有这一轮，读回来等于把它从屏幕上抹掉；
+        // 2. 内存里已经有会话（含用户刚点的「新对话」这种空会话）：以内存为准。
+        // 冷启动时这两个条件都不成立，才去读最近一个会话——那是原来唯一想覆盖的情况。
+        if (busy || sessionId.isNotEmpty()) return@LaunchedEffect
         val latest = list.firstOrNull() ?: return@LaunchedEffect
         val s = withContext(Dispatchers.IO) { AgentSessionStore.load(libraryRoot, latest.id) } ?: latest
         sessionId = s.id
@@ -493,6 +502,9 @@ fun AgentScreen(
                 if (out.error == null) turns = turns + out.turn
             } finally {
                 busy = false
+                // S207：人可能已经不在这一页（切了 Tab），界面里那条防抖保存是停的。
+                // 这一轮必须现在落盘——否则用户不回来，刚跑完的回合就只活在内存里。
+                runCatching { AgentChat.persist(libraryRoot) }
             }
         }
     }
