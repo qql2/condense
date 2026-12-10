@@ -34,6 +34,54 @@ object AgentOps {
 
     data class Applied(val ok: Boolean, val note: String, val needsReload: Boolean = true)
 
+    /** 条目级写盘的结果。失败明细必须能回报——只说「失败了」用户没法处理。 */
+    internal data class ItemApplyResult(
+        val ok: Int = 0,
+        val bad: Int = 0,
+        val failed: List<String> = emptyList(),
+    )
+
+    /**
+     * 逐条应用 `picks`（S208 → S209 抽出）。
+     *
+     * 抽出来的唯一理由：这段原来嵌在 `when (proposal.op)` 的分支里直接调 `CoreOps`，
+     * 于是**一条测试都写不了**——而它恰好是改用户 goals.json 的地方。注入 `write` 之后，
+     * 「三十条里十条失败怎么办」这类问题才第一次能被断言。
+     *
+     * 结构坏行**计入失败而不是跳过**：静默 `continue` 会把「30 条里 5 条没执行」
+     * 变成用户永远看不见的空白，而卡面上写的是「已加 30 条」。
+     */
+    internal fun applyItemPicks(
+        picks: String,
+        wantIn: Boolean,
+        write: (title: String, id: String, wantIn: Boolean) -> Result<Unit>,
+    ): ItemApplyResult {
+        var ok = 0
+        var bad = 0
+        val failed = mutableListOf<String>()
+        for (line in picks.replace("\r", "").split('\n')) {
+            val l = line.trim()
+            if (l.isEmpty()) continue
+            val cols = l.split('\t')
+            val title = cols.getOrNull(0)?.trim().orEmpty()
+            val ids = cols.getOrNull(2)
+                ?.split('、')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                .orEmpty()
+            if (title.isEmpty() || ids.isEmpty()) {
+                bad += 1
+                failed += l.take(40)
+                continue
+            }
+            for (id in ids) {
+                if (write(title, id, wantIn).isSuccess) ok++ else {
+                    bad += 1
+                    failed += "$title|$id"
+                }
+            }
+        }
+        return ItemApplyResult(ok, bad, failed)
+    }
+
     // S129：走到这一层的提案都是「用户已确认的 AI 提案」。内核把这些改动记成 actor=ai，
     // 与用户自己手改的 actor=user 区分开；`by` 仍是用户落款（执行权在人手里）。
     fun apply(proposal: AgentProposal, nodesDir: File, libraryRoot: File): Applied =
@@ -267,37 +315,22 @@ object AgentOps {
                 // 犯不上为此在 FFI 上再加一个只给手机用的批量协议。
                 val goalId = proposal.args["goalId"].orEmpty()
                 val wantIn = proposal.args["mode"] == "add"
-                val lines = proposal.args["picks"].orEmpty().replace("\r", "")
-                    .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-                var ok = 0
-                var bad = 0
-                val failed = mutableListOf<String>()
-                for (line in lines) {
-                    val cols = line.split('\t')
-                    if (cols.size < 3) continue
-                    val title = cols[0]
-                    val ids = cols[2].split('、').map { it.trim() }.filter { it.isNotEmpty() }
-                    for (id in ids) {
-                        val r = runCatching {
-                            CoreOps.goalSetItemIn(nodesDir, goalId, title, id, wantIn)
-                        }
-                        if (r.isSuccess) ok++ else {
-                            bad++
-                            failed += "$title|$id"
-                        }
-                    }
+                val r = applyItemPicks(proposal.args["picks"].orEmpty(), wantIn) { title, id, into ->
+                    runCatching {
+                        CoreOps.goalSetItemIn(nodesDir, goalId, title, id, into)
+                    }.map { }
                 }
                 when {
-                    ok == 0 -> Applied(
+                    r.ok == 0 -> Applied(
                         false,
-                        "一条也没改成：" + (failed.take(3).joinToString("；").ifBlank { "内核没返回原因" }),
+                        "一条也没改成：" + (r.failed.take(3).joinToString("；").ifBlank { "内核没返回原因" }),
                     )
                     else -> Applied(
                         true,
                         buildString {
-                            append(if (wantIn) "已加 " else "已移出 ").append(ok).append(" 条陈述/关系")
-                            if (bad > 0) append(" · ").append(bad).append(" 条失败：").append(
-                                failed.take(3).joinToString("；"),
+                            append(if (wantIn) "已加 " else "已移出 ").append(r.ok).append(" 条陈述/关系")
+                            if (r.bad > 0) append(" · ").append(r.bad).append(" 条失败：").append(
+                                r.failed.take(3).joinToString("；"),
                             )
                         },
                     )

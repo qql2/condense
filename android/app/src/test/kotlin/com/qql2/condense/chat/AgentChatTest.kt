@@ -98,4 +98,30 @@ class AgentChatTest {
         assertFalse(AgentChat.persist(dir))
         assertTrue(AgentSessionStore.list(dir).isEmpty())
     }
+
+    // ---- S209：把「要不要读盘」的判断从组合里挖出来之后才有的三条 ----
+
+    @Test
+    fun `正在跑时不许用磁盘覆盖内存`() {
+        // 原来这条判断写在 AgentScreen 的 LaunchedEffect 里，JVM 单测碰不到，
+        // 于是「切 Tab 回来对话自己结束了」修完也没有任何测试能证明。
+        assertFalse(
+            "这一轮还在跑，磁盘上没有它，读回来就是把答案从屏幕上抹掉",
+            AgentChat.shouldLoadFromDisk(hasSession = false, running = true),
+        )
+    }
+
+    @Test
+    fun `内存里已有会话时不许读盘`() {
+        // 含用户刚点的空「新对话」：那种情况下 sessionId 非空、turns 为空，
+        // 一读盘就把他的新会话换成了上一篇。
+        assertFalse(AgentChat.shouldLoadFromDisk(hasSession = true, running = false))
+        assertFalse(AgentChat.shouldLoadFromDisk(hasSession = true, running = true))
+    }
+
+    @Test
+    fun `冷启动必须读最近会话`() {
+        // 唯一的正例：两条都不成立（刚启动 / 刚换库），才轮到磁盘。
+        assertTrue(AgentChat.shouldLoadFromDisk(hasSession = false, running = false))
+    }
 }

@@ -228,7 +228,12 @@ fun AgentScreen(
         // 1. 正在跑：磁盘上还没有这一轮，读回来等于把它从屏幕上抹掉；
         // 2. 内存里已经有会话（含用户刚点的「新对话」这种空会话）：以内存为准。
         // 冷启动时这两个条件都不成立，才去读最近一个会话——那是原来唯一想覆盖的情况。
-        if (busy || sessionId.isNotEmpty()) return@LaunchedEffect
+        //
+        // 判定挪进 AgentChat（S209）：写在组合里就没有任何测试能碰到它，
+        // 修了也证明不了。现在这是纯函数，单测能断言三条分支。
+        if (!AgentChat.shouldLoadFromDisk(hasSession = sessionId.isNotEmpty(), running = busy)) {
+            return@LaunchedEffect
+        }
         val latest = list.firstOrNull() ?: return@LaunchedEffect
         val s = withContext(Dispatchers.IO) { AgentSessionStore.load(libraryRoot, latest.id) } ?: latest
         sessionId = s.id

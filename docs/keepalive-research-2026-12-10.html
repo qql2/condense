@@ -137,6 +137,7 @@
   <a href="#l1">第一手 · 原始语料</a>
   <a href="#l2">第二手 · 辩证结论</a>
   <a href="#l3">第三手 · 关注点</a>
+  <a href="#wl">白名单更正</a>
   <a href="#fix">改造清单</a>
   <a href="#caliber">口径</a>
 </div>
@@ -753,15 +754,104 @@ adb shell dumpsys deviceidle whitelist | grep clash</p>
   </details>
 </section>
 
+<!-- ================= 追加：白名单可查性 + 第三方实证 ================= -->
+<section class="pt" id="wl">
+  <div class="sec-h"><h3>追加 · 白名单到底管什么（2026-12-10 21:5x 补测）</h3><em>推翻上一版的两处判断</em></div>
+  <p class="note">
+    这一节不是补充说明，是**更正**。上一版写「本机不在电池优化白名单」并把它列进改造清单第 1 条（收益：大）。
+    在主力机上补测后，这个判断错了：<b>白名单不防冻结，连在白名单里的微信也 10 秒冻一次</b>。
+  </p>
+
+  <details open>
+    <summary><span class="g-title">W1 · 出厂白名单里第三方应用是 0 个</span><span class="g-sub">已定论 · 当前有效</span></summary>
+    <div class="body">
+      <p>主力机 <code>dumpsys deviceidle whitelist</code> 共 <b>84</b> 条，按来源分三组，这是 AOSP 自己就分好的：</p>
+      <div class="lgrid">
+        <div><b>16</b><span>system（预置）</span></div>
+        <div><b>19</b><span>system-excidle</span></div>
+        <div><b>49</b><span>user（用户/厂商后加）</span></div>
+        <div class="p"><b>0</b><span>预置组里的第三方</span></div>
+        <div><b>49</b><span>user 组里的第三方</span></div>
+        <div class="x"><b>0</b><span>预置组里的微信</span></div>
+      </div>
+      <p style="margin-top:12px">预置那 35 条<b>全是系统组件</b>：<code>com.android.*</code>、<code>com.google.android.gms</code>、<code>com.qualcomm.*</code>。源文件可逐条核对：</p>
+      <ul class="acts">
+        <li><code>/system/etc/sysconfig/framework-sysconfig.xml</code> → 只有 <code>com.android.deskclock</code>、<code>com.mobile.iroaming</code></li>
+        <li><code>/system/etc/sysconfig/qti_whitelist.xml</code> → 全是 Qualcomm 私有组件</li>
+        <li><code>/system/etc/permissions/platform.xml</code> → 10 个 <code>com.android.*</code></li>
+      </ul>
+      <p><b>结论：</b>「我们不在出厂白名单」不是缺陷，是<b>所有第三方应用的常态</b>——那个名单从来不装第三方。微信、QQ、微力同步在这台机上全部位于 <code>user</code> 组，即**事后手动加入**，不是出厂预置。</p>
+    </div>
+  </details>
+
+  <details open>
+    <summary><span class="g-title">W2 · 在白名单里也照样被冻结：微信 10 分钟冻 9 次</span><span class="g-sub">已定论 · 当前有效 · 推翻旧 K4</span></summary>
+    <div class="body">
+      <p><code>com.tencent.mm</code> 在 <code>user</code> 白名单里，<code>logcat -b events</code> 近 10 分钟仍记录到 <b>9 次</b> <code>am_app_frozen … from fast_freezer</code>。冻结与解冻是严格成对的，周期约 10–12 秒：</p>
+      <pre style="font:12px/1.7 var(--mono);background:var(--chip);padding:10px 12px;border-radius:6px;overflow-x:auto">21:48:45  unfrozen  com.tencent.mm   net im
+21:48:55  frozen    com.tencent.mm   from fast_freezer      ← 10 秒后
+21:50:14  unfrozen  com.tencent.mm   pending intent broadcast
+21:50:26  frozen    com.tencent.mm   from fast_freezer      ← 12 秒后
+21:54:46  unfrozen  com.tencent.mm   net im
+21:54:58  frozen    com.tencent.mm   from fast_freezer</pre>
+      <p><b>机制：</b>冻结不是死亡。进程被冻住后，只要有<b>外部事件</b>（厂商推送投递的 <code>net im</code>、<code>PendingIntent</code> 广播、Alarm）到达，系统就解冻它跑一小段，跑完再冻回去。微信的存活不靠「不被冻」，靠<b>「冻了总有人叫醒」</b>。</p>
+      <p><b>为什么我们叫不醒：</b>我们的会话是自己发起的<b>出站长连接</b>，冻结后既没有推送通道投递事件，也没有挂起的 Alarm / PendingIntent。响应包落在内核缓冲区里不会触发解冻——这是 freezer 的设计，它只认 binder / 广播 / alarm 这三类唤醒源。</p>
+      <p class="note">同时确认本机存在<b>两套冻结器</b>：<code>fast_freezer</code>（主力，冻了微信、AppManager、腾讯元宝）与 <code>pem_freezer</code>（冻了 bilibili、GMS）。厂商侧不是单一开关。</p>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">W3 · 「白名单」这个词被误用了：它管 Doze，不管冻结</span><span class="g-sub">有边界 · 当前有效</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li><b>能查、不公开：</b>厂商不发文档，但名单就在系统镜像里，任何同型号手机都能读出来。命令是 <code>adb shell dumpsys deviceidle whitelist</code>，三组前缀 <code>system-excidle,</code> / <code>system,</code> / <code>user,</code> 直接标了来源。</li>
+        <li><b>它管什么：</b>AOSP 的 Doze / App Standby 豁免——决定应用在打盹期能不能跑网络与 Job。它<b>不</b>决定 Cached App Freezer 冻不冻你，那是另一个子系统（本机还被 vivo 的 <code>pem_freezer</code> 再包一层）。</li>
+        <li><b>所以：</b>把「加白名单」当成保活手段是错的方向。它降低 Doze 干扰，但对「切后台 15 秒被冻」几乎无效——微信的实测就是反证。</li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">W4 · Tasks 与微力同步：一个根本不常驻，一个也在白名单里</span><span class="g-sub">已定论 · 需限定（版本相关）</span></summary>
+    <div class="body">
+      <table style="width:100%;border-collapse:collapse;font-size:13px;margin:6px 0 10px">
+        <tr style="text-align:left;color:var(--sub)"><th style="padding:6px 4px">应用</th><th>后台怎么做</th><th>为什么看起来「一直在跑」</th></tr>
+        <tr><td style="padding:6px 4px"><b>Tasks.org</b></td>
+          <td>常驻服务<b>没有</b>。后台同步 = WorkManager 周期任务，默认<b>每小时</b>一次；提醒 = <code>AlarmManager.setExactAndAllowWhileIdle</code> 精确闹钟。<br><small style="color:var(--sub)">源码：<code>WorkManagerImpl.kt:131</code>（周期同步）、<code>:165</code>（精确闹钟）</small></td>
+          <td>它<b>不需要</b>长跑。闹钟一响醒一次，干完就睡。所谓「长久运行」是「准时唤醒」的错觉。</td></tr>
+        <tr><td style="padding:6px 4px"><b>微力同步<br><small>Verysync</small></b></td>
+          <td>基于 Syncthing 二次开发，<b>必须常驻</b>：前台服务 + 常驻通知，维持 P2P 监听与连接。</td>
+          <td>它在这台机上位于 <code>user</code> 白名单（<code>com.verysync.verysyncandroid</code>），是<b>手动加进去的</b>。同机同名单，加进去就行——没有黑科技。</td></tr>
+        <tr><td style="padding:6px 4px"><b>Syncthing<br><small>官方/社区</small></b></td>
+          <td>同上：前台服务是唯一合规路径。</td>
+          <td>国产 ROM 上<b>照样被杀</b>。社区标准解法是四件套：电池优化豁免 + 自启动 + 锁最近任务 + 定期重设。核心开发者 AudriusButkevicius 在官方论坛回复：这是 OEM 行为，不是 app 能解决的。官方 Android 客户端已于 2024-12 停止维护。</td></tr>
+      </table>
+      <p><b>对我们的用法：</b>Tasks 是<b>可迁移的</b>（把长任务拆成闹钟驱动的短段），微力/Syncthing 是<b>不可迁移的</b>（它们必须常驻，代价是常驻通知 + 耗电 + 仍会被杀）。我们的场景更接近前者：一次提取是有限步数的推进，可以做成「每醒一次推进一步」。</p>
+    </div>
+  </details>
+
+  <details>
+    <summary><span class="g-title">W5 · 这次补测改了哪两条结论</span><span class="g-sub">更正记录</span></summary>
+    <div class="body">
+      <ul class="acts">
+        <li><b>旧 K4「不在白名单 → 后台执行权被收走」降级：</b>白名单与冻结无因果关系。它影响 Doze，不影响 freezer。改造清单第 1 条的收益从「大」改为「中」，且理由改成「减少 Doze 干扰」，不再声称能防冻结。</li>
+        <li><b>旧 K8「厂商白名单是唯一显著有效一步」降为「有边界且不充分」：</b>微信的实测证明它不阻止冻结，只减少后台调度限制。真正决定生死的是「有没有外部唤醒源」。</li>
+        <li><b>新增结论（W2 派生）：</b>抗冻结的可行方向不是「求豁免」，而是「让冻结无害」——断点续跑 + 短请求 + 回到前台立刻重连。改造清单第 2 条（后台限流重试）的优先级应提到第 1 位。</li>
+      </ul>
+    </div>
+  </details>
+</section>
+
 <!-- ================= 改造清单 ================= -->
 <section class="pt" id="fix">
   <div class="sec-h"><h3>改造清单 · 按投入产出排序</h3><em>1–5 可做 · 6 不做</em></div>
-  <p class="note">每条注明依据的结论编号；都在现有代码结构里改，不引入新依赖。</p>
+  <p class="note">每条注明依据的结论编号；都在现有代码结构里改，不引入新依赖。<b>顺序在 2026-12-10 补测后调整过</b>：先做「冻结无害化」，再做「求豁免」。</p>
 
   <details>
-    <summary><span class="g-title">1 · 白名单体检常驻可见（投入 小 / 收益 大）</span><span class="g-sub">依据 K4、K8</span></summary>
+    <summary><span class="g-title">1 · 白名单体检常驻可见（投入 小 / 收益 中）</span><span class="g-sub">依据 W1、W3（原 K4 已降级）</span></summary>
     <div class="body">
       <ul class="acts">
+        <li class="risk"><b>先说清它治什么：</b>加白名单只减少 Doze 干扰，<b>不阻止冻结</b>（同机微信在白名单里仍 10 秒冻一次，见 W2）。所以这一条是「减少一类干扰」，不是「保活」。</li>
         <li>现在只有失败后才出现 <code>batteryCutHint</code>。改成提取面板顶部常驻一行：<b>「电池优化白名单：未加入 → 加入」</b>，用 <code>PowerManager.isIgnoringBatteryOptimizations</code> 实时读，不缓存。</li>
         <li>未加入时，点「开始提取」先给一张一句话卡：「不进白名单，切后台 30 秒连接就会被系统收走」+ 一个按钮，别做成阻断。</li>
         <li>vivo 专属：系统页无法直达，给可复制的路径文案 <code>设置 → 电池 → 后台高耗电 → 凝结</code>，并顺手列出「自启动 / 最近任务卡片锁」两行。</li>
@@ -770,9 +860,10 @@ adb shell dumpsys deviceidle whitelist | grep clash</p>
   </details>
 
   <details>
-    <summary><span class="g-title">2 · 后台从「全停」改成「限流重试」（投入 小 / 收益 大）</span><span class="g-sub">依据 K3、K5</span></summary>
+    <summary><span class="g-title">2 · 后台从「全停」改成「限流重试」（投入 小 / 收益 大）· 现列第一优先</span><span class="g-sub">依据 K3、K5、W2</span></summary>
     <div class="body">
       <ul class="acts">
+        <li class="do"><b>为什么现在排第一：</b>W2 证明冻结无法避免（微信都躲不掉），所以唯一可靠的方向是「冻结之后能接上」。这条改的是行为，不是求豁免。</li>
         <li>保留前台优先：前台时按现有 1.5 秒退避重试。</li>
         <li>后台时不再整段停住，改成<b>每 90 秒允许一次探测重试</b>，并把「等回到前台」的超时从 600 秒降到 180 秒，超时后走「已暂停 · 回来就续」而不是「失败」。</li>
         <li>措辞跟着改：面板与通知都写「暂停（后台不能发请求）」，不写「失败」——用户现在看到的就是「被杀了」的错觉。</li>
@@ -831,6 +922,7 @@ adb shell dumpsys deviceidle whitelist | grep clash</p>
   <p>1. <b>正反比例</b>按「引用条数」统计：成立＝判为有理或需限定且时效不是纯「已过期」；被过滤条目与纯已过期条目不进分子分母（唯一例外是显式标注「作为历史背景」后保留，如 K9 的 CSDN 反例）。当前合计 <b>36 正 : 12 反</b>，逐条列在 K1–K10 的摘要里。</p>
   <p>2. <b>时效分桶</b>：当前有效 8 / 需限定 2 / 已过期 0 / 日期不明 0 = <b>10</b>，与台账的 10 条辩证结论一致。语料层另有过期条目（2016 微信分享的撤图标手段、2023 CSDN 教程），只在结论内作限定或历史背景标注，不单独计桶。</p>
   <p>3. <b>赞数</b>：设备日志、官方文档、资讯站、V2EX 均无公开赞数字段，一律写「—」，不估算、不代填。rpid 字段对非 B 站来源记为各平台原生 ID（如 <code>ApplicationExitInfo #0</code>、<code>v2ex.com/t/1116133</code>）。</p>
+  <p>5. <b>追加节（W1–W5）不计入上方总账</b>：它是 2026-12-10 21:5x 的补测，来源是同一台真机的系统命令输出，不是本报告原有的 20 条语料。分开列是为了保持总账「9+6+2+1=18」这个等式不被后续补测破坏；W 系列共 5 条，判定分布为 已定论 3 / 有边界 1 / 争议未决 0。</p>
   <p>4. <b>判定三级</b>：已定论＝反面≈0，可当前提；有边界＝正面胜但需限定；争议未决＝接近 1:1，只能当下注方向。K5 判「争议未决」是因为失败与成功计数恰好 1:1，且成因有两种互斥解释未被分离。</p>
   <p>5. <b>未解的一处</b>：前台服务期间进程是否真的被冻结，缺一次对照实验——需要「开提取 → 切后台 3 分钟 → 同时读 <code>dumpsys activity processes</code> 的 oom 与 <code>am_app_frozen</code>」。做完这一步，K4 可从「有边界」升为定论，第 3 条的取舍也能定死。</p>
   <p style="margin-top:14px">适用范围：本页结论截至 2026-12-10，针对 Android 15 / OriginOS 的 vivo V2408A 与 <code>com.qql2.condense</code> 当前代码；若系统版本、机型或 <code>ExtractStream.kt</code> 的门参数变动，K1、K3、K5 的时间点需重算。</p>

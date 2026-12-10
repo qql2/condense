@@ -91,6 +91,21 @@ object AgentChat {
         return true
     }
 
+    /**
+     * 切页回来（或冷启动）时，要不要去磁盘读「最近一个会话」。
+     *
+     * 抽成纯函数**是为了能测**：这段判断原来埋在 `AgentScreen` 的 `LaunchedEffect` 里，
+     * 而 JVM 单测碰不到组合——于是「修了这个 bug」永远没有测试能证明，只能靠嘴说。
+     * 挪到这里之后，三条分支都能被断言。
+     *
+     * 两条不许读盘的理由：
+     * - `running`：这一轮还在跑，磁盘上没有它，读回来等于把它从屏幕上抹掉；
+     * - `hasSession`：内存里已经有会话（含用户刚点的空「新对话」），内存比磁盘新。
+     *
+     * 反过来，冷启动（两条都不成立）才必须读——那是唯一想让磁盘覆盖内存的场景。
+     */
+    fun shouldLoadFromDisk(hasSession: Boolean, running: Boolean): Boolean = !hasSession && !running
+
     /** 把当前状态打包成可落盘的会话。字段与 `AgentScreen.snapshot()` 逐字一致。 */
     fun snapshot(): AgentSessionFile = AgentSessionFile(
         id = sessionId.value,
