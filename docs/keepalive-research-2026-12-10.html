@@ -122,7 +122,7 @@
 </h1>
 
 <div class="meta">
-  <div>时间锚点：截至 <b>2026-12-10 20:30</b>；抓取日期：<b>2026-12-10</b></div>
+  <div>时间锚点：截至 <b>2026-12-10 22:20</b>；抓取日期：<b>2026-12-10</b></div>
   <div>检索关键词：<b>Android 15 dataSync 前台服务 6 小时超时、cached apps freezer、am_app_frozen、ApplicationExitInfo、dumpsys deviceidle whitelist、vivo 后台高耗电、OriginOS 冻结、微信 Android 后台保活、QQ 保活、网易云音乐 前台服务、Android 保活 2025 有效性、WorkManager 兜底</b></div>
 </div>
 
@@ -827,6 +827,25 @@ adb shell dumpsys deviceidle whitelist | grep clash</p>
           <td>国产 ROM 上<b>照样被杀</b>。社区标准解法是四件套：电池优化豁免 + 自启动 + 锁最近任务 + 定期重设。核心开发者 AudriusButkevicius 在官方论坛回复：这是 OEM 行为，不是 app 能解决的。官方 Android 客户端已于 2024-12 停止维护。</td></tr>
       </table>
       <p><b>对我们的用法：</b>Tasks 是<b>可迁移的</b>（把长任务拆成闹钟驱动的短段），微力/Syncthing 是<b>不可迁移的</b>（它们必须常驻，代价是常驻通知 + 耗电 + 仍会被杀）。我们的场景更接近前者：一次提取是有限步数的推进，可以做成「每醒一次推进一步」。</p>
+    </div>
+  </details>
+
+  <details open>
+    <summary><span class="g-title">W6 · 同一份代码，在 realme 上 5 分钟一次都没被冻</span><span class="g-sub">已定论 · 当前有效 · 关键对照</span></summary>
+    <div class="body">
+      <p>用第二台设备做对照（realme RMX3357 / Android 13），跑的是**同一份代码**（0.1.794+）。</p>
+      <table style="width:100%;border-collapse:collapse;font-size:13px;margin:6px 0 10px">
+        <tr style="text-align:left;color:var(--sub)"><th style="padding:6px 4px">项</th><th>主力机 V2408A</th><th>测试机 RMX3357</th></tr>
+        <tr><td style="padding:6px 4px">系统</td><td>Android 15 · OriginOS</td><td>Android 13 · realme UI 13.1.0.122</td></tr>
+        <tr><td style="padding:6px 4px"><code>use_freezer</code></td><td>—</td><td><code>null</code>（未覆写）</td></tr>
+        <tr><td style="padding:6px 4px"><code>cached_apps_freezer</code></td><td><code>device_default</code></td><td><code>device_default</code></td></tr>
+        <tr><td style="padding:6px 4px">观察窗口</td><td>10 分钟</td><td><b>90 秒 + 5 分钟，两轮</b></td></tr>
+        <tr><td style="padding:6px 4px"><code>am_app_frozen</code></td><td class="risk"><b>微信 9 次</b></td><td class="do"><b>0 次</b></td></tr>
+        <tr><td style="padding:6px 4px">cached 进程数</td><td>—</td><td>84–86（一直有，就是不冻）</td></tr>
+      </table>
+      <p><b>结论：测试机压根不冻人。</b>5 分钟里 84 个 cached 进程待着，连装着的微信、bilibili 都没有一条冻结事件。所以「在测试机上切后台没事」<b>不能</b>证明主力机没事——那不是代码稳，是这台机器没有 freezer。</p>
+      <p><b>顺带证明一件事：</b>Cached Apps Freezer 是可以被 OEM 整体关掉的，与 <code>device_config</code> 的默认值无关。vivo 的 <code>fast_freezer</code> 是自家实现，不受这个 setting 控制——这解释了为什么两台机器同一个 <code>device_default</code>，行为完全相反。</p>
+      <p class="note">对测试策略的含义：<b>冻结类问题只能在会冻结的机型上验证</b>。不会冻的机器能测出别的（网络限制、Service 限制、UI 生命周期），但测不出「切后台连接被收走」。</p>
     </div>
   </details>
 
