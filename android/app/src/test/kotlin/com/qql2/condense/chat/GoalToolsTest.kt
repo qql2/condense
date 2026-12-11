@@ -133,8 +133,11 @@ class GoalToolsTest {
         assertTrue(cat.contains("goal.add") && cat.contains("goal.candidates"))
         // S201：默认档仍是「不给清单」，只有 full=1 才给——目录要把这个开关写明
         assertTrue("要写明 full 开关（实际：$cat）", cat.contains("full=1"))
-        // S201：补齐由 AI 自己做，不再把人指向按钮
-        assertTrue("要写「你自己做」（实际：$cat）", cat.contains("你自己做"))
+        // S201：补齐由 AI 自己做，不再把人指向按钮。
+        // S214：这句从目录搬进了「常驻做法 · 目标管理」，所以断言改在**完整提示词**上——
+        // 模型看到的不是目录，是目录 + 常驻做法。断言对象跟着搬家，判据本身没变。
+        val prompt = AgentPrompt.system(memoryBlock = "", libraryLabel = "测试库")
+        assertTrue("要写「你自己做」（实际：$prompt）", prompt.contains("你自己做"))
     }
 
     @Test
@@ -378,11 +381,13 @@ class GoalToolsTest {
     }
 
     @Test
-    fun `目录写明补齐由 AI 自己做_不再把人推给面板`() {
+    fun `提示词写明补齐由 AI 自己做_不再把人推给面板`() {
         val cat = AgentTools.catalog()
         assertTrue("要列 goal.batch（实际：$cat）", cat.contains("goal.batch"))
-        assertTrue("要写清「你自己做」（实际：$cat）", cat.contains("你自己做"))
-        assertTrue("要写宁多勿缺（实际：$cat）", cat.contains("宁多勿缺"))
-        assertTrue("不该再教模型去点按钮", !cat.contains("补齐目标」按钮"))
+        // S214：这两句搬进了「常驻做法 · 目标管理」（Skills.GOAL），断言改在完整提示词上
+        val prompt = AgentPrompt.system(memoryBlock = "", libraryLabel = "测试库")
+        assertTrue("要写清「你自己做」（实际：$prompt）", prompt.contains("你自己做"))
+        assertTrue("要写宁多勿缺（实际：$prompt）", prompt.contains("宁多勿缺"))
+        assertTrue("不该再教模型去点按钮", !prompt.contains("补齐目标」按钮"))
     }
 }

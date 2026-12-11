@@ -1,7 +1,7 @@
 package com.qql2.condense.chat
 
 /**
- * Skill：一段「这件事该怎么做」的说明（S213）。
+ * Skill：一段「这件事该怎么做」的说明 + 它要用的工具（S213 / S214）。
  *
  * ## 为什么要有它
  *
@@ -12,22 +12,34 @@ package com.qql2.condense.chat
  *
  * 所以做法按**场景**切开，用户点一下才注入——这就是 Skill。
  *
+ * ## 三种寿命（决定它怎么注入）
+ *
+ * | 寿命 | 怎么进提示词 | 例子 |
+ * |---|---|---|
+ * | [alwaysOn] 常驻 | 每轮都在 system 里，与是否引用无关 | 目标管理 |
+ * | 被引用 | 进用户消息的 `[本轮启用的 Skill]` 段，发完即撤 | 查重复 / 结构体检 |
+ * | 已下线 | 只在历史会话里留一句简介，不编做法 | — |
+ *
+ * 为什么「目标管理」必须常驻：用户可以直接说「把新学的补进来」而不碰这排 Tab
+ * （首页的示例问题里就有这一条）。如果它的步骤只写在 Skill 里、没人引用就不出现，
+ * 那就等于把 S199/S201 修好的行为又退回去——而用户只会看到「它又开始拆卡了」。
+ *
+ * 常驻的代价是**改它会改变全局行为**，所以 [body] 的注释里写清了它管什么。
+ *
  * ## 和 [Quote] 的关系
  *
- * Quote 指的是**对象**（要改哪一条陈述），Skill 指的是**做法**（这一轮按什么规矩做）。
- * 两者都装在 [QuoteBasket] 里，因为它们有一模一样的生命周期：用户在界面上点选、
- * 随下一句话一起发出去、发完就不再挂着。为它们各建一套篮子和展示条，只会让用户
- * 记两遍「我刚才点了什么」。
+ * Quote 指的是**对象**（要改哪一条陈述），Skill 指的是**做法**。两者都装在 [QuoteBasket]，
+ * 因为生命周期一样：界面上点选 → 随下一句话发出 → 发完不再挂着。区别在提示词里的段：
+ * 对象段说「改谁」，Skill 段说「怎么做」。
  *
- * 区别在提示词里：Skill 单独成段（[QuoteText.SKILL_HEADER]），并写明「这是方法，
- * 不是要修改的对象」——否则模型会把「目标管理」当成一个叫这名字的节点去改。
+ * ## 加一个新 Skill 要守的四条
  *
- * ## 加一个新 Skill 要守的三条
- *
- * 1. **正文里只写这套工具真有的能力**。写「可以新建目标」而工具没有，模型就会假装能建，
+ * 1. **正文只写这套工具真有的能力**。写「可以新建目标」而工具没有，模型就会假装能建，
  *    用户点完发现什么都没发生——比不写更糟。
- * 2. **写短**。它每轮都进上下文，一段两百字就是一次真实开销。
- * 3. **id 一旦发出去就别改**：它落在旧会话的 `quotes[].id` 里，改了历史会话就认不出来。
+ * 2. **写短**。常驻的那几条每轮都进上下文，一段两百字就是一次真实开销。
+ * 3. **id 一旦发出去就别改**：它落在旧会话的 `quotes[].id` 里。
+ * 4. **[tools] 只写真的存在的工具名**（`SkillTest` 会对 `AgentTools.READ/WRITE` 核一遍）。
+ *    它是「本轮重点」不是白名单——对话里用户随时会转向，收窄工具只会让模型张口拒绝。
  */
 data class Skill(
     /** 稳定 id（落盘在 `Quote.id` 里） */
@@ -38,6 +50,20 @@ data class Skill(
     val hint: String,
     /** 注入提示词的正文 */
     val body: String,
+    /**
+     * 这一套做法要用的工具（read + write 名字）。
+     *
+     * 用途是**点名**：被引用时提示词里写一行「本轮重点工具：…（其它工具仍可用）」。
+     * 26 个工具摊在眼前时，模型会挨个试；点名之后它直接从对的那个开始。
+     * **不是白名单**：不收窄可用工具，否则用户随口一句「顺便看看重复」就会得到「我做不到」。
+     */
+    val tools: List<String> = emptyList(),
+    /**
+     * 常驻：true = 每轮都进 system，与是否被引用无关。
+     *
+     * 只有「用户很可能不点 Tab 也会要求做」的事才配常驻。放多了就把上下文挤回去了。
+     */
+    val alwaysOn: Boolean = false,
 ) {
 
     /** 把它变成一条可进引用篮的引用。 */
@@ -61,22 +87,43 @@ data class Skill(
  */
 object Skills {
 
-    /** 目标管理：补齐 / 移出 / 调节目标条目。 */
+    /**
+     * 目标管理：补齐 / 移出 / 调节条目。**常驻**。
+     *
+     * 这段正文原来写在 `AgentTools.catalog()` 里（S199/S201 两轮修出来的），S214 搬到这里，
+     * 并把 catalog 里那份删掉——同一套口径只能有一份，否则要两处一起改才不打架，
+     * 而人只会改一处。
+     *
+     * 正文里那几条不是修辞，每条都对应一次真机上被用户看见的失败：
+     * - 「不要只让用户去面板」：模型以前会回「请去目标面板补齐」，等于没干；
+     * - 「一次做完不要拆卡」：拆成几批 = 用户点几次确认、还得自己记住上下文；
+     * - 「标题逐字复制」：带 * 或连接数会被内核整批拒掉。
+     */
     val GOAL = Skill(
         id = "goal",
         title = "目标管理",
         hint = "补齐 / 移出 / 挑条目",
+        alwaysOn = true,
+        tools = listOf(
+            "goal.list", "goal.candidates", "goal.items",
+            "goal.batch", "goal.items.add", "goal.remove", "goal.items.drop",
+        ),
         body = """
-这一轮干的是「目标管理」：操作对象是**当前学习目标**，不是改节点内容。
-- 先 goal.list() 看目标覆盖了什么；要补就看 goal.candidates(full=1) 拿候选标题清单。
-- 补齐用一个 goal.batch 一次写完，标题从候选清单**逐字复制**（不要带 * 和连接数）；
-  挑的口径宁多勿缺——用户会在卡上取消不想要的，你漏掉的他看不见。
-- 要精确到某几条陈述/关系：先 goal.items(title) 拿条目 id，再用**一个** goal.items.add；
-  不要一条一条提，也不要拆成几批等用户确认。
-- 移出节点用 goal.remove，移出条目用 goal.items.drop；用户移出过的不要再列回来。
-- 新建一个全新目标 / 改名 / 删除目标：工具做不到。正文一句话让用户去「目标面板 → 新建」，
-  不要假装能建，也不要出一个注定被拒的块。
-- 只说「补了哪些、为什么」，不报没查过的数字。
+目标管理（补齐 / 移出 / 挑条目）：操作对象是**当前学习目标**，不是节点内容。
+- 补齐这件事**你自己做，不要只让用户去面板**：用户说「把新学的补进来」「帮我补齐目标」
+  「这个库该进目标的有哪些」时，直接 goal.list() 看边界 + goal.candidates(full=1) 拿候选标题，
+  挑出该补的，再提一个 goal.batch。口径是**宁多勿缺**：用户会在卡上取消不想要的，你漏掉的他看不见。
+- **一次做完，不要拆卡**：把这一轮要补的**全部**节点写进**同一个** goal.batch（或同一个
+  goal.items.add），不要「先补 10 个、等用户确认、再补下一批」。一批写完用户只点一次确认；
+  拆成几批 = 用户点几次、还要替你把上下文记住，这就是「AI 做到一半停了」的来源。
+  真的一次写不下（几十个节点以上）才分卡，并在卡上说明这是第几批、还剩多少。
+- 条目级同理：先对涉及的节点各调一次 goal.items(title) 拿条目 id，再**一个** goal.items.add
+  全部提上去；不要一条一条提。
+- 标题必须从候选清单里**逐字复制**（不要带 * 和连接数），写错一个整批都可能被拒。
+- 移出：节点用 goal.remove（同时进排除表，以后不再建议），条目用 goal.items.drop。
+  用户移出过的节点不要再列。
+- 起草一个全新目标 / 改目标名 / 删目标：工具做不到。让用户去「目标面板」，不要出注定被拒的块。
+- 正文只说「补了哪些、为什么」，不报没查过的数字。
 """.trim()
     )
 
@@ -85,6 +132,9 @@ object Skills {
         id = "dedupe",
         title = "查重复",
         hint = "同层重复 / 父子重叠",
+        tools = listOf(
+            "graph.redundancy", "graph.parentChildOverlap", "node.read", "stmt.absorb",
+        ),
         body = """
 这一轮干的是「查重复」。不要凭标题像不像下判断。
 - 先跑 graph.redundancy 与 graph.parentChildOverlap，结论必须来自这两份结果。
@@ -100,6 +150,10 @@ object Skills {
         id = "lint",
         title = "结构体检",
         hint = "孤立节点 / 悬空边 / 缺关系",
+        tools = listOf(
+            "graph.lint", "graph.audit", "graph.edges", "graph.neighbors",
+            "edge.add", "edge.edit", "edge.remove",
+        ),
         body = """
 这一轮干的是「结构体检」。
 - 先 graph.lint 看有哪几类问题、各多少条。要动孤立节点就用 graph.audit(scope=isolated)
@@ -116,6 +170,7 @@ object Skills {
         id = "alias",
         title = "补别名",
         hint = "让节点更好被搜到",
+        tools = listOf("alias.list", "alias.set", "node.read"),
         body = """
 这一轮干的是「补别名」。
 - 先 alias.list(full=1) 看谁还没别名；点名某个节点时先 node.read 看它讲什么再起别名。
@@ -132,6 +187,7 @@ object Skills {
         id = "libcopy",
         title = "跨库搬运",
         hint = "从别的库整棵搬节点",
+        tools = listOf("lib.list", "lib.search", "lib.node", "lib.copy"),
         body = """
 这一轮干的是「跨库搬运」。别的库默认不读，这一轮可以读。
 - lib.list() 看有哪些库 → lib.search(q, lib) 找节点 → lib.node(lib, title) 看清陈述与关系。
@@ -144,6 +200,9 @@ object Skills {
 
     /** 输入栏上那一排，按这个顺序。 */
     val all: List<Skill> = listOf(GOAL, DEDUPE, LINT, ALIAS, LIB_COPY)
+
+    /** 每轮都进 system 的那几枚。 */
+    val alwaysOn: List<Skill> get() = all.filter { it.alwaysOn }
 
     /** 按 id 找。历史会话里可能留着已下线的 Skill，找不到就返回 null，调用方用 Quote.text 兜底。 */
     fun byId(id: String): Skill? = all.firstOrNull { it.id == id }

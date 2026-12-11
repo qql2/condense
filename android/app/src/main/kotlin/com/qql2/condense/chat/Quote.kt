@@ -219,13 +219,28 @@ object QuoteText {
             sb.append("  按它们给出的做法去做；与用户这句话冲突时，以用户这句话为准。")
             sb.append("用户没要求改东西时不要出 propose 块）\n")
             skills.forEachIndexed { i, q ->
+                val skill = Skills.byId(q.id)
                 sb.append(i + 1).append(". ").append(q.label.ifBlank { q.id })
-                val body = Skills.byId(q.id)?.body
-                if (body.isNullOrBlank()) {
-                    // Skill 下线了（代码里已经没了）：只留一句简介，别凭空编它的做法
-                    if (q.text.isNotBlank()) sb.append("：").append(q.text)
-                } else {
-                    sb.append('\n').append(body.prependIndent("   "))
+                when {
+                    // 已下线：只剩一句简介，不凭空编它的做法
+                    skill == null ->
+                        if (q.text.isNotBlank()) sb.append("：").append(q.text)
+
+                    // 常驻的（目标管理）：正文每轮都在 system 里，这一段再贴一遍就是同一段话
+                    // 在一轮里出现两次——既费上下文，又容易让模型以为"这轮有两套要求"。
+                    // 引用它只用来说明一件事：**本轮专注这一块**。
+                    skill.alwaysOn ->
+                        sb.append("　（做法已常驻在系统提示词「常驻做法」一节，那里已生效；")
+                            .append("用户点这一枚意思是本轮专注这件事，不是要你再读一遍规则）")
+
+                    else -> sb.append('\n').append(skill.body.prependIndent("   "))
+                }
+                // 工具也随 Skill 走（S214）：点名，不改成白名单——
+                // 对话里用户随时会转向（「顺便看看有没有重复」），收窄了模型只能张口拒绝
+                if (skill != null && skill.tools.isNotEmpty()) {
+                    sb.append('\n').append("   本轮重点工具：")
+                    sb.append(skill.tools.joinToString(" / "))
+                    sb.append("　（其它工具仍然可用；用户临时换话题就跟着换）")
                 }
                 sb.append('\n')
             }

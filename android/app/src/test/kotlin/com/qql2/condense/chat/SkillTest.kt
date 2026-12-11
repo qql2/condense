@@ -9,17 +9,18 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Skill 引用（S213）。
+ * Skill 引用（S213 / S214）。
  *
- * 这一路最容易出的不是崩溃，是**提示词里那句话被读错**：
- * 模型把「目标管理」当成一个叫这名字的节点去改，或者以为用户已经下了命令，
- * 自己开跑。用户看不到任何报错，只觉得「它答得莫名其妙」。
+ * 这一路最容易出的不是崩溃，是**提示词里那句话被读错或读两遍**：
+ * 模型把「目标管理」当成一个叫这名字的节点去改；或者同一套口径在一轮里出现两次，
+ * 它开始在两份要求之间挑。用户看不到任何报错，只觉得「它答得莫名其妙」。
  *
- * 所以这里锁四件事：
- * 1. Skill 单独成段，且**不进对象段**（进了就会被 propose 当成可改目标）；
- * 2. 段落里必须写明「这是做法，不是命令」；
- * 3. 正文要真的注进去（只注一个名字，等于什么都没说）；
- * 4. 发完一轮只撤 Skill，对象引用留着。
+ * 所以这里锁五件事：
+ * 1. 常驻 Skill 的正文**只出现一次**（system 里），引用它只加「聚焦」；
+ * 2. 非常驻 Skill 被引用时，正文真的进用户消息（只注一个名字等于什么都没说）；
+ * 3. Skill 段单独成段，且**不进对象段**（进了就会被 propose 当成可改目标）；
+ * 4. 段里点名重点工具，但明说「不是白名单」；
+ * 5. tools 里写的每个名字都真的存在（字符串常量最容易和实现对不上）。
  */
 class SkillTest {
 
@@ -28,29 +29,71 @@ class SkillTest {
         QuoteBasket.clear()
     }
 
+    private fun system() = AgentPrompt.system(memoryBlock = "", libraryLabel = "测试库")
+
+    /* ── 常驻：只出现一次 ── */
+
+    @Test
+    fun `目标管理的正文在系统提示词里，不需要引用也在`() {
+        val sys = system()
+        assertTrue("常驻 Skill 必须每轮都在，否则「把新学的补进来」会退回拆卡", sys.contains("一次做完，不要拆卡"))
+        assertTrue(sys.contains("宁多勿缺"))
+        assertTrue(sys.contains("逐字复制"))
+    }
+
+    @Test
+    fun `目标管理的口径全文只出现一次`() {
+        // S214 的核心：以前 catalog 里一份、Skill 里一份，改一处另一处就陈旧。
+        // 现在 catalog 只留一句「见常驻做法」，正文只有 Skill 那一份。
+        val sys = system()
+        assertEquals(
+            "同一句硬规则在一轮里出现两次，模型会在两份要求之间挑",
+            1,
+            Regex(Regex.escape("一次做完，不要拆卡")).findAll(sys).count(),
+        )
+    }
+
+    @Test
+    fun `引用常驻 Skill 只加聚焦，不重复贴正文`() {
+        val b = QuoteText.block(listOf(Skills.GOAL.quote()))
+        assertTrue("要点明「本轮专注」", b.contains("本轮专注"))
+        assertTrue("要说清做法已经在系统提示词里生效", b.contains("常驻"))
+        assertFalse("正文不该在引用块里再贴一遍", b.contains("宁多勿缺"))
+    }
+
+    /* ── 被引用：正文与工具 ── */
+
+    @Test
+    fun `引用非常驻 Skill 时正文真的注进去`() {
+        val b = QuoteText.block(listOf(Skills.DEDUPE.quote()))
+        assertTrue(b.contains("graph.redundancy"))
+        assertTrue(b.contains("parentChildOverlap"))
+    }
+
+    @Test
+    fun `Skill 段点名重点工具，并明说不是白名单`() {
+        val b = QuoteText.block(listOf(Skills.DEDUPE.quote()))
+        assertTrue("要点名本轮该先用哪个工具", b.contains("本轮重点工具"))
+        assertTrue(b.contains("graph.redundancy"))
+        assertTrue(
+            "不说「其它仍然可用」，用户随口换话题时模型会张口拒绝",
+            b.contains("其它工具仍然可用"),
+        )
+    }
+
     @Test
     fun `Skill 单独成段，不混进可修改对象`() {
-        val b = QuoteText.block(listOf(Skills.GOAL.quote()))
-        assertTrue("Skill 必须有自己那一段", b.contains(QuoteText.SKILL_HEADER))
-        assertFalse("混进对象段，模型会把「目标管理」当成一个节点去改", b.contains(QuoteText.HEADER))
+        val b = QuoteText.block(listOf(Skills.DEDUPE.quote()))
+        assertTrue(b.contains(QuoteText.SKILL_HEADER))
+        assertFalse("混进对象段，模型会把 Skill 名当成一个节点去改", b.contains(QuoteText.HEADER))
     }
 
     @Test
     fun `Skill 段要说清这是做法不是命令`() {
-        val b = QuoteText.block(listOf(Skills.GOAL.quote()))
-        assertTrue("必须说明它规定怎么做", b.contains("怎么做"))
-        assertTrue("必须说明它不是用户下的命令，否则模型会自己开跑", b.contains("不是用户已经下的命令"))
-        assertTrue("与用户这句话冲突时以用户为准", b.contains("以用户这句话为准"))
-    }
-
-    @Test
-    fun `正文要真的注进去，不是只给一个名字`() {
-        val b = QuoteText.block(listOf(Skills.GOAL.quote()))
-        // 这三条是「目标管理」能不能按对的方式做的关键动作。
-        // 只注一个「目标管理」四个字，模型会按通用做法逐条 node.read，然后耗尽步数。
-        assertTrue(b.contains("goal.list"))
-        assertTrue(b.contains("goal.batch"))
-        assertTrue(b.contains("goal.items"))
+        val b = QuoteText.block(listOf(Skills.DEDUPE.quote()))
+        assertTrue(b.contains("怎么做"))
+        assertTrue("不说这句，模型会以为用户已经下了命令，自己开跑", b.contains("不是用户已经下的命令"))
+        assertTrue(b.contains("以用户这句话为准"))
     }
 
     @Test
@@ -61,24 +104,26 @@ class SkillTest {
         assertTrue(b.indexOf("以下是用户的要求") > b.indexOf("footnoteId=f12"))
     }
 
+    /* ── 篮子 ── */
+
     @Test
     fun `发完一轮只撤 Skill，对象引用留着`() {
         val stmt = Quote(kind = QuoteKind.STMT, node = "适用范围", id = "f12", label = "第 1 条", text = "原文")
         QuoteBasket.toggle(stmt)
-        QuoteBasket.toggle(Skills.GOAL.quote())
+        QuoteBasket.toggle(Skills.DEDUPE.quote())
         assertEquals(2, QuoteBasket.count)
 
         QuoteBasket.dropSkills()
 
         assertEquals("对象引用是「手上这件事」，可以连着问几轮", 1, QuoteBasket.count)
         assertTrue(QuoteBasket.has(stmt))
-        assertFalse("Skill 是「这一轮怎么做」，用完即弃", QuoteBasket.has(Skills.GOAL.quote()))
+        assertFalse("Skill 是「这一轮怎么做」，用完即弃", QuoteBasket.has(Skills.DEDUPE.quote()))
     }
 
     @Test
     fun `同一枚 Skill 点两次是取消，不是加两条`() {
-        assertTrue(QuoteBasket.toggle(Skills.GOAL.quote()))
-        assertFalse(QuoteBasket.toggle(Skills.GOAL.quote()))
+        assertTrue(QuoteBasket.toggle(Skills.DEDUPE.quote()))
+        assertFalse(QuoteBasket.toggle(Skills.DEDUPE.quote()))
         assertEquals(0, QuoteBasket.count)
     }
 
@@ -86,14 +131,48 @@ class SkillTest {
     fun `Skill 的引用键互不相同，且不带节点名`() {
         val keys = Skills.all.map { it.quote().key }.toSet()
         assertEquals("两枚 Skill 撞键会互相顶掉", Skills.all.size, keys.size)
-        // 节点名留空：留成别的东西（比如 Skill 名），引用条会把节点名和标签显示成同一句话
         assertTrue(Skills.all.all { it.quote().node.isBlank() })
     }
 
+    /* ── 字符串常量与实现对齐 ── */
+
+    @Test
+    fun `tools 里写的每个工具都真的存在`() {
+        // 提示词里的工具名是字符串，写错不会编译报错，只会让模型调一个不存在的工具，
+        // 然后它在正文里回「这个工具用不了」——用户看到的是 AI 变笨了
+        val real = (AgentTools.READ + AgentTools.WRITE).toSet()
+        Skills.all.forEach { s ->
+            s.tools.forEach { t ->
+                assertTrue("${s.title} 点名的 $t 不在 AgentTools 里", t in real)
+            }
+        }
+    }
+
+    @Test
+    fun `每枚 Skill 都有 id 简介，正文短到值得注入`() {
+        Skills.all.forEach { s ->
+            assertTrue("${s.title} 缺 id", s.id.isNotBlank())
+            assertTrue("${s.title} 缺简介，引用条第二行会空着", s.hint.isNotBlank())
+            // 这些都要进上下文，一段两百字就是一次真实开销。
+            // 两档上限，理由不同：
+            // - 常驻的每轮都在，但它替掉的是原来 catalog 里那一大段（净增量接近于零），
+            //   所以放宽到 900——再长就说明在往里塞知识，那该写进库里的节点；
+            // - 按需的叠在常驻之上，400 已经够写清步骤，超了就是话多。
+            val limit = if (s.alwaysOn) 900 else 400
+            assertTrue("${s.title} 的正文 ${s.body.length} 字，超过 $limit", s.body.length < limit)
+        }
+    }
+
+    @Test
+    fun `只有真的需要常驻的才常驻`() {
+        // 常驻 = 每轮都付一次上下文开销。放多了就把真正的知识上下文挤掉。
+        assertEquals(listOf(Skills.GOAL.id), Skills.alwaysOn.map { it.id })
+    }
+
+    /* ── 兜底 ── */
+
     @Test
     fun `下线了的 Skill 只留简介，不凭空编做法`() {
-        // 历史会话里可能存着新版本已经删掉的 Skill id。这时不能崩，也不能编：
-        // 只把用户当时看到的那句简介给模型，剩下的让它老实问
         val gone = Quote(kind = QuoteKind.SKILL, node = "", id = "gone-skill", label = "老技能", text = "当年的一句话说明")
         val b = QuoteText.block(listOf(gone))
         assertTrue(b.contains("老技能"))
@@ -104,16 +183,5 @@ class SkillTest {
     fun `byId 找不到时返回 null，不抛异常`() {
         assertNotNull(Skills.byId(Skills.GOAL.id))
         assertNull(Skills.byId("no-such-skill"))
-    }
-
-    @Test
-    fun `每枚 Skill 的正文都短到值得每轮注入`() {
-        // 这些都进 system 上下文，两百字一段就是一次真实开销；
-        // 超过 600 字说明在往里塞知识，那应该写进库里的节点，不是 Skill
-        Skills.all.forEach { s ->
-            assertTrue("${s.title} 的正文 ${s.body.length} 字，太长", s.body.length < 600)
-            assertTrue("${s.title} 缺 id", s.id.isNotBlank())
-            assertTrue("${s.title} 缺说明，引用条第二行会空着", s.hint.isNotBlank())
-        }
     }
 }

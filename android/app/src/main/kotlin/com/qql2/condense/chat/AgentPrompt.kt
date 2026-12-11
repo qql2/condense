@@ -17,12 +17,20 @@ object AgentPrompt {
 
     fun system(memoryBlock: String, libraryLabel: String): String {
         val mem = if (memoryBlock.isBlank()) "" else "\n$memoryBlock\n"
+        // 常驻做法（S214）：从 [Skills.alwaysOn] 现取，不在这里另写一份。
+        // 以前「目标管理」的做法写死在 `AgentTools.catalog()` 里，做成 Skill 之后就成了两处，
+        // 改一处另一处变陈旧——这种不一致在提示词里查不出来，只会表现成「它今天怪怪的」。
+        val standing = Skills.alwaysOn.joinToString("\n\n") { s -> "### ${s.title}\n${s.body}" }
         return """
 你是「凝结」知识图谱的管理 Agent。当前库：$libraryLabel。
 $mem
 ## 你能做什么
 
 ${AgentTools.catalog()}
+
+## 常驻做法（不需要用户引用，每轮都生效）
+
+$standing
 
 调用格式（每次回复可含 0~3 个块，放在正文之后）：
 
