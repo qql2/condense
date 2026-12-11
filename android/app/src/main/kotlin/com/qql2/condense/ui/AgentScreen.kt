@@ -472,6 +472,10 @@ fun AgentScreen(
                 }
             },
             usageTagPrefix = if (scopeNode != null) "节点对话" else "Agent",
+            // 归属固定是「Agent」页——停止按钮调的就是这一路（S212）。
+            // 不能跟 usageTagPrefix 走：那个带作用域（从节点进来是"节点对话"），
+            // 而这里说的是「哪一页在跑」，认错了停止键就打空。
+            owner = AgentChat.OWNER,
             usageNote = (scopeNode ?: task).take(24),
         )
         AiJobs.scope.launch {
@@ -504,7 +508,15 @@ fun AgentScreen(
                 summary = out.summary
                 summarized = out.summarized
                 out.error?.let { err = it }
-                if (out.error == null) turns = turns + out.turn
+                if (out.error == null) {
+                    // 停止也留一条回合（S212）：把停止前已经流出来的正文接上「已停止」，
+                    // 已付过钱的内容不该因为按了停止就消失。
+                    turns = turns + if (out.stopped) {
+                        out.turn.copy(text = AgentRunner.stoppedTurnText(stream.state.text))
+                    } else {
+                        out.turn
+                    }
+                }
             } finally {
                 busy = false
                 // S207：人可能已经不在这一页（切了 Tab），界面里那条防抖保存是停的。
@@ -786,6 +798,8 @@ fun AgentScreen(
                 busy = busy,
                 placeholder = "问它一件事，或让它改图…",
                 onLongSend = { planFirst = !planFirst },
+                // 忙时发送键 = 停止（S212）：断掉正在等的那条连接，当场回到可输入状态
+                onStop = { AgentChat.stop() },
                 sendDesc = "发送。长按切换先出方案",
                 leading = {
                     // 新对话：高频动作，占常驻位，但用**纯文字**而不是胶囊——

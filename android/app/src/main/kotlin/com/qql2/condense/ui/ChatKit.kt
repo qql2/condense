@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -267,12 +268,14 @@ private fun LiveScroll(text: String) {
 }
 
 /**
- * 输入栏：胶囊输入框 + 圆形发送（忙时转圈）。两处对话共用同一套手感。
+ * 输入栏：胶囊输入框 + 圆形发送（忙时**变停止键**）。两处对话共用同一套手感。
  *
  * 差异用插槽表达，不用布尔参数堆：
  * - [leading]：Agent 的「新对话」（常驻位的低频动作）
  * - [secondary]：节点对话的「入正文」（把这段话记成你的陈述，不经 AI）
  * - [onLongSend]：Agent 的长按切「先出方案」
+ * - [onStop]：忙时这颗键点下去就是停止（S212）。**同一颗键、同一个位置**——
+ *   等待中用户唯一想按的就是它，另起一颗新键会让人先找再点
  */
 @Composable
 fun ChatComposer(
@@ -285,6 +288,9 @@ fun ChatComposer(
     leading: (@Composable () -> Unit)? = null,
     secondary: (@Composable () -> Unit)? = null,
     onLongSend: (() -> Unit)? = null,
+    /** 忙时点发送键 = 停止当前这一炉；null = 老行为（只转圈，不可点）。 */
+    onStop: (() -> Unit)? = null,
+    stopDesc: String = "停止本次对话",
     sendDesc: String = "发送",
     /** 键盘上的动作键（节点对话是「发送」）；默认不接管。 */
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
@@ -337,6 +343,9 @@ fun ChatComposer(
         }
         Spacer(Modifier.width(8.dp))
         val canSend = !busy && value.isNotBlank()
+        // 忙且有停止入口 → 这颗键变成「停止」（S212）。不是转圈旁边再加一颗：
+        // 等待中手指已经在这个位置，多一颗键只多一次寻找。
+        val canStop = busy && onStop != null
         // M3 重构：这颗按钮保留自绘的圆形命中区，**不换成 IconButton**——
         // 它带长按（onLongSend 切「先出方案」），而 IconButton 只有 onClick；
         // 尺寸 48dp、位置、禁用态、整颗可点的语义一个都没动。
@@ -347,11 +356,20 @@ fun ChatComposer(
                 .size(48.dp)
                 .clip(CircleShape)
                 .background(
-                    if (canSend) MaterialTheme.colorScheme.primary
-                    else Surface2.inset()
+                    when {
+                        // 停止是「打断正在发生的事」：用 error 容器色，与发送的成功感分开，
+                        // 且整颗实心——等待中它是唯一的可操作件，必须一眼看见
+                        canStop -> MaterialTheme.colorScheme.error
+                        canSend -> MaterialTheme.colorScheme.primary
+                        else -> Surface2.inset()
+                    }
                 )
                 .then(
-                    if (onLongSend != null) {
+                    if (canStop) {
+                        // 忙时不接管长按：长按切「先出方案」在等待中没有意义，
+                        // 而误触切换模式会让下一句行为变化，用户却不知道是自己按出来的
+                        Modifier.combinedClickable(onClick = onStop, onLongClick = {})
+                    } else if (onLongSend != null) {
                         Modifier.combinedClickable(onClick = { if (canSend) onSend() }, onLongClick = onLongSend)
                     } else {
                         Modifier.combinedClickable(
@@ -360,10 +378,18 @@ fun ChatComposer(
                         )
                     }
                 )
-                .semantics { contentDescription = sendDesc },
+                .semantics { contentDescription = if (canStop) stopDesc else sendDesc },
             contentAlignment = Alignment.Center,
         ) {
-            if (busy) {
+            if (canStop) {
+                Icon(
+                    Icons.Default.Stop,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onError,
+                    modifier = Modifier.size(20.dp),
+                )
+            } else if (busy) {
+                // 没接停止入口的调用点（老行为）：转圈照样转。
                 // 这里保留 CircularProgressIndicator：按钮里这颗只有 18dp，
                 // 而 LoadingIndicator 的尺寸由规范内部给定（48dp 一档），
                 // 换过去会把整颗按钮撑满——「发送键的尺寸不变」是硬约束，所以不动。

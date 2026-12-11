@@ -90,6 +90,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
+ * 节点对话在 [AgentRunner] 里的归属名（S212）。
+ *
+ * 停止按名字认人：节点里点停止只停这一炉，不会把 Agent 页那一炉误杀。
+ * 与 [com.qql2.condense.chat.AgentChat.OWNER]（"Agent"）必须是两个不同的串。
+ */
+private const val NODE_OWNER = "节点对话"
+
+
+/**
  * 节点里的对话（S4，S168 起**跑的是 Agent 引擎**）。
  *
  * 这里曾经是第二套 AI：单次请求、没有工具、提示词是费曼教练。
@@ -282,6 +291,8 @@ fun ChatPane(
             },
             scope = AgentRunner.NodeScope(node.title, Coach.buildContext(node)),
             usageTagPrefix = "节点对话",
+            // 节点对话是另一路：停止只停它，不会把 Agent 页那一炉误杀（S212）
+            owner = NODE_OWNER,
             usageNote = node.title.take(24),
         )
         val sink = object : AgentRunner.RunSink {
@@ -310,7 +321,14 @@ fun ChatPane(
                 summary = out.summary
                 summarized = out.summarized
                 out.error?.let { lastError = it }
-                if (out.error == null) turns = turns + out.turn
+                if (out.error == null) {
+                    // 停止也留一条回合（S212）：已收到的正文接上「已停止」，不白等
+                    turns = turns + if (out.stopped) {
+                        out.turn.copy(text = AgentRunner.stoppedTurnText(stream.state.text))
+                    } else {
+                        out.turn
+                    }
+                }
             } finally {
                 busy = false
             }
@@ -442,6 +460,8 @@ fun ChatPane(
             onSend = { send() },
             busy = busy,
             placeholder = "问这个节点，或者让它改（提案会先给你确认）…",
+            // 两处对话同一套手感：等的时候那颗键就是停止键（S212）
+            onStop = { AgentRunner.stop(NODE_OWNER) },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { send() }),
         )

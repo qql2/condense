@@ -65,6 +65,9 @@ object AgentChat {
 
     /** 换库 / 用户明确要「回到没有会话」时清干净。 */
     fun reset() {
+        // 还有一炉在跑就先叫停：它的结果属于旧库（新对话/换库之后没有它的位置），
+        // 跑完再往这儿写就是把 A 库的回答记进 B 库。
+        runCatching { stop() }
         turns.value = emptyList()
         draft.value = ""
         busy.value = false
@@ -105,6 +108,19 @@ object AgentChat {
      * 反过来，冷启动（两条都不成立）才必须读——那是唯一想让磁盘覆盖内存的场景。
      */
     fun shouldLoadFromDisk(hasSession: Boolean, running: Boolean): Boolean = !hasSession && !running
+
+    /**
+     * 用户点了「停止」（S212）：断掉正在等的那条连接，循环不再买下一轮。
+     *
+     * 为什么入口放在这里而不是界面里：真正能停的只有 `ChatApi` 那个实例，
+     * 而它登记在 [AgentRunner] 上。界面只该知道「叫停这一页的这一炉」。
+     *
+     * @return false = 这一页其实没在跑（按钮本不该被点到）
+     */
+    fun stop(): Boolean = AgentRunner.stop(OWNER)
+
+    /** 这一页在 [AgentRunner] 里的归属名。停止按它认人，不误杀节点对话那一路。 */
+    const val OWNER: String = "Agent"
 
     /** 把当前状态打包成可落盘的会话。字段与 `AgentScreen.snapshot()` 逐字一致。 */
     fun snapshot(): AgentSessionFile = AgentSessionFile(

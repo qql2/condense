@@ -32,6 +32,59 @@ object AgentRunner {
 
     fun newTurnId(): Long = nextTurnId.incrementAndGet()
 
+    /* ────────────────── 停止（S212） ────────────────── */
+
+    /**
+     * 当前在跑的那一炉（null = 空转）。
+     *
+     * 取消入口在 `ChatApi` 自己身上（`cancel()` 会 `disconnect()`，阻塞中的 `read()`
+     * 当场抛异常）。而 `ChatApi` 是 `run()` 里的局部变量，UI 摸不到——所以跑的时候
+     * 把它登记在这里，停止按钮顺着这条线把 socket 断掉。
+     *
+     * 为什么不是「取消协程」：协程取消只在挂起点生效，而读响应体是**阻塞 IO**，
+     * 不响应取消。断连接才是这件事唯一的有效做法（提取那条路 S162 已经这样做了）。
+     */
+    @Volatile
+    private var runningApi: ChatApi? = null
+
+    /** 登记的是哪一路（"Agent" / "节点对话"）。停止按它认人，不误杀另一路。 */
+    @Volatile
+    private var runningOwner: String = ""
+
+    /** 用户点了停止。循环在**每次发请求前**看它：停了就不再买下一轮。 */
+    @Volatile
+    private var stopRequested: Boolean = false
+
+    /** 停止后那一轮的开头/结尾说的话。 */
+    const val STOPPED_NOTE: String = "（已停止）"
+
+    /**
+     * 停止之后这一轮怎么收尾（纯函数，有单测）。
+     *
+     * 已经流出来的正文是**真金白银买来的**，扔掉等于让用户白等；
+     * 但它半截、可能停在工具协议中间，所以必须标明「已停止」，不能伪装成完整回答。
+     */
+    fun stoppedTurnText(partial: String): String =
+        if (partial.isBlank()) STOPPED_NOTE else partial.trimEnd() + "\n\n" + STOPPED_NOTE
+
+    /** 正在跑的那一路是谁（null = 没人跑）。测试与界面都靠它判断「停止键有没有用」。 */
+    fun currentOwner(): String? = runningApi?.let { runningOwner }
+
+    /**
+     * 停止当前这一炉。**立刻有效**：`cancel()` 关掉 socket，
+     * 卡在读响应上的线程当场返回（不是等这一轮跑完再停）。
+     *
+     * @param owner 只停这一路；空 = 停任何正在跑的
+     * @return 真的停到了东西（false = 那一路没在跑）
+     */
+    fun stop(owner: String = ""): Boolean {
+        val api = runningApi ?: return false
+        if (owner.isNotEmpty() && runningOwner != owner) return false
+        stopRequested = true
+        api.cancel(ChatApi.CancelReason.USER)
+        return true
+    }
+
     /** 节点作用域：用户是从哪个节点里发起这次对话的。 */
     data class NodeScope(
         val title: String,
@@ -64,6 +117,8 @@ object AgentRunner {
         val usageTagPrefix: String = "Agent",
         /** 账本里的备注（任务前 24 字） */
         val usageNote: String = "",
+        /** 这一炉归属于谁（"Agent" / "节点对话"）。停止按钮按它认人（S212）。 */
+        val owner: String = "Agent",
     )
 
     /** UI 侧的接收端。全部在主线程调用。 */
@@ -91,6 +146,13 @@ object AgentRunner {
         val summarized: Int,
         /** 非空 = 这一轮失败了（UI 显示它，不写进回合） */
         val error: String? = null,
+        /**
+         * 用户点了停止叫停的这一轮（S212）。
+         *
+         * **不是失败**：不写 [error]、不显红字、不重试。界面对它只做一件事——
+         * 把已经收到的正文加上「（已停止）」留在对话里。
+         */
+        val stopped: Boolean = false,
     )
 
     /**
@@ -124,6 +186,11 @@ object AgentRunner {
             }
         }
         val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+        // 取消通道登记（S212）：整轮共用这一个实例，UI 点停止能顺着它断连。
+        // 先清 stopRequested 再登记，顺序反了就会把上一轮的「已停」带进这一轮。
+        stopRequested = false
+        runningOwner = req.owner
+        runningApi = api
 
         // ── 上下文压缩（S121）──
         var working = AgentSessionFile(
@@ -177,19 +244,27 @@ object AgentRunner {
         var duplicateRounds = 0
         var finalText = ""
         var error: String? = null
+        /** 用户喊停（S212）。与 [error] 互斥：停止不是失败，不该显红字。 */
+        var stopped = false
 
         fun logResult(res: ChatResult) {
             sink.onUsage("${req.usageTagPrefix}·步骤$step", res)
         }
 
         loop@ while (true) {
+            // 喊停之后**不再发新请求**（上一条连接已经被 stop() 断掉了）。
+            if (stopRequested) {
+                stopped = true
+                break@loop
+            }
             step++
             var planReady = false
             sink.onResetStream()
             var r = withContext(Dispatchers.IO) {
                 api.chat(system, history.toList(), pendingInput, stream = true, onDelta = sink::onDelta)
             }
-            if (r is ChatResult.Fail && AgentLoop.shouldRetryWithoutThinking(r.reason)) {
+            // 关思考重试是"换个办法再买一次"，喊停之后不该再买
+            if (!stopRequested && r is ChatResult.Fail && AgentLoop.shouldRetryWithoutThinking(r.reason)) {
                 sink.onResetStream()
                 r = withContext(Dispatchers.IO) {
                     api.chat(
@@ -206,7 +281,9 @@ object AgentRunner {
             logResult(r)
             when (r) {
                 is ChatResult.Fail -> {
-                    error = r.reason
+                    // 用户喊停断出来的异常与网络断了长得一样，只有 byUserStop 分得清。
+                    // 分开处置：停止 → 静默收尾；真失败 → 红字留在对话里。
+                    if (r.byUserStop || stopRequested) stopped = true else error = r.reason
                     break@loop
                 }
 
@@ -415,7 +492,13 @@ object AgentRunner {
             turn = AgentTurn(
                 id = newTurnId(),
                 role = "agent",
-                text = finalText.ifBlank { "（这一轮没有结论，可以再问一次或换个说法）" },
+                // 停止也要留一条回合：用户点停止是为了「我不要等了」，不是「把已经出来的内容抹掉」。
+                // 已收正文由 UI 侧补（它手里才有流的最新快照），这里只给一句底稿。
+                text = when {
+                    finalText.isNotBlank() -> finalText
+                    stopped -> STOPPED_NOTE
+                    else -> "（这一轮没有结论，可以再问一次或换个说法）"
+                },
                 steps = steps,
                 pendings = pendings,
                 plan = req.planOnly,
@@ -423,6 +506,7 @@ object AgentRunner {
             summary = summary,
             summarized = summarized,
             error = error,
+            stopped = stopped,
         )
     } catch (e: Exception) {
         RunResult(
@@ -431,5 +515,11 @@ object AgentRunner {
             summarized = req.summarized,
             error = e.message ?: e.javaClass.simpleName,
         )
+    } finally {
+        // 注销取消通道。无条件清是安全的：界面层的 busy 挡着同一时刻只会有一炉，
+        // 而这一句一定在本轮返回值之后、下一次 run 开始之前执行。
+        runningApi = null
+        runningOwner = ""
+        stopRequested = false
     }
 }
