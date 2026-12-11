@@ -1493,7 +1493,10 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         }
         if (VendorKeepAlive.openHighPowerSettings(ctx)) return
         // 高耗电页进不去就退到自启动管理：有些 ROM 只有那一层拦后台。
-        VendorKeepAlive.openAutoStartSettings(ctx)
+        if (VendorKeepAlive.openAutoStartSettings(ctx)) return
+        // S166：最后一层。到这里说明厂商页面在这台机器上一个都解析不到，
+        // 与其点了没反应，不如送到应用详情页——「电池」和「耗电管理」都在里面。
+        VendorKeepAlive.openAppDetails(ctx)
     }
 
     var activeApi by ExtractRunner.apiState

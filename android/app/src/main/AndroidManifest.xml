@@ -40,6 +40,30 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!-- S166：Android 11+ 的包可见性。
+         跳「后台高耗电 / 自启动」这类页面要解析厂商私有的包与 action。不声明的话
+         `queryIntentActivities` 一律返回空，**连解析的机会都没有**——vivo 上的实际
+         后果不是抛异常，而是弹一个空的「打开方式：没有应用可执行此操作」。
+         这里把用到的包和 action 都列出来，只是「看得见」，不申请任何权限。 -->
+    <queries>
+        <package android:name="com.vivo.abe" />
+        <package android:name="com.iqoo.powersaving" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.iqoo.secure" />
+        <intent>
+            <action android:name="com.vivo.abe.highpower.search.powermanageractivity" />
+        </intent>
+        <intent>
+            <action android:name="com.iqoo.secure.BGSTARTUPMANAGER" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:label="凝结"
