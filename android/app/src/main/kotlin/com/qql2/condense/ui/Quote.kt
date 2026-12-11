@@ -231,6 +231,9 @@ fun QuoteTray(
                             val sub = when (q.kind) {
                                 QuoteKind.NODE -> ""
                                 QuoteKind.TURN -> q.text
+                                // Skill 没有节点，第二段放它的简介（「补齐 / 移出 / 挑条目」）：
+                                // 光看「目标管理」四个字，用户分不清这是面板入口还是引用
+                                QuoteKind.SKILL -> q.text
                                 else -> q.node
                             }
                             if (sub.isNotBlank()) {

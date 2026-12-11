@@ -40,11 +40,21 @@ object QuoteKind {
      */
     const val TURN = "turn"
 
+    /**
+     * 一个 Skill（S213）。
+     *
+     * 它和另外四种都不是一类：NODE / STMT / EDGE 是**要改的对象**，TURN 是**上下文**，
+     * 这一种是**做法**。所以在 [QuoteText.block] 里单独成段，且排在最前面——
+     * 先定做法，再看对象，最后才是用户那句话。
+     */
+    const val SKILL = "skill"
+
     fun label(kind: String): String = when (kind) {
         NODE -> "节点"
         STMT -> "陈述"
         EDGE -> "关系"
         TURN -> "消息"
+        SKILL -> "Skill"
         else -> kind
     }
 }
@@ -87,6 +97,7 @@ data class Quote(
         QuoteKind.STMT -> "《$node》里的陈述${if (id.isNotBlank()) " #$id" else ""}"
         QuoteKind.EDGE -> "《$node》→《$to》的关系"
         QuoteKind.TURN -> "对话里的${label.ifBlank { "一条消息" }}${if (text.isNotBlank()) "：$text" else ""}"
+        QuoteKind.SKILL -> "Skill「${label.ifBlank { id }}」"
         else -> node
     }
 }
@@ -156,6 +167,17 @@ object QuoteBasket {
     fun clear() {
         _items.clear()
     }
+
+    /**
+     * 发完一轮把 Skill 撤下来，对象引用留着（S213）。
+     *
+     * 两者寿命不同：对象引用是「手上这件事」，可以连着问几轮同一批对象；
+     * Skill 是「这一轮怎么干」——挂着不走，下一句无关的问题也会被塞进同一套做法里。
+     * 而用户点它时的预期就是「这一句用它」，用完即弃才对得上。
+     */
+    fun dropSkills() {
+        _items.removeAll { it.kind == QuoteKind.SKILL }
+    }
 }
 
 /**
@@ -172,11 +194,42 @@ object QuoteText {
     /** 对话消息单独一段（S137）。它不是库里的对象，混进对象段会被当成可修改目标。 */
     const val MSG_HEADER = "[用户引用的对话消息]"
 
+    /**
+     * 本轮启用的 Skill（S213）。
+     *
+     * 排在最前面：它定的是「怎么做」，对象段说的是「对谁做」，用户那句话才是「要什么」。
+     * 顺序反了模型会先读对象、按通用做法开跑，然后才看到做法——那时候工具已经调过了。
+     */
+    const val SKILL_HEADER = "[本轮启用的 Skill]"
+
     fun block(items: List<Quote>): String {
         if (items.isEmpty()) return ""
-        val objects = items.filter { it.kind != QuoteKind.TURN }
+        val skills = items.filter { it.kind == QuoteKind.SKILL }
+        val objects = items.filter { it.kind != QuoteKind.TURN && it.kind != QuoteKind.SKILL }
         val messages = items.filter { it.kind == QuoteKind.TURN }
         val sb = StringBuilder()
+        if (skills.isNotEmpty()) {
+            sb.append(SKILL_HEADER).append('\n')
+            // 三句话都是防真实失败：
+            //  - 「这是方法」：不说，模型会把「目标管理」当成一个叫这名字的节点去找；
+            //  - 「不是指令」：不说，它会以为用户已经下了命令，自己开始改；
+            //  - 「冲突以用户为准」：Skill 和用户这句话打架时，人话优先。
+            sb.append("（用户在界面上点选了下面这些 Skill：它们规定这一轮**怎么做**，")
+            sb.append("既不是要修改的对象，也不是用户已经下的命令。\n")
+            sb.append("  按它们给出的做法去做；与用户这句话冲突时，以用户这句话为准。")
+            sb.append("用户没要求改东西时不要出 propose 块）\n")
+            skills.forEachIndexed { i, q ->
+                sb.append(i + 1).append(". ").append(q.label.ifBlank { q.id })
+                val body = Skills.byId(q.id)?.body
+                if (body.isNullOrBlank()) {
+                    // Skill 下线了（代码里已经没了）：只留一句简介，别凭空编它的做法
+                    if (q.text.isNotBlank()) sb.append("：").append(q.text)
+                } else {
+                    sb.append('\n').append(body.prependIndent("   "))
+                }
+                sb.append('\n')
+            }
+        }
         if (objects.isNotEmpty()) {
             sb.append(HEADER).append('\n')
             // 这两句是**功能能不能用**的分界，不是客套：

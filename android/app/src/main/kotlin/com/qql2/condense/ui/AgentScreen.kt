@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.layout.Row
@@ -450,6 +451,9 @@ fun AgentScreen(
         }
         // 引用在这一刻**定格**：之后用户再加/减引用，不该改这一轮发出去的内容
         val quoted = QuoteBasket.items.toList()
+        // Skill 是「这一轮怎么做」，用完即弃（S213）：对象引用继续留着，Skill 撤下来。
+        // 撤在这里而不是 onSend 里：预填自动开跑（S203）走的是同一个 run，一条路径就够了。
+        QuoteBasket.dropSkills()
         turns = turns + AgentTurn(AgentRunner.newTurnId(), "user", task, quotes = quoted)
         val req = AgentRunner.RunRequest(
             cfg = cfg,
@@ -754,8 +758,8 @@ fun AgentScreen(
 
         // ── 输入（S136）──
         //
-        // 一条基线，三个圆角件：新对话（＋）/ 输入框 / 发送（↑）。
-        // 不放第四件：方案折叠到「长按发送」，开启时才在输入框上方出现一行提示。
+        // 一条基线上三个件：新对话（图标）/ 输入框 / 发送（↑）；上方多一排 Skill（S213）。
+        // 基线本身不放第四件：方案折叠到「长按发送」，开启时才在输入框上方出现一行提示。
         // 输入区是一条「条状物」：走容器角色 Surface2.bar()（surfaceContainer 实色），
         // 原来是直接铺 surface——它和上面的消息区是两层，容器角色由主题保证对比度
         Column(Modifier.fillMaxWidth().background(Surface2.bar())) {
@@ -786,6 +790,12 @@ fun AgentScreen(
                     }
                 }
             }
+            // Skill 一排（S213）：贴在输入框正上方、引用条下面。
+            //
+            // 点一下 = 把那条 Skill 引用进这一轮（引用条立刻在最上面长出一条），
+            // 不是「打开某个面板」——用户要的是「这句话按目标管理的做法来做」，
+            // 而不是离开对话去别的地方操作。
+            SkillRail()
             ChatComposer(
                 value = draft,
                 onValueChange = { draft = it },
@@ -802,29 +812,22 @@ fun AgentScreen(
                 onStop = { AgentChat.stop() },
                 sendDesc = "发送。长按切换先出方案",
                 leading = {
-                    // 新对话：高频动作，占常驻位，但用**纯文字**而不是胶囊——
-                    // 三个同色块并排会没有主次，而且文字胶囊比文字本身多占 20dp，
-                    // 正好把输入框挤到占位文案被截断（真机验收时看到的）。
-                    // 不用「＋」图标：聊天输入区里的 ＋ 惯例是附件，误触代价是清空当前会话。
+                    // 新对话：**图标**，不是文字（S213 用户点名改的）。
                     //
-                    // M3 重构：自绘 Box + clickable → M3 TextButton（48dp 命中区、role、状态层由规范给）。
-                    // 仍是纯文字、48dp 高、左右各 8dp（contentPadding 显式给，不吃 Button 的默认内边距，
-                    // 否则又把输入框挤窄）；字色不再叠 85% 半透明——Ty.caption() 已经捆好 onSurfaceVariant。
-                    TextButton(
+                    // 用 AddComment（气泡带＋）而不是裸「＋」：聊天输入区里的 ＋ 惯例是附件，
+                    // 误触的代价是清空当前会话——图标本身要把「新的一句话」这层意思带上。
+                    //
+                    // 顺带解决了一个真机验收问题：三个字的文字胶囊比这颗 48dp 图标更宽，
+                    // 它一直把输入框挤到占位文案被截断。换成图标后输入框反而宽了一点。
+                    //
+                    // 走 [IconAction]：全系统唯一的图标动作出口（48dp 命中区、role、状态层由 M3 给），
+                    // contentDescription 是必填参数，读屏才知道这是「新对话」。
+                    IconAction(
+                        icon = Icons.Default.AddComment,
+                        contentDescription = "新对话",
                         onClick = { newSession() },
-                        shape = Rd.inner,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .semantics { contentDescription = "新对话" },
-                    ) {
-                        Text(
-                            "新对话",
-                            style = Ty.caption(),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                        modifier = Modifier.height(48.dp),
+                    )
                 },
             )
         }
