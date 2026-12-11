@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import com.qql2.condense.data.TextNoise
+import com.qql2.condense.data.VendorKeepAlive
 import java.util.Locale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
@@ -1445,33 +1446,54 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     // S57 最后一环：Realme/ColorOS 的后台管控无视前台服务 + CPU/Wi-Fi 锁
     // （实测三层全在仍 95 秒 abort），只有进了电池优化白名单才能后台跑完
     // （实测加白名单后 187 秒 HTTP 200）。所以面板里要给用户一个可执行的入口。
-    val powerMgr = ctx.getSystemService(PowerManager::class.java)
-    val batteryWarning = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-        !powerMgr.isIgnoringBatteryOptimizations(ctx.packageName)
     // S161：同一个事实的**肯定式**说法。失败提示里要判断「在不在白名单」，
     // 用否定式推（!batteryWarning）容易在低版本上反过来。
-    val ignoringBatteryOpt = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-        powerMgr.isIgnoringBatteryOptimizations(ctx.packageName)
+    val ignoringBatteryOpt = VendorKeepAlive.isInBatteryWhitelist(ctx)
+    // S162：提示条件从「不在白名单」扩成「不在白名单 **或** 这台机器有第二层管控」。
+    //
+    // vivo V2408A 实测（2026-12-11）：`dumpsys deviceidle whitelist` 命中、
+    // 前台服务 isForeground=true、Wi-Fi 锁在、CPU 锁也取了——息屏 3 分钟后
+    // `dumpsys power` 里这盏锁被标成 `DISABLED mIsFrozen`，`/proc/<pid>/stat`
+    // 的 utime 连续十几分钟零增长。也就是说**白名单开了照样被冻**，
+    // 原来那句「请允许忽略电池优化」在这类机器上会把人引到一个已经开着的开关，
+    // 用户按提示做完、问题照旧，比不提示更糟。
+    val vendorLayer = VendorKeepAlive.hasVendorLayer()
+    val vendorLayerName = VendorKeepAlive.vendorLayerName()
+    val batteryWarning = !ignoringBatteryOpt || vendorLayer
+    // S162：按钮文字必须和它真正会打开的那个页面一致，否则「去开启」点进去是
+    // 一个已经开着的开关，用户会以为点错了。
+    val batteryAction = if (ignoringBatteryOpt) "去设置" else "去开启"
+    // 面板上那句话必须按「这台机器真正缺哪一层」来写。
+    val batteryHint = when {
+        !ignoringBatteryOpt && vendorLayer ->
+            "切到后台会被这台手机掐断连接。先允许「忽略电池优化」，再到电池设置里允许后台高耗电。"
+        !ignoringBatteryOpt ->
+            "切到后台会被这台手机掐断连接，请允许「忽略电池优化」。"
+        else ->
+            // 走到这里说明白名单已经开了但厂商还有一层。别看 `vendorLayerName` 是
+            // 可空就用 `$vendorLayerName 手机`——非厂商管控机型上了白名单就不会
+            // 走到这段（batteryWarning 为 false），但拼串写错会拼出「这台 null 手机」，
+            // 那种文案一旦被截图出去比不提示还糟。
+            "这台手机即使已在电池优化白名单里，息屏后仍会冻结后台（实测前台服务和唤醒锁" +
+                "都挡不住）。请到${vendorLayerName ?: "厂商"}的电池设置里把「凝结」设为" +
+                "「允许后台高耗电」。不开也能用，但切后台后提取会停在原地，等回到前台才继续。"
+    }
 
+    /**
+     * 打开能真正解决问题的那个开关。
+     *
+     * S162：原来只有 AOSP 的「忽略电池优化」一条路——在 vivo 上这条路终点是
+     * 「已允许」，用户点完什么也没改变。现在按缺哪层走：白名单没开先申请白名单，
+     * 白名单已开则直接跳到厂商的后台高耗电页（vivo 上实测可解析：
+     * action `com.vivo.abe.highpower.search.powermanageractivity`）。
+     */
     fun openBatterySettings() {
-        runCatching {
-            ctx.startActivity(
-                Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:${ctx.packageName}"),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        }.onFailure {
-            // 部分 ROM 没有这个直达入口，退到应用详情页让用户自己找「电池」。
-            runCatching {
-                ctx.startActivity(
-                    Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:${ctx.packageName}"),
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
+        if (!ignoringBatteryOpt) {
+            if (VendorKeepAlive.openBatteryOptimization(ctx)) return
         }
+        if (VendorKeepAlive.openHighPowerSettings(ctx)) return
+        // 高耗电页进不去就退到自启动管理：有些 ROM 只有那一层拦后台。
+        VendorKeepAlive.openAutoStartSettings(ctx)
     }
 
     var activeApi by ExtractRunner.apiState
@@ -2068,7 +2090,12 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         // S161：失败原因要能指出**下一步做什么**。
                         // 「连接被掐 + 不在电池白名单」是唯一有确定解法的一种，
                         // 说出来比只丢一句 SocketException 有用得多。
-                        val hint = batteryCutHint(outcome.reason, ignoringBatteryOpt)
+                        val hint = batteryCutHint(
+                            outcome.reason,
+                            ignoringBatteryOpt,
+                            vendorLayer,
+                            VendorKeepAlive.cutFixAdvice(ignoringBatteryOpt),
+                        )
                         val rejected = buildString {
                             append(outcome.reason)
                             if (hint != null) append("。").append(hint)
@@ -2483,6 +2510,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             ExtractSheet(
                 run = r,
                 batteryWarning = batteryWarning,
+                batteryHint = batteryHint,
+                batteryAction = batteryAction,
                 onOpenBatterySettings = { openBatterySettings() },
                 // S140 QA：停止 = 不再开始下一篇；正在等模型的那一篇**继续收完并落盘**。
                 // 旧版先 `api.cancel()` 断开 socket，把已付费的回复丢掉；改版试过

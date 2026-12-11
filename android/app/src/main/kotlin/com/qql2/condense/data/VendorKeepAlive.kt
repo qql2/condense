@@ -1,0 +1,194 @@
+package com.qql2.condense.data
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+
+/**
+ * 厂商后台管控的入口（S162）。
+ *
+ * ## 为什么 AOSP 的白名单不够
+ *
+ * S57 的结论是「把应用加进电池优化白名单就能后台跑完」。这套结论在 AOSP 与
+ * ColorOS 上成立，在 vivo 上**不成立**——2026-12-11 在 vivo V2408A
+ * （Funtouch 15 / Android 15）上的实测：
+ *
+ * ```
+ * dumpsys deviceidle whitelist   → user,com.qql2.condense,10620   （已在白名单）
+ * dumpsys activity services      → ExtractService isForeground=true（前台服务在）
+ * dumpsys wifi                   → WifiLock{condense:extract}    （Wi-Fi 锁在）
+ * 息屏 3 分钟后 dumpsys power    → PARTIAL_WAKE_LOCK 'condense:extract' DISABLED mIsFrozen
+ *                                  mWakeLockSummary=0x0 / Suspend Blockers ref count=0
+ * /proc/<pid>/stat               → utime/stime 连续 11 分钟零增长
+ * ```
+ *
+ * 也就是说：**Doze 白名单、前台服务、CPU 锁、Wi-Fi 锁四层全在，系统仍然把
+ * 这盏 CPU 锁标成 DISABLED，把进程挂在 freezer 里，CPU 一次都不调度。**
+ * 这不是应用的 bug，是厂商在 AOSP 之外又加了一层「后台高耗电管理」，
+ * 而那一层没有 API 可读、没有 API 可写，只能由用户在系统设置里手工放行。
+ *
+ * 所以这里能做的只有两件事：
+ *  1. 把用户**准确**送到那个页面（不同 ROM 的入口完全不同，送错页面等于没送）；
+ *  2. 在提示里写清楚要开哪个开关，而不是笼统说「忽略电池优化」——
+ *     用户按那句话去开了，问题依然在，这比不提示更糟。
+ *
+ * 所有跳转都包 runCatching 且逐个兜底：这些组件名是厂商私有实现，
+ * 跨版本、跨机型随时会变，解析不到就往下退，最后退到应用详情页。
+ */
+object VendorKeepAlive {
+
+    /** vivo / iQOO 系的品牌标识。BBK 是 vivo 的母公司代号，部分机型只报这个。 */
+    private val VIVO_BRANDS = listOf("vivo", "iqoo", "bbk")
+
+    /** 厂商在 AOSP 之外另加了一层后台管控的品牌 → 那一层的名字，用于文案。 */
+    private fun vendorName(): String? {
+        val brand = (Build.BRAND + " " + Build.MANUFACTURER).lowercase()
+        return when {
+            VIVO_BRANDS.any { brand.contains(it) } -> "vivo"
+            brand.contains("oppo") || brand.contains("realme") || brand.contains("oneplus") ->
+                "ColorOS"
+            brand.contains("xiaomi") || brand.contains("redmi") -> "MIUI"
+            brand.contains("huawei") || brand.contains("honor") -> "EMUI"
+            else -> null
+        }
+    }
+
+    /**
+     * 这台手机是否存在「AOSP 白名单之外」的第二层管控。
+     *
+     * 值不值得为它多提示一句话，取决于这个判断：在没有第二层管控的机器上
+     * （Pixel、AOSP 类），白名单开了就真的开了，再让用户去翻设置是骚扰。
+     */
+    fun hasVendorLayer(): Boolean = vendorName() != null
+
+    /** 厂商那一层的名字，写进提示文案里用。没有第二层时返回 null。 */
+    fun vendorLayerName(): String? = vendorName()
+
+    /**
+     * 打开「允许后台高耗电 / 后台耗电管理」。
+     *
+     * vivo 上这个页面是 `ExcessivePowerManagerActivity`，实测可解析的入口有两个：
+     * 隐式 action `com.vivo.abe.highpower.search.powermanageractivity`（优先，
+     * 不写死组件名，ROM 改包也能命中），以及 `com.vivo.abe` 与 `com.iqoo.powersaving`
+     * 两个包里的同名 Activity（兜底）。
+     *
+     * @return 是否成功把用户送到某个页面
+     */
+    fun openHighPowerSettings(ctx: Context): Boolean {
+        val candidates = listOf(
+            Intent("com.vivo.abe.highpower.search.powermanageractivity"),
+            ComponentName(
+                "com.vivo.abe",
+                "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity",
+            ).let { explicit(it) },
+            ComponentName(
+                "com.iqoo.powersaving",
+                "com.iqoo.powersaving.activity.ExcessivePowerManagerActivity",
+            ).let { explicit(it) },
+            // 高耗电列表的另一种叫法（同包内另一个已注册页面）
+            ComponentName(
+                "com.iqoo.powersaving",
+                "com.iqoo.powersaving.BackgroundHighUsageActivity",
+            ).let { explicit(it) },
+        )
+        if (launchFirst(ctx, candidates)) {
+            Diagnostics.append("keepalive 已跳转后台高耗电页")
+            return true
+        }
+        Diagnostics.append("keepalive 后台高耗电页跳转失败，退到电池优化入口")
+        return openBatteryOptimization(ctx)
+    }
+
+    /** 打开「自启动管理」：有些 ROM 只有这个开关拦后台，两个页面常常要一起开。 */
+    fun openAutoStartSettings(ctx: Context): Boolean {
+        val candidates = listOf(
+            Intent("com.iqoo.secure.BGSTARTUPMANAGER"),
+            ComponentName(
+                "com.vivo.permissionmanager",
+                "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            ).let { explicit(it) },
+        )
+        if (launchFirst(ctx, candidates)) {
+            Diagnostics.append("keepalive 已跳转自启动管理页")
+            return true
+        }
+        return false
+    }
+
+    /**
+     * AOSP 的「忽略电池优化」系统弹窗。
+     *
+     * 已经是白名单时这个弹窗会被系统直接拒掉（因为没有可申请的权限），
+     * 所以调用方应当在 [isInBatteryWhitelist] 为 false 时才走这里。
+     */
+    fun openBatteryOptimization(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val ok = runCatching {
+            ctx.startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${ctx.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.isSuccess
+        if (ok) return true
+        // 部分 ROM 没有这个直达入口，退到应用详情页让用户自己找「电池」。
+        return runCatching {
+            ctx.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${ctx.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.isSuccess
+    }
+
+    /**
+     * 「切后台会断」这件事，在这台机器上到底该让用户做什么。
+     *
+     * 三种机器三种说法，**不能统一成一句「忽略电池优化」**：
+     * - 不在白名单：先去开白名单，这是所有 ROM 的第一步；
+     * - 在白名单但厂商还有第二层（vivo 实测就是这种）：白名单已经开了、问题仍在，
+     *   必须再开「后台高耗电」，否则用户会以为自己在按提示做、实际毫无作用；
+     * - 在白名单且没有第二层：没别的可做，如实说。
+     */
+    fun cutFixAdvice(inBatteryWhitelist: Boolean): String {
+        val vendor = vendorLayerName()
+        return when {
+            !inBatteryWhitelist ->
+                "把「凝结」加进电池优化白名单，不然切后台就会断"
+            vendor == "vivo" ->
+                "这台是 vivo：光加电池优化白名单不够（实测白名单里仍会被冻结）。" +
+                    "还要去「设置 → 电池 → 后台耗电管理」里把「凝结」设为「允许后台高耗电」，" +
+                    "并在「i管家 → 应用管理 → 自启动」里打开它"
+            vendor != null ->
+                "这台是 $vendor：在电池设置里把「凝结」的后台运行/自启动一并允许"
+            else ->
+                "已经在电池优化白名单里了；如果还断，检查系统的「后台限制」是否被设成「受限」"
+        }
+    }
+
+    /** 是否已在 AOSP 的 Doze 白名单里（低版本一律视为在，避免反复提示）。 */
+    fun isInBatteryWhitelist(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = ctx.getSystemService(PowerManager::class.java) ?: return true
+        return runCatching { pm.isIgnoringBatteryOptimizations(ctx.packageName) }.getOrDefault(true)
+    }
+
+    private fun explicit(cn: ComponentName) = Intent().setComponent(cn)
+
+    /** 按顺序试，第一个能打开的就停；全部失败返回 false。 */
+    private fun launchFirst(ctx: Context, candidates: List<Intent>): Boolean {
+        for (i in candidates) {
+            val ok = runCatching {
+                ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.isSuccess
+            if (ok) return true
+        }
+        return false
+    }
+}

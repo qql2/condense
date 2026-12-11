@@ -180,6 +180,17 @@ fun ExtractSheet(
     onDismiss: () -> Unit,
     /** S57：厂商 ROM 的后台管控无视前台服务，没进电池优化白名单就会掉连接。 */
     batteryWarning: Boolean = false,
+    /**
+     * S162：提示正文由调用方给。
+     *
+     * 原来这里写死「请允许忽略电池优化」，在 vivo 上是一句**会误导人的话**：
+     * 那台机器的电池优化白名单早就开着了（`dumpsys deviceidle whitelist` 命中），
+     * 用户照着去开，看到的却是「已允许」——问题一点没变。真正拦它的是
+     * 「后台高耗电管理」那一层，得单独说。
+     */
+    batteryHint: String = "切到后台会被这台手机掐断连接，请允许「忽略电池优化」。",
+    /** S162：按钮文字也跟着变。vivo 上点它去的是后台高耗电页，不是白名单弹窗。 */
+    batteryAction: String = "去开启",
     onOpenBatterySettings: () -> Unit = {},
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -282,12 +293,12 @@ fun ExtractSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "切到后台会被这台手机掐断连接，请允许「忽略电池优化」。",
+                            batteryHint,
                             style = Ty.caption(),
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = onOpenBatterySettings) { Text("去开启") }
+                        TextButton(onClick = onOpenBatterySettings) { Text(batteryAction) }
                     }
                 }
             }

@@ -1,6 +1,7 @@
 package com.qql2.condense.ui
 
 import com.qql2.condense.data.CoreOps
+import com.qql2.condense.data.VendorKeepAlive
 
 /**
  * 一炉提取的累计账本（S112）。
@@ -119,14 +120,28 @@ fun looksLikeCutConnection(reason: String): Boolean =
  *
  * 所以这句提示不是安慰，是**唯一能真正解决这个问题的动作**。
  *
- * @param ignoringBatteryOptimizations 应用当前是否已在白名单里
+ * S162 修正：原来这里只要「已在白名单」就返回 null，于是在 vivo 上什么提示都不给——
+ * 而 vivo 恰恰是**白名单里照样被冻结**的那种机器（实测 `dumpsys power` 里
+ * `condense:extract` 被标 DISABLED 且进程在 freezer 里，CPU 零调度）。
+ * 对这类机器，断连提示必须继续说下去，只是要指向正确的那一层开关。
+ *
+ * @param ignoringBatteryOptimizations 应用当前是否已在 AOSP 的电池优化白名单里
+ * @param vendorLayer 这台手机的厂商是否在 AOSP 之外另有一层后台管控（vivo/小米/OPPO 等）
+ * @param advice 具体该去开什么，由 [VendorKeepAlive.cutFixAdvice] 按机型生成
  */
-fun batteryCutHint(reason: String, ignoringBatteryOptimizations: Boolean): String? =
-    if (ignoringBatteryOptimizations || !looksLikeCutConnection(reason)) {
-        null
-    } else {
-        "手机在后台掐掉了这条连接：把「凝结」加进电池优化白名单（下面有入口），不然切后台就会断"
-    }
+fun batteryCutHint(
+    reason: String,
+    ignoringBatteryOptimizations: Boolean,
+    vendorLayer: Boolean = false,
+    advice: String = "把「凝结」加进电池优化白名单（下面有入口），不然切后台就会断",
+): String? = when {
+    // 不像「被掐断」：别把网络错误说成电池问题。
+    !looksLikeCutConnection(reason) -> null
+    // 在 AOSP 白名单里、且这台机器没有第二层管控：确实没什么可让用户做的。
+    ignoringBatteryOptimizations && !vendorLayer -> null
+    // 其余情况（尤其 vivo）：照实说，且说清是哪一层开关。
+    else -> "手机在后台掐掉了这条连接：$advice"
+}
 
 /**
  * 「模型给了关系，但一条都没挂上」的原因。
