@@ -1,6 +1,10 @@
 package com.qql2.condense.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,22 +14,30 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.qql2.condense.chat.QuoteBasket
 import com.qql2.condense.chat.Skill
 import com.qql2.condense.chat.Skills
 import com.qql2.condense.haptic.Haptics
+import kotlinx.coroutines.launch
 
 /**
  * 输入栏上方那排 Skill（S213）。
@@ -64,14 +76,35 @@ fun SkillRail(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 左侧名词：不写这一格，五枚胶囊看起来像五个并列的按钮，
-        // 而它们其实都是「引用一个 Skill」这一件事的五个选项
+        // 而它们其实都是「引用一个 Skill」这一件事的五个选项。
+        //
+        // 这块也要能拖：它紧挨着一排胶囊（只隔 8dp），手指落在三个字母上是常事。
+        // 不接管的话，这一小块就变成「整页左右切换」的入口——真机验收时就是这么跳到别的页的。
+        // 接过来之后行为一致：在这里拖，滚的还是这一排。
+        val scope = rememberCoroutineScope()
+        val drag = rememberDraggableState { d -> scope.launch { scroll.scrollBy(-d) } }
         Text(
             "Skill",
+            modifier = if (more.value || scroll.value > 0) {
+                Modifier.draggable(drag, Orientation.Horizontal)
+            } else {
+                Modifier
+            },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.width(8.dp))
-        Box(Modifier.weight(1f)) {
+        Box(
+            Modifier
+                .weight(1f)
+                // 真机验收时发现的：这一排滚到两端之后，**多出来的那点位移会漏给整页的左右切换**，
+                // 于是一次长滑既滚了这一排、又顺手把页面切走了（往左滑跳到「手感」，往右滑回到「知识库」）。
+                // 原因不是这排没吃到手势，而是 Compose 的嵌套滚动按顺序派发：
+                // 它自己滚到头 → 剩下的 delta 继续往上传 → 被外层 Pager 当成分页手势。
+                // 所以这里挂一个连接，把「这排滚不动之后剩下的横向位移」就地吃掉。
+                // 只在 maxValue > 0（真的能滚）时才吃：排得下的时候不抢整页的左右切换。
+                .nestedScroll(rememberSwallowHorizontal(scroll)),
+        ) {
             Row(
                 Modifier.horizontalScroll(scroll),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -102,5 +135,23 @@ fun SkillRail(
                 }
             }
         }
+    }
+}
+
+/**
+ * 只吃「横向的残余」，纵向与其它情况一概不碰。
+ *
+ * 两处都要挡：`onPostScroll` 挡手指拖动，`onPostFling` 挡甩出去之后的速度——
+ * 只挡前者的话，快速一甩仍会把页面带过去（甩动的速度是先派发再衰减的）。
+ */
+@Composable
+private fun rememberSwallowHorizontal(scroll: ScrollState): NestedScrollConnection = remember(scroll) {
+    object : NestedScrollConnection {
+        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+            // maxValue <= 0 = 这一排本来就排得下，那不该抢整页的左右切换
+            if (scroll.maxValue > 0 && available.x != 0f) Offset(available.x, 0f) else Offset.Zero
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+            if (scroll.maxValue > 0 && available.x != 0f) Velocity(available.x, 0f) else Velocity.Zero
     }
 }
