@@ -1,17 +1,21 @@
 package com.qql2.condense
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import com.qql2.condense.data.Diagnostics
 
 /**
@@ -67,6 +71,28 @@ class ExtractService : Service() {
 
         /** 点开通知时把提取面板展开：结果通知里写了「点开看过程」，得说到做到。 */
         const val EXTRA_OPEN_EXTRACT = "open_extract"
+
+        /**
+         * S162：Doze 心跳的 action。只在本进程内投递，不跨进程、不供外部调用。
+         *
+         * 为什么需要它：vivo（Funtouch 15 / Android 15）实测——白名单、前台服务、
+         * CPU 锁、Wi-Fi 锁四层全在，息屏 3 分钟后 `dumpsys power` 里这盏
+         * `condense:extract` 仍被标成 `DISABLED ... mIsFrozen`，`/proc/<pid>/stat`
+         * 的 utime 连续零增长。进程没被杀，但 CPU 一次都不调度，于是
+         * **协程、Handler、socket 读超时、看门狗全部停摆**，界面上就是「卡死」。
+         *
+         * 在 Doze 里唯一还能拿到一段 CPU 窗口的机制就是
+         * `AlarmManager.setExactAndAllowWhileIdle`。心跳本身推进不了多少活，
+         * 但它能做到两件事：把被 DISABLED 的唤醒锁重新取一次；以及在
+         * diag.log 里留下「心跳到底有没有被放行」——这是排查冻结的唯一证据。
+         */
+        private const val ACTION_HEARTBEAT = "com.qql2.condense.EXTRACT_HEARTBEAT"
+
+        /**
+         * 心跳间隔。非 Doze 时这只是个低频自检；进了 IDLE 之后系统会按自己的
+         * 节流规则（AOSP 是每 9 分钟一次）延后，所以设得再小也不会更频繁。
+         */
+        private const val HEARTBEAT_MS = 4 * 60 * 1000L
 
         /** 只在同进程内判断「现在有没有一炉在跑」，用不上跨进程同步。 */
         @Volatile
@@ -187,26 +213,22 @@ class ExtractService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
+    /** S162：Doze 状态变化的监听器；null 表示没注册上（低版本或注册失败）。 */
+    private var idleReceiver: BroadcastReceiver? = null
+
+    /** 上次成功把唤醒锁取回来的时刻（elapsedRealtime），用于判断锁是不是又被系统关掉了。 */
+    @Volatile
+    private var lockAcquiredAt = 0L
+
+    /** 心跳 PendingIntent。取消时必须用同一个 requestCode 才能对上。 */
+    private var heartbeatIntent: PendingIntent? = null
+
     override fun onCreate() {
         super.onCreate()
         // S161：服务起落都要有账。以前整条链路上只有「请求发出去没有」这种记录，
         // 事后分不清「连接是被系统掐的」还是「网关不回了」——两种的处置完全不同。
         runCatching { Diagnostics.append("extract 前台服务创建") }
-        // 第二层保活：厂商 ROM（Realme/ColorOS 有 cached_apps_freezer）即使承认
-        // 前台服务，也可能把进程冻结、或让 Wi-Fi 掉进省电态。网盘类应用通常
-        // 同时持有 CPU 锁与 Wi-Fi 锁，这里补上，且只在提取这几分钟里持有。
-        runCatching {
-            val pm = getSystemService(PowerManager::class.java)
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "condense:extract").apply {
-                setReferenceCounted(false)
-                // 带超时获取：万一四条收尾路径全漏了，系统也会在 11 分钟后自动放掉，
-                // 不会因为一个 bug 把手机整夜挂着。
-                // 40 分钟不是拍脑袋：日志里单篇最长跑过 1646 秒（27 分钟），
-                // 原来是 11 分钟——**锁在 11 分钟时就自动放了**，之后 CPU 可以休眠、
-                // 网络被挂起，流式读到一半就断。这是「切后台一会儿回来就失败」的直接原因。
-                acquire(40 * 60 * 1000L)
-            }
-        }
+        refreshWakeLock()
         runCatching {
             // 必须用 applicationContext：WifiManager 直接绑 Service 会泄漏。
             val wm = applicationContext.getSystemService(WifiManager::class.java)
@@ -221,9 +243,129 @@ class ExtractService : Service() {
                 acquire()
             }
         }
+        // S162：下面两件事只为了让「被冻结」这件事可观测、可自愈，
+        // 它们不能阻止厂商冻结进程（没有 API 能做到），别指望它们解决根本问题。
+        registerDozeWatch()
+        scheduleHeartbeat()
+    }
+
+    /**
+     * 取（或重取）CPU 唤醒锁。
+     *
+     * 单独抽出来是因为它会被调用不止一次：vivo 实测在息屏进 Doze 后，系统会把
+     * 这盏锁标成 `DISABLED mIsFrozen` 并从 Suspend Blocker 里摘掉——
+     * 此时 `wakeLock.isHeld` 仍可能返回 true，光看这个标志判断不出来。
+     * 所以心跳醒来时无条件 release + 重新 acquire 一次，指望在系统放行的那段
+     * 窗口里把锁重新挂上。成不成交给系统，至少每次都有账。
+     */
+    private fun refreshWakeLock() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "condense:extract").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            // 带超时获取：万一四条收尾路径全漏了，系统也会在 40 分钟后自动放掉，
+            // 不会因为一个 bug 把手机整夜挂着。
+            // 40 分钟不是拍脑袋：日志里单篇最长跑过 1646 秒（27 分钟），
+            // 原来是 11 分钟——**锁在 11 分钟时就自动放了**，之后 CPU 可以休眠、
+            // 网络被挂起，流式读到一半就断。
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+            wakeLock?.acquire(40 * 60 * 1000L)
+            lockAcquiredAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    /**
+     * 监听 Doze 进出。
+     *
+     * 这里**不做任何保活动作**（做不了），只为把事实写进 diag.log：
+     * 用户说「切后台就被杀」，日志里能直接看到 `进 Doze` / `出 Doze` 两条，
+     * 再对上 `dumpsys power` 的 DISABLED 标记，就能一次说清「不是被杀，是被冻结」。
+     */
+    private fun registerDozeWatch() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        runCatching {
+            val r = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    val pm = getSystemService(PowerManager::class.java)
+                    val idle = pm?.isDeviceIdleMode == true
+                    runCatching {
+                        Diagnostics.append(
+                            if (idle) {
+                                "extract 进 Doze：系统将限制 CPU/网络，提取会暂停推进（不是被杀）"
+                            } else {
+                                "extract 出 Doze：恢复调度，唤醒锁重取"
+                            },
+                        )
+                    }
+                    if (!idle) refreshWakeLock()
+                }
+            }
+            val filter = IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(r, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(r, filter)
+            }
+            idleReceiver = r
+        }
+    }
+
+    /** 排下一次心跳。用 elapsedRealtime 做基准：Doze 里墙上时间会被改，单调时钟不会。 */
+    private fun scheduleHeartbeat() {
+        runCatching {
+            val am = getSystemService(AlarmManager::class.java) ?: return
+            val i = Intent(this, ExtractService::class.java).setAction(ACTION_HEARTBEAT)
+            val pi = PendingIntent.getService(
+                this,
+                0,
+                i,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            heartbeatIntent = pi
+            val at = SystemClock.elapsedRealtime() + HEARTBEAT_MS
+            // setExactAndAllowWhileIdle 是 Doze 下唯一能唤醒的手段，但它要精确闹钟
+            // 权限（S+ 上没授权会抛 SecurityException）——抛了就退到不精确的版本，
+            // 晚几分钟总比彻底不响好。
+            runCatching {
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+            }.onFailure {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+            }
+        }
+    }
+
+    private fun cancelHeartbeat() {
+        runCatching {
+            getSystemService(AlarmManager::class.java)?.cancel(heartbeatIntent ?: return)
+        }
+        heartbeatIntent = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // S162：心跳投递。它不是新的一炉，不能走下面 startForeground 那条路
+        // （会把通知内容盖回「正在提取」，也会重新触发「5 秒内必须 startForeground」
+        // 的计时）。只做三件事：重取唤醒锁、留账、排下一次。
+        if (intent?.action == ACTION_HEARTBEAT) {
+            if (!running) {
+                // 炉子已经收尾，心跳失去意义，就地取消，别一直响。
+                cancelHeartbeat()
+                return START_NOT_STICKY
+            }
+            val gap = SystemClock.elapsedRealtime() - lockAcquiredAt
+            refreshWakeLock()
+            runCatching {
+                Diagnostics.append(
+                    "extract 心跳：距上次取锁 ${gap / 1000}s，唤醒锁已重取" +
+                        if (gap > HEARTBEAT_MS * 2) "——上一次心跳被系统压掉了，期间 CPU 处于冻结" else "",
+                )
+            }
+            scheduleHeartbeat()
+            return START_NOT_STICKY
+        }
         // S140：整批很快结束 / 全篇瞬时失败时，`finish()` 可能先于这次投递发生。
         // 旧版这里无条件 startForeground，于是又把一条「正在提取」贴回来，
         // 而 running=false 让后续 update 全部失效——通知永久残留。
@@ -291,6 +433,11 @@ class ExtractService : Service() {
 
     override fun onDestroy() {
         running = false
+        // S162：心跳和 Doze 监听必须跟着服务一起收，否则炉子都结束了还在响，
+        // 而且是「每秒一次的重取唤醒锁」——那会真的耗电。
+        cancelHeartbeat()
+        runCatching { idleReceiver?.let { unregisterReceiver(it) } }
+        idleReceiver = null
         runCatching { Diagnostics.append("extract 前台服务销毁（放锁）") }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
