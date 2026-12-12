@@ -159,6 +159,17 @@ fun AgentScreen(
     // 切页回来正好把还在写的流清空。
     val stream = AgentChat.stream
     var err by AgentChat.err
+    /**
+     * Skill 那一排现在是不是摊开的（S220）。
+     *
+     * 默认摊开：空会话第一眼要看得见「这句话能按哪些做法做」，否则它藏在一枚文字按钮后面，
+     * 等于没有。**但一进对话就收起来**：这一排 48dp 说的是「下一句话」，
+     * 而对话一旦开始，屏幕的主角是消息——Duck.ai 发送后连「工具 / 模型」都从框里删掉，
+     * Kimi 也把「上传文件 / 更多工具」收成框内一颗 ＋。
+     *
+     * 收起来不等于消失：动作行留着一枚「Skill」（[SkillEntry]），点一下原位摊开。
+     */
+    var railOpen by remember { mutableStateOf(true) }
     var showMemory by remember { mutableStateOf(false) }
     var memoryText by remember { mutableStateOf("") }
     var cfg by remember { mutableStateOf(ChatSettings.load(ctx)) }
@@ -353,6 +364,16 @@ fun AgentScreen(
         if (turns.isNotEmpty()) {
             listState.animateScrollToItem(if (busy) turns.size - 1 else turns.lastIndex)
         }
+    }
+
+    // 一进对话就把 Skill 排收起来（S220）。
+    //
+    // 用 turns.size 当钥匙：每发出一条（或被别人塞进一条）就收一次。
+    // 这样「点开一排 → 选了一个 Skill → 发送」之后它会自己收回去，
+    // 不用再补一次「发送后收起」的调用；而用户在对话中途点开的那次仍然摊着，
+    // 直到他真的把这句话发出去——那时这一排已经过期了（Skill 已在发送瞬间快照）。
+    LaunchedEffect(turns.size) {
+        if (turns.isNotEmpty()) railOpen = false
     }
 
     fun updateTurn(id: Long, block: (AgentTurn) -> AgentTurn) {
@@ -779,6 +800,28 @@ fun AgentScreen(
             // 框内从上到下：引用 / Skill（header）→ 文字 → 动作行（先出方案 … 发送 / 停止）。
             // 之前这里是「计划条 + 引用条 + Skill 排 + 输入框 + 框外发送键」五层各占一行，
             // 而参考产品（千问 / 文心 / ChatGPT）只给一个圆角框，把这些全收在框里。
+            // S220：动作行左侧那一格。
+            //
+            // 忙时整格交出去（null），不是为了省事——ChatComposer 据此判断「动作行空了」，
+            // 把停止键并进文字那一行（inlineStop），输入区从「文字行 + 动作行」收成「一行 + 一颗键」。
+            // 参考产品在生成中都是这个形态：一次只有一件事在发生。
+            val leadingSlot: @Composable () -> Unit = {
+                // Skill 排收起后，入口留在这里。不收成「齿轮/三条杠」那种图标——
+                // 它旁边就是「先出方案」，两枚都是「这句话怎么做」，用同一种字面量并列才读得懂。
+                // 有已选条目时带上数量：收起状态下这是唯一还能看出「这一轮带着 Skill」的地方。
+                if (!railOpen) {
+                    SkillEntry(
+                        count = QuoteBasket.items.count { it.kind == QuoteKind.SKILL },
+                        onOpen = { railOpen = true },
+                    )
+                    // 两枚字面量并排：TextToggle 自带左右 8dp，再补 6dp 才拉开成「两件事」，
+                    // 否则 48dp 高的一行里它们会连读成「Skill 先出方案」一个短语
+                    Spacer(Modifier.width(6.dp))
+                }
+                // 忙时这一枚不出现：Duck.ai / Kimi 在生成中都不留可点的模式开关，
+                // 而它改的是**下一句**的行为，人却以为改的是正在跑的这一轮。
+                TextToggle("先出方案", planFirst) { planFirst = !planFirst }
+            }
             ChatComposer(
                 value = draft,
                 onValueChange = { draft = it },
@@ -800,7 +843,13 @@ fun AgentScreen(
                     // Skill 一排（S213）：点一下 = 把那条 Skill 引用进这一轮（引用条立刻长出一枚 chip），
                     // 不是「打开某个面板」——用户要的是「这句话按目标管理的做法来做」，
                     // 而不是离开对话去别的地方操作。
-                    SkillRail()
+                    //
+                    // S220：**不再是常驻一排**。参考产品的交互都是「空态摆功能、对话态让位」：
+                    // Kimi 空态框里是「上传文件 / 查看更多工具」，一进对话就收成框内那颗 ＋；
+                    // Duck.ai 空态框里有「工具 / 快速 / 模型」，发送后这些全部从框里消失。
+                    // 我们这一排 48dp 从第一条消息起就一直占着输入区——而它服务的是「下一句话」，
+                    // 忙的时候点它根本不影响已经在跑的那一轮（Skill 在发送那一刻就快照进引用了）。
+                    if (railOpen && !busy) SkillRail()
                 },
                 onLongSend = { planFirst = !planFirst },
                 // 忙时发送键 = 停止（S212）：断掉正在等的那条连接，当场回到可输入状态
@@ -811,9 +860,7 @@ fun AgentScreen(
                 // 参考产品把模式开关都放在框内动作行（文心的「对话 ⌄」、千问的「思考研究」）：
                 // 它是一句话的属性，不是一个要单独宣布、还得手动关掉的事件。
                 // 顺带省掉一整条 bar——那一条只在开着时出现，出现时把消息区和输入框一起往上顶。
-                leading = {
-                    TextToggle("先出方案", planFirst) { planFirst = !planFirst }
-                },
+                leading = if (busy) null else leadingSlot,
             )
         }
     }

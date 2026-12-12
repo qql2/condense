@@ -315,6 +315,12 @@ fun ChatComposer(
     // 忙且有停止入口 → 这颗键变成「停止」（S212）。不是转圈旁边再加一颗：
     // 等待中手指已经在这个位置，多一颗键只多一次寻找。
     val canStop = busy && onStop != null
+    // S220：忙且动作行里没有别的东西（Agent 页就是这样——忙时「先出方案」和 Skill 入口都收起）
+    // → 把停止键收进**文字那一行**，整条动作行不再画。
+    //
+    // 这是 Duck.ai / ChatGPT 生成中的形态：一次只有一件事在发生，输入区就是「一行字 + 一颗停止键」。
+    // 留一条空的动作行会白占 48dp —— 那正好是消息区少掉的一行。
+    val inlineStop = canStop && leading == null && secondary == null
     Column(
         modifier
             .fillMaxWidth()
@@ -331,110 +337,157 @@ fun ChatComposer(
     ) {
         // 顶部：这一句话带着什么（引用条 / Skill 一排）。没有的时候一行都不占。
         header?.let { it() }
-        Box(
+        Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 26.dp)
                 .padding(top = if (header != null) 6.dp else 0.dp),
-        ) {
-            if (value.isEmpty()) {
-                Text(
-                    placeholder,
-                    // Ty.caption() 已捆好 onSurfaceVariant，占位不再叠 75% 半透明
-                    style = Ty.caption(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                // Ty.row() 已经是 bodyMedium + onSurface，不再 copy(color = …)
-                textStyle = Ty.row(),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                // 4 → 5 行：框不再被左边图标和右边圆键夹着，宽出来那一截留给长句
-                maxLines = 5,
-                keyboardOptions = keyboardOptions,
-                keyboardActions = keyboardActions,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 动作行左侧：Agent 的「先出方案」、节点对话的「入正文」。
-            // 放在框内而不是框外——框外那一排每多一件，输入框就窄一截。
-            leading?.let { it() }
-            secondary?.let { it() }
-            Spacer(Modifier.weight(1f))
-            // 发送 / 停止：**框内右下角**，视觉 36dp 圆，命中区仍是 48dp。
-            //
-            // 为什么外面还要套一层 48dp：36dp 的视觉比动作行里别的件都小，直接给它 36dp
-            // 就低于最小点击目标；套一层透明 48dp 把「看得见的圆」和「点得到的区」分开，
-            // 涟漪也仍然裁在圆里。
             Box(
                 Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .then(
-                        if (canStop) {
-                            // 忙时不接管长按：长按切「先出方案」在等待中没有意义，
-                            // 而误触切换模式会让下一句行为变化，用户却不知道是自己按出来的
-                            Modifier.combinedClickable(onClick = onStop, onLongClick = {})
-                        } else if (onLongSend != null) {
-                            Modifier.combinedClickable(onClick = { if (canSend) onSend() }, onLongClick = onLongSend)
-                        } else {
-                            Modifier.combinedClickable(
-                                onClick = { if (canSend) onSend() },
-                                onLongClick = {},
-                            )
-                        }
-                    )
-                    .semantics { contentDescription = if (canStop) stopDesc else sendDesc },
-                contentAlignment = Alignment.Center,
+                    .weight(1f)
+                    .heightIn(min = 26.dp),
             ) {
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                // 停止是「打断正在发生的事」：用 error 色，与发送的成功感分开，
-                                // 且整颗实心——等待中它是唯一的可操作件，必须一眼看见
-                                canStop -> MaterialTheme.colorScheme.error
-                                canSend -> MaterialTheme.colorScheme.primary
-                                // 禁用态用容器角色实色，别用「主题色叠半透明」——
-                                // 半透明在动态取色下会和框底色叠出第三种颜色
-                                else -> MaterialTheme.colorScheme.surfaceContainerHighest
-                            }
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (canStop) {
-                        Icon(
-                            Icons.Default.Stop,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onError,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    } else if (busy) {
-                        // 没接停止入口的调用点（老行为）：转圈照样转。
-                        // 这里保留 CircularProgressIndicator：按钮里这颗只有 18dp，
-                        // 而 LoadingIndicator 的尺寸由规范内部给定（48dp 一档），
-                        // 换过去会把整颗按钮撑满——「发送键的尺寸不变」是硬约束，所以不动。
-                        CircularProgressIndicator(
-                            Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        ArrowUpGlyph(
-                            color = if (canSend) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                if (value.isEmpty()) {
+                    Text(
+                        placeholder,
+                        // Ty.caption() 已捆好 onSurfaceVariant，占位不再叠 75% 半透明
+                        style = Ty.caption(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    // Ty.row() 已经是 bodyMedium + onSurface，不再 copy(color = …)
+                    textStyle = Ty.row(),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    // 4 → 5 行：框不再被左边图标和右边圆键夹着，宽出来那一截留给长句
+                    maxLines = 5,
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            // 忙时那一颗就住在这一行的右端（见 inlineStop）
+            if (inlineStop) {
+                Spacer(Modifier.width(6.dp))
+                ComposerActionButton(
+                    canSend = canSend,
+                    canStop = canStop,
+                    busy = busy,
+                    onSend = onSend,
+                    onStop = onStop,
+                    onLongSend = onLongSend,
+                    sendDesc = sendDesc,
+                    stopDesc = stopDesc,
+                )
+            }
+        }
+        if (!inlineStop) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 动作行左侧：Agent 的「先出方案」、节点对话的「入正文」。
+                // 放在框内而不是框外——框外那一排每多一件，输入框就窄一截。
+                leading?.let { it() }
+                secondary?.let { it() }
+                Spacer(Modifier.weight(1f))
+                ComposerActionButton(
+                    canSend = canSend,
+                    canStop = canStop,
+                    busy = busy,
+                    onSend = onSend,
+                    onStop = onStop,
+                    onLongSend = onLongSend,
+                    sendDesc = sendDesc,
+                    stopDesc = stopDesc,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 发送 / 停止那一颗（S212 起的同一颗键，S220 抽出来给两处调用）。
+ *
+ * **框内右下角**，视觉 36dp 圆，命中区仍是 48dp：36dp 的视觉比动作行里别的件都小，
+ * 直接给它 36dp 就低于最小点击目标；套一层透明 48dp 把「看得见的圆」和「点得到的区」分开，
+ * 涟漪也仍然裁在圆里。
+ */
+@Composable
+private fun ComposerActionButton(
+    canSend: Boolean,
+    canStop: Boolean,
+    busy: Boolean,
+    onSend: () -> Unit,
+    onStop: (() -> Unit)?,
+    onLongSend: (() -> Unit)?,
+    sendDesc: String,
+    stopDesc: String,
+) {
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .then(
+                if (canStop) {
+                    // 忙时不接管长按：长按切「先出方案」在等待中没有意义，
+                    // 而误触切换模式会让下一句行为变化，用户却不知道是自己按出来的
+                    Modifier.combinedClickable(onClick = { onStop?.invoke() }, onLongClick = {})
+                } else if (onLongSend != null) {
+                    Modifier.combinedClickable(onClick = { if (canSend) onSend() }, onLongClick = onLongSend)
+                } else {
+                    Modifier.combinedClickable(
+                        onClick = { if (canSend) onSend() },
+                        onLongClick = {},
+                    )
+                }
+            )
+            .semantics { contentDescription = if (canStop) stopDesc else sendDesc },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        // 停止是「打断正在发生的事」：用 error 色，与发送的成功感分开，
+                        // 且整颗实心——等待中它是唯一的可操作件，必须一眼看见
+                        canStop -> MaterialTheme.colorScheme.error
+                        canSend -> MaterialTheme.colorScheme.primary
+                        // 禁用态用容器角色实色，别用「主题色叠半透明」——
+                        // 半透明在动态取色下会和框底色叠出第三种颜色
+                        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                    }
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (canStop) {
+                Icon(
+                    Icons.Default.Stop,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onError,
+                    modifier = Modifier.size(18.dp),
+                )
+            } else if (busy) {
+                // 没接停止入口的调用点（老行为）：转圈照样转。
+                // 这里保留 CircularProgressIndicator：按钮里这颗只有 18dp，
+                // 而 LoadingIndicator 的尺寸由规范内部给定（48dp 一档），
+                // 换过去会把整颗按钮撑满——「发送键的尺寸不变」是硬约束，所以不动。
+                CircularProgressIndicator(
+                    Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                ArrowUpGlyph(
+                    color = if (canSend) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
