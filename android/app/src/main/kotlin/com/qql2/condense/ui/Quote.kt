@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -189,7 +190,15 @@ fun QuoteMark(
  * ## 为什么用 InputChip
  *
  * M3 的 chip 自带 32dp 容器 + 48dp 命中区（不需要我们再套一层），
- * 形态上正是「已经放进来的输入项」，和「可勾选的做法」（SkillToggle）区分得开。
+ * 形态上正是「已经放进来的输入项」，和「可勾选的做法」（TextToggle）区分得开。
+ *
+ * ## 为什么去掉 chip 自己的描边（S219，真机验收后改的）
+ *
+ * 它住在输入框容器**里面**，而那个容器已经有一条 1dp outlineVariant 边。
+ * 第一版照着 InputChip 默认值留着 outline，真机上是「框里再套一个小框」——
+ * 正是用户点名要去掉的那种东西（「功能按钮做成背景透明的，不需要放个框」）。
+ * 现在 chip 只用一层比容器高一档的实色（surfaceContainerHighest）表示「装进来了」，
+ * 边只留容器那一条。
  */
 @Composable
 fun QuoteTray(
@@ -210,6 +219,15 @@ fun QuoteTray(
                 // 上限 220dp：一个节点名可以很长，但不该把整行占满——
                 // 后面还得看得见「还有第 2 枚」
                 modifier = Modifier.widthIn(max = 220.dp),
+                // 无描边：外面那条容器边已经说明了「这是输入区」，chip 再画一圈就是框里套框
+                border = null,
+                colors = InputChipDefaults.inputChipColors(
+                    // 比容器高一档的实色：容器是 surfaceContainerHigh，chip 用 Highest，
+                    // 「已经装进来的东西」用底色深浅表示，不用线条
+                    containerColor = Surface2.raised(),
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    trailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
                 label = {
                     Text(
                         chipText(q),
