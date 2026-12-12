@@ -58,8 +58,13 @@ import kotlinx.coroutines.launch
  *
  * ## 位置
  *
- * 贴在输入框**正上方**、引用条下面：点它之后引用条在最上面长出一条，视觉上离手指最近，
- * 不用回来找「我刚才点的那条去哪了」。放在引用条上面则会因为它出现/消失把整排顶来顶去。
+ * 2026-12-12 起它**住在输入框容器里**（S218）：紧贴文字区上方，和引用条同一块。
+ * 参考产品（千问 / 文心的框内一行动作、Kimi 的「选择项目 / 插件」副行）都是这个做法——
+ * 框外每多一条独立的 bar，消息区就少一条 bar 的高度，而它说的是「这句话怎么做」，
+ * 本来就是这句话的一部分。
+ *
+ * 点它之后引用条在同一条通道的最上方长出一枚 chip，视觉上离手指最近，
+ * 不用回来找「我刚才点的那条去哪了」。
  */
 @Composable
 fun SkillRail(
@@ -71,13 +76,14 @@ fun SkillRail(
     // 右端渐隐：五个胶囊一定排不下一行，直接裁会在半个汉字上断开，看着像界面坏了。
     // 渐隐同时告诉人「右边还有」——和目标导轨同一个做法。
     val more = remember { derivedStateOf { scroll.value < scroll.maxValue } }
-    val bg = Surface2.bar()
+    // 渐隐用的底色必须等于它背后那一层（输入框容器），否则会显出一条色带
+    val bg = Surface2.inset()
     val ctx = LocalContext.current
 
     Row(
         modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 4.dp),
+            .padding(top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 左侧名词：不写这一格，五枚胶囊看起来像五个并列的按钮，
@@ -117,7 +123,7 @@ fun SkillRail(
             ) {
                 Skills.all.forEach { s ->
                     val on = QuoteBasket.has(s.quote().key)
-                    SkillToggle(
+                    TextToggle(
                         title = s.title,
                         selected = on,
                         onToggle = {
@@ -162,7 +168,7 @@ private fun rememberSwallowHorizontal(scroll: ScrollState): NestedScrollConnecti
 }
 
 /**
- * 一枚无框的 Skill 开关：只有文字，没有底色、没有描边。
+ * 一枚无框的开关：只有文字，没有底色、没有描边。
  *
  * 2026-12-12 用户裁定「功能按钮做成背景透明的，不需要放个框」：
  * 五枚描边胶囊并排，视觉上等于五个并列的按钮，而它们其实只是**一句话的五个可选做法**。
@@ -172,11 +178,14 @@ private fun rememberSwallowHorizontal(scroll: ScrollState): NestedScrollConnecti
  * - 加对勾会在切换时改变宽度，整排会左右跳一下（手指还停在上面时最明显）；
  * - 加底色又变回「框」了，和这次的要求相反。
  *
- * 命中区仍是 48dp（`minimumInteractiveComponentSize`），涟漪裁在 8dp 圆角里——
+ * 同一副形状也给输入框动作行里的「先出方案」用（S218）：它和 Skill 是同一类东西——
+ * 一句话的开关，不是一次性动作。全库只留这一种写法，免得两处各画一份。
+ *
+ * 命中区仍是 48dp（`minimumInteractiveComponentSize`），涟漪裁在 pill 圆角里——
  * 视觉上是文字，手指上是按钮。
  */
 @Composable
-private fun SkillToggle(
+internal fun TextToggle(
     title: String,
     selected: Boolean,
     onToggle: () -> Unit,

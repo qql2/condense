@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -166,29 +168,28 @@ fun QuoteMark(
 }
 
 /**
- * 输入区里的引用条（S128，2026-12-12 改版）。
+ * 输入框**顶部**的引用条（S128，2026-12-12 第二次改版）。
  *
  * ## 改了什么、为什么
  *
- * 原来是一条**独立的 bar**：铺一层 surfaceContainer、一行「已引用 N 项」+「清空」、
- * 每条一个实心药丸 + 一个「移除」。四个文字按钮围着一句话——用户的原话是
- * 「功能按钮做成背景透明的，不需要放个框」。
+ * 第一版是一条独立 bar；第二版改成「一行一条 + 右端 ×」（把框去掉了）。
+ * 这一版换了**形态**而不是只换样式：一行一条，三条引用就吃掉 144dp——
+ * 而参考产品（ChatGPT 的附件、千问的引用、Kimi 的「选择项目」）都是
+ * **可换行的小标签**，同样的信息占 32dp 一行、最多两行。
  *
- * 现在：**不铺底色**（它住进了输入区那条「条状物」，再铺一层就是两层叠色），
- * **没有表头**（有几条看下面几行就知道），**没有「移除」**（每条右边一枚 ×，
- * 指哪打哪，不用先读「移除」再对上是第几条）。
+ * 标签本身就是「移除」这一个动作（点整枚就撤掉），× 是它的视觉说明：
+ * 一个 chip 一个动作，不用再对「这个 × 是删第几条」。
  *
  * ## 为什么没有「清空」
  *
- * 每条右边已经有 × 了，「清空」是同一个动作的第二个入口；而它一旦出现就要独占一行
- * （或者挤在表头里，那就又把表头请回来了）。引用一般 1~3 条，一条一条点掉并不费事，
- * 省下的这一行留给对话——输入区的每一行都是从消息区借来的。
- * ChatGPT / Claude 的附件区同样没有「全部移除」。
+ * 每枚 chip 都能点掉，「清空」是同一个动作的第二个入口；而它一旦出现就要独占一行。
+ * 引用一般 1~3 条，一枚一枚点并不费事，省下的这一行留给对话——
+ * 输入区的每一行都是从消息区借来的。ChatGPT / Claude 的附件区同样没有「全部移除」。
  *
- * ## 为什么每条仍然是 48dp 高
+ * ## 为什么用 InputChip
  *
- * × 走 [IconAction]（全系统唯一图标动作出口，自带 48dp 命中区与读屏名）。
- * 不为了省这点高度自绘一个小 × ——那样手指点在 20dp 的叉上，误触就是删错引用。
+ * M3 的 chip 自带 32dp 容器 + 48dp 命中区（不需要我们再套一层），
+ * 形态上正是「已经放进来的输入项」，和「可勾选的做法」（SkillToggle）区分得开。
  */
 @Composable
 fun QuoteTray(
@@ -197,61 +198,48 @@ fun QuoteTray(
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
-    Column(
-        modifier
-            .fillMaxWidth()
-            .padding(start = 12.dp, end = 4.dp, top = 2.dp),
+    FlowRow(
+        modifier = modifier.fillMaxWidth().padding(bottom = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         items.forEach { q ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                // 类型标记用次级色：它只是「这是哪一类引用」，主色留给真正被引用的名字，
-                // 否则紧挨着的 Skill 一排里那枚同名蓝色选中项会和它抢眼（两层蓝贴在一起）
-                Text(
-                    QuoteKind.label(q.kind),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    q.label.ifBlank { q.node },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 150.dp),
-                )
-                // 第二段说明：对象类引用放节点名，对话消息放一小截原文——
-                // 消息没有节点，「第 3 条」单看认不出是哪句（S137）。
-                // Skill 放它的简介（「补齐 / 移出 / 挑条目」）：光看「目标管理」四个字，
-                // 用户分不清这是面板入口还是引用。
-                val sub = when (q.kind) {
-                    QuoteKind.NODE -> ""
-                    QuoteKind.TURN -> q.text
-                    QuoteKind.SKILL -> q.text
-                    else -> q.node
-                }
-                if (sub.isNotBlank()) {
-                    Spacer(Modifier.width(8.dp))
+            InputChip(
+                selected = false,
+                onClick = { onRemove(q) },
+                // 上限 220dp：一个节点名可以很长，但不该把整行占满——
+                // 后面还得看得见「还有第 2 枚」
+                modifier = Modifier.widthIn(max = 220.dp),
+                label = {
                     Text(
-                        sub,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        chipText(q),
+                        style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
-                } else {
-                    // 没有第二段时也要把 × 推到最右：否则 × 贴着名字，看着像名字的一部分
-                    Spacer(Modifier.weight(1f))
-                }
-                IconAction(
-                    icon = Icons.Filled.Close,
-                    contentDescription = "移除这条引用",
-                    onClick = { onRemove(q) },
-                )
-            }
+                },
+                trailingIcon = {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "移除这条引用",
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+            )
         }
     }
+}
+
+/**
+ * 一枚引用在输入框里的写法：**类型 + 名字**，名字缺了退回节点名。
+ *
+ * 类型不能省（S137 的教训）：议题里「把它改成…」指代的是哪一类东西，
+ * 光看一个名字分不出来——「第 3 条」是陈述、「→ 目标」是关系，两种改法完全不同。
+ */
+private fun chipText(q: Quote): String {
+    val kind = QuoteKind.label(q.kind)
+    val name = q.label.ifBlank { q.node }
+    return if (name.isBlank()) kind else "$kind · $name"
 }
 
 /**

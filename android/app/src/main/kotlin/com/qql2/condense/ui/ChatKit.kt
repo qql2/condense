@@ -3,6 +3,7 @@ package com.qql2.condense.ui
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -268,11 +269,17 @@ private fun LiveScroll(text: String) {
 }
 
 /**
- * 输入栏：胶囊输入框 + 圆形发送（忙时**变停止键**）。两处对话共用同一套手感。
+ * 输入栏：**一个容器装全部**（S218）。
+ *
+ * 框里从上到下：`header`（引用 / Skill）→ 文字 → 动作行（模式、次动作、发送 / 停止）。
+ * 2026-12-12 之前它是「新对话图标 + 胶囊输入框 + 框外圆形发送键」三件并排——
+ * 输入框被两侧挤到占位文案都要截断，而石墨参考（千问 / 文心 / ChatGPT）都是
+ * 一个圆角容器把「这一句话带着什么」和「这句话发不发」装在一起。
  *
  * 差异用插槽表达，不用布尔参数堆：
- * - [leading]：Agent 的「新对话」（常驻位的低频动作）
- * - [secondary]：节点对话的「入正文」（把这段话记成你的陈述，不经 AI）
+ * - [header]：引用条与 Skill 一排（挂在框内顶部，数量为 0 时不占高度）
+ * - [leading]：动作行左侧，Agent 的「先出方案」
+ * - [secondary]：动作行次左，节点对话的「入正文」
  * - [onLongSend]：Agent 的长按切「先出方案」
  * - [onStop]：忙时这颗键点下去就是停止（S212）。**同一颗键、同一个位置**——
  *   等待中用户唯一想按的就是它，另起一颗新键会让人先找再点
@@ -285,6 +292,14 @@ fun ChatComposer(
     busy: Boolean,
     placeholder: String,
     modifier: Modifier = Modifier,
+    /**
+     * 容器顶部那几行「这一句话带着什么」：引用条、Skill 一排（S218）。
+     *
+     * 为什么挂在**框内**而不是框上方：参考产品（千问 / 文心 / ChatGPT）都把
+     * 附件与模式收在同一个输入容器里——框外每多一条 bar，消息区就少一条 bar 的高度，
+     * 而这些都是「这句话的一部分」，不是「另一件事」。
+     */
+    header: (@Composable () -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
     secondary: (@Composable () -> Unit)? = null,
     onLongSend: (() -> Unit)? = null,
@@ -296,25 +311,31 @@ fun ChatComposer(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
-    Row(
+    val canSend = !busy && value.isNotBlank()
+    // 忙且有停止入口 → 这颗键变成「停止」（S212）。不是转圈旁边再加一颗：
+    // 等待中手指已经在这个位置，多一颗键只多一次寻找。
+    val canStop = busy && onStop != null
+    Column(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Bottom,
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            // S218：输入区从「三个件并排」收成**一个容器**——千问 / 文心 / ChatGPT 都是这么做的：
+            // 附着的上下文挂容器顶部，文字在中间，动作行在底部，发送键回到框内右下角。
+            // 旧版是「新对话图标 + 胶囊输入框 + 框外圆形发送键」，输入框被挤到占位文案都要截断。
+            .clip(Rd.card)
+            .background(Surface2.inset())
+            // 1dp 描边：这一屏只有这一处输入面，压在 surfaceContainer 的底栏上要能看见边界。
+            // 只靠底色，动态取色换一套之后它就和底栏糊成一片（参考产品全都给了这条边）。
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, Rd.card)
+            .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
     ) {
-        leading?.let {
-            it()
-            Spacer(Modifier.width(8.dp))
-        }
+        // 顶部：这一句话带着什么（引用条 / Skill 一排）。没有的时候一行都不占。
+        header?.let { it() }
         Box(
             Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                // M3 重构：输入框是页面上的控件，走容器角色 Surface2.inset()（实色）；
-                // 形状走 M3 的 Rd.pill —— 这本来就是文档里写的「胶囊输入框」
-                .clip(Rd.pill)
-                .background(Surface2.inset())
-                .padding(horizontal = 14.dp, vertical = 13.dp),
+                .fillMaxWidth()
+                .heightIn(min = 26.dp)
+                .padding(top = if (header != null) 6.dp else 0.dp),
         ) {
             if (value.isEmpty()) {
                 Text(
@@ -331,78 +352,89 @@ fun ChatComposer(
                 // Ty.row() 已经是 bodyMedium + onSurface，不再 copy(color = …)
                 textStyle = Ty.row(),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                maxLines = 4,
+                // 4 → 5 行：框不再被左边图标和右边圆键夹着，宽出来那一截留给长句
+                maxLines = 5,
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        secondary?.let {
-            Spacer(Modifier.width(6.dp))
-            it()
-        }
-        Spacer(Modifier.width(8.dp))
-        val canSend = !busy && value.isNotBlank()
-        // 忙且有停止入口 → 这颗键变成「停止」（S212）。不是转圈旁边再加一颗：
-        // 等待中手指已经在这个位置，多一颗键只多一次寻找。
-        val canStop = busy && onStop != null
-        // M3 重构：这颗按钮保留自绘的圆形命中区，**不换成 IconButton**——
-        // 它带长按（onLongSend 切「先出方案」），而 IconButton 只有 onClick；
-        // 尺寸 48dp、位置、禁用态、整颗可点的语义一个都没动。
-        // 只把禁用态的底色从 surfaceVariant 换成容器角色 Surface2.inset()（实色），
-        // 图标色从「onSurfaceVariant 叠 55% 半透明」换成 onSurfaceVariant。
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        // 停止是「打断正在发生的事」：用 error 容器色，与发送的成功感分开，
-                        // 且整颗实心——等待中它是唯一的可操作件，必须一眼看见
-                        canStop -> MaterialTheme.colorScheme.error
-                        canSend -> MaterialTheme.colorScheme.primary
-                        else -> Surface2.inset()
-                    }
-                )
-                .then(
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 动作行左侧：Agent 的「先出方案」、节点对话的「入正文」。
+            // 放在框内而不是框外——框外那一排每多一件，输入框就窄一截。
+            leading?.let { it() }
+            secondary?.let { it() }
+            Spacer(Modifier.weight(1f))
+            // 发送 / 停止：**框内右下角**，视觉 36dp 圆，命中区仍是 48dp。
+            //
+            // 为什么外面还要套一层 48dp：36dp 的视觉比动作行里别的件都小，直接给它 36dp
+            // 就低于最小点击目标；套一层透明 48dp 把「看得见的圆」和「点得到的区」分开，
+            // 涟漪也仍然裁在圆里。
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (canStop) {
+                            // 忙时不接管长按：长按切「先出方案」在等待中没有意义，
+                            // 而误触切换模式会让下一句行为变化，用户却不知道是自己按出来的
+                            Modifier.combinedClickable(onClick = onStop, onLongClick = {})
+                        } else if (onLongSend != null) {
+                            Modifier.combinedClickable(onClick = { if (canSend) onSend() }, onLongClick = onLongSend)
+                        } else {
+                            Modifier.combinedClickable(
+                                onClick = { if (canSend) onSend() },
+                                onLongClick = {},
+                            )
+                        }
+                    )
+                    .semantics { contentDescription = if (canStop) stopDesc else sendDesc },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                // 停止是「打断正在发生的事」：用 error 色，与发送的成功感分开，
+                                // 且整颗实心——等待中它是唯一的可操作件，必须一眼看见
+                                canStop -> MaterialTheme.colorScheme.error
+                                canSend -> MaterialTheme.colorScheme.primary
+                                // 禁用态用容器角色实色，别用「主题色叠半透明」——
+                                // 半透明在动态取色下会和框底色叠出第三种颜色
+                                else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                            }
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
                     if (canStop) {
-                        // 忙时不接管长按：长按切「先出方案」在等待中没有意义，
-                        // 而误触切换模式会让下一句行为变化，用户却不知道是自己按出来的
-                        Modifier.combinedClickable(onClick = onStop, onLongClick = {})
-                    } else if (onLongSend != null) {
-                        Modifier.combinedClickable(onClick = { if (canSend) onSend() }, onLongClick = onLongSend)
+                        Icon(
+                            Icons.Default.Stop,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onError,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else if (busy) {
+                        // 没接停止入口的调用点（老行为）：转圈照样转。
+                        // 这里保留 CircularProgressIndicator：按钮里这颗只有 18dp，
+                        // 而 LoadingIndicator 的尺寸由规范内部给定（48dp 一档），
+                        // 换过去会把整颗按钮撑满——「发送键的尺寸不变」是硬约束，所以不动。
+                        CircularProgressIndicator(
+                            Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     } else {
-                        Modifier.combinedClickable(
-                            onClick = { if (canSend) onSend() },
-                            onLongClick = {},
+                        ArrowUpGlyph(
+                            color = if (canSend) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                )
-                .semantics { contentDescription = if (canStop) stopDesc else sendDesc },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (canStop) {
-                Icon(
-                    Icons.Default.Stop,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onError,
-                    modifier = Modifier.size(20.dp),
-                )
-            } else if (busy) {
-                // 没接停止入口的调用点（老行为）：转圈照样转。
-                // 这里保留 CircularProgressIndicator：按钮里这颗只有 18dp，
-                // 而 LoadingIndicator 的尺寸由规范内部给定（48dp 一档），
-                // 换过去会把整颗按钮撑满——「发送键的尺寸不变」是硬约束，所以不动。
-                CircularProgressIndicator(
-                    Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                ArrowUpGlyph(
-                    color = if (canSend) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                }
             }
         }
     }

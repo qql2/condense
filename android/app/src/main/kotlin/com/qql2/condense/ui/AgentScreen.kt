@@ -600,6 +600,20 @@ fun AgentScreen(
                     }
                     showHistory = true
                 })
+                // 「新对话」= 图标，且从输入框左边搬到顶栏（S218）。
+                //
+                // 参考产品（ChatGPT / 千问）都把「新建会话」放在会话级的位置（顶栏 / 侧栏），
+                // 输入框里那点空间只留给「这一句话」。它原来占着输入框左侧 48dp，
+                // 真机上看就是输入框比应有的窄了一截。
+                //
+                // 仍然是 AddComment（气泡带＋）而不是裸「＋」：聊天输入区里的 ＋ 惯例是附件，
+                // 而误触这颗的代价是清空当前会话——图标本身要把「新的一句话」这层意思带上。
+                Spacer(Modifier.width(4.dp))
+                IconAction(
+                    icon = Icons.Default.AddComment,
+                    contentDescription = "新对话",
+                    onClick = { newSession() },
+                )
             }
         }
 
@@ -753,52 +767,18 @@ fun AgentScreen(
         // 引用条（S128）现在长在下面那条「输入区」里面（见下方 Column），
         // 和 Skill 一排、输入框同一容器——它说的都是「这一句话」的事。
 
-        // ── 输入（S136）──
+        // ── 输入（S136 / S218）──
         //
-        // 一条基线上三个件：新对话（图标）/ 输入框 / 发送（↑）；上方多一排 Skill（S213）。
-        // 基线本身不放第四件：方案折叠到「长按发送」，开启时才在输入框上方出现一行提示。
+        // 一个容器：框里是「带着什么 → 写什么 → 发不发」。新对话在顶栏，发送键在框内右下角。
         // 输入区是一条「条状物」：走容器角色 Surface2.bar()（surfaceContainer 实色），
         // 原来是直接铺 surface——它和上面的消息区是两层，容器角色由主题保证对比度
         Column(Modifier.fillMaxWidth().background(Surface2.bar())) {
             Hairline()
-            if (planFirst) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "先出方案 · 只给计划，不动手",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    // 「关闭」是动作：M3 TextButton（48dp 最小点击目标 + 状态层），
-                    // 原来是一行 Text + clickable，命中区只有字那么宽
-                    TextButton(
-                        onClick = { planFirst = false },
-                        shape = Rd.pill,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            "关闭",
-                            style = Ty.caption(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            // 引用条（S128）：它和「这句话指的是什么」是同一个动作的两半，
-            // 放进输入区容器之后不再是「另一条bar」，不用自己铺底色。
-            QuoteTray(
-                items = QuoteBasket.items,
-                onRemove = { q -> QuoteBasket.remove(q.key) },
-            )
-            // Skill 一排（S213）：贴在输入框正上方、引用条下面。
+            // 输入框：**一个容器装全部**（S218）。
             //
-            // 点一下 = 把那条 Skill 引用进这一轮（引用条立刻在最上面长出一条），
-            // 不是「打开某个面板」——用户要的是「这句话按目标管理的做法来做」，
-            // 而不是离开对话去别的地方操作。
-            SkillRail()
+            // 框内从上到下：引用 / Skill（header）→ 文字 → 动作行（先出方案 … 发送 / 停止）。
+            // 之前这里是「计划条 + 引用条 + Skill 排 + 输入框 + 框外发送键」五层各占一行，
+            // 而参考产品（千问 / 文心 / ChatGPT）只给一个圆角框，把这些全收在框里。
             ChatComposer(
                 value = draft,
                 onValueChange = { draft = it },
@@ -810,27 +790,29 @@ fun AgentScreen(
                 },
                 busy = busy,
                 placeholder = "问它一件事，或让它改图…",
+                header = {
+                    // 引用条（S128）：它和「这句话指的是什么」是同一个动作的两半。
+                    // 现在是一排可换行的小 chip（点一枚即移除），不再一行一条占三行。
+                    QuoteTray(
+                        items = QuoteBasket.items,
+                        onRemove = { q -> QuoteBasket.remove(q.key) },
+                    )
+                    // Skill 一排（S213）：点一下 = 把那条 Skill 引用进这一轮（引用条立刻长出一枚 chip），
+                    // 不是「打开某个面板」——用户要的是「这句话按目标管理的做法来做」，
+                    // 而不是离开对话去别的地方操作。
+                    SkillRail()
+                },
                 onLongSend = { planFirst = !planFirst },
                 // 忙时发送键 = 停止（S212）：断掉正在等的那条连接，当场回到可输入状态
                 onStop = { AgentChat.stop() },
                 sendDesc = "发送。长按切换先出方案",
+                // 「先出方案」从「框上方一条独立 bar」搬进动作行（S218）。
+                //
+                // 参考产品把模式开关都放在框内动作行（文心的「对话 ⌄」、千问的「思考研究」）：
+                // 它是一句话的属性，不是一个要单独宣布、还得手动关掉的事件。
+                // 顺带省掉一整条 bar——那一条只在开着时出现，出现时把消息区和输入框一起往上顶。
                 leading = {
-                    // 新对话：**图标**，不是文字（S213 用户点名改的）。
-                    //
-                    // 用 AddComment（气泡带＋）而不是裸「＋」：聊天输入区里的 ＋ 惯例是附件，
-                    // 误触的代价是清空当前会话——图标本身要把「新的一句话」这层意思带上。
-                    //
-                    // 顺带解决了一个真机验收问题：三个字的文字胶囊比这颗 48dp 图标更宽，
-                    // 它一直把输入框挤到占位文案被截断。换成图标后输入框反而宽了一点。
-                    //
-                    // 走 [IconAction]：全系统唯一的图标动作出口（48dp 命中区、role、状态层由 M3 给），
-                    // contentDescription 是必填参数，读屏才知道这是「新对话」。
-                    IconAction(
-                        icon = Icons.Default.AddComment,
-                        contentDescription = "新对话",
-                        onClick = { newSession() },
-                        modifier = Modifier.height(48.dp),
-                    )
+                    TextToggle("先出方案", planFirst) { planFirst = !planFirst }
                 },
             )
         }
