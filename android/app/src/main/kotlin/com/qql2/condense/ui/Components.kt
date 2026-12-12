@@ -534,6 +534,51 @@ fun ChoiceChip(
 }
 
 /**
+ * 无框文字动作：只有文字（可带一枚小图标）+ 48dp 命中区 + 涟漪，**没有底色、没有描边**。
+ *
+ * 存在理由（2026-12-12 用户裁定「功能按钮做成背景透明的，不需要放个框」）：
+ * 顶栏的「记忆/历史」、输入框上方那一排 Skill，都是「常驻在旁边、但每轮只偶尔点一次」的动作。
+ * 给它们各套一个实心药丸，等于把六个不重要的东西抬到和内容一样的重量——
+ * 成熟 Agent 应用（ChatGPT / Claude / WorkBuddy）在这类位置一律只放文字或图标，靠位置和层级区分，
+ * 不靠容器。
+ *
+ * 与 [ActionPill] 的分工：**ActionPill 是这一屏要你去做的事**（主次明确、要看得见）；
+ * 这个是不该抢注意力的常驻动作。不要用它做主要按钮。
+ *
+ * 仍是 M3 [TextButton]：48dp 命中区、禁用态、读屏 role 由规范给，自绘会漏。
+ */
+@Composable
+fun TextAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    /** 默认次级文字色；要强调时传 primary。 */
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    leadingIcon: ImageVector? = null,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        shape = Rd.pill,
+        // 左右 8dp：字本身已经很窄，再给内边距这几个字就会互相挤压、看着像一块死区
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        colors = ButtonDefaults.textButtonColors(
+            contentColor = color,
+            // 禁用态不要变成「看不见」：这几个字仍有信息价值（比如离线时的「记忆」）
+            disabledContentColor = color.copy(alpha = 0.38f),
+        ),
+    ) {
+        if (leadingIcon != null) {
+            Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(text, style = Ty.caption(), maxLines = 1, softWrap = false)
+    }
+}
+
+/**
  * 图标按钮。**全系统唯一的图标动作出口**——不要再写 `Text("×").clickable` 或裸 `IconButton`。
  *
  * [contentDescription] 是必填参数不是可选：M3 硬规则里图标按钮必须给读屏一个名字，

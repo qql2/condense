@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -24,6 +26,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -112,10 +117,10 @@ fun SkillRail(
             ) {
                 Skills.all.forEach { s ->
                     val on = QuoteBasket.has(s.quote().key)
-                    ChoiceChip(
-                        label = s.title,
+                    SkillToggle(
+                        title = s.title,
                         selected = on,
-                        onClick = {
+                        onToggle = {
                             Haptics.tick(ctx)
                             onToggle(s)
                         },
@@ -153,5 +158,48 @@ private fun rememberSwallowHorizontal(scroll: ScrollState): NestedScrollConnecti
 
         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
             if (scroll.maxValue > 0 && available.x != 0f) Velocity(available.x, 0f) else Velocity.Zero
+    }
+}
+
+/**
+ * 一枚无框的 Skill 开关：只有文字，没有底色、没有描边。
+ *
+ * 2026-12-12 用户裁定「功能按钮做成背景透明的，不需要放个框」：
+ * 五枚描边胶囊并排，视觉上等于五个并列的按钮，而它们其实只是**一句话的五个可选做法**。
+ * 去掉容器之后，这一排读起来像一行说明文字，选中的那枚变主色——这才是它真实的重量。
+ *
+ * 选中只改颜色与字重，**不加对勾也不加底色**：
+ * - 加对勾会在切换时改变宽度，整排会左右跳一下（手指还停在上面时最明显）；
+ * - 加底色又变回「框」了，和这次的要求相反。
+ *
+ * 命中区仍是 48dp（`minimumInteractiveComponentSize`），涟漪裁在 8dp 圆角里——
+ * 视觉上是文字，手指上是按钮。
+ */
+@Composable
+private fun SkillToggle(
+    title: String,
+    selected: Boolean,
+    onToggle: () -> Unit,
+) {
+    val color = if (selected) MaterialTheme.colorScheme.primary
+    else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .minimumInteractiveComponentSize()
+            // clip 只为了把涟漪收在这几个字周围，并不画任何底色
+            .clip(Rd.pill)
+            .toggleable(value = selected, role = Role.Checkbox, onValueChange = { onToggle() })
+            // 左右 8dp 是这一排自己的节奏：无框之后不能靠容器分隔，只能靠间距
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

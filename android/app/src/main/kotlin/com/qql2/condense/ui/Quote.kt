@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -164,105 +165,90 @@ fun QuoteMark(
     )
 }
 
-/** Agent 输入框上方的引用条：一颗一颗可以点掉的药丸。 */
+/**
+ * 输入区里的引用条（S128，2026-12-12 改版）。
+ *
+ * ## 改了什么、为什么
+ *
+ * 原来是一条**独立的 bar**：铺一层 surfaceContainer、一行「已引用 N 项」+「清空」、
+ * 每条一个实心药丸 + 一个「移除」。四个文字按钮围着一句话——用户的原话是
+ * 「功能按钮做成背景透明的，不需要放个框」。
+ *
+ * 现在：**不铺底色**（它住进了输入区那条「条状物」，再铺一层就是两层叠色），
+ * **没有表头**（有几条看下面几行就知道），**没有「移除」**（每条右边一枚 ×，
+ * 指哪打哪，不用先读「移除」再对上是第几条）。
+ *
+ * ## 为什么没有「清空」
+ *
+ * 每条右边已经有 × 了，「清空」是同一个动作的第二个入口；而它一旦出现就要独占一行
+ * （或者挤在表头里，那就又把表头请回来了）。引用一般 1~3 条，一条一条点掉并不费事，
+ * 省下的这一行留给对话——输入区的每一行都是从消息区借来的。
+ * ChatGPT / Claude 的附件区同样没有「全部移除」。
+ *
+ * ## 为什么每条仍然是 48dp 高
+ *
+ * × 走 [IconAction]（全系统唯一图标动作出口，自带 48dp 命中区与读屏名）。
+ * 不为了省这点高度自绘一个小 × ——那样手指点在 20dp 的叉上，误触就是删错引用。
+ */
 @Composable
 fun QuoteTray(
     items: List<Quote>,
     onRemove: (Quote) -> Unit,
-    onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
     Column(
         modifier
             .fillMaxWidth()
-            // 条状物走 M3 容器角色（surfaceContainer 实色）：原来是 surfaceVariant 叠 45% 半透明，
-            // 半透明叠在输入框上、动态取色一换层次就乱
-            .background(Surface2.bar())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(start = 12.dp, end = 4.dp, top = 2.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "已引用 ${items.size} 项",
-                style = Ty.caption(),
-                modifier = Modifier.weight(1f),
-            )
-            // 「清空」是动作：M3 TextButton（命中区/状态层/禁用态由规范给），
-            // 原来是一行 Text + clickable，命中区只有字那么宽
-            TextButton(
-                onClick = onClear,
-                shape = Rd.pill,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-            ) {
+        items.forEach { q ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                // 类型标记用次级色：它只是「这是哪一类引用」，主色留给真正被引用的名字，
+                // 否则紧挨着的 Skill 一排里那枚同名蓝色选中项会和它抢眼（两层蓝贴在一起）
                 Text(
-                    "清空",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.primary,
+                    QuoteKind.label(q.kind),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        // 竖排而不是横滑：引用一般 1~3 条，横滑列表贴着输入框很难被发现，
-        // 而且那条手势区紧挨键盘，容易误触
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items.forEach { q ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .pillSurface(MaterialTheme.colorScheme.surface)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                QuoteKind.label(q.kind),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                q.label.ifBlank { q.node },
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 140.dp),
-                            )
-                            // 第二段说明：对象类引用放节点名，对话消息放一小截原文——
-                            // 消息没有节点，「第 3 条」单看认不出是哪句（S137）。
-                            val sub = when (q.kind) {
-                                QuoteKind.NODE -> ""
-                                QuoteKind.TURN -> q.text
-                                // Skill 没有节点，第二段放它的简介（「补齐 / 移出 / 挑条目」）：
-                                // 光看「目标管理」四个字，用户分不清这是面板入口还是引用
-                                QuoteKind.SKILL -> q.text
-                                else -> q.node
-                            }
-                            if (sub.isNotBlank()) {
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    sub,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 120.dp),
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    // 「移除」是动作：M3 TextButton，命中区不靠字宽
-                    TextButton(
-                        onClick = { onRemove(q) },
-                        shape = Rd.pill,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            "移除",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    q.label.ifBlank { q.node },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp),
+                )
+                // 第二段说明：对象类引用放节点名，对话消息放一小截原文——
+                // 消息没有节点，「第 3 条」单看认不出是哪句（S137）。
+                // Skill 放它的简介（「补齐 / 移出 / 挑条目」）：光看「目标管理」四个字，
+                // 用户分不清这是面板入口还是引用。
+                val sub = when (q.kind) {
+                    QuoteKind.NODE -> ""
+                    QuoteKind.TURN -> q.text
+                    QuoteKind.SKILL -> q.text
+                    else -> q.node
                 }
+                if (sub.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    // 没有第二段时也要把 × 推到最右：否则 × 贴着名字，看着像名字的一部分
+                    Spacer(Modifier.weight(1f))
+                }
+                IconAction(
+                    icon = Icons.Filled.Close,
+                    contentDescription = "移除这条引用",
+                    onClick = { onRemove(q) },
+                )
             }
         }
     }

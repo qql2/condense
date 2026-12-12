@@ -583,15 +583,18 @@ fun AgentScreen(
                 )
             }
             // 记忆 / 历史：历史里已经是全部会话（含节点里的），不再有第二个入口。
+            //
+            // 无框文字而不是实心药丸（2026-12-12 用户裁定）：这两枚是常驻的次要入口，
+            // 套上药丸之后它们和内容一样重，而这一页真正要看的只有一件事——对话。
+            // 无框之后标题那一行也宽了一点（标题是这一页唯一的方向感，值得完整）。
             run {
-                ActionPill(text = "记忆", onClick = {
+                TextAction(text = "记忆", onClick = {
                     memoryText = AgentMemory.read(libraryRoot)
                     showMemory = true
                 })
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(2.dp))
                 // 历史里带「新对话」：会话管理是一件事，不该在顶栏占两个位置。
-                // 顶栏三个 pill 会把标题挤成一截，而标题是这一页唯一的方向感。
-                ActionPill(text = "历史", onClick = {
+                TextAction(text = "历史", onClick = {
                     AiJobs.scope.launch {
                         sessions = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
                     }
@@ -747,14 +750,8 @@ fun AgentScreen(
             }
         }
 
-        // ── 引用条（S128）──
-        // 放在输入框**正上方**：它和"这句话指的是什么"是同一个动作的两半。
-        // 收到抽屉里就等于让人先把对象放进去、再回来输入——那一步必然被忘掉。
-        QuoteTray(
-            items = QuoteBasket.items,
-            onRemove = { q -> QuoteBasket.remove(q.key) },
-            onClear = { QuoteBasket.clear() },
-        )
+        // 引用条（S128）现在长在下面那条「输入区」里面（见下方 Column），
+        // 和 Skill 一排、输入框同一容器——它说的都是「这一句话」的事。
 
         // ── 输入（S136）──
         //
@@ -790,6 +787,12 @@ fun AgentScreen(
                     }
                 }
             }
+            // 引用条（S128）：它和「这句话指的是什么」是同一个动作的两半，
+            // 放进输入区容器之后不再是「另一条bar」，不用自己铺底色。
+            QuoteTray(
+                items = QuoteBasket.items,
+                onRemove = { q -> QuoteBasket.remove(q.key) },
+            )
             // Skill 一排（S213）：贴在输入框正上方、引用条下面。
             //
             // 点一下 = 把那条 Skill 引用进这一轮（引用条立刻在最上面长出一条），
