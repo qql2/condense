@@ -45,6 +45,15 @@ class ChatProbeActivity : Activity() {
             return
         }
 
+        // S235：整篇自检——用户质疑「分段是不是多余的，DeepSeek 一兆上下文装得下」。
+        // 装得下是真的，但分段当初不是为了上下文，是为了**单次请求活不过两分钟**。
+        // 换域名后网络变了，这个结论要重新量：跑最大的一篇，只记录耗时与结果，不落库。
+        if (intent.getStringExtra("act") == "whole") {
+            Thread { wholeSelfCheck(app, cfg) }.apply { isDaemon = true }.start()
+            finishAndRemoveTask()
+            return
+        }
+
         Diagnostics.append(
             "chatprobe 开始 endpoint=${cfg.endpoint} model=${cfg.model} " +
                 "key=${if (cfg.apiKey.isBlank()) "空" else "有（${cfg.apiKey.length} 位）"}",
@@ -96,9 +105,17 @@ class ChatProbeActivity : Activity() {
             }
             // 只取开头一段多点：两段足够看出「第 2 段走哪条文案」。
             val text = file.readText().take(2_200)
-            val chunks = TextChunker.split(text)
+            // S235：可以指定段大小，用来验证「段调大还能不能跑完」——
+            // 段越大质量越好（跨段损失少），但不能大到大请求被掐。
+            val target = intent.getIntExtra("target", 0)
+            val chunks = if (target > 0) {
+                TextChunker.split(text, target = target, max = (target * 13) / 10)
+            } else {
+                TextChunker.split(text)
+            }
             Diagnostics.append(
-                "chatprobe 分段自检开始：${file.name} 取 ${text.length} 字 → ${chunks.size} 段",
+                "chatprobe 分段自检开始：${file.name} 取 ${text.length} 字 → ${chunks.size} 段" +
+                    if (target > 0) "（目标 $target 字/段）" else "",
             )
             if (chunks.size < 2) {
                 Diagnostics.append("chatprobe 分段自检：只切出 ${chunks.size} 段，验不了第 2 段")
@@ -131,6 +148,54 @@ class ChatProbeActivity : Activity() {
                 "chatprobe 分段自检结果：${r.done}/${r.total} 段 · 节点 ${r.salvaged} · " +
                     (r.reason ?: "全部跑完"),
             )
+        }
+    }
+
+    /**
+     * 整篇自检（S235）：拿**最大的一篇材料**一次性提完，只记耗时与结果，不落库。
+     *
+     * 要回答的问题：换到 `slb-v1.api.fan` 之后，一次几分钟的长请求还活不活得下来。
+     * 活得下来，整篇就比 19 段质量高（模型一眼看到全文，跨段关系不用靠标题猜）；
+     * 活不下来，分段就是必须的——上下文够不代表连接撑得住。
+     */
+    private fun wholeSelfCheck(app: android.content.Context, cfg: ChatConfig) {
+        runBlocking {
+            val rawDir = Materials.rawDir(app)
+            val nodesDir = KnowledgeStore.nodesDir(app)
+            val file = rawDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".md") }
+                ?.maxByOrNull { it.length() }
+            if (file == null) {
+                Diagnostics.append("chatprobe 整篇自检：raw 目录里没有 .md 材料")
+                return@runBlocking
+            }
+            val text = file.readText()
+            val prompt = CoreOps.extractPromptText(rawDir, nodesDir, file.name, text)
+                .getOrElse { e ->
+                    Diagnostics.append("chatprobe 整篇自检：拼提示词失败 ${e.message}")
+                    return@runBlocking
+                }
+            Diagnostics.append("chatprobe 整篇自检开始：${file.name} ${text.length} 字")
+            val t0 = System.currentTimeMillis()
+            var frames = 0
+            val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+            val r = api.complete(
+                prompt.system, prompt.user,
+                stream = true,
+                onDelta = { frames++ },
+                thinking = true,
+                stopOnPartial = true,
+            )
+            val secs = (System.currentTimeMillis() - t0) / 1000
+            when (r) {
+                is ChatResult.Ok -> Diagnostics.append(
+                    "chatprobe 整篇成功：${secs}s · 帧 $frames · 回复 ${r.reply.length} 字 · " +
+                        "截断=${r.truncated}",
+                )
+                is ChatResult.Fail -> Diagnostics.append(
+                    "chatprobe 整篇失败：${secs}s · 帧 $frames · 已收 ${r.partial?.length ?: 0} 字 · ${r.reason}",
+                )
+            }
         }
     }
 }
