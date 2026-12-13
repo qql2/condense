@@ -3,9 +3,17 @@ package com.qql2.condense.probe
 import android.app.Activity
 import android.os.Bundle
 import com.qql2.condense.chat.ChatApi
+import com.qql2.condense.chat.ChatConfig
 import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
+import com.qql2.condense.chat.ExtractCheckpoint
+import com.qql2.condense.chat.TextChunker
+import com.qql2.condense.chat.runChunked
+import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.Diagnostics
+import com.qql2.condense.data.KnowledgeStore
+import com.qql2.condense.data.Materials
+import kotlinx.coroutines.runBlocking
 
 /**
  * 端到端自检：拿**本机真实配置**（地址 / key / 模型）发一次极小的请求（S232）。
@@ -27,6 +35,16 @@ class ChatProbeActivity : Activity() {
         runCatching { Diagnostics.init(app.filesDir) }
 
         val cfg = ChatSettings.load(app)
+
+        // S234：只跑两段的分段自检。用来在真机上确认「第 2 段走的是新段文案」，
+        // 而不是被当成「上次断线了在续跑」。不落库（不调集成落盘那一步），
+        // 所以知识库不会多出节点——只花两次请求的钱。
+        if (intent.getStringExtra("act") == "chunk") {
+            Thread { chunkSelfCheck(app, cfg) }.apply { isDaemon = true }.start()
+            finishAndRemoveTask()
+            return
+        }
+
         Diagnostics.append(
             "chatprobe 开始 endpoint=${cfg.endpoint} model=${cfg.model} " +
                 "key=${if (cfg.apiKey.isBlank()) "空" else "有（${cfg.apiKey.length} 位）"}",
@@ -56,5 +74,63 @@ class ChatProbeActivity : Activity() {
         }.apply { isDaemon = true }.start()
 
         finishAndRemoveTask()
+    }
+
+    /**
+     * 只跑两段的分段自检（S234）。
+     *
+     * 验的是**日志里出现「新段」还是「续跑」**——这两种以前长得一模一样，
+     * 导致第 2 段起被当成「上次断线了在续跑」，模型于是把与本段重合的内容跳过。
+     * 不落库：不调集成落盘那一步，知识库不会多出节点，只花两次请求的钱。
+     */
+    private fun chunkSelfCheck(app: android.content.Context, cfg: ChatConfig) {
+        runBlocking {
+            val rawDir = Materials.rawDir(app)
+            val nodesDir = KnowledgeStore.nodesDir(app)
+            val file = rawDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".md") }
+                ?.minByOrNull { it.length() }
+            if (file == null) {
+                Diagnostics.append("chatprobe 分段自检：raw 目录里没有 .md 材料")
+                return@runBlocking
+            }
+            // 只取开头一段多点：两段足够看出「第 2 段走哪条文案」。
+            val text = file.readText().take(2_200)
+            val chunks = TextChunker.split(text)
+            Diagnostics.append(
+                "chatprobe 分段自检开始：${file.name} 取 ${text.length} 字 → ${chunks.size} 段",
+            )
+            if (chunks.size < 2) {
+                Diagnostics.append("chatprobe 分段自检：只切出 ${chunks.size} 段，验不了第 2 段")
+                return@runBlocking
+            }
+            var cp = ExtractCheckpoint(material = "selfcheck", srcHash = "selfcheck")
+            val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
+            val r = runChunked(
+                chunks = chunks,
+                materialName = "selfcheck",
+                promptFor = { idx, total, t ->
+                    CoreOps.extractPromptText(
+                        rawDir, nodesDir, "自检材料（第 ${idx + 1} / $total 段）", t,
+                    ).map { it.system to it.user }
+                },
+                call = { system, user, onDelta ->
+                    api.complete(
+                        system, user, stream = true,
+                        onDelta = onDelta, thinking = true, stopOnPartial = true,
+                    )
+                },
+                checkpoint = cp,
+                onCheckpoint = { cp = it },
+                onDelta = {},
+                shouldStop = { false },
+                isForeground = { true },
+                onHold = {},
+            )
+            Diagnostics.append(
+                "chatprobe 分段自检结果：${r.done}/${r.total} 段 · 节点 ${r.salvaged} · " +
+                    (r.reason ?: "全部跑完"),
+            )
+        }
     }
 }

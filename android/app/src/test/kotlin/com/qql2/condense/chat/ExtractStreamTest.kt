@@ -1,6 +1,7 @@
 package com.qql2.condense.chat
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -74,6 +75,63 @@ class ExtractStreamTest {
         assertTrue("第二轮要有续跑说明", asks[1].contains("<续跑说明>"))
         assertTrue("续跑说明里要带上已收到的节点", asks[1].contains("甲"))
         assertTrue("续跑说明里不能忘了原文", asks[1].contains("原材料正文"))
+    }
+
+    @Test
+    fun `新的一段用分段说明，不告诉模型上次断线了`() {
+        // S234：分段提取时第 2 段起以前吃的是「连接被中断，只提尚未覆盖的部分」，
+        // 模型于是把与本段重合的内容整段跳过。这条钉住「新段走新文案」。
+        val asks = mutableListOf<String>()
+        val before = ExtractCheckpoint(material = "m.md", nodes = listOf(node("甲")))
+        val stream = ExtractStream(
+            call = { _, user, _ ->
+                asks.add(user)
+                ChatResult.Ok("""{"nodes":[${node("乙")}],"edges":[]}""")
+            },
+        )
+        stream.run(
+            checkpoint = before,
+            system = "系统",
+            user = "第二段原文",
+            onDelta = {},
+            nodesBeforeChunk = before.nodes.size, // 断点里的全是前面段落的
+            chunkTag = "第 2 / 5 段",
+        )
+        assertEquals(1, asks.size)
+        assertTrue("要用分段说明", asks[0].contains("<分段说明>"))
+        assertFalse("不能说上次断线", asks[0].contains("连接被中断"))
+        assertFalse("不能要求只提未覆盖部分", asks[0].contains("尚未覆盖"))
+        assertTrue("要先强调这段完整提取", asks[0].contains("完整提取"))
+        assertTrue("要带上已提标题当去重名单", asks[0].contains("甲"))
+        assertTrue("不能弄丢本段原文", asks[0].contains("第二段原文"))
+        assertTrue("要带上段号", asks[0].contains("第 2 / 5 段"))
+    }
+
+    @Test
+    fun `本段自己跑到一半断了，仍然用续跑说明`() {
+        // 同一个 chunkTag，但断点里的节点是本段自己挣来的 → 必须回到「续跑」语义。
+        val asks = mutableListOf<String>()
+        val stream = ExtractStream(
+            call = { _, user, _ ->
+                asks.add(user)
+                if (asks.size == 1) {
+                    ChatResult.Fail("断了", retryable = true, partial = cutAfterOne)
+                } else {
+                    ChatResult.Ok("""{"nodes":[],"edges":[]}""")
+                }
+            },
+        )
+        stream.run(
+            checkpoint = ExtractCheckpoint(material = "m.md"),
+            system = "系统",
+            user = "第二段原文",
+            onDelta = {},
+            nodesBeforeChunk = 0,
+            chunkTag = "第 2 / 5 段",
+        )
+        assertEquals(2, asks.size)
+        assertTrue("本段断流要用续跑说明", asks[1].contains("<续跑说明>"))
+        assertFalse("不能混进分段说明", asks[1].contains("<分段说明>"))
     }
 
     @Test

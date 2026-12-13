@@ -127,6 +127,11 @@ suspend fun runChunked(
             val prompt = promptFor(idx, chunks.size, text).getOrElse { e ->
                 return "第 $label 段拼不出提示词：${e.message ?: e.javaClass.simpleName}"
             }
+            // S234：进这一段之前断点里有多少节点。全是前面段落（或上次没跑完）的成果，
+            // 用来让 ExtractStream 分清「这一段跑到一半断了」和「这是一段新原文」——
+            // 分不清的话第 2 段起会被告知「连接被中断，只提尚未覆盖的部分」，
+            // 于是把与本段重合的内容整段跳过。
+            val nodesBeforeChunk = cp.nodeCount
             val r = ExtractStream(
                 call = call,
                 maxAttempts = maxAttemptsPerChunk,
@@ -142,6 +147,8 @@ suspend fun runChunked(
                     cp = next
                     onCheckpoint(next)
                 },
+                nodesBeforeChunk = nodesBeforeChunk,
+                chunkTag = "第 $label 段",
             )
             attempts += r.attempts
             inTok += r.inTok

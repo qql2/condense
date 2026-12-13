@@ -137,6 +137,19 @@ class ExtractStream(
         user: String,
         onDelta: (ChatDelta) -> Unit,
         onCheckpoint: (ExtractCheckpoint) -> Unit = {},
+        /**
+         * 这一段开始时断点里已有多少节点（分段提取用，S234）。
+         *
+         * 用来区分两种长得一样、其实完全不同的事：
+         * - `cp.nodeCount > nodesBeforeChunk` = **这一段自己**跑了一半断了，要续跑；
+         * - `cp.nodeCount == nodesBeforeChunk` = 断点里的东西全是**前面几段**的，这是一段新的原文。
+         *
+         * 不分这两个，第 2 段起就会被告知「连接被中断，只提尚未覆盖的部分」——
+         * 结果是把与本段重合的概念整段跳过（真机日志：1.4 万字切 19 段，段段如此）。
+         */
+        nodesBeforeChunk: Int = 0,
+        /** 分段标签，如「第 3 / 19 段」。null = 整篇提取，不是分段。 */
+        chunkTag: String? = null,
     ): Outcome {
         var cp = checkpoint
         var attempt = 0
@@ -180,11 +193,24 @@ class ExtractStream(
                 }
                 onDelta(d.copy(attempt = round * 100 + d.attempt))
             }
-            val askUser = if (cp.isEmpty) user else resumeUser(user, cp)
+            // 本段自己已经收到过东西 → 真的是「这一条回复断了在续」；
+            // 否则断点里的东西全是前面段落的成果，这是一段新原文（S234）。
+            val isNewChunk = cp.nodeCount > 0 && cp.nodeCount <= nodesBeforeChunk && chunkTag != null
+            val askUser = when {
+                cp.isEmpty -> user
+                isNewChunk -> nextChunkUser(user, cp, chunkTag!!)
+                else -> resumeUser(user, cp)
+            }
             if (!cp.isEmpty) {
                 // S169：续跑证据。只记数目，不记正文，避免 diag.log 膨胀。
+                // S234：分清新段与续跑——这两种以前在日志里长得一模一样，
+                // 谁也没法从日志看出「第 2 段被告知上次断线了」。
                 Diagnostics.append(
-                    "extract 续跑：第 $attempt 轮带 ${cp.nodeCount} 节点 / ${cp.edges.size} 边",
+                    if (isNewChunk) {
+                        "extract 新段 $chunkTag：带 ${cp.nodeCount} 节点 / ${cp.edges.size} 边作去重名单"
+                    } else {
+                        "extract 续跑：第 $attempt 轮带 ${cp.nodeCount} 节点 / ${cp.edges.size} 边"
+                    },
                 )
             }
 
@@ -371,11 +397,50 @@ class ExtractStream(
         }
         append("</续跑说明>")
     }
+
+    /**
+     * 分段提取时给「一段新原文」的说明（S234）。
+     *
+     * 和 [resumeUser] 的差别不是措辞好不好听，是会不会少提东西：
+     * 那句「上一次生成这条回复时连接被中断了……请只提取原材料中**尚未覆盖**上面这些概念的部分」
+     * 用在**新的一段**上，模型看到的是一整段没读过的原文，却被要求「只提尚未覆盖的部分」，
+     * 于是把与本段重合的概念整段跳过。
+     *
+     * 真机账（2026-12-13 18:13，《官方-Props.md》14742 字 → 19 段）：第 2 段起每一段
+     * 日志都是 `续跑：第 1 轮带 8x 节点`，走的就是那段文案。
+     *
+     * 所以这里反过来：先把「这一段要完整提取」说在最前面，标题只当**去重名单**和**连边锚点**。
+     * 跨段的边不会因此变少——标题都给了，第 3 条还专门要求照常输出。
+     */
+    private fun nextChunkUser(user: String, cp: ExtractCheckpoint, tag: String): String {
+        val titles = PartialJson.titlesOf(cp.nodes)
+        if (titles.isEmpty()) return user
+        return buildString {
+            append(user)
+            append("\n\n<分段说明>\n")
+            append("这是同一篇材料的")
+            append(tag)
+            // 不说「前面几段」：第 1 段也可能带着上次没跑完的断点，说死就会骗模型。
+            append("。已经提取出下面这些概念（标题）：\n")
+            append(titles.take(MAX_RESUME_TITLES).joinToString("、"))
+            if (titles.size > MAX_RESUME_TITLES) {
+                append("（等共 ").append(titles.size).append(" 个）")
+            }
+            append("\n\n要求：\n")
+            // 第 1 条必须放最前：它是这段文案存在的唯一理由。
+            append("1. **这一段原文里的内容要完整提取**，不要因为上面列过相近的概念就少提。\n")
+            append("2. 上面这些概念不要重复输出节点（同名节点会被去重丢掉）；")
+            append("这一段若对它们有新的阐述，用边来表达即可。\n")
+            append("3. 新概念与上面任何概念有明确关系时，照常输出这条边")
+            append("（from/to 用上面逐字相同的标题）。\n")
+            append("输出格式与原来完全一致：一个 JSON 对象，含 nodes 与 edges 两个数组。\n")
+            append("</分段说明>")
+        }
+    }
 }
 
 /** 续跑提示里最多列多少个标题。超了只列前面这些，剩下的靠去重兜底。 */
 private const val MAX_RESUME_TITLES = 400
-
 /** 等在后台被掐断时，面板上说给用户听的那句话（S164）。 */
 private const val HOLD_BG =
     "连接被系统掐断（当时在后台）。回到前台自动接着跑；已经收到的进度存在断点里。"
