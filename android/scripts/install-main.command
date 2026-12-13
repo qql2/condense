@@ -58,6 +58,16 @@ fi
 APK="app/build/outputs/apk/debug/app-debug.apk"
 [ -f "$APK" ] || { echo "✗ 没找到 $APK"; read -n 1 -p "按任意键关闭…"; exit 1; }
 
+# 2.5) 先验签名（S221）
+#
+# 这一步存在的唯一理由：签名错了，构建**不会**报错，要等 adb 装到手机上才炸
+# `INSTALL_FAILED_UPDATE_INCOMPATIBLE`——那时人已经在手机旁边等着了。
+# 在这里停下来，能直接说出是哪条缝（signingConfig 被删 / keystore 被覆盖 / 手工重签）。
+if ! ./scripts/check-signature.sh "$APK"; then
+    echo "✗ 签名校验没过（上面写了原因）"
+    read -n 1 -p "按任意键关闭…"; exit 1
+fi
+
 # 2) 找主力机：按型号认，不硬编码序列号（无线调试的端口每次都可能变）
 # S210：默认装主力机；要给测试机装就带 CONDENSE_DEV=<serial>。
 # 为什么要能指定：保活/冻结这类问题**只有特定机型才复现**，主力机（vivo 双冻结器）
@@ -91,6 +101,26 @@ INSTALL_LOG="$(adb -s "$DEV" install -r "$APK" 2>&1)"
 INSTALL_RC=$?
 printf '%s\n' "$INSTALL_LOG" | tail -2
 if [ "$INSTALL_RC" -ne 0 ]; then
+    if printf '%s' "$INSTALL_LOG" | grep -q "INSTALL_FAILED_UPDATE_INCOMPATIBLE"; then
+        # 这是唯一一种「本地一切正确、手机上仍然装不上」的情况，必须说清楚，
+        # 否则人只会看到一句英文，然后以为是代码或脚本坏了。
+        echo ""
+        echo "✗ 装不上：手机里那个包的签名，和这次编出来的不是同一个证书。"
+        echo ""
+        echo "  本地这一侧是对的（上面已验过：仓库固定证书）。不一致的是**手机上已装的那一版**——"
+        echo "  它要么是换签名（S180，2026-12-06）之前装的，要么是在别的电脑/别的 AI 那边用"
+        echo "  各机器自动生成的默认 debug 证书编的。Android 只允许「同包名 + 同证书」覆盖，"
+        echo "  没有绕过办法。"
+        echo ""
+        echo "  两条路："
+        echo "    A. 卸载一次，之后永远不再冲突（会删掉 App 私有数据！先确认手机上有没有要留的库）："
+        echo "         adb -s $DEV uninstall com.qql2.condense"
+        echo "         ./scripts/install-main.command"
+        echo "    B. 先不卸，把手机上那版 APK 拉下来看看到底是哪份证书（诊断用，不改任何东西）："
+        echo "         adb -s $DEV shell pm path com.qql2.condense"
+        echo ""
+        read -n 1 -p "按任意键关闭…"; exit 1
+    fi
     echo "✗ 安装失败（可能是手机上没点「继续安装」，或签名不一致）"
     read -n 1 -p "按任意键关闭…"; exit 1
 fi
