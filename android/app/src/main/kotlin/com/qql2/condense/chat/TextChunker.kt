@@ -48,13 +48,29 @@ data class ChunkLimits(val target: Int, val max: Int, val minTail: Int) {
         /** 再小就没有意义：每段只剩两三百字，固定开销（系统提示词）占比过高、跨概念边更稀。 */
         const val MIN_TARGET = 300
 
-        /** 再大就回到 S192 之前的坑：单次请求几分钟，被系统掐断且 0 节点可捡。 */
-        const val MAX_TARGET = 6_000
+        /**
+         * 「整篇」档（S237）：把段撑到能把 1M 上下文**填满**，效果等于不分段。
+         *
+         * 1M 是**上下文**不是字数：中文约 0.6~1 token/字，取 50 万字 ≈ 0.5~0.8M token，
+         * 给系统提示词（约 3k）和已知概念名单留出余量。现实材料最大 1.4 万字，
+         * 在这一档下 `split` 永远只返回 1 段——也就是用户要的「接近不分段」。
+         *
+         * **代价是真实的，不许藏着**：S235 在 RMX3357 实测，整篇 4959 字（body 13.8k）
+         * 两次 15 秒断、一次挂死 11 分钟。所以这一档只适合「网络特别稳、愿意赌一次质量」，
+         * 赌输了不会白等——整篇失败且 0 节点时，`DataScreen` 会自动退回默认 900 字分段重跑。
+         */
+        const val WHOLE_TARGET = 500_000
+
+        /** 再大就真超 1M 上下文了（系统提示词、已知节点、回复都要占额度），没有意义。 */
+        const val MAX_TARGET = WHOLE_TARGET
 
         fun of(target: Int): ChunkLimits {
             val t = target.coerceIn(MIN_TARGET, MAX_TARGET)
             return ChunkLimits(target = t, max = t + 400, minTail = minOf(300, t / 3))
         }
+
+        /** 这一档是不是「整篇」（≈不分段）。UI 与日志都用它判断，别各处比魔法数字。 */
+        fun isWhole(target: Int): Boolean = target >= WHOLE_TARGET
     }
 }
 
@@ -80,6 +96,17 @@ object TextChunker {
     /** 按一套段规格切。调用方（提取）用这个重载，别再各自拼三个参数。 */
     fun split(text: String, limits: ChunkLimits): List<String> =
         split(text, target = limits.target, max = limits.max, minTail = limits.minTail)
+
+    /**
+     * 整篇档失败后的兜底切法（S237）：**换回默认 900 字切**。
+     *
+     * 为什么不能直接拿整篇档切出来的 `chunks` 兜底：那一档下它只有 1 段，
+     * 再跑一遍等于把同一个几万字的大请求原样再买一次——用户选整篇是想要一次更高的质量，
+     * 不是想被同一个请求反复卖。
+     *
+     * 短材料（不足 [MAX]）这里同样只返回 1 段，与旧行为一致：它本来就切不开。
+     */
+    fun splitAsFallback(text: String): List<String> = split(text, ChunkLimits.of(TARGET))
 
     /**
      * 切段。返回至少一段；正文本身不超过 [MAX] 时原样一段返回（**不做任何改动**）。

@@ -1,6 +1,7 @@
 package com.qql2.condense.chat
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -118,5 +119,58 @@ class TextChunkerTest {
         assertTrue("小段 ${small.size} 应多于大段 ${large.size}", small.size > large.size)
         assertEquals(text, small.joinToString("\n\n"))
         assertEquals(text, large.joinToString("\n\n"))
+    }
+
+    /**
+     * S237「整篇」档：用户要的是「填满 1M 上下文、接近不分段」。
+     * 判据就一条——**现实长度的材料不再被切成多段**，而且切出来的就是原文本身
+     * （`split` 对不超上限的正文原样返回，一个字都不动）。
+     */
+    @Test
+    fun `整篇档下现实长度的材料不再切段`() {
+        val text = body(40, 500) // 约 2 万字，比现有最长材料还长
+        val whole = TextChunker.split(text, ChunkLimits.of(ChunkLimits.WHOLE_TARGET))
+        assertEquals(1, whole.size)
+        assertEquals(text, whole[0])
+    }
+
+    /**
+     * 「整篇」是独立语义，不能拿数值比较到处猜。`isWhole` 只认整篇档；
+     * 曾经的 6000 上限（现在只是一个能设的中间值）不算整篇。
+     */
+    @Test
+    fun `isWhole 只认整篇档`() {
+        assertTrue(ChunkLimits.isWhole(ChunkLimits.WHOLE_TARGET))
+        assertFalse(ChunkLimits.isWhole(6_000))
+        assertFalse(ChunkLimits.isWhole(TextChunker.TARGET))
+    }
+
+    /** 超出上限（包括手输 999999）一律夹到整篇档，不能溢出成更离谱的值。 */
+    @Test
+    fun `超过整篇档的字数被夹到整篇`() {
+        assertEquals(ChunkLimits.WHOLE_TARGET, ChunkLimits.of(999_999).target)
+        assertEquals(ChunkLimits.WHOLE_TARGET, ChunkLimits.of(1_000_000).target)
+    }
+
+    /**
+     * S237 兜底：整篇档失败后必须换回默认 900 重切。
+     *
+     * 不换的话 `chunks` 只有 1 段，兜底等于把那个几万字的大请求原样再买一次——
+     * 「掐了会自动退回分段」就成了空话。这条是那句话的实现依据。
+     */
+    @Test
+    fun `整篇档失败后的兜底会换回 900 切成多段`() {
+        val text = body(40, 500) // 约 2 万字
+        assertEquals(1, TextChunker.split(text, ChunkLimits.of(ChunkLimits.WHOLE_TARGET)).size)
+        val retry = TextChunker.splitAsFallback(text)
+        assertTrue("兜底应该切成多段：${retry.size}", retry.size > 10)
+        assertEquals(text, retry.joinToString("\n\n"))
+    }
+
+    /** 短材料兜底仍只有 1 段：它本来就切不开，不能凭空多花钱。 */
+    @Test
+    fun `短材料的兜底仍是一段`() {
+        val text = "# 标题\n\n一小段话。"
+        assertEquals(listOf(text), TextChunker.splitAsFallback(text))
     }
 }

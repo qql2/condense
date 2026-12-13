@@ -348,8 +348,11 @@ private fun AgentLimitRow(title: String, initial: Int, onSave: (Int) -> Unit) {
  * 段越小，单次请求越短、越不容易被系统掐断，但段数变多、跨段的概念关系变少；
  * 段越大反过来。哪个更值取决于用户的网络、网关和耐心，不是开发者的机器能替他定的。
  *
- * 档位只放四个常用值 + 自定义：真正常调的区间就 400~2500，做成一排芯片比让人
+ * 档位只放四个常用值 + 「整篇」+ 自定义：真正常调的区间就 400~2500，做成一排芯片比让人
  * 每次弹数字键盘快；要精确值再点输入框。
+ *
+ * 「整篇」（S237）不是「更大的 2500」，是另一个语义：切段这件事完全不发生，一次请求吃下
+ * 1M 上下文。用户提的原话是「能填满一兆上下文的分段，就接近于不分段的效果」。
  */
 @Composable
 private fun ChunkSizeRow() {
@@ -358,13 +361,17 @@ private fun ChunkSizeRow() {
     var editing by remember { mutableStateOf(false) }
     SettingRow(
         title = "分段大小",
-        detail = "$value 字 / 段",
+        // S237：「整篇」不显示成「500000 字 / 段」——那个数字对用户没有意义，
+        // 他选的是「不分段」这件事。
+        detail = if (ChunkLimits.isWhole(value)) "整篇（≈不分段）" else "$value 字 / 段",
         onClick = { editing = true },
     )
     Text(
         "材料长过这么多字就切成几段、每段发一次请求。调小：单次请求更短、更不容易被掐断，" +
-            "但段数变多、跨段的概念关系会少一些。调大：关系更全，但单次请求更久——" +
-            "实测整篇四五千字会十几秒就断，甚至挂死。改完下一次提取生效。",
+            "但段数变多、跨段的概念关系会少一些。调大：关系更全，但单次请求更久。" +
+            "「整篇」就是一次把 1M 上下文塞满——质量最好，也最容易被系统掐断" +
+            "（实测四五千字整篇会十几秒断甚至挂死）；掐了会自动退回 900 字分段重跑，不会白等。" +
+            "改完下一次提取生效。",
         style = Ty.caption(),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
@@ -396,24 +403,36 @@ private fun ChunkSizeRow() {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    listOf(400, 900, 1_500, 2_500).forEach { preset ->
+                    // S237：最后一档「整篇」= 500000 字（≈1M 上下文）。它不是「更大的 2500」，
+                    // 而是另一种语义：切段这件事整个不发生。所以单独一档，标签也不是数字。
+                    listOf(400, 900, 1_500, 2_500, ChunkLimits.WHOLE_TARGET).forEach { preset ->
                         FilterChip(
                             selected = picked == preset,
                             onClick = { text = preset.toString() },
                             label = {
                                 Text(
-                                    if (preset == TextChunker.TARGET) "$preset 默认" else "$preset",
+                                    when (preset) {
+                                        TextChunker.TARGET -> "$preset 默认"
+                                        ChunkLimits.WHOLE_TARGET -> "整篇 1M"
+                                        else -> "$preset"
+                                    },
                                     style = Ty.caption(),
                                 )
                             },
                         )
                     }
                 }
+                Text(
+                    "整篇 = 约 50 万字（DeepSeek 1M 上下文的 0.5~0.8M token），" +
+                        "现实材料在这一档下永远不会被切开。",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it.filter(Char::isDigit).take(4) },
+                    onValueChange = { text = it.filter(Char::isDigit).take(6) },
                     singleLine = true,
-                    label = { Text("${ChunkLimits.MIN_TARGET}–${ChunkLimits.MAX_TARGET} 字") },
+                    label = { Text("300 起；${ChunkLimits.WHOLE_TARGET} = 整篇") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
             }

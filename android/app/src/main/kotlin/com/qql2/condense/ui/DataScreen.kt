@@ -2057,13 +2057,19 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     if (outcome is ExtractStream.Outcome.Failed && outcome.salvaged == 0 &&
                         !ExtractRunner.stopRequested && !ExtractRunner.abortRequested
                     ) {
+                        // S237：「整篇」档（段大小 ≈ 1M 上下文）下 chunks 只有 1 段，拿它兜底
+                        // 等于把同一个大请求原样再买一次——用户选整篇是想要一次更高的质量，
+                        // 不是想被同一个请求反复卖。所以兜底一律换成默认 900 字切；
+                        // 短材料（本来就切不出第二段）依旧返回 1 段，行为与以前一致。
+                        val retryChunks = if (chunks.size > 1) chunks
+                        else TextChunker.splitAsFallback(srcText)
                         if (!startChunked) {
                             Diagnostics.append(
-                                "extract 整篇失败（${outcome.reason}），改分段：${chunks.size} 段 × ${chunks.joinToString("/") { it.length.toString() }}字",
+                                "extract 整篇失败（${outcome.reason}），改分段：${retryChunks.size} 段 × ${retryChunks.joinToString("/") { it.length.toString() }}字",
                             )
                             extract = extract?.copy(
                                 log = (extract?.log ?: emptyList()) +
-                                    "${clock(System.currentTimeMillis())} 整篇一次没跑通，改成分 ${chunks.size} 段重跑",
+                                    "${clock(System.currentTimeMillis())} 整篇一次没跑通，改成分 ${retryChunks.size} 段重跑",
                             )
                         }
                         run {
@@ -2075,7 +2081,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             chunked = try {
                                 withContext(Dispatchers.IO + NonCancellable) {
                                     runChunked(
-                                        chunks = chunks,
+                                        chunks = retryChunks,
                                         materialName = m.name,
                                         promptFor = { idx, total, text ->
                                             CoreOps.extractPromptText(
