@@ -326,22 +326,52 @@ class ExtractReportTest {
 
     @Test
     fun `进行中通知只报已发生的事实`() {
-        assertEquals("第 2 / 5 篇 · 等模型", extractNotifLine(1, 5, ExtractStage.WAIT, 0, 0))
+        assertEquals("等模型", extractNotifLine(1, 5, ExtractStage.WAIT, 0, 0))
         assertEquals(
-            "第 2 / 5 篇 · 等模型 · 已收 思考 30 字 / 正文 120 字",
+            "等模型 · 已收 思考 30 字 / 正文 120 字",
             extractNotifLine(1, 5, ExtractStage.WAIT, 30, 120),
         )
         assertEquals(
-            "第 2 / 5 篇 · 解析落盘 · 已收 正文 120 字",
+            "解析落盘 · 已收 正文 120 字",
             extractNotifLine(1, 5, ExtractStage.APPLY, 0, 120),
         )
     }
 
     @Test
+    fun `标题带上会动的数字 折叠时也能看出在跑`() {
+        // 折叠状态只露标题一行：篇数与字数必须在这里，否则用户看到的是
+        // 一条几分钟不变的「正在提取」——S230 的原始反馈就是这个。
+        assertEquals("正在提取 2/5", extractNotifTitle(TITLE_RUNNING, 1, 5, 0, 0))
+        assertEquals("正在提取 2/5 · 120 字", extractNotifTitle(TITLE_RUNNING, 1, 5, 30, 120))
+        // 只有思考、还没有正文时，报思考的字数——否则标题一直停在「2/5」不动。
+        assertEquals("正在提取 2/5 · 30 字", extractNotifTitle(TITLE_RUNNING, 1, 5, 30, 0))
+    }
+
+    @Test
+    fun `出错和停止中的标题是结论 不许被数字改写`() {
+        assertEquals("提取出现问题", extractNotifTitle("提取出现问题", 3, 25, 900, 4000))
+        assertEquals("正在停止", extractNotifTitle("正在停止", 3, 25, 900, 4000))
+    }
+
+    @Test
+    fun `安静超过阈值才说 否则是噪音`() {
+        // 15 秒以下：正常输出的帧间空隙，不写。
+        assertFalse(extractNotifLine(1, 5, ExtractStage.WAIT, 12, 40, idleSec = 14).contains("无新数据"))
+        // 到了阈值：这是「模型那头停了」的唯一可见信号。
+        assertTrue(extractNotifLine(1, 5, ExtractStage.WAIT, 12, 40, idleSec = 15).contains("15 秒无新数据"))
+        // 负数 = 还不知道（刚起手），不写。
+        assertFalse(extractNotifLine(1, 5, ExtractStage.WAIT, 0, 0).contains("无新数据"))
+    }
+
+    @Test
     fun `通知文案的篇序号不会越界`() {
         assertEquals(
-            "第 1 / 1 篇 · 等模型",
+            "等模型",
             extractNotifLine(99, 1, ExtractStage.WAIT, 0, 0),
+        )
+        assertEquals(
+            "正在提取 1/1",
+            extractNotifTitle(TITLE_RUNNING, 99, 1, 0, 0),
         )
     }
 

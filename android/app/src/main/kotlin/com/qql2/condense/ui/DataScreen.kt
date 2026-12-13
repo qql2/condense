@@ -1399,6 +1399,19 @@ private const val CHUNK_FIRST_MIN_CHARS = 1_500
 /** S140：面板只保留两路流最近这么多字。正文可能是几万字 JSON，不能全量塞进 Compose state。 */
 private const val LIVE_TAIL_CHARS = 1_200
 
+/**
+ * S230：进行中通知的**兜底刷新**间隔。
+ *
+ * 流式帧到来时（约 100ms 一帧）每 5 秒推一次通知就够了；但当模型在想、在重连、
+ * 或者网关卡住时，onDelta 根本不来——通知就停在最后一次推送的那一刻，
+ * 用户盯着一条几分钟不动的「正在提取」，判断不出是还在跑还是死了。
+ *
+ * 所以再加一条只跟时间有关的节拍：每 10 秒推一次当前字数，并在正文里写
+ * 「N 秒无新数据」。数字停了但有节拍 = 还活着只是没数据；节拍也没了 = 进程出事。
+ * 10 秒是折中：再密会被系统限流，再疏则「卡住」和「在跑」在体感上分不开。
+ */
+private const val NOTIF_TICK_MS = 10_000L
+
 @Composable
 private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: () -> Unit) {
     val ctx = LocalContext.current
@@ -1676,13 +1689,33 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         // 通知标题也是状态：出现过失败就一直带「提取出现问题」，
         // 直到整批结束——不能下一篇一开始又变回「正在提取」把错误盖掉。
         // S140 QA：放进程级，面板「停止」按钮才能改，5 秒节流推送也不会覆盖回去。
-        ExtractRunner.notifTitle = "正在提取"
+        ExtractRunner.notifTitle = TITLE_RUNNING
         fun pushNotif(text: String, title: String? = null) =
             ExtractService.update(appCtx, text, title ?: ExtractRunner.notifTitle)
+        /**
+         * S230：进行中通知的唯一出口——流式帧每 5 秒一次、兜底节拍每 10 秒一次，
+         * 两路都走这里，才不会出现「一个说有分段、一个说没有」这种自相矛盾。
+         *
+         * 标题带会动的数字，正文只留明细；分段跑的篇在正文前面缀上「分段 x / y」。
+         */
+        fun pushStreamNotif(index: Int, stage: ExtractStage, think: Int, text: Int, idle: Int = -1) {
+            val chunk = extract?.chunkLabel.orEmpty()
+            val line = extractNotifLine(index, targets.size, stage, think, text, idle)
+            pushNotif(
+                if (chunk.isBlank()) line else "$chunk · $line",
+                extractNotifTitle(ExtractRunner.notifTitle, index, targets.size, think, text),
+            )
+        }
         // S57：S56 在 Realme 上 4/4 复现——点完提取只要切走（哪怕 30 秒），
         // 回来那一秒连接就被系统 abort。提取一开始就抬成前台服务，
         // 让这几分钟里进程一直保持前台优先级。
-        ExtractService.start(appCtx, extractNotifLine(0, targets.size, ExtractStage.PREPARE, 0, 0))
+        ExtractService.start(
+            appCtx,
+            extractNotifLine(0, targets.size, ExtractStage.PREPARE, 0, 0),
+            // S230：起手这一条也带篇数——多篇时「第 1 / 25 篇」比光秃秃的「正在提取」
+            // 能让人一眼确认自己点的是整批还是单篇。
+            extractNotifTitle(TITLE_RUNNING, 0, targets.size, 0, 0),
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -1691,6 +1724,16 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         // 流式节流：IO 线程算时间戳，主线程写 state
         var lastDeltaPush = 0L
         var lastNotifPush = 0L
+        /**
+         * S230：最后一次真正收到数据的墙钟时刻。给通知里的「N 秒无新数据」用。
+         *
+         * 用 AtomicLong 而不是普通 var：写的是 IO 线程（onDelta 回调），读的是主线程
+         * 的兜底节拍，两个线程之间没有别的同步点。这里只需要「大致准」，
+         * 不需要拿锁去争——它只影响一句话要不要显示。
+         */
+        val lastDataAt = java.util.concurrent.atomic.AtomicLong(0L)
+        /** S230：兜底节拍协程，整炉共用一条；收尾时取消。 */
+        var notifTicker: kotlinx.coroutines.Job? = null
         /** 最后一帧的累计字数：整段收齐后强制 flush，补上节流吃掉的尾部。 */
         var lastDeltaSeen: ChatDelta? = null
         /** 每篇递增：让迟到的主线程 post 旧快照失效，不覆盖 flush 后的最终值。 */
@@ -1718,6 +1761,42 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 // 累计账本从 runExtract 里搬进 ExtractTally（S112）：纯数据 + 纯函数才测得了。
                 val nodesDir = KnowledgeStore.nodesDir(ctx)
                 val rawDir = Materials.rawDir(ctx)
+                // S230：通知的兜底节拍。
+                //
+                // 为什么需要：流式帧到来时每 5 秒会推一次通知，但帧**不来**的时候
+                // （模型长思考、网关断线重连、网络被掐住）onDelta 一声不响，
+                // 通知就冻在最后一次推送的那句话上——用户盯着一条几分钟不变的
+                // 「正在提取」，判断不出是还在跑还是已经死了。多篇提取尤其明显：
+                // 单篇时他大概还在盯着面板，多篇时他切走了，只剩通知这一条线索。
+                //
+                // 这条只跟时间走：每 10 秒推一次当前字数，安静超过 15 秒就在正文里
+                // 写「N 秒无新数据」。于是三种状态可分：
+                //   字数在涨        = 正在收；
+                //   字数不动、秒数在涨 = 进程活着，但模型/网络那头停了；
+                //   通知彻底不动     = 进程出事了（这时该看 diag.log）。
+                notifTicker = launch {
+                    while (true) {
+                        delay(NOTIF_TICK_MS)
+                        val r = extract ?: break
+                        // 出错 / 停止中：标题是结论，不能被「第几篇」盖回去。
+                        if (ExtractRunner.notifTitle != TITLE_RUNNING) continue
+                        if (r.finished) break
+                        // 只在「等模型」阶段补：准备与落盘都是几秒钟的事，
+                        // 那会儿新消息很快就来，不需要节拍插嘴。
+                        if (r.stage != ExtractStage.WAIT) continue
+                        val idle = ((System.currentTimeMillis() - lastDataAt.get()) / 1000).toInt()
+                        pushStreamNotif(r.index, r.stage, r.thinkingChars, r.streamChars, idle)
+                        // 只在「安静」时记账。正常输出时每 10 秒一条会把 diag.log 刷满
+                        // （那个文件只留最后 120 行），而真正要事后回答的问题是
+                        // 「那一炉到底卡了多久」——正好是这一条。
+                        if (idle >= NOTIF_QUIET_SEC) {
+                            Diagnostics.append(
+                                "extract 通知节拍：${idle}s 无新数据（第 ${r.index + 1}/${r.total} 篇，" +
+                                    "已收 ${r.streamChars} 字）",
+                            )
+                        }
+                    }
+                }
                 for ((i, m) in targets.withIndex()) {
                     // S140 QA：点停止 = 不再开始下一篇。用标志拦在循环开头，
                     // 不 cancel Job，当前篇才能把已付费的回复收完并落盘。
@@ -1744,9 +1823,11 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         streamText = "",
                         streamPhase = StreamPhase.IDLE,
                         hasThinking = false,
+                        // S230：新的一篇从「没在分段」起算，别把上一篇的段号带过来。
+                        chunkLabel = "",
                         log = (extract?.log ?: emptyList()) + "${clock(it0)} 第 ${i + 1} 篇：${m.name}",
                     )
-                    pushNotif(extractNotifLine(i, targets.size, ExtractStage.PREPARE, 0, 0))
+                    pushStreamNotif(i, ExtractStage.PREPARE, 0, 0)
                     // 新的一篇：两路流清空，别把上一篇的尾巴留在新一篇的面板上。
                     thinkingBuf.clear()
                     textBuf.clear()
@@ -1794,7 +1875,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
 
                     // ── 2. 等模型（最久的一段，也是唯一不可细分的等待） ──
                     extract = extract?.copy(stage = ExtractStage.WAIT)
-                    pushNotif(extractNotifLine(i, targets.size, ExtractStage.WAIT, 0, 0))
+                    pushStreamNotif(i, ExtractStage.WAIT, 0, 0)
                     val sentAt = System.currentTimeMillis()
                     // S192：先决定这篇走哪条路。
                     //
@@ -1810,6 +1891,8 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     // 用户看到的是卡住，不是失败。
                     var onStreamDelta: (ChatDelta) -> Unit = { d ->
                         lastDeltaSeen = d
+                        // S230：记一笔「有数据了」，兜底节拍靠它判断安静了多久。
+                        lastDataAt.set(System.currentTimeMillis())
                         // onDelta 在 IO 线程回调，Compose 的 state 只能主线程写。
                         // attempt 变了 = 网关断线重连、模型从头重发：缓冲必须清空，
                         // 否则用户会看到同一段字出现两遍。
@@ -1850,14 +1933,16 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         }
                         // 通知 5 秒一推：任务在后台、面板收起时也要看得见状态在动。
                         // 不跟着 600ms 刷——通知栏频繁重绘会被系统限流。
+                        //
+                        // S230：篇数与字数挪进**标题**（extractNotifTitle），正文只留明细。
+                        // 折叠状态下只露标题，数字留在正文里等于没显示——这是
+                        // 「多篇时看不出还在不在工作」的直接原因。
                         if (nowMs - lastNotifPush >= 5_000) {
                             lastNotifPush = nowMs
-                            pushNotif(
-                                extractNotifLine(
-                                    i, targets.size, ExtractStage.WAIT,
-                                    d.thinkingChars, d.textChars,
-                                ),
-                            )
+                            // S230：篇数与字数挪进**标题**（extractNotifTitle），正文只留明细。
+                            // 折叠状态下只露标题，数字留在正文里等于没显示——这是
+                            // 「多篇时看不出还在不在工作」的直接原因。
+                            pushStreamNotif(i, ExtractStage.WAIT, d.thinkingChars, d.textChars)
                         }
                     }
                     // 断点必须**在这里**就绑到盘上（S193 修正）：以前只在「整篇」分支里赋值，
@@ -1999,10 +2084,11 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                                         onCheckpoint = saveCkpt,
                                         onChunk = { idx, total ->
                                             extract = extract?.copy(
+                                                chunkLabel = "分段 ${idx + 1} / $total",
                                                 log = (extract?.log ?: emptyList()) +
                                                     "${clock(System.currentTimeMillis())} 开始第 ${idx + 1} / $total 段",
                                             )
-                                            pushNotif("第 ${i + 1} / ${targets.size} 篇 · 分段 ${idx + 1} / $total")
+                                            pushStreamNotif(i, ExtractStage.WAIT, 0, 0)
                                         },
                                         onDelta = onStreamDelta,
                                         shouldStop = { ExtractRunner.stopRequested },
@@ -2152,11 +2238,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                         stage = ExtractStage.APPLY,
                         streamPhase = StreamPhase.WRITING,
                     )
-                    pushNotif(
-                        extractNotifLine(
-                            i, targets.size, ExtractStage.APPLY,
-                            extract?.thinkingChars ?: 0, reply.length,
-                        ),
+                    pushStreamNotif(
+                        i, ExtractStage.APPLY,
+                        extract?.thinkingChars ?: 0, reply.length,
                     )
 
                     // ── 3. 解析 + 合并 + 落盘（内核一次做完，判据也在那边） ──
@@ -2252,6 +2336,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                 fatal = e.message ?: e.javaClass.simpleName
                 runCatching { Diagnostics.append("extract 异常终止：$fatal") }
             } finally {
+                // S230：兜底节拍必须在贴终态通知之前停掉——不然它可能在
+                // 「提取完成」之后又推一条「等模型 · 已收 …」，把结论盖回进行中。
+                notifTicker?.cancel()
                 busy = false
                 // S51：每次提取留一行账。diag.log 是唯一能事后回答
                 // 「这次为什么一条关系都没有」的地方——vivo 屏蔽第三方 logcat。

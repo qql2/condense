@@ -210,6 +210,9 @@ class ExtractService : Service() {
                 .setSmallIcon(R.drawable.ic_stat_extract)
                 .setContentTitle(title)
                 .setContentText(text)
+                // S230：展开后要看得到整行。折叠状态下 contentText 只显示一行、超出直接截断，
+                // 而「思考 1234 字 / 正文 5678 字」这些数字正好在尾部——被截掉就等于没显示。
+                .setStyle(Notification.BigTextStyle().bigText(text))
                 .setContentIntent(open)
                 // 进行中滑不走；终态必须能滑走，不然又是一条永远清不掉的「正在提取」。
                 .setOngoing(ongoing)

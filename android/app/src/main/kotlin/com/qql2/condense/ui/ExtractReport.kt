@@ -255,6 +255,18 @@ fun extractTitle(run: ExtractRun): String = when {
 /**
  * 进行中通知的一行。只报已经发生的事实（第几篇、哪一段、真收到了多少字），
  * 不按时间插值——S35 已经否掉过假进度条。
+ *
+ * ## 为什么篇数搬去了标题（S230）
+ *
+ * 原来这一行是 `第 3 / 25 篇 · 等模型 · 已收 思考 1234 字 / 正文 5678 字`，三十多个字。
+ * 通知**折叠**时（IMPORTANCE_LOW 的通道在不少 ROM 上默认折进「其他通知」）只露标题，
+ * 而标题固定是「正在提取」——于是用户看到的是一条几分钟不变的静态通知，
+ * 判断不出来到底还在跑还是卡死了。这正是「多篇提取看不出在不在工作」的来源。
+ *
+ * 现在：会变的数字搬进 [extractNotifTitle]，这一行只留阶段与字数明细（展开才要细看）。
+ *
+ * @param idleSec 距上次收到数据过了多少秒；负数 = 不显示（刚起或已结束）。
+ * 这个数字是给「卡住」用的：它涨到几十秒还没归零，就是真的没在收东西了。
  */
 fun extractNotifLine(
     index: Int,
@@ -262,15 +274,53 @@ fun extractNotifLine(
     stage: ExtractStage,
     thinkingChars: Int,
     textChars: Int,
+    idleSec: Int = -1,
 ): String = buildString {
-    append("第 ").append((index + 1).coerceAtMost(total.coerceAtLeast(1)))
-        .append(" / ").append(total).append(" 篇 · ").append(stage.label)
+    append(stage.label)
     if (thinkingChars > 0 || textChars > 0) {
         append(" · 已收 ")
         if (thinkingChars > 0) append("思考 ").append(thinkingChars).append(" 字 / ")
         append("正文 ").append(textChars).append(" 字")
     }
+    if (idleSec >= NOTIF_QUIET_SEC) {
+        append(" · ").append(idleSec).append(" 秒无新数据")
+    }
 }
+
+/**
+ * 多久没收到数据才值得在通知里说一句（S230）。
+ *
+ * 阈值不能太小：流式帧之间本来就有几十上百毫秒的空档，正常输出时也会偶尔停一两秒，
+ * 每次都写「2 秒无新数据」等于噪音。十五秒以上一个字没来，才是真值得一看的信号。
+ */
+const val NOTIF_QUIET_SEC = 15
+
+/**
+ * 进行中通知的**标题**（S230）。标题是折叠状态下唯一可见的一行，所以「会动的数字」
+ * 必须放在这里：篇数 + 已收字数，每推一次就变一次。
+ *
+ * 只改「正在提取」这一种：出错（「提取出现问题」）、停止中（「正在停止」）时标题是**结论**，
+ * 往后加数字会把结论冲淡。
+ */
+fun extractNotifTitle(
+    base: String,
+    index: Int,
+    total: Int,
+    thinkingChars: Int,
+    textChars: Int,
+): String {
+    if (base != TITLE_RUNNING) return base
+    val i = (index + 1).coerceAtMost(total.coerceAtLeast(1))
+    val chars = if (textChars > 0) textChars else thinkingChars
+    return buildString {
+        append(TITLE_RUNNING).append(' ').append(i).append('/').append(total)
+        if (chars > 0) append(" · ").append(chars).append(" 字")
+    }
+}
+
+/** 「正在提取」这个字面量出现在三处（初值、标题判断、面板），抽出来免得改一处漏两处。 */
+const val TITLE_RUNNING = "正在提取"
+
 
 /** 终态通知的标题 + 正文。返回 Pair 而不是两处各拼一次，免得标题和正文说反。 */
 fun extractFinishNotice(run: ExtractRun): Pair<String, String> = when {
