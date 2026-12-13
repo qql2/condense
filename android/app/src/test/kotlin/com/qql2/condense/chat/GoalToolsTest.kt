@@ -419,4 +419,40 @@ class GoalToolsTest {
         val out = AgentTools.runRead("alias.list", mapOf("full" to "1"), nodes)!!
         assertTrue("分母只数有标题的（实际：$out）", out.contains("1/2 个节点有别名"))
     }
+    /* ─────────── S239：目标卡（goal.manage） ─────────── */
+
+    @Test
+    fun `goal_manage 报当前目标并说明卡已摆到对话里`() {
+        val c = ctx(
+            listOf(
+                goal("g1", "QA目标", mapOf("甲" to listOf("甲-s1"))),
+                goal("g2", "别的目标", emptyMap()),
+            ),
+            "g1",
+        )
+        val out = AgentTools.runRead("goal.manage", emptyMap(), emptyList(), c)!!
+        assertTrue("要说清当前是哪个（实际：$out）", out.contains("当前 = 「QA目标」"))
+        assertTrue("要告诉模型卡已经在会话里（实际：$out）", out.contains("管理卡"))
+        assertTrue("要给出继续推进的工具（实际：$out）", out.contains("goal.candidates"))
+        // 卡在屏幕上，正文再抄一遍清单就是纯烧上下文（S239 的口径）
+        assertTrue("不该把别的目标抄进结果（实际：$out）", !out.contains("别的目标"))
+    }
+
+    @Test
+    fun `goal_manage 空库时让用户在卡上新建_不许自己编目标名`() {
+        val out = AgentTools.runRead("goal.manage", emptyMap(), emptyList(), ctx(emptyList(), null))!!
+        assertTrue("要引导到卡上新建（实际：$out）", out.contains("在卡上新建"))
+        assertTrue("要拦住「已创建」的假汇报（实际：$out）", out.contains("不要自己编"))
+    }
+
+    @Test
+    fun `goal_manage 拿不到 goals_json 也承认卡照常显示`() {
+        val out = AgentTools.runRead("goal.manage", emptyMap(), emptyList(), null)!!
+        assertTrue("要说清卡还在（实际：$out）", out.contains("管理卡照常展示"))
+    }
+
+    @Test
+    fun `工具条上 goal_manage 的摘要说得是「打开卡」`() {
+        assertEquals("打开目标管理卡", AgentTools.summarize("goal.manage", emptyMap()))
+    }
 }

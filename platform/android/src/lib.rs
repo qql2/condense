@@ -998,6 +998,21 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 jstr(&new)
             ))
         }
+        "goal_set_active" => {
+            // 切「当前目标」（S239）。逻辑在 core（goals::set_active_at）。
+            // 空 id = 回到「全部」。
+            //
+            // **存在的理由**：UI 里点切换原来只写手机本地偏好，`goals.json.active`
+            // 一直停在新建时那个——Agent 与用户认的不是同一个目标。对话式管理目标
+            // 靠的就是这个字段，两份状态必须先对齐。
+            let root = session_root(dir);
+            let id = str_arg("id").unwrap_or_default();
+            let active = condense::goals::set_active_at(&root.join("goals.json"), &id)?;
+            Ok(match active {
+                Some(a) => format!("{{\"ok\":true,\"active\":{}}}", jstr(&a)),
+                None => "{\"ok\":true,\"active\":null}".to_string(),
+            })
+        }
         "proposals_list" => {
             // 质检台：读 <库根>/proposals.json（AI 比对报告）。没有文件 = 空提案，不是错误。
             let root = session_root(dir);

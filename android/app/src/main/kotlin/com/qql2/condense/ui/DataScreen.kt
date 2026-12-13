@@ -180,13 +180,11 @@ fun DataScreen(
     goals: com.qql2.condense.data.GoalsFile = com.qql2.condense.data.GoalsFile.EMPTY,
     /** 当前生效的目标 id（null = 不限目标）。与复习页是同一个偏好。 */
     currentGoalId: String? = null,
-    onSwitchGoal: (String?) -> Unit = {},
-    /** 新建目标：传名字。调用方写完 goals.json 后 reload。 */
-    onCreateGoal: (String) -> Unit = {},
-    /** 目标改名（S84）：(目标 id, 新名字)。只改名字，没有级联。 */
-    onRenameGoal: (String, String) -> Unit = { _, _ -> },
-    /** 删除目标：传 id。**不可撤销**，界面先确认。 */
-    onDeleteGoal: (String) -> Unit = {},
+    /**
+     * 管理目标（S239）：**不再弹面板**，跳去 Agent 让 AI 摆目标卡。
+     * 新建 / 改名 / 删除 / 切换都在那张卡上点，这一页只做入口与当前状态。
+     */
+    onManageGoals: () -> Unit = {},
     /** 手别（S119）：只影响界面镜像与底部拇指区的主次侧。 */
     handedness: Handedness = Handedness.DEFAULT,
     /** 切换手别：右手 ↔ 左手。写在本机偏好里，不同步。 */
@@ -212,7 +210,6 @@ fun DataScreen(
     var renameErr by remember { mutableStateOf<String?>(null) }
     var newName by remember { mutableStateOf("") }
     var newErr by remember { mutableStateOf<String?>(null) }
-    var pickGoal by remember { mutableStateOf(false) }
     // 模型配置（S62）：从数据页也能配 Key
     var showModel by remember { mutableStateOf(false) }
     // 设置抽屉（S70）：所有配置项都收在这里
@@ -552,14 +549,14 @@ fun DataScreen(
         // 里没有 goals.json，于是「建目标」的入口跟着一起消失了。用户换库之后
         // 无论怎么翻都找不到建目标和切目标的地方：入口被「还没有目标」这个状态本身藏起来了。
         //
-        // 现在的分工：这里只做「入口 + 当前状态」，切换/新建/删除全在 GoalsSheet 里，
-        // 与复习页共用同一份实现。
+        // 分工（S239）：这里只做「入口 + 当前状态」。切换/新建/改名/删除都在
+        // Agent 的目标卡上——那张卡由 AI 调 goal.manage 摆出来，别无第二处入口。
         run {
             val cur = goals.goals.firstOrNull { it.id == currentGoalId }
             // 整块可点 = M3 Card(onClick=)：点击语义、状态层、圆角裁剪都由规范给，
             // 不再是「Card 里套 Row + 手写 clickable」（涟漪会溢出卡片圆角）。
             Card(
-                onClick = { pickGoal = true },
+                onClick = onManageGoals,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.screen, vertical = Sp.xs),
                 shape = Rd.card,
                 colors = CardDefaults.cardColors(containerColor = Surface2.card()),
@@ -596,25 +593,11 @@ fun DataScreen(
                     Text(
                         // 空的时候直接写「新建」，不写「管理」——
                         // 用户此刻要的是从零建一个，不是去管理一组不存在的东西
-                        if (goals.goals.isEmpty()) "新建" else "切换 / 新建",
+                        if (goals.goals.isEmpty()) "新建" else "管理",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-            }
-            if (pickGoal) {
-                GoalsSheet(
-                    goals = goals.goals,
-                    // 细粒度起草要读正文（S158）：这个入口也要传，否则只有脑图那个入口能细到条目
-                    nodes = snapshot?.nodes.orEmpty(),
-                    currentGoalId = currentGoalId,
-                    onSwitch = onSwitchGoal,
-                    onCreate = onCreateGoal,
-                    onRename = onRenameGoal,
-                    onDelete = onDeleteGoal,
-                    onReload = onReload,
-                    onDismiss = { pickGoal = false },
-                )
             }
         }
 

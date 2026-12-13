@@ -1084,7 +1084,7 @@ internal fun GoalsSheet(
  *  - 改名 / 删除收进 ⋯ 菜单，误触代价从「删了」降到「点开一个菜单」。
  */
 @Composable
-private fun GoalRow(
+internal fun GoalRow(
     label: String,
     detail: String?,
     selected: Boolean,

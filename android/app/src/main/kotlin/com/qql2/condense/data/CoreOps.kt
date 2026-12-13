@@ -796,6 +796,24 @@ object CoreOps {
         return r.old to r.title
     }
 
+    /**
+     * 切「当前目标」（S239）：`goals.json.active`，Agent 与复习/知识库页共用这一份。
+     *
+     * `null` = 回到「全部」。**幂等**：已经是它就不写盘。
+     *
+     * 以前这个字段只在新建目标时被内核改写，而界面切换只写手机本地偏好
+     * （`AppPrefs.reviewGoal`）——于是用户切到 A，Agent 还在按 B 干活。
+     * 对话里的目标卡要能「点哪行就是哪行」，两边必须先对齐。
+     */
+    fun setGoalActive(dir: File, id: String?): String? {
+        val args = "{\"id\":\"${esc(id.orEmpty())}\"}"
+        val raw = call(dir, "goal_set_active", args, "切换目标")
+        return decode<GoalActive>(raw, "切换目标").active
+    }
+
+    @Serializable
+    private data class GoalActive(val ok: Boolean = false, val active: String? = null)
+
     @Serializable
     private data class SessionsReply(val sessions: List<SessionMeta> = emptyList())
 

@@ -42,6 +42,7 @@ object AgentTools {
         "graph.lint",
         "graph.audit",
         "graph.edges",
+        "goal.manage",
         "goal.list",
         "goal.candidates",
         "goal.items",
@@ -156,6 +157,8 @@ object AgentTools {
 - graph.edges() 全库关系清单（from/type/to/noteId/说明），纠类型先用它
 - goal.list() 当前学习目标覆盖了哪些节点（动目标之前先看边界）
 - goal.items(title) 某节点的条目清单：每条陈述 / 关系一行，带 id 与「在不在目标里」
+- goal.manage() **把目标管理卡摆到对话里**（切换 / 新建 / 改名 / 删除 / 继续补，用户直接点）。
+  用户说「管理目标 / 换个目标 / 建一个目标」就先调它，不要让他去别处找面板
 - goal.candidates(full=1) 当前目标还差哪些节点没纳入。不带 full 只给数量；
   带 full=1 给**标题清单**（* = 目标建立后新摄入；标题 · 连接数）
 - alias.list(full=1) 别名覆盖：多少个节点有别名、哪些还没有。不带 full 只给数量
@@ -236,6 +239,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                 goal,
                 args["full"]?.let { it == "1" || it.equals("true", true) } == true,
             )
+            "goal.manage" -> goalManage(goal)
             "goal.items" -> args["title"]?.let { goalItems(goal, nodes, it) }
             "alias.list" -> aliasList(
                 nodes,
@@ -334,8 +338,10 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
      * 60 这一个上限是给上千节点的大目标兜底，超了只报数字。
      */
     private fun goalList(goal: GoalCtx?): String {
-        val ctx = goal ?: return "拿不到 goals.json（这一路读不了目标），先让用户在目标面板确认库还在。"
-        if (ctx.goals.goals.isEmpty()) return "这个库还没有学习目标。要建的话让用户去「目标面板 → 新建目标」。"
+        val ctx = goal ?: return "拿不到 goals.json（这一路读不了目标），先让用户确认库还在。"
+        if (ctx.goals.goals.isEmpty()) {
+            return "这个库还没有学习目标。要建就调 goal.manage 把管理卡摆出来，让用户在卡上新建。"
+        }
         val sb = StringBuilder()
         sb.append("学习目标（共 ${ctx.goals.goals.size} 个）：\n")
         ctx.goals.goals.forEach { g ->
@@ -377,6 +383,36 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
             sb.append("\n这些是用户明确不要的：不要建议把它们加回来，除非用户这一轮点名要加。")
         }
         return sb.toString().trimEnd()
+    }
+
+    /**
+     * 「目标管理卡」（S239）：对话里那张可点的卡，就是原来那块独立面板。
+     *
+     * 工具本身**只读**：卡上的切换 / 新建 / 改名 / 删除由界面直接落盘（都只是目标这一层
+     * 的配置，不碰节点内容）；补齐 / 移出仍然走 `goal.batch` / `goal.items.*` 的提案。
+     *
+     * 返回给模型的只有「几个、当前是哪个、卡已经摆出来」——**不抄清单**：
+     * 清单已经在用户屏幕上，再抄一遍只会把这一轮的上下文烧掉。
+     */
+    private fun goalManage(goal: GoalCtx?): String {
+        val ctx = goal
+            ?: return "拿不到 goals.json（这一路读不了目标）。管理卡照常展示给用户了，" +
+                "卡上的切换 / 新建不依赖这一路。"
+        val all = ctx.goals.goals
+        val cur = currentGoal(ctx)
+        if (all.isEmpty()) {
+            return "这个库还没有学习目标。管理卡已经展示给用户，可以直接在卡上新建——" +
+                "不要自己编一个目标名去建，也不要说「已创建」。"
+        }
+        return buildString {
+            append("学习目标（共 ").append(all.size).append(" 个")
+            append(cur?.let { "，当前 = 「${it.title}」" } ?: "，当前没有激活的")
+            append("）。\n")
+            append("管理卡已经摆在对话里：切换 / 新建 / 改名 / 删除都能在卡上点，")
+            append("**不要把这些目标抄进正文**，也别只回一句「请去面板」。\n")
+            append("接着推进就用工具：goal.candidates(full=1) 看还差哪些节点、goal.batch 补进去；")
+            append("条目级用 goal.items(title) 读、goal.items.add / drop 提。")
+        }
     }
 
     /**
@@ -1782,6 +1818,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
         "edge.remove" -> "删关系"
         "edge.edit" -> "改关系"
         "memory.remember" -> "记一条约定"
+        "goal.manage" -> "打开目标管理卡"
         "goal.list" -> "看目标覆盖了什么"
         "goal.candidates" -> if (args["full"]?.let { it == "1" || it.equals("true", true) } == true) {
             "读候选清单"

@@ -852,6 +852,36 @@ pub fn rename_goal_at(
     Ok((old, new_title.to_string()))
 }
 
+/// 切换「当前目标」（S239）。`id` 为空 = 取消激活（回到「全部」）。
+///
+/// **为什么需要它**：`goals.json.active` 原来只在新建目标时被改写，而 UI 里点「切换」
+/// 只写手机本地偏好（`review_goal`）。于是 Agent 认的当前目标与用户看到的那一个
+/// 可以是两个不同的目标——同一句话「补齐目标」，人以为在补 A，AI 补的是 B。
+/// 对话式管理目标必须先把这两份状态对齐，否则卡片上一切到底。
+///
+/// 幂等：已经是这个 id 就不写盘、不记 log。
+pub fn set_active_at(goals_path: &std::path::Path, id: &str) -> Result<Option<String>, String> {
+    let mut gf = load_at(goals_path);
+    let want = if id.trim().is_empty() { None } else { Some(id.trim()) };
+    if let Some(w) = want {
+        if gf.goals.iter().all(|g| g.id != w) {
+            return Err("没有这个目标".into());
+        }
+    }
+    if gf.active.as_deref() == want {
+        return Ok(gf.active.clone());
+    }
+    gf.active = want.map(|s| s.to_string());
+    // 只在目标自己的 log 里记一笔：切到「全部」没有归属目标，不写。
+    if let Some(w) = want {
+        if let Some(g) = gf.find_mut(w) {
+            g.log.push(stamp_log("设为当前目标"));
+        }
+    }
+    save_at(goals_path, &gf)?;
+    Ok(gf.active.clone())
+}
+
 /// AI 维护**已有目标**时给模型的上下文（S85）：目标已覆盖什么、还有哪些候选没进目标。
 ///
 /// 候选按「目标建立之后新增」优先、再按连接数降序——知识库随时摄入新知识，
@@ -1409,6 +1439,49 @@ mod save_goal_tests {
         assert_eq!(g.log.iter().filter(|l| l.what.contains("改名")).count(), 2);
         // 中间名让出来之后可以再用（唯一性只针对现存目标）
         assert!(rename_goal_at(&p, "g1", "中间名").is_ok());
+    }
+
+    /* ────────────────── S239：切换当前目标 ────────────────── */
+
+    #[test]
+    fn 切当前目标写进active_再读回就是它() {
+        let p = tmp("active-switch");
+        let before = seed_goals(&p); // 种子里 active = g0
+        let id = set_active_at(&p, "g1").unwrap();
+        assert_eq!(id.as_deref(), Some("g1"));
+        let back = load_at(&p);
+        assert_eq!(back.active.as_deref(), Some("g1"), "Agent 读的是 active，必须真写盘");
+        assert!(back.goals[1].log.last().unwrap().what.contains("当前目标"));
+        assert_eq!(back.goals[0].items, before.goals[0].items, "切目标不能动条目");
+        assert_eq!(back.goals[1].items, before.goals[1].items);
+    }
+
+    #[test]
+    fn 切成已经是当前的那个是无操作_不写盘() {
+        let p = tmp("active-noop");
+        seed_goals(&p);
+        let before = fs::read(&p).unwrap();
+        assert_eq!(set_active_at(&p, "g0").unwrap().as_deref(), Some("g0"));
+        assert_eq!(fs::read(&p).unwrap(), before, "同一个 id 不该重写文件");
+        assert_eq!(load_at(&p).goals[0].log.len(), 1, "也不该多一条假 log");
+    }
+
+    #[test]
+    fn 空串表示回到全部_active清空() {
+        let p = tmp("active-clear");
+        seed_goals(&p);
+        assert_eq!(set_active_at(&p, "  ").unwrap(), None);
+        assert_eq!(load_at(&p).active, None);
+        assert_eq!(load_at(&p).goals[0].log.len(), 1, "「全部」没有归属目标，不写 log");
+    }
+
+    #[test]
+    fn 切到不存在的目标被拒_文件逐字节不变() {
+        let p = tmp("active-reject");
+        seed_goals(&p);
+        let before = fs::read(&p).unwrap();
+        assert!(set_active_at(&p, "g999").is_err());
+        assert_eq!(fs::read(&p).unwrap(), before);
     }
 
     /* ────────────────── S85：已有目标的 AI 维护 ────────────────── */

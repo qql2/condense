@@ -150,6 +150,18 @@ fun AgentScreen(
     onPrefillSent: () -> Unit = {},
     /** 「对话」Tab 里点某段节点记录 → 去脑图看那个节点（S173）。默认什么都不做。 */
     onOpenNodeChat: (String) -> Unit = {},
+    /**
+     * 目标卡（S239）：AI 调 `goal.manage` 时，这一轮就摆一张目标管理卡。
+     *
+     * 数据与动作都由持有方传（`MainActivity` 的 goals 快照 + 那四个已经存在的 lambda），
+     * 不在这里读盘：AGENT 页住 Pager 里，切页会被回收，卡不该自己养一份目标状态。
+     */
+    goals: List<com.qql2.condense.data.Goal> = emptyList(),
+    currentGoalId: String? = null,
+    onSwitchGoal: (String?) -> Unit = {},
+    onCreateGoal: (String) -> Unit = {},
+    onRenameGoal: (String, String) -> Unit = { _, _ -> },
+    onDeleteGoal: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -696,46 +708,65 @@ fun AgentScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     itemsIndexed(turns, key = { _, t -> t.id }) { slot, t ->
-                        AgentBubble(
-                            turn = t,
-                            // 引用标识用**回合序号**：它在一次会话里唯一，且在
-                            // 「存盘 → 重新读回」后仍然对应同一条（顺序不变）。
-                            // 不用内存 id（读回时会重编）；也不用文本哈希
-                            // （这段对话里三句一模一样的「删除这个节点。」会串成一条）。
-                            slot = slot,
-                            // 「第几条」按用户消息编号（不含 AI 回合）：引用标签要能对上
-                            // 人话里的「我第三条说的」，而不是数组下标。
-                            ordinal = userOrdinal[t.id] ?: 0,
-                            onConfirm = { idx, sel -> confirm(t.id, idx, sel) },
-                            onSkip = { idx -> skip(t.id, idx) },
-                            onConfirmAll = { confirmAll(t.id) },
-                            onToggleQuote = { q ->
-                                QuoteBasket.toggle(q)
-                                Haptics.segmentTick(view)
-                                // 不额外弹提示：引用条就在输入框上方，
-                                // 它出现/消失本身就是回执，再说一句只会挡住输入。
-                            },
-                            onCopy = { text ->
-                                clipboard.setText(AnnotatedString(text))
-                                Haptics.confirm(view)
-                            },
-                            expanded = actionsFor == t.id,
-                            onToggleExpand = {
-                                actionsFor = if (actionsFor == t.id) null else t.id
-                            },
-                            onDone = { actionsFor = null },
-                            // ── 多选导出（S173）──
-                            // 长按进多选；多选态下单击 = 勾选/取消，不再展开操作条。
-                            selectionActive = selection.active,
-                            selected = t.id in selection.selected,
-                            onLongPress = { actionsFor = null; selection.start(t.id) },
-                            onToggleSelect = { selection.toggle(t.id) },
-                            // 「选字」是显式开关：那一条才挂 SelectionContainer，长按还给系统
-                            selectText = selectTextId == t.id,
-                            onSelectText = {
-                                selectTextId = if (selectTextId == t.id) null else t.id
-                            },
-                        )
+                        Column(Modifier.fillMaxWidth()) {
+                            AgentBubble(
+                                turn = t,
+                                // 引用标识用**回合序号**：它在一次会话里唯一，且在
+                                // 「存盘 → 重新读回」后仍然对应同一条（顺序不变）。
+                                // 不用内存 id（读回时会重编）；也不用文本哈希
+                                // （这段对话里三句一模一样的「删除这个节点。」会串成一条）。
+                                slot = slot,
+                                // 「第几条」按用户消息编号（不含 AI 回合）：引用标签要能对上
+                                // 人话里的「我第三条说的」，而不是数组下标。
+                                ordinal = userOrdinal[t.id] ?: 0,
+                                onConfirm = { idx, sel -> confirm(t.id, idx, sel) },
+                                onSkip = { idx -> skip(t.id, idx) },
+                                onConfirmAll = { confirmAll(t.id) },
+                                onToggleQuote = { q ->
+                                    QuoteBasket.toggle(q)
+                                    Haptics.segmentTick(view)
+                                    // 不额外弹提示：引用条就在输入框上方，
+                                    // 它出现/消失本身就是回执，再说一句只会挡住输入。
+                                },
+                                onCopy = { text ->
+                                    clipboard.setText(AnnotatedString(text))
+                                    Haptics.confirm(view)
+                                },
+                                expanded = actionsFor == t.id,
+                                onToggleExpand = {
+                                    actionsFor = if (actionsFor == t.id) null else t.id
+                                },
+                                onDone = { actionsFor = null },
+                                // ── 多选导出（S173）──
+                                // 长按进多选；多选态下单击 = 勾选/取消，不再展开操作条。
+                                selectionActive = selection.active,
+                                selected = t.id in selection.selected,
+                                onLongPress = { actionsFor = null; selection.start(t.id) },
+                                onToggleSelect = { selection.toggle(t.id) },
+                                // 「选字」是显式开关：那一条才挂 SelectionContainer，长按还给系统
+                                selectText = selectTextId == t.id,
+                                onSelectText = {
+                                    selectTextId = if (selectTextId == t.id) null else t.id
+                                },
+                                // 目标卡（S239）：**由 AI 的工具调用触发**，不是页面上的按钮。
+                                // 放在正文与提案卡之间——提案卡可能几百行，排它后面就等于藏起来。
+                                toolCard = {
+                                    if (t.role == "agent" &&
+                                        t.steps.any { it.name == "goal.manage" }
+                                    ) {
+                                        Spacer(Modifier.height(8.dp))
+                                        GoalManageCard(
+                                            goals = goals,
+                                            currentGoalId = currentGoalId,
+                                            onSwitch = onSwitchGoal,
+                                            onCreate = onCreateGoal,
+                                            onRename = onRenameGoal,
+                                            onDelete = onDeleteGoal,
+                                        )
+                                    }
+                                },
+                            )
+                        }
                     }
                     if (busy) {
                         item { LiveStreamCard(stream.state, note = AgentChat.liveStep.value) }
@@ -917,6 +948,14 @@ private fun AgentBubble(
     /** 这一条是否处于「选字」模式：只有这时才把长按还给系统选择器。 */
     selectText: Boolean = false,
     onSelectText: () -> Unit = {},
+    /**
+     * 工具卡插槽（S239）：AI 调了某个「有自己长相」的工具（目前只有 `goal.manage`），
+     * 就在**正文之后、提案卡之前**放一张。
+     *
+     * 为什么必须夹在中间：曾挂在气泡之后，结果一张 196 行的 goal.batch 提案卡把它顶到
+     * 屏幕外几千像素，用户看到的是「AI 说卡出来了，但屏幕上没有卡」。
+     */
+    toolCard: @Composable () -> Unit = {},
 ) {
     // 单击展开、长按进入多选（S173）。
     //
@@ -1024,6 +1063,8 @@ private fun AgentBubble(
                 )
             }
         }
+        // 工具卡（S239）：正文说完「目标在这」，卡就紧接着出现。
+        toolCard()
         // 批量执行：一轮 3~4 条同类改动时，逐条点是纯粹的机械劳动。
         // 但它是"一次性放开 N 道确认门"，所以必须两下确认，且按钮上写清数量。
         val waiting = turn.pendings.count { it.state == PendingState.WAITING }
@@ -1386,14 +1427,13 @@ internal fun PendingCard(
                     ActionPill(text = "跳过", onClick = onSkip)
                 }
                 if (batch) {
-                    // 细到条目只有面板能做（要逐批读正文挑陈述）。这里留一个入口，
-                    // 不在卡片里再长一套：同一条路上两种粒度，UI 不该分叉两次。
-                    TextButton(
-                        onClick = { GoalPanel.open(maintain = true) },
-                        contentPadding = PaddingValues(0.dp),
-                    ) {
-                        Text("要细到每条陈述？去目标面板挑", style = Ty.caption())
-                    }
+                    // 细到条目也走对话（S239）：面板没了，跟 AI 说一句就行，
+                    // 它会用 goal.items(title) 读条目 id、再提 goal.items.add。
+                    Text(
+                        "要细到每条陈述？补一句「细到陈述，逐条挑」再发一次。",
+                        style = Ty.caption(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

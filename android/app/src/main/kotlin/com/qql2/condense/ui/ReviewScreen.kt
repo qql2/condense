@@ -150,14 +150,11 @@ fun ReviewScreen(
     /** 当前目标 id（null = 全部）。**由上层持有**：数据页也能切，两处必须是同一份状态。 */
     goalId: String? = null,
     onSwitchGoal: (String?) -> Unit = {},
-    /** 新建目标（S66）：复习页是目标最有用地方，入口就放在胶囊行末尾。失败抛异常。 */
-    onCreateGoal: (String) -> Unit = {},
-    /** 目标改名（S84）：(目标 id, 新名字)。只改名字，没有级联。 */
-    onRenameGoal: (String, String) -> Unit = { _, _ -> },
-    /** 删除目标。不可撤销，只删这层计划。 */
-    onDeleteGoal: (String) -> Unit = {},
-    /** 重新读库（AI 起草完目标要刷新快照里的 goals） */
-    onReload: () -> Unit = {},
+    /**
+     * 管理目标（S239）：胶囊行末尾那颗「新建」不再弹面板，而是跳去 Agent
+     * 让 AI 摆目标卡（新建 / 改名 / 删除 / 切换都在卡上）。
+     */
+    onManageGoals: () -> Unit = {},
     /**
      * 复习时就地改某条的目标归属（S75）：(节点标题, 条目 id, 档位)，0 = 移出。
      * 返回内核给的人话。
@@ -393,10 +390,7 @@ fun ReviewScreen(
             goals = goals.goals,
             activeGoal = activeGoal,
             onSelectGoal = { id -> onSwitchGoal(id) },
-            onCreateGoal = onCreateGoal,
-            onRenameGoal = onRenameGoal,
-            onDeleteGoal = onDeleteGoal,
-            onReload = onReload,
+            onManageGoals = onManageGoals,
             order = order,
             onOrder = { o ->
                 Haptics.segmentTick(view)
@@ -616,10 +610,7 @@ private fun QueuePage(
     goals: List<Goal>,
     activeGoal: Goal?,
     onSelectGoal: (String?) -> Unit,
-    onCreateGoal: (String) -> Unit,
-    onRenameGoal: (String, String) -> Unit,
-    onDeleteGoal: (String) -> Unit,
-    onReload: () -> Unit = {},
+    onManageGoals: () -> Unit = {},
     /** 当前排序口径（S117）。 */
     order: ReviewOrder = ReviewOrder.DUE,
     onOrder: (ReviewOrder) -> Unit = {},
@@ -628,9 +619,6 @@ private fun QueuePage(
     // 进场窗口（S29）：这段时间内的条目按序号错开，之后划进来的一律直接出现。
     // 窗口 = 最后一条的延迟 + 一档淡入（6×20 + 120 = 240ms）。
     var settled by remember { mutableStateOf(false) }
-    // 目标管理抽屉（S119 跟着胶囊下沉）：状态提到函数级，
-    // 因为触发它的胶囊现在在底部拇指区、而抽屉本身是浮层，两边不在同一个 run 块里了。
-    var showGoals by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(Motion.STAGGER_SETTLE_MS.toLong())
         settled = true
@@ -814,7 +802,8 @@ private fun QueuePage(
                 }
                 // 文案固定写「新建」，不随状态变：只有一枚「＋」时，
                 // 用户得先猜它是「新建」还是「更多」——而这一枚恰恰是唯一的功能入口。
-                GoalChip("新建", selected = false, leadingIcon = Icons.Default.Add) { showGoals = true }
+                // S239：不再弹面板——这一枚只是「去 Agent，让 AI 把目标卡摆出来」。
+                GoalChip("新建", selected = false, leadingIcon = Icons.Default.Add) { onManageGoals() }
                 // S132：排序口径比「开始」次要，沿弧线抬到上面这一行；
                 // 主行只留主操作，它才落得到拇指弧的最低点。
                 Spacer(Modifier.width(6.dp))
@@ -831,18 +820,6 @@ private fun QueuePage(
             }
         }
 
-        if (showGoals) {
-            GoalsSheet(
-                goals = goals,
-                currentGoalId = activeGoal?.id,
-                onSwitch = onSelectGoal,
-                onCreate = onCreateGoal,
-                onRename = onRenameGoal,
-                onDelete = onDeleteGoal,
-                onReload = onReload,
-                onDismiss = { showGoals = false },
-            )
-        }
     }
 }
 

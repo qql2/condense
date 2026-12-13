@@ -119,7 +119,6 @@ import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.ExtractRunner
 import com.qql2.condense.ui.GoalsSheet
-import com.qql2.condense.ui.GoalPanel
 import com.qql2.condense.ui.HapticsLab
 import com.qql2.condense.ui.LoadingBlock
 import com.qql2.condense.ui.NodeSheet
@@ -558,6 +557,26 @@ private fun AppRoot(
     var brainSheetOpen by remember { mutableStateOf(false) }
     val brainIndex = visibleScreens.indexOf(Screen.BRAIN)
     val pagerScrollEnabled = !(brainSheetOpen && pager.currentPage == brainIndex)
+    /**
+     * 「管理目标」只剩对话这一条路（S239）：脑图 / 知识库 / 复习页的入口都只是
+     * 「跳到 Agent，让它把目标卡摆出来」。
+     *
+     * 为什么带 autoSend：停在「输入框里有一句话，请再按发送」等于这个入口点了没反应。
+     * 为什么关掉 autoAlias：那是「一键补别名」的写盘豁免，不能顺着交接漏给目标管理。
+     */
+    val askManageGoals: () -> Unit = {
+        // 只摆卡，别顺手补节点：真机第一次跑，模型看完目标就去数候选，
+        // 120 秒内甩出一张 196 个节点的 goal.batch——用户点「管理目标」要的是那张卡，
+        // 不是一张要逐行取消的大提案。
+        agentPrefill = "帮我管理学习目标：只调 goal.manage 把目标卡摆出来，" +
+            "切换 / 新建 / 改名 / 删除都在卡上。先别动节点，我选完再说。"
+        agentPrefillSend = true
+        agentPrefillAutoAlias = false
+        agentPrefillSeq++
+        scope.launch {
+            pager.animateScrollToPage(visibleScreens.indexOf(Screen.AGENT).coerceAtLeast(0))
+        }
+    }
     // 点胶囊 / 底部导航 / 代码里改 screen → 滚到对应页。
     //
     // **跨多页用跳，不用滚**（S182）。原来一律 animateScrollToPage：
@@ -699,6 +718,10 @@ private fun AppRoot(
     val switchGoal: (String?) -> Unit = { id ->
         AppPrefs.setReviewGoal(context, id)
         goalId = id
+        // S239：Agent 认的「当前目标」是 goals.json 的 active，不是这个本地偏好。
+        // 只写偏好会留下「用户切到 A、AI 还在按 B 补」的分叉——对话里那张目标卡
+        // 点哪行就是哪行，靠的就是这里把两份状态一起写。
+        runCatching { CoreOps.setGoalActive(KnowledgeStore.nodesDir(context), id) }
     }
 
     // 同步执行：读-改-写一份几十 KB 的 goals.json，为它开协程反而拿不到异常
@@ -744,8 +767,8 @@ private fun AppRoot(
 
     var migrateMsg by remember { mutableStateOf<String?>(null) }
     var showConflicts by remember { mutableStateOf(false) }
-    // 目标管理抽屉（S77）：脑图左上角目标胶囊 → 「管理…」
-    var showGoals by remember { mutableStateOf(false) }
+    // S239：目标面板**不再单独出现**——管理目标只有「跳 Agent、让 AI 把卡摆出来」这一条路。
+    // 三个页面的入口都指向 askManageGoals，这里不再有 showGoals 这个开关。
 
     /* ── 退出前确认（S33） ── */
     //
@@ -918,7 +941,7 @@ private fun AppRoot(
                             // 入口就得在图上。切换逻辑与复习页/知识库页共用 switchGoal 这一份。
                             goals = snapshot?.goals?.goals.orEmpty(),
                             onSelectGoal = switchGoal,
-                            onManageGoals = { showGoals = true },
+                            onManageGoals = askManageGoals,
                             startCenter = AppPrefs.lastCenter(context),
                             onCenterChange = { title ->
                                 AppPrefs.setLastCenter(context, title)
@@ -1065,23 +1088,6 @@ private fun AppRoot(
                                 reload = { reload() },
                             ),
                         )
-                        // 目标管理（S77）：脑图胶囊里「管理…」指向这里。
-                        // 与复习页、知识库页弹的是同一份 GoalsSheet——新建/删除/AI 起草
-                        // 只有一处实现，第三个入口不该长出第二套。
-                        if (showGoals) {
-                            GoalsSheet(
-                                goals = s.goals.goals,
-                                // 细粒度起草要读正文（S158）；粗起草只认标题
-                                nodes = s.nodes,
-                                currentGoalId = goalId,
-                                onSwitch = switchGoal,
-                                onCreate = createGoal,
-                                onRename = renameGoal,
-                                onDelete = deleteGoal,
-                                onReload = { reload() },
-                                onDismiss = { showGoals = false },
-                            )
-                        }
                     }
                 }
                 Screen.REVIEW -> {
@@ -1104,10 +1110,7 @@ private fun AppRoot(
                         goals = s.goals,
                         goalId = goalId,
                         onSwitchGoal = switchGoal,
-                        onCreateGoal = createGoal,
-                        onRenameGoal = renameGoal,
-                        onDeleteGoal = deleteGoal,
-                        onReload = ::reload,
+                        onManageGoals = askManageGoals,
                         // 复习时就地改目标归属（S75）：写盘但**不在这里重扫**——
                         // 重扫会让队列重算、手里的卡可能当场消失。复习页自己先记本地账，
                         // 会话结束（onSessionEnd）才 reload。
@@ -1162,10 +1165,7 @@ private fun AppRoot(
                     },
                     goals = snapshot?.goals ?: com.qql2.condense.data.GoalsFile.EMPTY,
                     currentGoalId = goalId,
-                    onSwitchGoal = switchGoal,
-                    onCreateGoal = createGoal,
-                    onRenameGoal = renameGoal,
-                    onDeleteGoal = deleteGoal,
+                    onManageGoals = askManageGoals,
                     onSwitchLibrary = { dir ->
                         // 换库前把正在跑的提取停掉：那一炉读的是**旧库**的原材料，
                         // 结果会写进新库，是「串库」——比停掉糟得多。
@@ -1237,6 +1237,15 @@ private fun AppRoot(
                         brainOpenChat = title
                         screen = Screen.BRAIN
                     },
+                    // 目标卡（S239）：AI 调 goal.manage 时，在对话里摆一张可点的目标卡。
+                    // 数据就是这一份快照 + 复习页选中的那个 id；动作复用上面那四个 lambda——
+                    // 和原来的面板是同一份实现，所以卡上做的事和面板里点一下完全等价。
+                    goals = snapshot?.goals?.goals.orEmpty(),
+                    currentGoalId = goalId,
+                    onSwitchGoal = switchGoal,
+                    onCreateGoal = createGoal,
+                    onRenameGoal = renameGoal,
+                    onDeleteGoal = deleteGoal,
                 )
                 Screen.HAPTICS -> HapticsLab(onReload = { reload() })
                 }
@@ -1287,30 +1296,6 @@ private fun AppRoot(
             .padding(bottom = Sp.navBar + 12.dp),
     )
 
-    // 目标面板的**第四入口**（S200）：Agent 步骤条 →「补齐目标」。
-    //
-    // 为什么挂在这里而不是 Agent 页里：面板是 ModalBottomSheet，挂在 Activity 根部
-    // 才能盖住底部导航、也才能同时服务 Agent 页与脑图抽屉里的对话（两处都有步骤条）。
-    // 回调复用上面那四个（switch/create/rename/delete）——第四入口不该长出第二套动作。
-    //
-    // request 为 null 就不进组合：这里**只**服务「从别处带参数打开」，
-    // 三个原有入口的 state 保持原样，不动它们的开合逻辑。
-    GoalPanel.request?.let { req ->
-        val s = snapshot
-        GoalsSheet(
-            goals = s?.goals?.goals.orEmpty(),
-            // 细粒度补齐要读正文（S158）：不传 nodes 就只能按整节点补
-            nodes = s?.nodes.orEmpty(),
-            currentGoalId = goalId,
-            onSwitch = switchGoal,
-            onCreate = createGoal,
-            onRename = renameGoal,
-            onDelete = deleteGoal,
-            onReload = { reload() },
-            request = req,
-            onDismiss = { GoalPanel.close() },
-        )
-    }
     }
     }
 }
