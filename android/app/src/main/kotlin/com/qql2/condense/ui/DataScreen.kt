@@ -1458,7 +1458,6 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     // 原来那句「请允许忽略电池优化」在这类机器上会把人引到一个已经开着的开关，
     // 用户按提示做完、问题照旧，比不提示更糟。
     val vendorLayer = VendorKeepAlive.hasVendorLayer()
-    val vendorLayerName = VendorKeepAlive.vendorLayerName()
     val batteryWarning = !ignoringBatteryOpt || vendorLayer
     // S162：按钮文字必须和它真正会打开的那个页面一致，否则「去开启」点进去是
     // 一个已经开着的开关，用户会以为点错了。
@@ -1470,22 +1469,23 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
         !ignoringBatteryOpt ->
             "切到后台会被这台手机掐断连接，请允许「忽略电池优化」。"
         else ->
-            // 走到这里说明白名单已经开了但厂商还有一层。别看 `vendorLayerName` 是
-            // 可空就用 `$vendorLayerName 手机`——非厂商管控机型上了白名单就不会
-            // 走到这段（batteryWarning 为 false），但拼串写错会拼出「这台 null 手机」，
-            // 那种文案一旦被截图出去比不提示还糟。
+            // 只有厂商管控机型会走到这里（batteryWarning 为 false 的机型不显示提示条）。
             "这台手机即使已在电池优化白名单里，息屏后仍会冻结后台（实测前台服务和唤醒锁" +
-                "都挡不住）。请到${vendorLayerName ?: "厂商"}的电池设置里把「凝结」设为" +
-                "「允许后台高耗电」。不开也能用，但切后台后提取会停在原地，等回到前台才继续。"
+                "都挡不住）。点「去设置」会直接跳到「后台耗电管理」的应用列表，" +
+                "找到「凝结」把开关从「智能控制」改成「允许后台高耗电」。" +
+                "不开也能用，但切后台后提取会停在原地，等回到前台才继续。"
     }
 
     /**
      * 打开能真正解决问题的那个开关。
      *
      * S162：原来只有 AOSP 的「忽略电池优化」一条路——在 vivo 上这条路终点是
-     * 「已允许」，用户点完什么也没改变。现在按缺哪层走：白名单没开先申请白名单，
-     * 白名单已开则直接跳到厂商的后台高耗电页（vivo 上实测可解析：
-     * action `com.vivo.abe.highpower.search.powermanageractivity`）。
+     * 「已允许」，用户点完什么也没改变。
+     *
+     * S226：vivo 上真正能用的入口是隐式 action
+     * `com.iqoo.powersaving.battery.high.power.jump`（落到 `BackgroundHighUsageActivity`，
+     * 一张带开关的应用列表）。**标准 action 在 vivo 上会开出一个纯黑屏**，
+     * 详见 [VendorKeepAlive.openHighPowerSettings] 的实测表。
      */
     fun openBatterySettings() {
         if (!ignoringBatteryOpt) {

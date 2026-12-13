@@ -71,38 +71,42 @@ object VendorKeepAlive {
     /**
      * 打开「允许后台高耗电 / 后台耗电管理」，也就是 vivo 那第二层开关。
      *
-     * ## S166：这个函数原来是错的，真机上点了只会弹空框
+     * ## S166 → S226：上一版找错了页面，真机上点了是黑屏
      *
-     * 上一版塞了四个厂商私有入口，全部在真机（vivo PD2408 / Funtouch 15 / Android 15）
-     * 上实测过，逐个都不通：
+     * S166 把标准 action `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` 当成可用入口，
+     * 理由是「vivo 把它重定向到自家的应用耗电管理，实测可打开」。S226 在
+     * vivo PD2408（Funtouch 15 / Android 15）上重测，**能打开 ≠ 有内容**：
      *
      * | 入口 | 实测结果 |
      * | --- | --- |
-     * | 隐式 action `com.vivo.abe.highpower.search.powermanageractivity` | 无处理者，resolve 到 `intentresolver/ResolverActivity`（match=0x0）→ 弹出「打开方式：没有应用可执行此操作」 |
-     * | `com.vivo.abe/...ExcessivePowerManagerActivity` | `SecurityException`：requires `com.vivo.abe.permission.action.openhpactivity`（系统私有权限，第三方申请不到） |
-     * | `com.iqoo.powersaving/...ExcessivePowerManagerActivity` | 同上，`SecurityException` |
-     * | `com.iqoo.powersaving/...BackgroundHighUsageActivity` | 同上 |
+     * | `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` | 落到 `com.vivo.abe/.ui.ExcessivePowerManagerActivity`，**纯黑屏**：屏幕只剩状态栏，`uiautomator dump` 里连一个子视图都没有。它要 `com.vivo.abe.permission.action.openhpactivity` 才能正常装载数据，系统代发绕过了权限，但没给够参数，于是页面白开 |
+     * | `com.android.settings/.Settings$AppBatteryUsageActivity` | 同样转投上面那个黑屏页 |
+     * | `com.iqoo.powersaving/.activity.ExcessivePowerManagerActivity` | `SecurityException`：要 `com.iqoo.powersaving.permission.action.openhpactivity`（第三方申请不到） |
+     * | **`action com.iqoo.powersaving.battery.high.power.jump`** | **通了**。落到 `com.iqoo.powersaving/.BackgroundHighUsageActivity`，正常渲染应用列表，每项右侧有「智能控制 / 允许后台高耗电」开关 |
+     * | `com.iqoo.powersaving/.PowerSavingManagerActivity` | 也通，是电池主页（「后台耗电管理」在其中，需用户再点一层） |
      *
-     * 注意前两个的差别很阴：**能解析**不等于**打得开**。解析只说明组件存在，
-     * 启动时还有一道权限闸。所以现在的判据是「解析到非 Resolver 的处理者」
-     * 并且「startActivity 不抛异常」，两道都过才算成功。
-     *
-     * 真正能用的是标准 action `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`：
-     * vivo 把它落到 `com.android.settings/.Settings$AppBatteryUsageActivity`
-     * ——「应用耗电管理」列表，点进「凝结」就是那个「允许后台高耗电」开关。
-     * 厂商把官方标准入口重定向到了自家页面，这条路反而是通的。
+     * 所以顺序反过来：先走 vivo/iQOO 自家的隐式 action（隐式反而能过权限闸），
+     * 再退电池主页，其他 ROM 才考虑标准页。vivo 的两个 `com.vivo.abe` 页面
+     * 一律在 [handlers] 里被剔除——它们「能解析、能启动、就是黑的」，是最坏的一种失败。
      *
      * @return 是否成功把用户送到某个页面
      */
     fun openHighPowerSettings(ctx: Context): Boolean {
         val candidates = listOf(
-            // 标准入口；vivo 会重定向到自家的「应用耗电管理」，实测可打开。
-            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-            // 少数 ROM 不走重定向，直接给「高耗电应用」列表。
+            // vivo / iQOO：直达「后台高耗电」列表。隐式 action 走系统权限，反而进得去（S226）。
+            Intent("com.iqoo.powersaving.battery.high.power.jump"),
+            // 同一套的电池主页，列表项多一层「后台耗电管理」，但一定能开。
+            ComponentName(
+                "com.iqoo.powersaving",
+                "com.iqoo.powersaving.PowerSavingManagerActivity",
+            ).let { explicit(it) },
+            // 少数非 vivo ROM 直接给「高耗电应用」列表。
             ComponentName(
                 "com.android.settings",
                 "com.android.settings.Settings\$HighPowerApplicationsActivity",
             ).let { explicit(it) },
+            // 标准入口放最后：vivo 上它解析到黑屏页，靠 handlers() 剔除后自动跳过。
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
         )
         if (launchFirst(ctx, candidates)) {
             Diagnostics.append("keepalive 已跳转后台耗电管理页")
@@ -219,11 +223,21 @@ object VendorKeepAlive {
      * 能接时，系统返回的不是 null，而是 `com.android.intentresolver/.ResolverActivity`
      * ——「打开方式」那个空选择器本身就是「处理者」。拿它当成功，照样会弹空框。
      * 所以这里把选择器自己从结果里剔掉，剩下的才算数。
+     *
+     * S226 又补一类：`com.vivo.abe` 的那个 `ExcessivePowerManagerActivity` 同样要剔。
+     * 它比空选择器更坏——**解析成功、启动成功、界面上什么都没有**。判据只有
+     * 「点进去能不能看见东西」，而这在 queryIntentActivities 阶段是查不出来的，
+     * 只能按实测结论把它拉黑。
      */
     private fun handlers(pm: android.content.pm.PackageManager, intent: Intent): List<android.content.pm.ResolveInfo> =
         runCatching { pm.queryIntentActivities(intent, 0) }
             .getOrDefault(emptyList())
-            .filterNot { it.activityInfo.packageName == "android" || it.activityInfo.name.endsWith("ResolverActivity") }
+            .filterNot {
+                it.activityInfo.packageName == "android" ||
+                    it.activityInfo.name.endsWith("ResolverActivity") ||
+                    // vivo 的黑屏页（S226 实测：打开只有状态栏，无任何子视图）
+                    it.activityInfo.packageName == "com.vivo.abe"
+            }
 
     /**
      * 最后的兜底：应用详情页。每台 Android 都有，一定打得开。
