@@ -19,6 +19,14 @@
     <!-- 让提取面板能一键打开「忽略电池优化」的系统弹窗（normal 权限，不弹权限框）。 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- S229：无障碍自愈要写系统设置（只在必要时把「凝结后台保活」那一条写回
+         ENABLED_ACCESSIBILITY_SERVICES）。这是 signature|privileged 权限，安装时拿不到，
+         必须一次性 `adb shell pm grant com.qql2.condense android.permission.WRITE_SECURE_SETTINGS`。
+         没有它时 A11yKeeper 全部静默跳过，只读不写、不报错——不给权限也不会更糟。 -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <!-- 对话要联网（模型在远端）。**但不连 PC 后端**：手机自己直连模型网关，
          用户的要求是「手机能独立使用，不依赖外部服务器」。
          明文 HTTP 仍放行，只为开发期把地址指到本机 mock。 -->
@@ -109,6 +117,18 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/keepalive_a11y" />
         </service>
+
+        <!-- 升级后把无障碍绑定写回去（S229）。包被替换时系统会断掉那条绑定，
+             有些 ROM 还会把条目从 ENABLED_ACCESSIBILITY_SERVICES 里摘掉。
+             只收 MY_PACKAGE_REPLACED（「我自己被替换了」），不接 PACKAGE_REPLACED
+             （那个每次装任何应用都会来一条）。系统广播，exported 仍为 false。 -->
+        <receiver
+            android:name=".data.A11yKeeper$Receiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- 对话导出成 .md 后交给系统分享面板（S173）。
              只暴露 cacheDir/exports 一个子目录，不导出整个 cache：

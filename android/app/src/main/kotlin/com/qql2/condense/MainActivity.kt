@@ -97,6 +97,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.qql2.condense.chat.AgentLimits
 import com.qql2.condense.chat.ExtractCheckpointStore
+import com.qql2.condense.data.A11yKeeper
 import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.Baseline
 import com.qql2.condense.data.ConflictResolver
@@ -220,6 +221,11 @@ class MainActivity : ComponentActivity() {
         // 诊断流水账落在私有目录：vivo 那类 ROM 会把第三方应用的 logcat 全部吞掉，
         // 没有它就只能靠「感觉慢不慢」。放在 setContent 之前，越早开始记越好。
         Diagnostics.init(filesDir)
+        // S229：升级包、被系统「强制停止」之后，无障碍那条绑定会掉——掉了就回到
+        // 「切后台约 15 秒被冻结」，用户只会觉得「昨天还好好的」。
+        // 冷启动是「用户亲手打开了 App」的时刻，趁这会儿补回去，不算跟用户抢开关。
+        // 没授过 WRITE_SECURE_SETTINGS 就什么都不做（A11yKeeper 里自己判）。
+        A11yKeeper.healAsync(this, force = true)
         AgentLimits.load(this)
         installImeGuard()
         handleOpenExtract(intent)

@@ -39,8 +39,12 @@ import android.view.accessibility.AccessibilityEvent
  *
  * 无障碍是一个**高权限**开关，系统的授权页会明确警告「可以查看和控制屏幕内容」。
  * 本服务 `canRetrieveWindowContent=false`、不读事件内容、不注入任何操作——
- * [onAccessibilityEvent] 是空的，只为拿到那条系统绑定。用户在系统设置里点开一次，
- * 随时可以在同一页关掉；关掉后提取仍能跑，只是切后台会被冻结。
+ * [onAccessibilityEvent] 是空的，只为拿到那条系统绑定。用户在系统设置里点开一次即可。
+ *
+ * **怎么关**（S229 之后有讲究）：不要让他去系统那一页关——[A11yKeeper] 会在下次冷启动
+ * 把它写回去，用户会看到「明明关了又自己开」。关的正确入口是 App 里的
+ * 「设置 → 后台保活」，那条路会先清标记、再把自己的条目从系统设置里摘掉。
+ * 关掉后提取仍能跑，只是切后台会被冻结。
  */
 object A11yKeep {
 
@@ -88,10 +92,39 @@ class A11yKeepService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        bound = true
         Diagnostics.append("keepalive 无障碍已绑定，进程不再被厂商冻结")
+        // S229：这一刻是「用户真的把它打开了」的唯一可信信号，记下来给 A11yKeeper 用。
+        // 之后掉线（升级 / 强制停止）它照这个标记写回去；用户想关就在设置里关那个开关，
+        // 那条路会先把标记清掉，所以不会出现「说了不要又长回来」。
+        AppPrefs.setA11yKeepWanted(this, true)
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        bound = false
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        bound = false
+        super.onDestroy()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() = Unit
+
+    companion object {
+        /**
+         * 服务是不是**真的被系统绑着**。
+         *
+         * 不能拿 `ENABLED_ACCESSIBILITY_SERVICES` 里有没有我们来代替：那个串可能写着我们、
+         * 服务却没起来（强制停止后、或系统放弃重绑的「无法运行」态）。而防冻结靠的正是
+         * 这条绑定，不是那个字符串。
+         */
+        @Volatile
+        private var bound = false
+
+        fun isConnected(): Boolean = bound
+    }
 }

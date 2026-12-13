@@ -17,18 +17,24 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.qql2.condense.chat.AgentLimits
 import com.qql2.condense.chat.ChatConfig
+import com.qql2.condense.data.A11yKeep
+import com.qql2.condense.data.A11yKeeper
 import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.Diagnostics
 
@@ -74,6 +80,24 @@ internal fun DataSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    // S229：开关的真相是「系统里那条绑定在不在」，不是我们存的值。
+    // 用户可能就在系统设置页把它关掉，这里必须跟着变，否则会出现
+    // 「App 显示开着、实际什么都没开」这种最误导人的状态。
+    var a11yOn by remember { mutableStateOf(A11yKeep.isEnabled(ctx)) }
+    // 有没有 WRITE_SECURE_SETTINGS 决定这一下是「直接写」还是「跳系统页」。
+    val keeperGranted = remember { A11yKeeper.granted(ctx) }
+    // 从系统设置页回来时 Activity 只是 resume，Composable 不重组，所以补一次重读。
+    // 用 platform 包的那个 LocalLifecycleOwner：仓库没引 lifecycle-runtime-compose，
+    // 换成新包要先加依赖，为一行观察者不值得（DataScreen 里也是这个用法）。
+    @Suppress("DEPRECATION")
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) a11yOn = A11yKeep.isEnabled(ctx)
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     CondenseSheet(
         title = "设置",
         onDismiss = onDismiss,
@@ -186,6 +210,45 @@ internal fun DataSettingsSheet(
             // 两个入口共用 [CopyMarkdownGroup]：改一处，两处同时变。
             GroupTitle("复制 Markdown")
             CopyMarkdownGroup()
+
+            // ── 后台保活（S229）──
+            // 为什么放在「设置」里而不是提取面板里：它是**这台机器的手感**，不是某一炉的
+            // 事；而且掉线之后用户得有个地方能重新打开，不能只有提取跑着时才找得到。
+            //
+            // 不放进「外观与交互」组：那一组是纯本机偏好，这一项会改系统无障碍设置，
+            // 权限等级完全不同，混在一起会让「随手点点」变成系统级副作用。
+            GroupTitle("后台保活")
+            Text(
+                "这台手机切到后台约 15 秒就会冻结凝结（实测电池白名单、允许后台高耗电、" +
+                    "前台服务类型都挡不住）。唯一有效的是让系统绑定一个**什么也不做**的" +
+                    "无障碍服务：它不读屏幕内容、不点任何东西，只让系统别冻结本应用。",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
+            )
+            SwitchRow(
+                title = "后台保活（无障碍）",
+                desc = when {
+                    // 没授权：只能把用户送到系统页手动开一次。
+                    !keeperGranted -> "点开后会跳到系统「无障碍」，找到「凝结后台保活」打开即可；要关就回这个开关这里关"
+                    // 有授权：能自己写回，升级 / 强制停止后不会掉。
+                    a11yOn -> "已开启，且升级或被强制停止后会自动写回；关掉只是切后台会暂停提取"
+                    else -> "已授权自动恢复，但当前没开着；点一下直接开"
+                },
+                checked = a11yOn,
+                onCheckedChange = { want ->
+                    if (want) {
+                        // 有 WRITE_SECURE_SETTINGS 就直接写系统设置；没有再送用户去系统页。
+                        val written = A11yKeeper.enable(ctx)
+                        a11yOn = A11yKeep.isEnabled(ctx)
+                        if (!written) A11yKeep.openSettings(ctx)
+                    } else {
+                        // 先清标记再摘条目：不会「说了不要又长回来」。
+                        A11yKeeper.disable(ctx)
+                        a11yOn = A11yKeep.isEnabled(ctx)
+                    }
+                },
+            )
 
             // ── 开发者（只有打开调试才出现）──
             GroupTitle("开发者")

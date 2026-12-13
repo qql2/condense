@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import com.qql2.condense.data.A11yKeeper
 import com.qql2.condense.data.Diagnostics
 
 /**
@@ -378,6 +379,10 @@ class ExtractService : Service() {
                 )
             }
             scheduleHeartbeat()
+            // S229：心跳顺带看一眼无障碍绑定。它在提取途中被摘掉（系统清理、用户误点）
+            // 的话，最多 4 分钟就补回来，不用等下次冷启动。force = false：
+            // 无障碍总开关被关着说明是用户自己关的，这时不跟他抢。
+            A11yKeeper.healAsync(this)
             return START_NOT_STICKY
         }
         // S140：整批很快结束 / 全篇瞬时失败时，`finish()` 可能先于这次投递发生。

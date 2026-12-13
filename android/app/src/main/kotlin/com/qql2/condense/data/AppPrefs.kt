@@ -48,6 +48,7 @@ object AppPrefs {
     private const val K_AGENT_TOOL_RESULT = "agent_tool_result_chars"
     private const val K_DYNAMIC_COLOR = "dynamic_color"
     private const val K_RECENT_NODES = "recent_nodes"
+    private const val K_A11Y_KEEP = "a11y_keep_wanted"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -292,4 +293,22 @@ object AppPrefs {
 
     fun agentToolResultChars(ctx: Context): Int = p(ctx).getInt(K_AGENT_TOOL_RESULT, 0)
     fun setAgentToolResultChars(ctx: Context, v: Int) = p(ctx).edit().putInt(K_AGENT_TOOL_RESULT, v.coerceAtLeast(0)).apply()
+
+    /* ── 后台保活（S229） ── */
+
+    /**
+     * 用户想不想让「凝结后台保活」那条无障碍绑定一直活着。
+     *
+     * **为什么这件事非得自己记一笔**：系统设置里「用户主动关掉」和「系统强制停止摘掉」
+     * 表现完全一样（列表里没我们了），没法区分。所以「要不要」由 App 记，
+     * 系统那边只当临时状态，掉了就按这个标记补回去（见 [A11yKeeper]）。
+     *
+     * 写入只有两处：服务真被系统绑上（= 用户确实打开了）、用户在设置里关掉（= 不要了）。
+     * 默认 false：没开过就不去碰系统设置。
+     */
+    fun a11yKeepWanted(ctx: Context): Boolean = p(ctx).getBoolean(K_A11Y_KEEP, false)
+
+    fun setA11yKeepWanted(ctx: Context, on: Boolean) {
+        p(ctx).edit().putBoolean(K_A11Y_KEEP, on).apply()
+    }
 }
