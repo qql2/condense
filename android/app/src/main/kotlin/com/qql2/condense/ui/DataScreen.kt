@@ -11,6 +11,7 @@ import com.qql2.condense.ExtractService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
+import com.qql2.condense.data.A11yKeep
 import com.qql2.condense.data.TextNoise
 import com.qql2.condense.data.VendorKeepAlive
 import java.util.Locale
@@ -1458,7 +1459,16 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
     // 原来那句「请允许忽略电池优化」在这类机器上会把人引到一个已经开着的开关，
     // 用户按提示做完、问题照旧，比不提示更糟。
     val vendorLayer = VendorKeepAlive.hasVendorLayer()
-    val batteryWarning = !ignoringBatteryOpt || vendorLayer
+    // S227：唯一实测有效的开关是「系统绑定一个无障碍服务」。
+    //
+    // 对照实验（vivo PD2408 / Funtouch 15，同一 app 四个子进程，同时切后台，
+    // 同时读 cgroup.freeze）：只开 specialUse 前台服务 = 冻；加静音音频 = 冻；
+    // 加 location 类型与 60 秒定位订阅 = 冻；加一个被系统绑定的**空**无障碍服务
+    // = 不冻。反过来把定位权限撤掉、只留无障碍，四个进程全都不冻；关掉无障碍
+    // 再测，全部 15～30 秒内冻住。结论：绑定即可，跟声明什么类型、有没有在放
+    // 音频 / 定位无关，而且是**整个 UID** 生效，不只是那个子进程。
+    val a11yOn = A11yKeep.isEnabled(ctx)
+    val batteryWarning = !a11yOn && (!ignoringBatteryOpt || vendorLayer)
     // S162：按钮文字必须和它真正会打开的那个页面一致，否则「去开启」点进去是
     // 一个已经开着的开关，用户会以为点错了。
     val batteryAction = if (ignoringBatteryOpt) "去设置" else "去开启"
@@ -1468,17 +1478,18 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
             "切到后台会被这台手机掐断连接。先允许「忽略电池优化」，再到电池设置里允许后台高耗电。"
         !ignoringBatteryOpt ->
             "切到后台会被这台手机掐断连接，请允许「忽略电池优化」。"
+        vendorLayer ->
+            // S226/S227 真机实测（vivo PD2408 / Funtouch 15）：`KEYCODE_HOME` 切到桌面
+            // 约 15 秒后进程被冻，`cgroup.freeze` 变 1；唤醒锁、前台服务、
+            // 「允许后台高耗电」、自启动、最近任务锁定、换前台服务类型、静音音频、
+            // 定位订阅——一个都没挡住。唯一有效的是下面这条路。
+            "这台手机切到后台约 15 秒就会冻结凝结，提取停在原地，切回来才继续。" +
+                "实测唯一有效的是开系统「无障碍」里的那个开关：点「去开启」→ 找到" +
+                "「凝结后台保活」→ 打开。它不读屏幕内容、不执行任何操作，只让系统别冻结本应用；" +
+                "随时可以在同一页关掉，关掉后只是切后台会暂停。"
         else ->
-            // 只有厂商管控机型会走到这里（batteryWarning 为 false 的机型不显示提示条）。
-            //
-            // S226 真机实测（vivo PD2408 / Funtouch 15）：`KEYCODE_HOME` 切到桌面约 15 秒后
-            // 进程被冻——`/proc/<pid>/stat` 的 utime+stime 在 78 秒里零增长，
-            // `PARTIAL_WAKE_LOCK 'condense:extract'` 从 ACQ 变成 DISABLED；
-            // 而且**已把「后台耗电管理」设成「允许后台高耗电」也没挡住**。
-            // 所以不能再写「去改那个开关就好」——那是上一版没实测就写下的猜测，
-            // 用户照着做一遍还是被冻，比不提示更糟。
             "这台手机切到后台约 15 秒就会冻结凝结，提取停在原地，切回来才继续" +
-                "（实测即使把「后台耗电管理」设成「允许后台高耗电」也没挡住）。" +
+                "（实测电池白名单、允许后台高耗电、前台服务类型都挡不住）。" +
                 "点「去设置」可以再试着开「自启动 / 后台运行」；" +
                 "不开也能用，只是切后台期间会暂停。"
     }
@@ -1495,6 +1506,9 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
      * 详见 [VendorKeepAlive.openHighPowerSettings] 的实测表。
      */
     fun openBatterySettings() {
+        // S227：厂商管控机型上先把用户送到唯一有效的那个开关——系统无障碍页。
+        // 送不到（极少见，标准 action 各 ROM 都实现了）再退回原来的电池链路。
+        if (vendorLayer && !a11yOn && A11yKeep.openSettings(ctx)) return
         if (!ignoringBatteryOpt) {
             if (VendorKeepAlive.openBatteryOptimization(ctx)) return
         }
@@ -2104,7 +2118,7 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             outcome.reason,
                             ignoringBatteryOpt,
                             vendorLayer,
-                            VendorKeepAlive.cutFixAdvice(ignoringBatteryOpt),
+                            VendorKeepAlive.cutFixAdvice(ignoringBatteryOpt, a11yOn),
                         )
                         val rejected = buildString {
                             append(outcome.reason)

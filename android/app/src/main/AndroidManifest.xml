@@ -91,6 +91,25 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- 后台保活（S227）：空的无障碍服务，只为让系统绑定它。
+             对照实验证明「有绑定的无障碍 = 整个 UID 不被厂商 freezer 冻结」，
+             而这台机器上其它层（前台服务类型、静音音频、定位订阅、Doze 白名单、
+             允许后台高耗电、自启动、最近任务锁定）全部无效。
+             不读屏、不注入：canRetrieveWindowContent=false，onAccessibilityEvent 空实现。
+             用户不开启也不影响使用，只是切后台会被冻结。 -->
+        <service
+            android:name=".data.A11yKeepService"
+            android:exported="true"
+            android:label="@string/a11y_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/keepalive_a11y" />
+        </service>
+
         <!-- 对话导出成 .md 后交给系统分享面板（S173）。
              只暴露 cacheDir/exports 一个子目录，不导出整个 cache：
              导出的是用户自己选的对话，不是应用内部产生的任何文件。 -->

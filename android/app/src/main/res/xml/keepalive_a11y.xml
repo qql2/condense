@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只为「别被系统冻结」而存在的无障碍配置（S227）。
+
+  能力全部关掉：canRetrieveWindowContent=false，不读界面内容、不注入操作。
+  事件类型写 typeWindowStateChanged 是因为系统要求至少声明一种，
+  onAccessibilityEvent 里什么也不做——详见 A11yKeep.kt 的说明。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/a11y_service_desc"
+    android:notificationTimeout="100" />

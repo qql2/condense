@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">凝结</string>
+    <string name="a11y_service_label">凝结后台保活</string>
+    <string name="a11y_service_desc">只用于防止系统在切到后台时冻结凝结。本服务不读取屏幕内容、不执行任何操作。</string>
 </resources>
