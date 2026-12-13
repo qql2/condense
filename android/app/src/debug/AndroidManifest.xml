@@ -23,5 +23,11 @@
             android:exported="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- 单独渲染「模型设置」对话框，用 uiautomator dump 验预设芯片的排版（S233）。 -->
+        <activity
+            android:name=".probe.SettingsPreviewActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>
