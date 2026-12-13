@@ -89,10 +89,24 @@ class ExtractService : Service() {
         private const val ACTION_HEARTBEAT = "com.qql2.condense.EXTRACT_HEARTBEAT"
 
         /**
-         * 心跳间隔。非 Doze 时这只是个低频自检；进了 IDLE 之后系统会按自己的
-         * 节流规则（AOSP 是每 9 分钟一次）延后，所以设得再小也不会更频繁。
+         * 心跳间隔。
+         *
+         * 2026-12-13 实测（vivo PD2408 / Funtouch 15）：这台机器**屏幕亮着、App 只是被换到
+         * 后台**就把进程冻了——不是 Doze，是厂商 freezer 直接写 cgroup：
+         * `/sys/fs/cgroup/uid_<uid>/pid_<pid>/cgroup.freeze` 在切走后 20 秒变 1。
+         * 前台服务（procState=4 / oom adj=50）、Doze 白名单、允许后台高耗电、
+         * 自启动-后台启动、最近任务锁定，五层全挡不住。冻住期间协程、socket 读超时
+         * 一起停摆，界面上就是「卡死」。
+         *
+         * 原值 240 秒在这台机器上必然撞车：请求发出去就被冻，一直冻到 120 秒读超时才
+         * 恢复，于是每篇都白跑一次重试。实测一次典型过程是
+         * `13:16:47 发请求 → 13:20:15 SocketTimeoutException（208s）→ 重试 → 13:23:38 才成功`。
+         * 压到 45 秒后，单次冻结窗口短于读超时，进程能在超时前被闹钟唤醒把 socket 读完。
+         *
+         * 代价：唤醒频次涨到原来的 4 倍多。这盏闹钟只在提取期间存在，
+         * 收尾走 `cancelHeartbeat()`，不跑提取时不耗电。
          */
-        private const val HEARTBEAT_MS = 4 * 60 * 1000L
+        private const val HEARTBEAT_MS = 45 * 1000L
 
         /** 只在同进程内判断「现在有没有一炉在跑」，用不上跨进程同步。 */
         @Volatile
