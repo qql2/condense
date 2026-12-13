@@ -17,5 +17,11 @@
             android:exported="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- 换网关域名后的端到端自检：用本机真实配置发一句极小的请求（S232）。 -->
+        <activity
+            android:name=".probe.ChatProbeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

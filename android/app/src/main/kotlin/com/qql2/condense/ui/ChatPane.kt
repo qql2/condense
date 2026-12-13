@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -73,8 +75,11 @@ import com.qql2.condense.chat.ChatConfig
 import com.qql2.condense.chat.ChatDelta
 import com.qql2.condense.chat.ChatMsg
 import com.qql2.condense.chat.ChatResult
+import com.qql2.condense.chat.CHAT_PRESETS
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.Coach
+import com.qql2.condense.chat.matchPreset
+import com.qql2.condense.chat.presetModelFor
 import com.qql2.condense.chat.PendingState
 import com.qql2.condense.chat.isOnline
 import com.qql2.condense.data.ChatStore
@@ -751,6 +756,37 @@ internal fun SettingsDialog(cfg: ChatConfig, onDismiss: () -> Unit, onSave: (Cha
                     "手机直连模型网关，电脑关机也能用。",
                 style = Ty.caption(),
             )
+            // S232：域名不该让人手打。Packycode 换过一次域名（packyapi → api.fan），
+            // 打错一个字母的后果是「网络异常」，看不出是地址写错了。
+            // 点一下就把地址填好；下面的输入框仍然可以手改，不在列表里的网关照旧手填。
+            Text(
+                "快捷预设",
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val hit = matchPreset(endpoint)
+                CHAT_PRESETS.forEach { preset ->
+                    FilterChip(
+                        selected = hit?.id == preset.id,
+                        onClick = {
+                            endpoint = preset.endpoint
+                            model = presetModelFor(model, preset)
+                        },
+                        label = { Text(preset.label, style = Ty.caption()) },
+                    )
+                }
+            }
+            matchPreset(endpoint)?.let { p ->
+                Text(
+                    p.note,
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             OutlinedTextField(
                 value = endpoint,
                 onValueChange = { endpoint = it },

@@ -627,7 +627,7 @@ class ChatApi(
             )
         } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
             // 真机实测踩到：某些网络下网关出示的证书 SAN 只有 IP，域名对不上。
-            // 原文「Hostname www.packyapi.ai not verified」对用户毫无意义，说清是什么事。
+            // 原文「Hostname xxx not verified」对用户毫无意义，说清是什么事。
             note(t0, attempt, phase, sent, e, null, frames)
             ChatResult.Fail("网关证书和域名对不上（当前网络可能有代理/劫持）：换网络或换接口地址")
         } catch (e: IOException) {

@@ -27,7 +27,14 @@ use crate::node_file::{plan_filenames, question_of, read_node, validate_citation
 use crate::writeback::{Event, STATUS_CANDIDATE};
 use crate::fsutil::atomic_write;
 
-pub const BASE_URL: &str = "https://www.packyapi.ai/v1/chat/completions";
+/// 默认网关（S232 换域名）。Packycode 在 2026-12-13 把请求域名从
+/// `www.packyapi.ai` 换成了 `slb-v1.api.fan`，老域名实测已连不上
+/// （`curl -m 12` 拿不到任何响应，`http=000`）。
+///
+/// 这个常量只是**兜底**：真正的端点由封装层用 [set_api_base] 注入（桌面端读
+/// `CONDENSE_API_BASE`，手机端读用户设置）。但手机端目前还没接注入，所以出题/判卷
+/// 实际用的就是这里——换域名时它必须跟着换，否则那条路会静默全挂。
+pub const BASE_URL: &str = "https://slb-v1.api.fan/v1/chat/completions";
 pub const DEFAULT_MODEL: &str = "deepseek-flash"; // P0-1 关账定档（findings §七）
 pub const MAX_TOKENS: i64 = 65536; // P0-1 实测渠道上限（16384 会截断）
 /// 单次模型调用的总时长上限。ureq 的 .timeout() 是整次调用（连接+发送+读完），

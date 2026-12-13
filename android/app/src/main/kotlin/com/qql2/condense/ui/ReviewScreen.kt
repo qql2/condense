@@ -332,10 +332,11 @@ fun ReviewScreen(
             } catch (e: Exception) {
                 quiz = null
                 // 说清楚走的是哪个网关：出题/判卷在内核里（core::dialogue），
-                // 用的是内核固定的 BASE_URL（packyapi），**不受对话页里改过的地址影响**。
+                // 用的是内核自带的地址，**不受对话页里改过的地址影响**。
                 // 不说这一句的话，改过对话地址的人会以为是 key 失效。
+                // S232：不再把那个地址直接印出来——域名换过一次，写死的字串迟早骗人。
                 val where = if (chatCfg.endpoint.trim() != ChatSettings.DEFAULT_ENDPOINT) {
-                    "（考试走内核固定的网关 ${ChatSettings.DEFAULT_ENDPOINT}，和你改过的对话地址无关）"
+                    "（出题判卷走 App 内置的内核网关，和你填的对话地址无关）"
                 } else {
                     ""
                 }
