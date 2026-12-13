@@ -63,7 +63,21 @@ import com.qql2.condense.data.Diagnostics
 class ExtractService : Service() {
 
     companion object {
-        private const val CHANNEL_ID = "extract_progress"
+        /**
+         * S231：从 `extract_progress` 换成 v2，是因为重要性升级只能靠换通道。
+         *
+         * 旧通道是 `IMPORTANCE_LOW`，而 Android 规定该级别**状态栏不显示小图标**
+         * （只在拉下通知栏之后可见）。用户切到后台扫一眼状态栏什么都看不到，
+         * 就会判断成「没在工作」——这正是 S230 抱怨的真因，光改文案救不了。
+         *
+         * 新通道 `IMPORTANCE_DEFAULT` + `setSound(null)` + 关震动：图标回到状态栏，
+         * 仍然不响不震不弹横幅（横幅只有 HIGH 才有）。通道建好后应用改不了重要性，
+         * 所以只能换 id 重建，旧通道一并删掉，别在系统设置里留两条同名项。
+         */
+        private const val CHANNEL_ID = "extract_progress_v2"
+
+        /** 已废弃的旧通道 id，只为在升级时清理掉（S231）。 */
+        private const val CHANNEL_ID_LEGACY = "extract_progress"
         private const val NOTIF_ID = 2001
         /** 结果通知独立 ID：别和前台服务通知共用一个，服务停止会被系统一起清掉。 */
         private const val RESULT_NOTIF_ID = 2002
@@ -179,14 +193,21 @@ class ExtractService : Service() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
             if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+            // 旧通道留着会让用户在系统设置里看到两条「提取进度」，且旧的那条永远是
+            // 低重要性、没图标；删掉，避免用户改错地方。
+            runCatching { nm.deleteNotificationChannel(CHANNEL_ID_LEGACY) }
             val ch = NotificationChannel(
                 CHANNEL_ID,
                 "提取进度",
-                NotificationManager.IMPORTANCE_LOW, // 不响铃、不震动、不弹横幅
+                // 不能降到 LOW：LOW 在状态栏没有图标（S231 实测确认）。
+                // 安静靠下面的 setSound(null) + 关震动来保证，不靠降级重要性。
+                NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
-                description = "提取期间保持连接，显示当前篇数与阶段"
+                description = "提取期间保持连接，显示当前篇数与已收字数"
                 setSound(null, null)
                 enableVibration(false)
+                enableLights(false)
+                setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
         }

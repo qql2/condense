@@ -6,7 +6,16 @@
   否则只能拿真网关试，既慢又花钱，而且没法控制它什么时候回。
 
   release 包不带这个文件，线上仍然只走 HTTPS。
+
+  S231 起还多了一个通知自检入口：由 adb 拉起，用真实文案函数推一炉假进度，
+  只为看清系统怎么渲染进行中通知。**同样只在 debug 包**，release 不存在。
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:usesCleartextTraffic="true" />
+    <application android:usesCleartextTraffic="true">
+        <activity
+            android:name=".probe.NotifProbeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
 </manifest>
