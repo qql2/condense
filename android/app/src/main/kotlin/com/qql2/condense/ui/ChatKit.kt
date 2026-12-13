@@ -201,7 +201,7 @@ fun rememberChatStream(): ChatStreamHandle {
  * 半截的工具协议在输出块里原样可见，但只有整段收齐才会被解析执行。
  */
 @Composable
-fun LiveStreamCard(s: ChatStream.Snapshot, title: String = "模型实时数据流") {
+fun LiveStreamCard(s: ChatStream.Snapshot, title: String = "模型实时数据流", note: String? = null) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -217,6 +217,15 @@ fun LiveStreamCard(s: ChatStream.Snapshot, title: String = "模型实时数据�
             style = Ty.caption(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // S238：多批任务里「刚补完一批」比字数有用——用户靠它判断是在动还是卡住。
+        if (!note.isNullOrBlank()) {
+            Text(
+                note,
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
         // 一帧都还没收到时不能断言「网关没给思考帧」——那是在替还不知道的事下结论。
         // 只有确实收到过帧、且其中没有思考帧，才如实说明。
         val anyFrame = s.thinkingChars + s.textChars > 0

@@ -56,4 +56,20 @@ class AliasCoverageTest {
             assertTrue("$n 个要说明可以自己分批（实际：$task）", task.contains("按你自己的节奏分批做"))
         }
     }
+    @Test
+    fun `一键补全说明会自动写入_普通任务不说`() {
+        // S238：这句话是「不用人工干预」的口头承诺，只有真会自动写的时候才能出现。
+        val auto = AliasCoverage.agentTask(9, auto = true)
+        assertTrue("要说明自动写入（实际：$auto）", auto.contains("不用等我确认"))
+        assertTrue("普通任务不能这么写（实际：${AliasCoverage.agentTask(9)}）",
+            !AliasCoverage.agentTask(9).contains("不用等我确认"))
+    }
+
+    @Test
+    fun `任务要求补完一批再读下一批`() {
+        val task = AliasCoverage.agentTask(219)
+        assertTrue("要写清分批上限（实际：$task）", task.contains("一批最多 60 个"))
+        assertTrue("要让它补完再读一次（实际：$task）", task.contains("再调一次 alias.list(full=1)"))
+        assertTrue("仍要报总数（实际：$task）", task.contains("219 个全部补完"))
+    }
 }

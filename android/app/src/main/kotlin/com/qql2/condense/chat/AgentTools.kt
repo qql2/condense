@@ -568,9 +568,12 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
      */
     private fun aliasList(nodes: List<CondenseNode>, full: Boolean): String {
         if (nodes.isEmpty()) return "这个库里还没有节点。"
-        val missing = nodes.filter { n -> n.aliases.none { it.isNotBlank() } }.map { it.title }
-        val covered = nodes.size - missing.size
-        val head = "别名覆盖：$covered/${nodes.size} 个节点有别名" +
+        // 分母只数**有标题的节点**（S238）。以前用 nodes.size，而质检台用
+        // 「非空标题」，同一个库两边可能报出不同数字，用户不知道该信谁。
+        val real = nodes.filter { it.title.isNotBlank() }
+        val missing = real.filter { n -> n.aliases.none { it.isNotBlank() } }.map { it.title }
+        val covered = real.size - missing.size
+        val head = "别名覆盖：$covered/${real.size} 个节点有别名" +
             if (missing.isEmpty()) "（全都有）。" else "（缺 ${missing.size} 个）。"
         if (!full) {
             return head + "\n要清单就 alias.list(full=1)，别猜是哪些节点。"
@@ -578,12 +581,24 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
         if (missing.isEmpty()) return head + "\n没有要补的。"
         return buildString {
             append(head)
-            append("\n缺别名（最多列 60 个，按标题）：\n")
+            append("\n缺别名（这是本批，最多 60 个，按标题）：\n")
             missing.take(60).forEach { append("- ").append(it).append('\n') }
             if (missing.size > 60) append("…还有 ${missing.size - 60} 个没列出来\n")
             append("\n要补就提 alias.set：entries 一行一个节点，写成 `标题|别名1、别名2`。")
             append("别名至少 2 个字，别用动词/形容词，也别和其它节点标题撞。")
-            append("（清单这一次就够，不要重复调本工具；直接提 alias.set。）")
+            // S238：以前这里写「清单这一次就够，不要重复调本工具」——缺口超过 60 个时，
+            // 这句话等于把「整库补完」钉死在第一批上。现在补过的节点会从缺口里消失，
+            // 所以同一参数再调一次，清单会**自己往前移**，不需要额外的翻页参数。
+            if (missing.size > 60) {
+                append("补完这 ${minOf(missing.size, 60)} 个再调一次本工具拿下一批（补过的会自动从缺口消失），")
+                append("直到这里写「没有要补的」。")
+            } else {
+                append("这一批就是全部缺口，补完就收工。")
+            }
+            // S238：真机上模型拿到这 60 个标题后，又去 audit 整库（观察 42,368 字），
+            // 然后在思考里把全部别名写完、输出预算耗光，一条 alias.set 都没发。
+            // 标题已经在这儿了，再去读整库只会把预算烧在「看」上。
+            append("清单就是全部信息：别再 audit / search / node.read 去读整库，直接写别名。")
         }
     }
 

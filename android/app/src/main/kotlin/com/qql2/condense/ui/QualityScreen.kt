@@ -249,9 +249,25 @@ private fun AliasCard(
                 }
                 Spacer(Modifier.height(Sp.sm))
                 ActionPill(
-                    text = "让 Agent 补 ${summary.missing.size} 个别名",
+                    text = "一键补全 ${summary.missing.size} 个别名",
                     tone = PillTone.PRIMARY,
-                    onClick = { onAskAgent(com.qql2.condense.data.AliasCoverage.agentTask(summary.missing.size)) },
+                    onClick = {
+                        onAskAgent(
+                            com.qql2.condense.data.AliasCoverage.agentTask(
+                                summary.missing.size,
+                                // S238：这条路进来就是「自动写」——用户点这一下授权整库补完，
+                                // 后面每一批 60 个不再逐张确认。
+                                auto = true,
+                            ),
+                        )
+                    },
+                )
+                Text(
+                    "AI 会自己分批补完并直接写入，跑的过程中不用确认；" +
+                        "想停就按 Agent 页的停止键。",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp, top = 2.dp),
                 )
             }
         }

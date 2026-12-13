@@ -133,6 +133,13 @@ fun AgentScreen(
      */
     prefillSend: Boolean = false,
     /**
+     * 这次交接是「一键补全别名」（S238）：`alias.set` 直接写盘、不挂确认卡。
+     *
+     * 和 [prefillSend] 一样是**一次性**的：开跑之后由持有方清掉。只有质检台那颗
+     * 「一键补全」会传 true——从节点对话或输入框发起的任务仍然是逐张卡确认。
+     */
+    prefillAutoAlias: Boolean = false,
+    /**
      * 「这次交接我已经用掉了」（S204 补）。
      *
      * **必须有这一步**：自动开跑只 key 了 `prefillSeq`，而界面重新进组合时（切页、进程重启后
@@ -457,7 +464,7 @@ fun AgentScreen(
      * 循环为什么写在这里而不是 `AgentLoop`：它需要协程与网络。判据在
      * [AgentLoop.stopReason] 里（纯函数、有单测），这里只负责"按判据停下来"。
      */
-    fun run(task: String, planOnly: Boolean = planFirst) {
+    fun run(task: String, planOnly: Boolean = planFirst, autoAlias: Boolean = false) {
         if (task.isBlank() || busy) return
         if (!cfg.configured) {
             err = "还没配置模型 Key。设置 → 模型，填一次；Agent 和对话共用同一个。"
@@ -465,6 +472,8 @@ fun AgentScreen(
         }
         err = null
         busy = true
+        // S238：上一轮的进度提示不能带进这一轮
+        AgentChat.liveStep.value = null
         Haptics.tick(ctx)
         if (sessionId.isEmpty()) {
             sessionId = AgentSessionStore.newId()
@@ -484,6 +493,7 @@ fun AgentScreen(
             turns = turns,
             quotes = quoted,
             planOnly = planOnly,
+            autoAlias = autoAlias,
             summary = summary,
             summarized = summarized,
             nodes = nodes,
@@ -511,8 +521,15 @@ fun AgentScreen(
                 override fun onDelta(delta: ChatDelta) = stream.onDelta(delta)
                 // 步骤与提案最终都装在 result.turn 里一次性上屏——
                 // 与抽引擎之前的行为一模一样（当时也是先攒后放）。
-                override fun onStep(step: AgentStep) = Unit
+                override fun onStep(step: AgentStep) {
+                    // S238：只留最近一条。批量补别名里这是「自动补 60 个别名」这类进度，
+                    // 比「思考 N 字」更能说明它在动。
+                    AgentChat.liveStep.value = step.summary
+                }
                 override fun onPending(pending: AgentPending) = Unit
+                // S238：批量补别名没有确认卡，写盘发生在循环里。重读一次库，
+                // 否则用户切回脑图/质检台看到的还是补之前的数字。
+                override fun onWrote() = onReload()
                 override fun onUsage(tag: String, res: ChatResult) {
                     UsageLog.append(
                         ctx,
@@ -544,6 +561,7 @@ fun AgentScreen(
                 }
             } finally {
                 busy = false
+                AgentChat.liveStep.value = null
                 // S207：人可能已经不在这一页（切了 Tab），界面里那条防抖保存是停的。
                 // 这一轮必须现在落盘——否则用户不回来，刚跑完的回合就只活在内存里。
                 runCatching { AgentChat.persist(libraryRoot) }
@@ -559,7 +577,7 @@ fun AgentScreen(
             draft = ""
             // 先记账再开跑：run 里会挂起几十秒，等它回来再清标记就可能被又一次重组抢跑。
             onPrefillSent()
-            run(prefill, planOnly = false)
+            run(prefill, planOnly = false, autoAlias = prefillAutoAlias)
         }
     }
 
@@ -720,7 +738,7 @@ fun AgentScreen(
                         )
                     }
                     if (busy) {
-                        item { LiveStreamCard(stream.state) }
+                        item { LiveStreamCard(stream.state, note = AgentChat.liveStep.value) }
                     }
                 }
             }
@@ -1204,8 +1222,13 @@ internal fun StepStrip(steps: List<AgentStep>) {
                         style = Ty.caption(),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    // S238：原来直接 `take(6)`，第 7 行起**无声消失**——alias.list 返回 60 个
+                    // 标题，页面上只看到 4 行，看着像工具只给了 4 条。现在明说还剩几行。
+                    val all = s.result.lineSequence().toList()
+                    val body = all.take(6).joinToString("\n") +
+                        if (all.size > 6) "\n…还有 ${all.size - 6} 行" else ""
                     Text(
-                        s.result.lineSequence().take(6).joinToString("\n"),
+                        body,
                         style = Ty.caption(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),

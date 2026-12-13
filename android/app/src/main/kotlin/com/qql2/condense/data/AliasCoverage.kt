@@ -53,11 +53,16 @@ object AliasCoverage {
      * 判断权钉在了手机上。Agent 自己有 REACT 循环，缺口一百个它也会按轮次拆开做，
      * 中途卡住会自己续——批次由它决定，不是由这句提示词决定。
      */
-    fun agentTask(missing: Int): String = buildString {
+    fun agentTask(missing: Int, auto: Boolean = false): String = buildString {
         append("帮我给缺别名的节点补别名。先用 alias.list(full=1) 读清单，")
         append("再按「标题|别名1、别名2」提 alias.set。")
         if (missing > 0) append("清单里 $missing 个全部补完，")
-        append("不要只挑前面几个，按你自己的节奏分批做。")
+        append("按你自己的节奏分批做，一批最多 60 个；")
+        // S238：缺口超过一批时，必须写清「补完再读一次」——以前这句是反的
+        // （清单这一次就够、别重复调），于是整库缺口永远只补到第一批就收工。
+        append("补完一批立刻再调一次 alias.list(full=1) 拿下一批——补过的会自动从缺口消失，")
+        append("直到它写「没有要补的」，不要只挑前面几个。")
+        if (auto) append("这一轮 alias.set 会自动写入，不用等我确认，也不要停在第一批。")
         append("别名至少 2 个字，用别处会怎么称呼它——全称、缩写、英文名、旧称；")
         append("不要动词/形容词，也不能和其它节点的标题或别名重复。")
     }

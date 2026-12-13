@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * 刻意保留的三条：
  * 1. **写操作只产提案**，执行仍走 `AgentOps.apply` + 用户确认——这条边界不因为多一个入口而变化。
+ *    唯一例外是批量补别名（S238）：用户点「一键补全」之后 `alias.set` 直接写盘，
+ *    见 [RunRequest.autoAlias]。别的写操作没有这个豁免。
  * 2. **每一轮重新起一条流**，中间轮不把上一步原文带进下一步。
  * 3. **第一轮的 user 常驻 history**（含引用块），工具观察只作为后续 user 参数。
  */
@@ -31,6 +33,14 @@ object AgentRunner {
     private val nextTurnId = AtomicLong(1)
 
     fun newTurnId(): Long = nextTurnId.incrementAndGet()
+
+    /**
+     * 批量补别名一次最多跑几批（S238）。一批最多 60 个节点，12 批 ≈ 720 个。
+     *
+     * 超过就停：一次跑十几分钟，界面上分不出「在动」和「卡死」；剩下的再点一次就接着补。
+     * 这个上限是**刹车**，不是能力边界——千节点的库按两三次点击补完，比一次赌到底稳。
+     */
+    const val MAX_ALIAS_BATCHES = 12
 
     /* ────────────────── 停止（S212） ────────────────── */
 
@@ -119,6 +129,17 @@ object AgentRunner {
         val usageNote: String = "",
         /** 这一炉归属于谁（"Agent" / "节点对话"）。停止按钮按它认人（S212）。 */
         val owner: String = "Agent",
+        /**
+         * 批量补别名（S238）：`alias.set` 直接写盘、不挂确认卡，且一批补完接着跑下一批。
+         *
+         * 只有质检台「一键补全 N 个别名」会传 true——那一次点击就是用户对「整库补别名」
+         * 的明确授权。别名是纯增量（写文件只往 `aliases:` 里加，不碰标题与陈述），
+         * 校验（≥2 字、不撞名）仍在 [AgentTools.proposal] 里做。
+         *
+         * 为什么必须有这个开关才自动：其余写操作（陈述、目标、删除）都挂卡，用户点一次
+         * 才落盘——那是这个产品的底线，不能因为「想少点几下」就全部放开。
+         */
+        val autoAlias: Boolean = false,
     )
 
     /** UI 侧的接收端。全部在主线程调用。 */
@@ -137,6 +158,13 @@ object AgentRunner {
 
         /** 每次请求的记账（成功失败都记：失败的请求在网关那侧通常也计费） */
         fun onUsage(tag: String, res: ChatResult)
+
+        /**
+         * 图被改了（S238）。目前只有批量补别名会走到：没有确认卡，界面不知道要重读库。
+         *
+         * 默认空实现——节点对话那一路不需要，给它加个必须实现的方法只会让两处签名漂。
+         */
+        fun onWrote() {}
     }
 
     data class RunResult(
@@ -176,6 +204,8 @@ object AgentRunner {
         val system = buildString {
             append(AgentPrompt.system(memBlock, req.libraryLabel))
             if (req.planOnly) append("\n\n").append(AgentPrompt.PLAN_ONLY)
+            // 批量补别名（S238）：告诉它 alias.set 不再挂卡，它的终点是「缺口为零」。
+            if (req.autoAlias) append("\n\n").append(AgentPrompt.AUTO_ALIAS)
             // 节点作用域（S168）：只多一句「你在哪」，其余与 Agent 完全一致。
             // 不另写一份提示词——两份提示词就是两套行为，那是这次要消灭的东西。
             req.scope?.let { s ->
@@ -237,6 +267,14 @@ object AgentRunner {
         val steps = mutableListOf<AgentStep>()
         val pendings = mutableListOf<AgentPending>()
         val seenProposals = HashSet<String>()
+        // S238：这一轮的图快照。批量补别名会边写边刷新它——否则 alias.list 读的还是开工前
+        // 那份，刚补过的 60 个永远留在缺口里，模型会对着同一批原地打转。
+        var nodesNow = req.nodes
+        var aliasBatches = 0
+        var aliasWritten = 0
+        // 连续「一个都没写进去」的批次数。超过 2 就停：模型在撞名/格式上打转时，
+        // 光靠步数上限拦不住（默认 0 = 不限），这里按**有没有进展**判。
+        var aliasDeadRounds = 0
         // 上限设 0（不限）后，模型可能反复拉同一份 audit/edges。这不是用户要的"多查几轮"，
         // 是原地打转；同一个只读调用第 3 次出现就停，避免无限烧 token。
         val seenReadCalls = HashMap<String, Int>()
@@ -345,7 +383,7 @@ object AgentRunner {
                         // 工具调用放到 IO：`goal.candidates` 要扫 nodes/，lib.* 要解析别的库，
                         // 都是在主线程上会卡住界面的活。只读工具没有 UI 状态，挪走是安全的。
                         val read = withContext(Dispatchers.IO) {
-                            AgentTools.runRead(call.name, call.args, req.nodes, goalCtx, libCtx)
+                            AgentTools.runRead(call.name, call.args, nodesNow, goalCtx, libCtx)
                         }
                         if (read != null) {
                             val callKey = call.name + "\u0000" + call.args.entries
@@ -366,54 +404,138 @@ object AgentRunner {
                         } else {
                             when (
                                 val pr = AgentTools.proposal(
-                                    call.name, call.args, call.why, req.nodes, goalCtx, knownMemory,
+                                    call.name, call.args, call.why, nodesNow, goalCtx, knownMemory,
                                     libCtx,
                                 )
                             ) {
                                 is AgentTools.ProposalResult.Ok -> {
                                     val p = pr.proposal
-                                    // S177：去重按**目标身份**，不按整份参数。
-                                    // 原来把 text/type/note 都算进键，模型换一句措辞就成了"新提案"，
-                                    // 同一条陈述上会并排两张一模一样的卡（真机复现：一轮里先重提旧版本、
-                                    // 再给新版，两张卡标题都是「融合…的 1 条陈述」）。
-                                    // 现在同目标 = 同一件事的更新版：**替换**旧卡，不并列。
-                                    val key = AgentProposalKey.of(p)
-                                    if (!seenProposals.add(key)) {
-                                        val at = pendings.indexOfFirst {
-                                            AgentProposalKey.of(it.proposal) == key
-                                        }
-                                        if (at >= 0) {
-                                            val card = AgentPending(
+                                    // S238：批量补别名——alias.set 直接写盘，不挂卡。
+                                    // 用户从质检台点的那一次「一键补全」就是授权；每批都等他点一次，
+                                    // 219 个节点要 4 次，和「一次交给 AI」正好相反。
+                                    if (req.autoAlias && p.op == AgentOps.ALIAS_SET) {
+                                        val lines = p.args["entries"].orEmpty()
+                                            .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                                        val res = withContext(Dispatchers.IO) {
+                                            AgentOps.apply(
                                                 p,
-                                                state = if (req.planOnly) PendingState.PLANNED
-                                                else PendingState.WAITING,
+                                                File(req.libraryRoot, "nodes"),
+                                                req.libraryRoot,
                                             )
-                                            pendings[at] = card
-                                            sink.onPending(card)
-                                            obs.append(
-                                                "[同一条的提案已更新为这一版，不要再改它了] " +
-                                                    "${p.headline}\n\n",
-                                            )
-                                        } else {
-                                            obs.append("[这条已经记过了，不要重复提]\n\n")
                                         }
-                                        dupProposal = true
-                                    } else if (req.planOnly) {
-                                        addedProposal = true
-                                        val card = AgentPending(p, state = PendingState.PLANNED)
-                                        pendings += card
-                                        sink.onPending(card)
-                                        obs.append("[计划模式] 已记为计划卡（未执行）：${p.headline}\n\n")
-                                        planReady = true
+                                        aliasBatches++
+                                        // 内存快照跟着写盘一起走：下一轮 alias.list 必须看见这批已补过。
+                                        // 不刷新的话缺口不减，模型会对着同 60 个节点重提——钱白花，
+                                        // 而且它会一直以为自己还没开始。
+                                        lines.forEach { line ->
+                                            val cut = line.indexOfFirst { it == '|' || it == '｜' }
+                                            if (cut > 0) {
+                                                val t = line.substring(0, cut).trim()
+                                                val add = line.substring(cut + 1)
+                                                    .split('、', ',', '，', ';', '；', '/')
+                                                    .map { it.trim() }.filter { it.isNotEmpty() }
+                                                nodesNow = nodesNow.map { n ->
+                                                    if (n.title != t) {
+                                                        n
+                                                    } else {
+                                                        n.copy(
+                                                            aliases = n.aliases + add.filter { a ->
+                                                                n.aliases.none {
+                                                                    it.equals(a, ignoreCase = true)
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (res.ok) {
+                                            aliasWritten += lines.size
+                                            aliasDeadRounds = 0
+                                            // S238：写完之后世界变了，**防重复读取的计数必须清零**。
+                                            // 真机（2026-12-14 01:50）：每批都调一次同参数的
+                                            // alias.list，第 3 次被当成「原地打转」，跑到第 2 批
+                                            // （120/219）就收工，界面还写「这 60 个我一次补完」。
+                                            // 这条保险丝盯的是「同一个调用、同一个世界」，写盘就是换世界。
+                                            seenReadCalls.clear()
+                                        } else {
+                                            aliasDeadRounds++
+                                        }
+                                        val st = AgentStep(
+                                            name = AgentOps.ALIAS_SET,
+                                            summary = if (res.ok) {
+                                                "自动补 ${lines.size} 个别名"
+                                            } else {
+                                                "自动补别名失败"
+                                            },
+                                            result = res.note,
+                                        )
+                                        steps += st
+                                        sink.onStep(st)
+                                        if (res.ok) sink.onWrote()
+                                        obs.append("[已自动写入] ").append(res.note).append("\n\n")
+                                        val left = nodesNow.count { n ->
+                                            n.title.isNotBlank() &&
+                                                n.aliases.none { it.isNotBlank() }
+                                        }
+                                        // 刹车一：连续两批一个都没写成 → 模型在撞名/格式里打转。
+                                        // 步数上限默认 0（不限），光靠它拦不住这种原地转。
+                                        if (aliasDeadRounds >= 2) {
+                                            finalText = "连续两批一个都没写进去，先停。还剩 $left 个缺别名——" +
+                                                "多半是别名和别的节点撞了，看一眼再点一次「一键补全」。"
+                                            break@loop
+                                        }
+                                        // 刹车二：批数上限。一次跑太久，界面上看不出是在动还是卡住；
+                                        // 剩下的再点一次就好，不必一口气跑完整个千节点库。
+                                        if (aliasBatches >= MAX_ALIAS_BATCHES) {
+                                            finalText = "这一轮补了 $aliasWritten 个（$aliasBatches 批），还剩 $left 个。" +
+                                                "一次跑太久容易看着像卡住，剩下的再点一次「一键补全」就接着补。"
+                                            break@loop
+                                        }
+                                        obs.append("继续：再调 alias.list(full=1) 拿下一批，直到没有要补的。\n\n")
                                     } else {
-                                        addedProposal = true
-                                        val card = AgentPending(p)
-                                        pendings += card
-                                        sink.onPending(card)
-                                        obs.append("[已记下提案，等待用户确认] ${p.headline}\n\n")
+                                        // S177：去重按**目标身份**，不按整份参数。
+                                        // 原来把 text/type/note 都算进键，模型换一句措辞就成了"新提案"，
+                                        // 同一条陈述上会并排两张一模一样的卡（真机复现：一轮里先重提旧版本、
+                                        // 再给新版，两张卡标题都是「融合…的 1 条陈述」）。
+                                        // 现在同目标 = 同一件事的更新版：**替换**旧卡，不并列。
+                                        val key = AgentProposalKey.of(p)
+                                        if (!seenProposals.add(key)) {
+                                            val at = pendings.indexOfFirst {
+                                                AgentProposalKey.of(it.proposal) == key
+                                            }
+                                            if (at >= 0) {
+                                                val card = AgentPending(
+                                                    p,
+                                                    state = if (req.planOnly) PendingState.PLANNED
+                                                    else PendingState.WAITING,
+                                                )
+                                                pendings[at] = card
+                                                sink.onPending(card)
+                                                obs.append(
+                                                    "[同一条的提案已更新为这一版，不要再改它了] " +
+                                                        "${p.headline}\n\n",
+                                                )
+                                            } else {
+                                                obs.append("[这条已经记过了，不要重复提]\n\n")
+                                            }
+                                            dupProposal = true
+                                        } else if (req.planOnly) {
+                                            addedProposal = true
+                                            val card = AgentPending(p, state = PendingState.PLANNED)
+                                            pendings += card
+                                            sink.onPending(card)
+                                            obs.append("[计划模式] 已记为计划卡（未执行）：${p.headline}\n\n")
+                                            planReady = true
+                                        } else {
+                                            addedProposal = true
+                                            val card = AgentPending(p)
+                                            pendings += card
+                                            sink.onPending(card)
+                                            obs.append("[已记下提案，等待用户确认] ${p.headline}\n\n")
+                                        }
                                     }
                                 }
-
                                 is AgentTools.ProposalResult.Bad -> {
                                     val st = AgentStep(
                                         name = call.name,
@@ -485,6 +607,32 @@ object AgentRunner {
                     }
                     pendingInput = obs.toString()
                 }
+            }
+        }
+
+        // S238：批量补别名这一路，**以写盘事实为准，不采信模型的自述**。
+        //
+        // 真机复现（2026-12-14 01:41，RMX3357）：模型先 alias.list 拿到 60 个标题，
+        // 又去 audit 整库（观察 42,368 字），然后在思考里把 219 条别名逐条写完、
+        // 输出预算耗光，最后只回一段「已拆成三张卡」——一条 alias.set 都没发，
+        // 库里 0 变化。用户看到的是「它说补好了」，实际什么都没发生。
+        if (req.autoAlias) {
+            val left = nodesNow.count { n ->
+                n.title.isNotBlank() && n.aliases.none { it.isNotBlank() }
+            }
+            if (aliasBatches == 0 && left > 0) {
+                finalText = "这一轮**没有真正写入任何别名**（0 个），库里还有 $left 个缺别名。\n" +
+                    "上面那段只是它自己的说法，没有对应的 alias.set；再点一次「一键补全」。\n\n" +
+                    finalText
+            } else if (aliasBatches > 0) {
+                // 模型的收尾话经常是「这 60 个我补完了」——它只数自己这一批。
+                // 事实行必须**无条件**加，否则用户以为整库好了。
+                val fact = if (left > 0) {
+                    "已写入 $aliasWritten 个（$aliasBatches 批），还剩 $left 个缺别名，再点一次「一键补全」接着补。"
+                } else {
+                    "已写入 $aliasWritten 个（$aliasBatches 批），缺口清零。"
+                }
+                finalText = if (finalText.isBlank()) fact else fact + "\n\n" + finalText
             }
         }
 

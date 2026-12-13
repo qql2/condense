@@ -47,6 +47,12 @@ object AgentChat {
     val err = mutableStateOf<String?>(null)
 
     /**
+     * 刚跑完的那一步（S238）。批量补别名一次要跑好几分钟、好几批，而流式面板只显示
+     * 「思考 N 字」——用户分不出它是补到第 3 批还是卡住了。这里放最近一条工具结果摘要。
+     */
+    val liveStep = mutableStateOf<String?>(null)
+
+    /**
      * 这一轮的实时流。**不再用 `rememberChatStream()`**：那个包装在 `onDispose`
      * 里 `reset()`，切页回来正好把还在写字的流清空——与「对话没结束却被清屏」同一个病灶。
      *
@@ -72,6 +78,7 @@ object AgentChat {
         draft.value = ""
         busy.value = false
         err.value = null
+        liveStep.value = null
         if (streamRef.isInitialized()) stream.reset()
         sessionId.value = ""
         createdAt.value = 0L

@@ -390,4 +390,33 @@ class GoalToolsTest {
         assertTrue("要写宁多勿缺（实际：$prompt）", prompt.contains("宁多勿缺"))
         assertTrue("不该再教模型去点按钮", !prompt.contains("补齐目标」按钮"))
     }
+    /* ─────────── S238：一键补全（分批 + 自动写入） ─────────── */
+
+    @Test
+    fun `缺口超过一批时_要求补完再读一次_而不是只做一批`() {
+        // 真机（2026-12-14）：219 个缺口，旧文案写「清单这一次就够，不要重复调本工具」，
+        // 于是整库永远只补第一批。
+        val nodes = (1..70).map { node("节点$it", 1) }
+        val out = AgentTools.runRead("alias.list", mapOf("full" to "1"), nodes)!!
+        assertTrue("要报还有多少个没列（实际：$out）", out.contains("还有 10 个没列出来"))
+        assertTrue("要让它补完再读一次（实际：$out）", out.contains("再调一次本工具"))
+        assertTrue("不能再写「不要重复调本工具」（实际：$out）", !out.contains("不要重复调本工具"))
+        assertTrue("要拦住它去读整库（实际：$out）", out.contains("别再 audit"))
+    }
+
+    @Test
+    fun `一批装得下时说清这就是全部_不留翻页悬念`() {
+        val nodes = listOf(node("甲", 1), node("乙", 1))
+        val out = AgentTools.runRead("alias.list", mapOf("full" to "1"), nodes)!!
+        assertTrue("要说这批就是全部（实际：$out）", out.contains("这一批就是全部缺口"))
+        assertTrue("不该出现翻页指令（实际：$out）", !out.contains("再调一次本工具"))
+    }
+
+    @Test
+    fun `别名覆盖的分母只数有标题的节点_与质检台同口径`() {
+        // 空标题会让 nodes.size 与非空标题数不一样，「质检台说 1/2、Agent 说 1/3」
+        val nodes = listOf(node("", 1), node("甲", 1), node("乙", 1, aliases = listOf("乙B")))
+        val out = AgentTools.runRead("alias.list", mapOf("full" to "1"), nodes)!!
+        assertTrue("分母只数有标题的（实际：$out）", out.contains("1/2 个节点有别名"))
+    }
 }

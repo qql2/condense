@@ -533,6 +533,10 @@ private fun AppRoot(
     // 这次交接要不要**当场开跑**（S203）：质检台的「让 Agent 补别名」是一次点击，
     // 停成「输入框里有一句话，请再按发送」就白点了。节点对话那条交接仍然只预填。
     var agentPrefillSend by remember { mutableStateOf(false) }
+    // 这次交接是不是「一键补全别名」（S238）：是的话 alias.set 直接写盘、不挂确认卡。
+    // 只由质检台那颗按钮置 true——「一次点击补完整个库」是用户在那个动作里给的授权，
+    // 不能顺着状态残留给下一次随意发起的对话。
+    var agentPrefillAutoAlias by remember { mutableStateOf(false) }
     // 左右滑动切 Tab：和顶部胶囊是**同一份状态**的两个入口。
     // 用 Pager 而不是自己写手势：跟手位移、边缘阻尼、快速滑动翻页这些都是它替我们做的。
     //
@@ -949,6 +953,8 @@ private fun AppRoot(
                                 agentPrefill = "帮我管理节点「$title」：先用 node.read 读它，" +
                                     "再看有没有结构问题或和别的节点重复。"
                                 agentPrefillSend = false
+                                // 节点交接不是批量补别名：仍然逐张卡确认
+                                agentPrefillAutoAlias = false
                                 agentPrefillSeq++
                                 scope.launch {
                                     pager.animateScrollToPage(
@@ -1194,6 +1200,9 @@ private fun AppRoot(
                     onAskAgent = { task ->
                         agentPrefill = task
                         agentPrefillSend = true
+                        // S238：这一路就是「一键补全」——用户点这一下等于授权整库补别名，
+                        // 别再让他对着每一批 60 个点一次确认。
+                        agentPrefillAutoAlias = true
                         agentPrefillSeq++
                         scope.launch {
                             pager.animateScrollToPage(
@@ -1215,7 +1224,13 @@ private fun AppRoot(
                     prefill = agentPrefill,
                     prefillSeq = agentPrefillSeq,
                     prefillSend = agentPrefillSend,
-                    onPrefillSent = { agentPrefillSend = false },
+                    prefillAutoAlias = agentPrefillAutoAlias,
+                    onPrefillSent = {
+                        agentPrefillSend = false
+                        // S238：授权只对这一次交接有效，跑完就清——否则下一次随便发起的
+                        // 对话会继承「alias.set 可以不确认」这条豁免。
+                        agentPrefillAutoAlias = false
+                    },
                     // 历史里的节点对话 → 回脑图，**并把抽屉开到「对话」屏**。
                     // 只定位不开抽屉的话，用户点了一段对话却只看到一个选中的节点，会以为点错了。
                     onOpenNodeChat = { title ->
