@@ -6,6 +6,7 @@ import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatConfig
 import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
+import com.qql2.condense.chat.ChunkLimits
 import com.qql2.condense.chat.ExtractCheckpoint
 import com.qql2.condense.chat.TextChunker
 import com.qql2.condense.chat.runChunked
@@ -107,15 +108,15 @@ class ChatProbeActivity : Activity() {
             val text = file.readText().take(2_200)
             // S235：可以指定段大小，用来验证「段调大还能不能跑完」——
             // 段越大质量越好（跨段损失少），但不能大到大请求被掐。
+            //
+            // S236：走 ChunkLimits.of，跟真实提取同一套推导。以前这里自己写 `max = target*13/10`，
+            // 探针量出来的段数跟 App 里不一样——自检自检，检的得是同一条路。
             val target = intent.getIntExtra("target", 0)
-            val chunks = if (target > 0) {
-                TextChunker.split(text, target = target, max = (target * 13) / 10)
-            } else {
-                TextChunker.split(text)
-            }
+            val limits = ChunkLimits.of(if (target > 0) target else TextChunker.TARGET)
+            val chunks = TextChunker.split(text, limits)
             Diagnostics.append(
                 "chatprobe 分段自检开始：${file.name} 取 ${text.length} 字 → ${chunks.size} 段" +
-                    if (target > 0) "（目标 $target 字/段）" else "",
+                    "（每段 ${limits.target} 字，上限 ${limits.max}）",
             )
             if (chunks.size < 2) {
                 Diagnostics.append("chatprobe 分段自检：只切出 ${chunks.size} 段，验不了第 2 段")
