@@ -50,3 +50,7 @@ data/repos/*/backup/
 # 前导斜杠是内核分支那份的写法（锚定仓库根），比不锚定更准：以后 examples/ 里
 # 出现同名 jniLibs 也不会被误忽略。
 /android/app/src/main/jniLibs/
+
+# 装机前的 App 私有数据备份（S222）：adb exec-out run-as tar 导出的原样快照，
+# 只在换签名/卸载重装前留一份可回滚，内容随机器变化，不入库。
+/backup/
