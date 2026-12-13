@@ -2,6 +2,8 @@ package com.qql2.condense.data
 
 import android.content.Context
 import com.qql2.condense.brain.BrainZoom
+import com.qql2.condense.chat.ChunkLimits
+import com.qql2.condense.chat.TextChunker
 import com.qql2.condense.ui.AnimSpeed
 
 /**
@@ -49,6 +51,7 @@ object AppPrefs {
     private const val K_DYNAMIC_COLOR = "dynamic_color"
     private const val K_RECENT_NODES = "recent_nodes"
     private const val K_A11Y_KEEP = "a11y_keep_wanted"
+    private const val K_CHUNK_CHARS = "extract_chunk_chars"
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -293,6 +296,24 @@ object AppPrefs {
 
     fun agentToolResultChars(ctx: Context): Int = p(ctx).getInt(K_AGENT_TOOL_RESULT, 0)
     fun setAgentToolResultChars(ctx: Context, v: Int) = p(ctx).edit().putInt(K_AGENT_TOOL_RESULT, v.coerceAtLeast(0)).apply()
+
+    /* ── 提取分段大小（S236） ── */
+
+    /**
+     * 一次分段请求读多少字。默认 [TextChunker.TARGET] = 900（S192 用真机实测反推的值）。
+     *
+     * 为什么让用户改：900 是在「vivo PD2408 + 会掐长流的系统」上量出来的，
+     * 换网络、换网关、甚至换个不提质量的口径，最优值都不一样。写死等于把别人的实测结论
+     * 当成普适真理。范围由 [ChunkLimits] 夹住——超出范围的存进来也只会被夹回去。
+     */
+    fun extractChunkChars(ctx: Context): Int =
+        p(ctx).getInt(K_CHUNK_CHARS, TextChunker.TARGET)
+
+    fun setExtractChunkChars(ctx: Context, v: Int) {
+        p(ctx).edit()
+            .putInt(K_CHUNK_CHARS, v.coerceIn(ChunkLimits.MIN_TARGET, ChunkLimits.MAX_TARGET))
+            .apply()
+    }
 
     /* ── 后台保活（S229） ── */
 

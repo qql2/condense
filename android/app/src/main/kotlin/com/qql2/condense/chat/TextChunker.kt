@@ -29,6 +29,35 @@ package com.qql2.condense.chat
  * 不重排、不删内容、不加任何标记——切出来的段拼回去就是原文（空行可能被规整成两个换行）。
  * 提示词仍由内核拼（`prepare_prompt_for_text`），这里只负责「切」。
  */
+/**
+ * 一次分段请求读多少字（S236）。
+ *
+ * 以前 [TextChunker.TARGET] / `MAX` / `MIN_TAIL` 是三个硬编码常量，段大小只有开发者能改。
+ * 但「多长的请求活得住」取决于网络、网关和机型——同一条 900 字在 RMX3357 上稳，
+ * 在别的组合里未必最优。所以把 [target] 交给用户，另两个由它推：
+ *
+ * - [max] = target + 400：单段硬上限。**必须跟着 target 走**，否则用户把 target 调到 2000、
+ *   max 还是 1300，`splitOversized` 会把每段又切回 1300——设置看起来生效了，其实没有。
+ * - [minTail] = min(300, target / 3)：尾巴太短就并进上一段。target 调小到 400 时，
+ *   300 的尾段已经占了四分之三，得按比例缩。
+ *
+ * 默认值下 of(TARGET) 正好是旧的三件套（900 / 1300 / 300），升级后行为一字不差。
+ */
+data class ChunkLimits(val target: Int, val max: Int, val minTail: Int) {
+    companion object {
+        /** 再小就没有意义：每段只剩两三百字，固定开销（系统提示词）占比过高、跨概念边更稀。 */
+        const val MIN_TARGET = 300
+
+        /** 再大就回到 S192 之前的坑：单次请求几分钟，被系统掐断且 0 节点可捡。 */
+        const val MAX_TARGET = 6_000
+
+        fun of(target: Int): ChunkLimits {
+            val t = target.coerceIn(MIN_TARGET, MAX_TARGET)
+            return ChunkLimits(target = t, max = t + 400, minTail = minOf(300, t / 3))
+        }
+    }
+}
+
 object TextChunker {
 
     /**
@@ -37,6 +66,8 @@ object TextChunker {
      * 2.8k 字的材料整篇跑一次，真机实测 4 分 7 秒（思考 66,580 字 + 正文 42,261 字）——
      * 而这条流在被掐断的那台手机上只能活 11~100 秒。900 字 ≈ 整篇的三分之一，
      * 一次请求三四十秒，落回「实测能活下来」的窗口里。
+     *
+     * S236：这是**默认值**，用户可在设置里改（见 [ChunkLimits]）。
      */
     const val TARGET = 900
 
@@ -45,6 +76,10 @@ object TextChunker {
 
     /** 尾巴短于这个数就并进上一段（多一次请求 = 多一次被掐的机会）。 */
     const val MIN_TAIL = 300
+
+    /** 按一套段规格切。调用方（提取）用这个重载，别再各自拼三个参数。 */
+    fun split(text: String, limits: ChunkLimits): List<String> =
+        split(text, target = limits.target, max = limits.max, minTail = limits.minTail)
 
     /**
      * 切段。返回至少一段；正文本身不超过 [MAX] 时原样一段返回（**不做任何改动**）。

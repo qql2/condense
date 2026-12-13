@@ -2,12 +2,15 @@ package com.qql2.condense.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -33,6 +36,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.qql2.condense.chat.AgentLimits
 import com.qql2.condense.chat.ChatConfig
+import com.qql2.condense.chat.ChunkLimits
+import com.qql2.condense.chat.TextChunker
 import com.qql2.condense.data.A11yKeep
 import com.qql2.condense.data.A11yKeeper
 import com.qql2.condense.data.AppPrefs
@@ -47,6 +52,7 @@ import com.qql2.condense.data.Diagnostics
  *
  * 现在正文只留内容与状态，配置全在这一处，按**用的时候在想什么**分组：
  * - 模型：Key、模型名、花了多少钱（都是「模型这件事」）
+ * - 提取：分段大小（「这一次请求读多少字」——它只影响提取，不影响对话）
  * - 知识库：换库、导入节点文件、同步到电脑（都是「这个库怎么来怎么走」）
  * - 外观与交互：外观、退出前确认（都是「这台机器的手感」）
  * - 开发者：调试模式、诊断日志（只有打开调试才出现）
@@ -116,6 +122,13 @@ internal fun DataSettingsSheet(
                 detail = "看最近花了多少",
                 onClick = onOpenCost,
             )
+
+            // ── 提取（S236）──
+            // 紧跟「模型」：它俩是同一个管线的上下游（key/模型决定发给谁，段大小决定一次发多少）。
+            // 用户来这儿调的动机是「提取老断 / 想要更全的关系」——不能压在六行 Agent 上限后面，
+            // 那要滑一屏才找得到。
+            GroupTitle("提取")
+            ChunkSizeRow()
 
             // ── Agent 上限（S171）──
             GroupTitle("Agent")
@@ -324,6 +337,86 @@ private fun AgentLimitRow(title: String, initial: Int, onSave: (Int) -> Unit) {
                 label = { Text("0 = 不限") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
+        }
+    }
+}
+
+/**
+ * S236：分段大小。这条设置以前硬编码在 `TextChunker.TARGET` 里（900）。
+ *
+ * 为什么值得给用户：它决定「一次请求读多少字」，而这一件事同时牵着两个相反的后果——
+ * 段越小，单次请求越短、越不容易被系统掐断，但段数变多、跨段的概念关系变少；
+ * 段越大反过来。哪个更值取决于用户的网络、网关和耐心，不是开发者的机器能替他定的。
+ *
+ * 档位只放四个常用值 + 自定义：真正常调的区间就 400~2500，做成一排芯片比让人
+ * 每次弹数字键盘快；要精确值再点输入框。
+ */
+@Composable
+private fun ChunkSizeRow() {
+    val ctx = LocalContext.current
+    var value by remember { mutableStateOf(AppPrefs.extractChunkChars(ctx)) }
+    var editing by remember { mutableStateOf(false) }
+    SettingRow(
+        title = "分段大小",
+        detail = "$value 字 / 段",
+        onClick = { editing = true },
+    )
+    Text(
+        "材料长过这么多字就切成几段、每段发一次请求。调小：单次请求更短、更不容易被掐断，" +
+            "但段数变多、跨段的概念关系会少一些。调大：关系更全，但单次请求更久——" +
+            "实测整篇四五千字会十几秒就断，甚至挂死。改完下一次提取生效。",
+        style = Ty.caption(),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
+    )
+    if (editing) {
+        var text by remember { mutableStateOf(value.toString()) }
+        val picked = text.toIntOrNull()
+        ImeSafeAlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("分段大小", style = MaterialTheme.typography.headlineSmall) },
+            confirmButton = {
+                TextButton(onClick = {
+                    // 填了非法值就当成「没改」，不要静默改成 300 —— 用户会以为设置坏了。
+                    val v = text.toIntOrNull() ?: value
+                    val clamped = v.coerceIn(ChunkLimits.MIN_TARGET, ChunkLimits.MAX_TARGET)
+                    value = clamped
+                    AppPrefs.setExtractChunkChars(ctx, clamped)
+                    editing = false
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { editing = false }) { Text("取消") } },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "每段多少字。900 是旧默认值（实测出来的），不知道自己该填多少就留 900。",
+                    style = Ty.caption(),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(400, 900, 1_500, 2_500).forEach { preset ->
+                        FilterChip(
+                            selected = picked == preset,
+                            onClick = { text = preset.toString() },
+                            label = {
+                                Text(
+                                    if (preset == TextChunker.TARGET) "$preset 默认" else "$preset",
+                                    style = Ty.caption(),
+                                )
+                            },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.filter(Char::isDigit).take(4) },
+                    singleLine = true,
+                    label = { Text("${ChunkLimits.MIN_TARGET}–${ChunkLimits.MAX_TARGET} 字") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
         }
     }
 }

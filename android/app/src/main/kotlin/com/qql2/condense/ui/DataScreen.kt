@@ -111,6 +111,7 @@ import com.qql2.condense.chat.ExtractCheckpoint
 import com.qql2.condense.chat.ExtractCheckpointStore
 import com.qql2.condense.chat.ExtractStream
 import com.qql2.condense.chat.ChunkedResult
+import com.qql2.condense.chat.ChunkLimits
 import com.qql2.condense.chat.TextChunker
 import com.qql2.condense.chat.runChunked
 import com.qql2.condense.chat.Naming
@@ -1387,14 +1388,16 @@ private fun NodeRow(n: CondenseNode, onOpen: (String) -> Unit) {
 private const val EXTRACT_HARD_TIMEOUT_MS = 20 * 60 * 1000L
 
 /**
- * 材料正文超过这么多字就**直接分段**（S192）。
+ * 材料正文超过「一段半」（1.5 × 每段字数）就**直接分段**，不去先试一次整篇（S192 / S236）。
  *
- * 1.5k 字 = 一次请求两分钟起步。真机实测（vivo PD2408，2026-12-07）：
- * 8k 字的整篇请求在 11~100 秒之间被系统掐断、0 个节点可捡；
- * 同一时期 13 秒内跑完的请求一次都没断。所以这条线划在「必定超时」的区间上，
+ * 起因：真机实测（vivo PD2408，2026-12-07）8k 字的整篇请求在 11~100 秒之间被系统掐断、
+ * 0 个节点可捡；同一时期 13 秒内跑完的请求一次都没断。所以这条线划在「必定超时」的区间上，
  * 而不是等它失败一次再切段——那一次整篇的钱是白花的。
+ *
+ * 原来是写死的 1500（= 900 的 1.67 倍）。S236 把段大小做成可调之后，门槛必须跟着走：
+ * 写死 1500 的话，用户把段调到 400 想要更稳，1200 字的材料仍会先整篇跑一次，设置等于没生效。
  */
-private const val CHUNK_FIRST_MIN_CHARS = 1_500
+private fun directSplitThreshold(target: Int): Int = target * 5 / 3
 
 /** S140：面板只保留两路流最近这么多字。正文可能是几万字 JSON，不能全量塞进 Compose state。 */
 private const val LIVE_TAIL_CHARS = 1_200
@@ -1963,11 +1966,17 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                             "extract 断点载入：${ckpt.nodeCount} 节点 / ${ckpt.edges.size} 边 · ${m.name}",
                         )
                     }
-                    val chunks = TextChunker.split(srcText)
-                    val startChunked = chunks.size > 1 && srcText.length >= CHUNK_FIRST_MIN_CHARS
+                    // S236：段大小由设置决定（设置 → 提取 → 分段大小），默认 900 与旧常量一致。
+                    // 触发分段的门槛也跟着段大小走：材料超过「一段半」就直接切，不去先试一次整篇——
+                    // 否则用户把段调到 400（想要更稳）时，一篇 1200 字还是先整篇跑一次，等于设置没生效。
+                    val limits = ChunkLimits.of(AppPrefs.extractChunkChars(ctx))
+                    val chunks = TextChunker.split(srcText, limits)
+                    val directSplitChars = directSplitThreshold(limits.target)
+                    val startChunked = chunks.size > 1 && srcText.length >= directSplitChars
                     if (startChunked) {
                         Diagnostics.append(
-                            "extract 长材料直接分段：${srcText.length} 字 → ${chunks.size} 段",
+                            "extract 长材料直接分段：${srcText.length} 字 → ${chunks.size} 段" +
+                                "（每段 ${limits.target} 字，上限 ${limits.max}）",
                         )
                     }
                     var outcome: ExtractStream.Outcome = if (startChunked) {

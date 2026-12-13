@@ -68,4 +68,55 @@ class TextChunkerTest {
         assertEquals(long, chunks.joinToString(""))
         chunks.forEach { assertTrue("段太长：${it.length}", it.length <= 2_000) }
     }
+
+    /* ── S236：段大小可调 ── */
+
+    /**
+     * 最关键的一条：默认档推出来的三件套必须**一字不差**等于旧常量。
+     * 否则「升级后行为不变」就是空话——老用户的材料会被切成不同的段数。
+     */
+    @Test
+    fun `默认 900 推出来的规格与旧常量一致`() {
+        val l = ChunkLimits.of(TextChunker.TARGET)
+        assertEquals(TextChunker.TARGET, l.target)
+        assertEquals(TextChunker.MAX, l.max)
+        assertEquals(TextChunker.MIN_TAIL, l.minTail)
+    }
+
+    @Test
+    fun `超出范围的段大小被夹回边界`() {
+        assertEquals(ChunkLimits.MIN_TARGET, ChunkLimits.of(0).target)
+        assertEquals(ChunkLimits.MIN_TARGET, ChunkLimits.of(-500).target)
+        assertEquals(ChunkLimits.MAX_TARGET, ChunkLimits.of(999_999).target)
+    }
+
+    /**
+     * 上限必须跟着目标走。这是本改动最容易犯的错：target 调大、max 还是 1300，
+     * `splitOversized` 会把每段又切回 1300，界面上设置「生效」了、实际请求还是老大小。
+     */
+    @Test
+    fun `max 跟着 target 走——调大不会被旧上限切回去`() {
+        val l = ChunkLimits.of(2_000)
+        assertEquals(2_400, l.max)
+        val chunks = TextChunker.split(body(20, 500), l) // 约 10k 字
+        assertTrue("应该只有几段：${chunks.size}", chunks.size <= 7)
+        chunks.forEach { assertTrue("段太长：${it.length}", it.length <= l.max + 8) }
+    }
+
+    @Test
+    fun `段调小后尾段阈值跟着缩小`() {
+        assertEquals(133, ChunkLimits.of(400).minTail)
+        assertEquals(300, ChunkLimits.of(2_000).minTail)
+    }
+
+    /** 调小后同一篇材料必须切出**更多**段——否则「调小更稳」是假的。 */
+    @Test
+    fun `调小比调大切出更多段，且都拼得回原文`() {
+        val text = body(12, 400)
+        val small = TextChunker.split(text, ChunkLimits.of(400))
+        val large = TextChunker.split(text, ChunkLimits.of(2_500))
+        assertTrue("小段 ${small.size} 应多于大段 ${large.size}", small.size > large.size)
+        assertEquals(text, small.joinToString("\n\n"))
+        assertEquals(text, large.joinToString("\n\n"))
+    }
 }
