@@ -124,4 +124,29 @@ class AgentChatTest {
         // 唯一的正例：两条都不成立（刚启动 / 刚换库），才轮到磁盘。
         assertTrue(AgentChat.shouldLoadFromDisk(hasSession = false, running = false))
     }
+    // ---- S240：删掉当前会话之后，切页回来不许从磁盘再捞一条旧会话 ----
+
+    @Test
+    fun `删掉当前会话后落到新的空会话_切页回来不读盘`() {
+        AgentChat.bind(a)
+        AgentChat.sessionId.value = "s1"
+        AgentChat.turns.value = listOf(AgentTurn(1, "user", "被删掉的那段"))
+        AgentChat.summary.value = "旧摘要"
+        AgentChat.scopeNode.value = "某节点"
+
+        AgentChat.clearCurrentSession("s-new", now = 1234L)
+
+        assertEquals("要换成新的空会话 id，不能留空串", "s-new", AgentChat.sessionId.value)
+        assertTrue("屏幕必须清空", AgentChat.turns.value.isEmpty())
+        assertEquals("", AgentChat.summary.value)
+        assertEquals("摘要里的节点作用域也要清", null, AgentChat.scopeNode.value)
+        // 切页回来时 LaunchedEffect 的判据：hasSession = sessionId 非空
+        assertFalse(
+            "删完后若 hasSession 变 false，切页回来会把磁盘上最近一条旧会话读回来（用户报的 bug）",
+            AgentChat.shouldLoadFromDisk(
+                hasSession = AgentChat.sessionId.value.isNotEmpty(),
+                running = false,
+            ),
+        )
+    }
 }

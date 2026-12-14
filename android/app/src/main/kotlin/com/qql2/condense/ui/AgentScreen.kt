@@ -322,14 +322,12 @@ fun AgentScreen(
         // 删的正好是当前会话：**先把界面从它上面摘下来再删**。
         // 否则 newSession() 里那句"顺手把当前会话存一次"会在文件删掉之后把它重建出来
         // ——用户看到列表里少了、重启又回来了（实测踩到）。
+        //
+        // S240：摘下来之后要落到一个**新的空会话 id**，不能是空串——空串等于
+        // 「还没有会话」，切页回来 LaunchedEffect 会从磁盘读最近一条，屏幕上又冒出
+        // 一段旧对话（用户报的「删了切页回来又出现」）。判定挪进 AgentChat 可单测。
         if (id == sessionId) {
-            sessionId = ""
-            createdAt = 0
-            sessionTitle = ""
-            summarized = 0
-            summary = ""
-            turns = emptyList()
-            err = null
+            AgentChat.clearCurrentSession(AgentSessionStore.newId())
         }
         AiJobs.scope.launch {
             withContext(Dispatchers.IO) { AgentSessionStore.delete(libraryRoot, id) }

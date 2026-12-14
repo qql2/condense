@@ -347,4 +347,29 @@ class AgentSessionTest {
         val input = AgentCompact.toDigest(s)
         assertTrue("压缩后也得留下对象，否则摘要会把指代抹平", input.contains("节点《「能力是带宽、技能是程序」的类比》"))
     }
+    /* ─────────── S240：冲突副本与删除 ─────────── */
+
+    @Test
+    fun `历史列表不收同步冲突副本_删主文件时副本一起删`() {
+        val r = root()
+        assertTrue(AgentSessionStore.save(r, session(id = "s1", at = 1000)))
+        // 微力同步 / 网盘留下的冲突副本：同一条会话，文件名多一段 .sync-conflict-…
+        val main = AgentSessionStore.file(r, "s1")
+        val conflict = java.io.File(
+            AgentSessionStore.dir(r),
+            "s1.sync-conflict-20261214-135110-ABCDEFG.json",
+        )
+        conflict.writeText(main.readText())
+
+        assertEquals(
+            "冲突副本不该在历史里多出一条（删了主文件它还在，用户看到的就是删了又出现）",
+            1,
+            AgentSessionStore.list(r).size,
+        )
+
+        assertTrue(AgentSessionStore.delete(r, "s1"))
+        assertFalse("主文件要删掉", main.exists())
+        assertFalse("冲突副本也要一起删", conflict.exists())
+        assertTrue("删完列表里就不该再有它", AgentSessionStore.list(r).isEmpty())
+    }
 }

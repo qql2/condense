@@ -1,6 +1,7 @@
 package com.qql2.condense.chat
 
 import com.qql2.condense.data.FsUtil
+import com.qql2.condense.data.isConflictCopyName
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -136,7 +137,13 @@ object AgentSessionStore {
      */
     fun list(root: File): List<AgentSessionFile> {
         migrateLegacyNodeSessions(root)
-        val files = dir(root).listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return emptyList()
+        // 同步冲突副本不是会话（S240）：微力同步/网盘把「两边都改了同一个文件」另存成
+        // `<id>.sync-conflict-….json`，里面的 `id` 与主文件一模一样。收进列表就是
+        // 同一条会话显示两遍，而且**删掉主文件后它还在**——用户看到的就是「删了又出现」。
+        // 判据用节点那边同一份（KnowledgeStore.isConflictCopyName），不在这里再写一套。
+        val files = dir(root).listFiles { f ->
+            f.isFile && f.name.endsWith(".json") && !isConflictCopyName(f.name)
+        } ?: return emptyList()
         return files
             .mapNotNull { f -> runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull() }
             .map(::repairNodeBinding)
@@ -200,8 +207,9 @@ object AgentSessionStore {
      * 不做索引文件：索引和正文两份真相迟早不一致，而这里最多几十个 JSON。
      */
     fun listNodeSessions(root: File, limit: Int = 40): List<AgentSessionFile> {
-        val files = nodeDir(root).listFiles { f -> f.isFile && f.name.endsWith(".json") }
-            ?: return emptyList()
+        val files = nodeDir(root).listFiles { f ->
+            f.isFile && f.name.endsWith(".json") && !isConflictCopyName(f.name)
+        } ?: return emptyList()
         return files
             .mapNotNull { f ->
                 runCatching { f to json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull()
@@ -286,9 +294,21 @@ object AgentSessionStore {
         f.renameTo(File(f.parentFile, f.name + ".migrated"))
     }
 
+    /**
+     * 删一条会话。**连同它的同步冲突副本一起删**（S240）。
+     *
+     * 只删主文件的话，`<id>.sync-conflict-….json` 还躺在目录里，列表照样能看见它
+     * （历史里那条没消失），打开时 `load` 找不到主文件、回退到列表里那份内存副本，
+     * 自动保存再把主文件重建出来——删了又回来。删除就是删除：这个 id 的所有副本一起走。
+     */
     fun delete(root: File, id: String): Boolean = runCatching {
-        val f = file(root, id)
-        if (f.exists()) f.delete() else true
+        val d = dir(root)
+        val main = file(root, id)
+        var ok = if (main.exists()) main.delete() else true
+        d.listFiles { f ->
+            f.isFile && f.name.startsWith("$id.sync-conflict-")
+        }?.forEach { if (!it.delete()) ok = false }
+        ok
     }.getOrDefault(false)
 
     /** 改名（S125）。只改标题，正文一个字不动。 */

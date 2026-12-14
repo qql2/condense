@@ -69,6 +69,28 @@ object AgentChat {
     val summary = mutableStateOf("")
     val scopeNode = mutableStateOf<String?>(null)
 
+    /**
+     * 删掉**当前**会话之后，界面该落到哪（S240）。
+     *
+     * 必须换成一个**新的空会话 id**，不能把 `sessionId` 清成空串：
+     * 清空之后 `hasSession=false`，切页回来 `shouldLoadFromDisk` 会把它判成冷启动，
+     * 从磁盘把「最近一个会话」读回来——用户看到的就是刚删掉的东西又出现在屏幕上。
+     * 真机 2026-12-14 20:5x：删掉当前那条 → 切去脑图 → 切回 Agent，
+     * 自动打开了 `20261116-230731-017` 那条旧会话（不是同一条，但屏幕同样被旧对话占满）。
+     *
+     * 新 id 让 `hasSession=true`，早退不读盘；turns 为空，自动保存也不会写文件。
+     */
+    fun clearCurrentSession(newId: String, now: Long = System.currentTimeMillis()) {
+        sessionId.value = newId
+        createdAt.value = now
+        sessionTitle.value = ""
+        summarized.value = 0
+        summary.value = ""
+        scopeNode.value = null
+        turns.value = emptyList()
+        err.value = null
+    }
+
     /** 换库 / 用户明确要「回到没有会话」时清干净。 */
     fun reset() {
         // 还有一炉在跑就先叫停：它的结果属于旧库（新对话/换库之后没有它的位置），
