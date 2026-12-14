@@ -1377,14 +1377,15 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                             "把「$t」移出目标「${cur.title}」"
                         },
                         detail = buildString {
-                            append("目标现在：").append(cur.items.size).append(" 个节点 / ")
-                                .append(cur.itemTotal).append(" 条\n")
+                            // S249：只留这个动作的后果。「目标现在：N 个节点 / M 条」是面板里
+                            // 已经有的状态；「（少于这个数说明有被你移出过的条目，会跳过）」
+                            // 是口径解释——两者都只是灰字。
                             if (name == "goal.add") {
-                                append("加进去后多 $stmts 条陈述进复习队列（少于这个数说明有被你移出过的条目，会跳过）")
+                                append("约 $stmts 条陈述进复习队列")
                             } else {
-                                append("移出后它的 $stmts 条陈述不再进复习队列\n")
+                                append("$stmts 条陈述不再进复习队列\n")
                                 // 确认卡是纯文本，不认 Markdown——这里别用 ** 强调，会原样显示出来
-                                append("同时进排除列表：以后 AI 补目标不会再建议它")
+                                append("同时进排除列表，以后不再建议")
                             }
                         },
                         // goalId 在构造时就定死：执行时不再读一次盘，
@@ -1513,11 +1514,11 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                         title = cur.title,
                         headline = "把 ${pick.size} 个节点补进目标「${cur.title}」",
                         detail = buildString {
-                            append("目标现在：").append(cur.items.size).append(" 个节点 / ")
-                                .append(cur.itemTotal).append(" 条\n")
-                            // S247：这行是给用户看的「补齐后会怎样」，只留事实与数字。
-                            // 原来写死「勾上的会当场展开成条目：…（你移出过的条目会跳过）」，
-                            // 一半是操作说明、一半是口径解释，把真正要看的数字埋了。
+                            // S249：卡上只留「按下去会怎样」的数字。
+                            // 原来还有一行「目标现在：20 个节点 / 65 条」——那是目标面板里
+                            // 已经写着的那份状态，抄到卡上只是又一行灰字，说明不了这次动作。
+                            // S247 删过一半（「勾上的会当场展开成条目…」），这一行是同类：
+                            // 写死的前缀 + 别处已有的数字。
                             append("约 ").append(stmts).append(" 条陈述进复习队列")
                             val skipped = buildList {
                                 if (unknown.isNotEmpty()) add("库里没有 " + unknown.joinToString("、"))

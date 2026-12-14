@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -81,6 +82,7 @@ import com.qql2.condense.chat.AgentTools
 import com.qql2.condense.chat.AgentTurn
 import com.qql2.condense.chat.AgentBatch
 import com.qql2.condense.chat.PendingState
+import com.qql2.condense.chat.Plain
 import com.qql2.condense.chat.Quote
 import com.qql2.condense.chat.QuoteBasket
 import com.qql2.condense.chat.QuoteKind
@@ -1021,6 +1023,9 @@ private fun AgentBubble(
         // S137：AI 的回答必须能选中——要拿它去核对、去粘到别处、去当下一轮的引用原文。
         // 单独包一层（而不是整列）：下面的提案卡里全是按钮，选中手势会和它们打架。
         if (turn.text.isNotBlank()) {
+            // S249：显示、引用、复制统一用去掉 `**` 的这份——屏幕上看到什么，复制到的就是什么。
+            // 模型爱写 `**学习**`，气泡是纯 Text，不处理就会把四个星号原样摆出来。
+            val shown = Plain.of(turn.text)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1028,21 +1033,21 @@ private fun AgentBubble(
                 if (selectionActive) SelectionSlot(selected, onToggleSelect)
                 Box(tap) {
                     if (selectText) {
-                        SelectionContainer { Text(turn.text, style = Ty.body()) }
+                        SelectionContainer { Text(shown, style = Ty.body()) }
                     } else {
-                        Text(turn.text, style = Ty.body())
+                        Text(shown, style = Ty.body())
                     }
                 }
             }
             if (expanded) {
                 BubbleActions(
                     // 「引用 AI 的回答」= 把这个回合的结论指给下一轮，比复述省事
-                    quoted = QuoteBasket.has(Quotes.message("", turn.text, "a$slot").key),
+                    quoted = QuoteBasket.has(Quotes.message("", shown, "a$slot").key),
                     onQuote = {
-                        onToggleQuote(Quotes.message("AI 的回答", turn.text, "a$slot"))
+                        onToggleQuote(Quotes.message("AI 的回答", shown, "a$slot"))
                         onDone()
                     },
-                    onCopy = { onCopy(turn.text); onDone() },
+                    onCopy = { onCopy(shown); onDone() },
                     onDismiss = onDone,
                     selectText = selectText,
                     onSelectText = onSelectText,
@@ -1235,11 +1240,23 @@ internal fun StepStrip(steps: List<AgentStep>) {
         color = Surface2.inset(),
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-            Text(
-                "工具 ${steps.size} 次 · ${if (open) "收起" else "展开看过程"}",
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // S249：原来写「工具 N 次 · 展开看过程 / 收起」——「展开看过程」是写死的用法教学，
+            // 一整条灰色小字只为教点哪里。改成数量 + 箭头：能点这件事由箭头说，
+            // 数量是运行时事实（这几个工具真跑过）。
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "工具 ${steps.size} 次",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(3.dp))
+                Icon(
+                    if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (open) "收起工具过程" else "展开工具过程",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             if (open) {
                 Spacer(Modifier.height(6.dp))
                 steps.forEach { s ->
@@ -1320,13 +1337,15 @@ internal fun PendingCard(
             Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // S249：卡上的标题 / 理由 / 数据行同样过一遍 Plain——模型给的理由里带 `**`
+            // 时，卡上也会原样出现星号（它和正文是同一份模型输出）。
             Text(
-                p.proposal.headline,
+                Plain.of(p.proposal.headline),
                 style = Ty.row(),
                 fontWeight = FontWeight.Medium,
             )
             if (p.proposal.why.isNotBlank()) {
-                Text("为什么：" + p.proposal.why, style = Ty.caption())
+                Text("为什么：" + Plain.of(p.proposal.why), style = Ty.caption())
             }
             if (batch && !done && shown.isNotEmpty()) {
                 shown.forEach { (title, count) ->
@@ -1409,7 +1428,11 @@ internal fun PendingCard(
                     }
                 }
             }
-            Text(p.proposal.detail, style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                Plain.of(p.proposal.detail),
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (done) {
                 // 结果行：状态图标 + 文字。字符「✓/✗」跟着字阶走，放在句首像正文的一部分；
                 // 真图标有固定视觉框，读屏也会念出状态名而不是跳过一个符号。
@@ -1438,9 +1461,9 @@ internal fun PendingCard(
                     Text(
                         when (p.state) {
                             PendingState.PLANNED -> "计划中"
-                            PendingState.DONE -> p.result
+                            PendingState.DONE -> Plain.of(p.result)
                             PendingState.SKIPPED -> "已跳过"
-                            PendingState.FAILED -> p.result
+                            PendingState.FAILED -> Plain.of(p.result)
                             else -> ""
                         },
                         style = Ty.caption(),

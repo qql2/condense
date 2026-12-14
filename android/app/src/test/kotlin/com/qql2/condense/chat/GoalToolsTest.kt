@@ -430,10 +430,13 @@ class GoalToolsTest {
             "goal.batch", mapOf("titles" to titles.joinToString("\n")), "", nodes, c,
         )
         val d = (ok as AgentTools.ProposalResult.Ok).proposal.detail
-        assertTrue("要报当前规模（实际：$d）", d.contains("目标现在：0 个节点 / 0 条"))
         assertTrue("要报进队列的条数（实际：$d）", d.contains("6 条陈述进复习队列"))
         assertTrue("不再写操作说明（实际：$d）", !d.contains("勾上的会当场展开成条目"))
         assertTrue("不再带括号口径（实际：$d）", !d.contains("你移出过的条目会跳过"))
+        // S249：卡片下方只剩一行数字。「目标现在：…」是目标面板里已有的状态，
+        // 抄到卡上就是又一行灰字（用户 2026-12-15 指的就是这类）。
+        assertTrue("不再抄目标现有规模（实际：$d）", !d.contains("目标现在"))
+        assertTrue("整段只有进队列这一行（实际：$d）", d.count { it == '\n' } == 0)
     }
 
     /* ─────────── S248：AI 起草新目标搬进对话（goal.create） ─────────── */
