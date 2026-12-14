@@ -373,10 +373,6 @@ fun AgentScreen(
     }
 
 
-    LaunchedEffect(prefillSeq) {
-        if (prefillSeq > 0 && !prefill.isNullOrBlank()) draft = prefill
-    }
-
     LaunchedEffect(turns.size, busy) {
         if (turns.isNotEmpty()) {
             listState.animateScrollToItem(if (busy) turns.size - 1 else turns.lastIndex)
@@ -582,12 +578,26 @@ fun AgentScreen(
     // 预填 + 自动开跑（S203）。放在 run 定义**之后**：复用同一个入口，
     // 另写一条「自动发送」的链路会分叉（引用条、计划模式、会话建档都会漏）。
     // 先清输入框再跑，和点发送按钮的动作完全一致。
+    //
+    // S241：**交接必须一次性消费**。原来这里是两条 effect：一条填输入框（key 只有
+    // prefillSeq）、一条自动发送。填输入框那条没有任何「已经用过」的标记，而 Agent 页
+    // 住在 Pager 里、切页就被回收——回来时 prefillSeq 没变、prefill 还在，LaunchedEffect
+    // 重放，把用户刚删掉的输入框文字又填回去（用户 2026-12-14 报的 bug，真机复现：
+    // 自动发送后切走再切回，输入框里又出现上一次的预填文案）。
+    // 现在合成一条：消费完就 onPrefillSent()，持有方把 prefill 清成 null，重放时无事可做。
     LaunchedEffect(prefillSeq) {
-        if (prefillSend && prefillSeq > 0 && !prefill.isNullOrBlank() && !busy) {
+        val text = prefill
+        if (prefillSeq <= 0 || text.isNullOrBlank()) return@LaunchedEffect
+        if (prefillSend && !busy) {
             draft = ""
             // 先记账再开跑：run 里会挂起几十秒，等它回来再清标记就可能被又一次重组抢跑。
             onPrefillSent()
-            run(prefill, planOnly = false, autoAlias = prefillAutoAlias)
+            run(text, planOnly = false, autoAlias = prefillAutoAlias)
+        } else {
+            // 只预填不发送（节点对话交接过来那种）：填完就算消费掉，
+            // 之后用户怎么改、怎么删，都不会在切页回来时被覆盖回原文。
+            draft = text
+            onPrefillSent()
         }
     }
 
