@@ -420,6 +420,7 @@ fun ChatPane(
                                         p = p,
                                         onConfirm = { sel -> applyPending(t.id, i, sel) },
                                         onSkip = { skipPending(t.id, i) },
+                                        nodes = nodes,
                                     )
                                 }
                             }

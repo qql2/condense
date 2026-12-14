@@ -1493,7 +1493,7 @@ private fun nodeItemRows(
  * 否则同一个节点在两个入口里的「挑了 3/12 条」会对不上。
  */
 @Composable
-private fun NodeItemsBlock(
+internal fun NodeItemsBlock(
     n: com.qql2.condense.data.CondenseNode,
     picked: List<String>?,
     modifier: Modifier = Modifier,

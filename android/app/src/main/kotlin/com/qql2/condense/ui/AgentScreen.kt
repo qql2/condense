@@ -14,6 +14,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +35,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -756,6 +759,7 @@ fun AgentScreen(
                                 onSelectText = {
                                     selectTextId = if (selectTextId == t.id) null else t.id
                                 },
+                                nodes = nodes,
                                 // 目标卡（S239）：**由 AI 的工具调用触发**，不是页面上的按钮。
                                 // 放在正文与提案卡之间——提案卡可能几百行，排它后面就等于藏起来。
                                 toolCard = {
@@ -956,6 +960,8 @@ private fun AgentBubble(
     /** 这一条是否处于「选字」模式：只有这时才把长按还给系统选择器。 */
     selectText: Boolean = false,
     onSelectText: () -> Unit = {},
+    /** 全库节点（S243）：整批勾选卡里展开某一行时，要把这条节点的陈述与关系摊开给人看。 */
+    nodes: List<CondenseNode> = emptyList(),
     /**
      * 工具卡插槽（S239）：AI 调了某个「有自己长相」的工具（目前只有 `goal.manage`），
      * 就在**正文之后、提案卡之前**放一张。
@@ -1099,6 +1105,7 @@ private fun AgentBubble(
                 p,
                 onConfirm = { sel -> onConfirm(i, sel) },
                 onSkip = { onSkip(i) },
+                nodes = nodes,
             )
         }
         // 计划轮的「执行」入口不在这里：方案往往很长，按钮排在正文末尾就落到屏幕外了。
@@ -1302,6 +1309,8 @@ internal fun PendingCard(
     p: AgentPending,
     onConfirm: (List<String>) -> Unit,
     onSkip: () -> Unit,
+    /** 全库节点（S243）：整批卡里点一行箭头展开时，要读它的陈述与关系。缺省空表 = 展开只给一行提示。 */
+    nodes: List<CondenseNode> = emptyList(),
 ) {
     val done = p.state != PendingState.WAITING
     val failed = p.state == PendingState.FAILED
@@ -1314,6 +1323,8 @@ internal fun PendingCard(
         if (batch) AgentOps.batchRows(p.proposal.args) else emptyList()
     }
     var expanded by remember(rows) { mutableStateOf(false) }
+    // S243：点行尾箭头展开的是**哪一个节点**（同时只开一个，跟「展开全部节点行」不是一回事）
+    var openNode by remember(rows) { mutableStateOf<String?>(null) }
     val shown = remember(rows, expanded) {
         if (!batch || expanded || rows.size <= CARD_MAX_ROWS) rows else rows.take(CARD_MAX_ROWS)
     }
@@ -1347,6 +1358,7 @@ internal fun PendingCard(
             if (batch && !done && shown.isNotEmpty()) {
                 shown.forEach { (title, count) ->
                     val on = title in picked
+                    val open = openNode == title
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1371,6 +1383,33 @@ internal fun PendingCard(
                                 style = Ty.caption(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                        // S243：展开这个节点看陈述/关系（复用 GoalsSheet 的 NodeItemsBlock，
+                        // 就是原来面板里「点节点看下面有什么」那一套）——光看「3 条」没法判断
+                        // 该不该勾它。
+                        IconButton(
+                            onClick = { openNode = if (open) null else title },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                if (open) Icons.Default.ExpandLess else Icons.Default.ChevronRight,
+                                contentDescription = if (open) "收起这个节点的陈述与关系" else "展开看陈述与关系",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    if (open) {
+                        val n = nodes.firstOrNull { it.title == title }
+                        if (n == null) {
+                            Text(
+                                "这个节点的正文不在当前库里，看不到内容",
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 28.dp, bottom = 4.dp),
+                            )
+                        } else {
+                            NodeItemsBlock(n, null, Modifier.padding(start = 28.dp, bottom = 4.dp))
                         }
                     }
                 }
