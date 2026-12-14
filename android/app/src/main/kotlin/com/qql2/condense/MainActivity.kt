@@ -1226,6 +1226,9 @@ private fun AppRoot(
                         brainOpenChat = title
                         screen = Screen.BRAIN
                     },
+                    // 起草的目标建出来了（S248）：内核已把它设成 active，这里把手机侧
+                    // 的 prefs 与快照一起切过去——只写内核的话，界面还停在旧目标上。
+                    onGoalCreated = { id -> switchGoal(id) },
                 )
                 Screen.HAPTICS -> HapticsLab(onReload = { reload() })
                 }

@@ -64,6 +64,7 @@ object AgentTools {
         "memory.remember",
         "goal.add",
         "goal.remove",
+        "goal.create",
         "goal.batch",
         "goal.items.add",
         "goal.items.drop",
@@ -174,6 +175,9 @@ object AgentTools {
 - memory.remember(text, section?) 记一条**跨会话仍然成立**的约定或术语（用户确认后写入 agent/memory.md）
 - goal.add(title) 把节点加进**当前**学习目标（立即展开成条目；用户移出过的条目会跳过）
 - goal.remove(title) 把节点移出当前目标（同时进排除表：以后补目标不再建议它）
+- goal.create(title, titles=["标题1","标题2"]) **起草一个新目标**：把这一批节点一次建进去
+  （一张卡勾选确认，确认后建好并切过去）。用户说「帮我建个目标：想搞懂 X」时用它，
+  不要只让用户自己去面板新建
 - goal.batch(titles=["标题1","标题2"]) 一次把**一批**节点补进当前目标（用户在一张卡上勾选确认）
 - goal.items.add(entries="标题|s1、s2") 只把某节点的**几条陈述/关系**加进当前目标；
   条目 id 先 `goal.items(title)` 读，逐字复制。一行一个节点，可以一次给多个节点
@@ -336,7 +340,9 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
     private fun goalList(goal: GoalCtx?): String {
         val ctx = goal ?: return "拿不到 goals.json（这一路读不了目标），先让用户确认库还在。"
         if (ctx.goals.goals.isEmpty()) {
-            return "这个库还没有学习目标。用户要建目标，让他在知识库/复习页的「目标」入口打开面板新建——你不要自己编一个目标名。"
+            return "这个库还没有学习目标。用户要建就自己起草：goal.candidates(full=1) 读清单、" +
+                "挑核心节点、提 goal.create(title, titles)，用户确认后建好并切过去。" +
+                "目标名自己起（贴用户想学的那件事），不要用「新目标」「目标1」这种占位名。"
         }
         val sb = StringBuilder()
         sb.append("学习目标（共 ${ctx.goals.goals.size} 个）：\n")
@@ -1388,6 +1394,70 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                     ),
                 )
             }
+            "goal.create" -> {
+                // 起草新目标（S248）：面板里「让 AI 挑节点」那一整块搬进对话。
+                //
+                // 和 goal.batch 的差别只有两点：它不依赖「当前目标」（它就是来建目标的），
+                // 以及**重名必须拒**——两条同名目标在切换列表里长得一模一样，用户没法选。
+                //
+                // 为什么这件事该由模型做：`goal.batch` 只需要判断「哪些新节点该补」，
+                // 起草还要判断「这个概念重不重要、该不该覆盖」——要读标题与连接数，
+                // 这是判断，不是配置。配置（改名 / 删除 / 切换）仍然只在面板里。
+                val ctx = goal ?: return ProposalResult.Bad("拿不到 goals.json，建不了目标")
+                val title = args["title"].orEmpty().replace("\n", " ").trim()
+                if (title.isEmpty()) return ProposalResult.Bad("title 为空：新目标叫什么？")
+                if (title.length > 40) return ProposalResult.Bad("目标名超过 40 字，起短一点")
+                if (ctx.goals.goals.any { it.title == title }) {
+                    return ProposalResult.Bad(
+                        "已经有同名目标「$title」：要往里补就用 goal.batch，想建新的就换个名字",
+                    )
+                }
+                val raw = args["titles"].orEmpty()
+                    .replace("\r", "")
+                    .split('\n', '|', ';', '、')
+                    .map { it.trim().trim('"', '\'').removePrefix("* ").trim() }
+                    .filter { it.isNotEmpty() }
+                if (raw.isEmpty()) {
+                    return ProposalResult.Bad(
+                        "titles 为空：这个目标先收哪些节点？先 goal.candidates(full=1) 读清单，标题逐字复制",
+                    )
+                }
+                val seen = LinkedHashSet<String>()
+                val pick = mutableListOf<CondenseNode>()
+                val unknown = mutableListOf<String>()
+                for (t in raw) {
+                    if (!seen.add(t)) continue
+                    val n = node(t)
+                    if (n == null) unknown += t else pick += n
+                }
+                if (pick.isEmpty()) {
+                    return ProposalResult.Bad(
+                        "这批标题一个都不在库里" +
+                            (if (unknown.isNotEmpty()) "：" + unknown.joinToString("、") else "") +
+                            "。先 goal.candidates(full=1) 读清单，标题要逐字复制",
+                    )
+                }
+                val stmts = pick.sumOf { it.statements.size }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name,
+                        title = title,
+                        headline = "新建目标「$title」· ${pick.size} 个节点",
+                        detail = buildString {
+                            append("约 ").append(stmts).append(" 条陈述进复习队列")
+                            if (unknown.isNotEmpty()) {
+                                append("\n已略过：库里没有 ").append(unknown.joinToString("、"))
+                            }
+                        },
+                        args = args + mapOf(
+                            "title" to title,
+                            "titles" to pick.joinToString("\n") { it.title },
+                            "counts" to pick.joinToString("\n") { "${it.title}\t${it.statements.size}" },
+                        ),
+                        why = why,
+                    ),
+                )
+            }
             "goal.batch" -> {
                 // 一次挑一批（S201）：这是「AI 自己补齐目标」最后一步的确认门。
                 //
@@ -1795,6 +1865,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
         "goal.add" -> "加进目标「${args["title"].orEmpty()}」"
         "goal.remove" -> "移出目标「${args["title"].orEmpty()}」"
         "goal.batch" -> "补 ${args["titles"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点进目标"
+        "goal.create" -> "新建目标「${args["title"].orEmpty()}」· ${args["titles"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点"
         "goal.items" -> "看「${args["title"].orEmpty()}」的陈述与关系"
         "goal.items.add" -> "给 ${args["entries"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点加条目进目标"
         "goal.items.drop" -> "从 ${args["entries"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点移出条目"

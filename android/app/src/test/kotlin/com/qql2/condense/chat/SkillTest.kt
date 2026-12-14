@@ -191,4 +191,13 @@ class SkillTest {
         assertTrue("要指向界面面板（实际：$body）", body.contains("面板"))
         assertTrue("不许用正文列清单让人回数字选（实际：$body）", body.contains("不要用正文列清单"))
     }
+
+    @Test
+    fun `起草新目标交给 goal_create_配置类仍归面板`() {
+        val body = Skills.GOAL.body
+        assertTrue("起草要走 goal.create（实际：$body）", body.contains("goal.create"))
+        assertTrue("工具表要挂上它（实际：${Skills.GOAL.tools}）", "goal.create" in Skills.GOAL.tools)
+        // 新建归 AI、改名/删除归用户：两句都必须还在，否则模型会把删除也当成自己能干的
+        assertTrue("改名/删除仍指向面板（实际：$body）", body.contains("改名 / 删除"))
+    }
 }

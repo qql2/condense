@@ -153,6 +153,13 @@ fun AgentScreen(
     onPrefillSent: () -> Unit = {},
     /** 「对话」Tab 里点某段节点记录 → 去脑图看那个节点（S173）。默认什么都不做。 */
     onOpenNodeChat: (String) -> Unit = {},
+    /**
+     * 一张 `goal.create` 卡被确认、目标建出来了（S248）。
+     *
+     * 必须回传持有方：内核建目标时会把它设成 active，但手机侧的偏好（`reviewGoal`）
+     * 与我们这份快照还停在旧目标——不切过来，用户点完确认看到的还是「之前那个目标」。
+     */
+    onGoalCreated: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -409,6 +416,7 @@ fun AgentScreen(
             }
             if (r.ok) {
                 Haptics.confirm(view)
+                r.goalId?.let(onGoalCreated)
                 if (AgentOps.touchesGraph(p.proposal.op)) onReload()
             } else {
                 Haptics.reject(view)
@@ -447,6 +455,7 @@ fun AgentScreen(
                 }
                 if (r.ok) {
                     done++
+                    r.goalId?.let(onGoalCreated)
                     if (AgentOps.touchesGraph(p.proposal.op)) touched = true
                 }
             }
@@ -1275,7 +1284,10 @@ internal fun PendingCard(
 ) {
     val done = p.state != PendingState.WAITING
     val failed = p.state == PendingState.FAILED
-    val batch = p.proposal.op == AgentOps.GOAL_BATCH
+    // S248：`goal.create` 的卡与整批补节点同形（一行一个节点、默认全勾、可展开看陈述），
+    // 只有按钮语义不同——一个是「加入已有目标」，一个是「建目标并加进去」。
+    val create = p.proposal.op == AgentOps.GOAL_CREATE
+    val batch = p.proposal.op == AgentOps.GOAL_BATCH || create
     // S242：卡默认只铺 30 行（防一屏塞不下），但**勾选集合是全部行**——
     // 以前 `picked` 只装 shown（前 30 个），超出部分被「…还有 N 个这次不列」直接丢掉，
     // 用户点「加入选中的 30 个」就真的只加 30 个：109 个节点要分 4 次点。
@@ -1439,7 +1451,8 @@ internal fun PendingCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (batch) {
                         ActionPill(
-                            text = "加入选中的 ${picked.size} 个",
+                            text = if (create) "创建并加入选中的 ${picked.size} 个"
+                            else "加入选中的 ${picked.size} 个",
                             tone = PillTone.PRIMARY,
                             enabled = picked.isNotEmpty(),
                             onClick = { onConfirm(picked.toList()) },

@@ -584,12 +584,11 @@ internal fun GoalsSheet(
                 )
             }
 
-            // ── 1. 我的目标：抽屉存在的理由，放第一屏 ──
-            Text(
-                "我的目标",
-                style = Ty.caption(),
-                modifier = Modifier.padding(top = Sp.md, bottom = Sp.xs),
-            )
+            // ── 1. 目标清单：抽屉存在的理由，放第一屏 ──
+            //
+            // S248：原来的「我的目标」是一行纯装饰的分区标签——抽屉本身就叫「学习目标」，
+            // 标题已经说了这是什么，再挂一行小字只是噪音。直接进清单。
+            Spacer(Modifier.height(Sp.md))
             GoalRow(
                 label = "全部节点",
                 detail = null,
@@ -1279,8 +1278,10 @@ private fun FineGrainToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurface,
             )
+            // S248：只留代价，「逐节点读正文挑条目」是这个开关怎么做事的说明——用户
+            // 要知道的是「花多少」，不是实现路径。
             Text(
-                "逐节点读正文挑条目 · 约几分钟 · token 8 倍",
+                "约几分钟 · token 8 倍",
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

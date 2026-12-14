@@ -26,13 +26,30 @@ object AgentOps {
      */
     const val GOAL_BATCH = "goal.batch"
 
+    /**
+     * 起草一个**新**目标（S248）：原来长在独立面板的「让 AI 挑节点」里，
+     * 那一整块要读正文、要判断哪些概念重要——是模型的活，所以搬进对话。
+     *
+     * 卡与执行认的字符串同样只能有一份（同 [GOAL_BATCH] 的理由）。
+     */
+    const val GOAL_CREATE = "goal.create"
+
     /** 一批补别名（S203）。见 [GOAL_BATCH] 同款理由：卡与执行必须认同一个字符串。 */
     const val ALIAS_SET = "alias.set"
 
     /** 从别的库搬节点（S204）。 */
     const val LIB_COPY = "lib.copy"
 
-    data class Applied(val ok: Boolean, val note: String, val needsReload: Boolean = true)
+    /**
+     * [goalId] 非空 = 这次执行**建出了一个新目标**（`goal.create`）。
+     * 界面拿到它要把当前目标切过去（写 prefs + 刷新），否则「建好了但还停在旧目标」。
+     */
+    data class Applied(
+        val ok: Boolean,
+        val note: String,
+        val needsReload: Boolean = true,
+        val goalId: String? = null,
+    )
 
     /** 条目级写盘的结果。失败明细必须能回报——只说「失败了」用户没法处理。 */
     internal data class ItemApplyResult(
@@ -231,6 +248,34 @@ object AgentOps {
                 }
             }
 
+            GOAL_CREATE -> {
+                // 起草一个新目标（S248）：面板那套「AI 挑节点」搬进对话后的落盘处。
+                // 只建目标 + 整节点展开；条目级（哪几句陈述）留给人之后用 goal.items.* 调，
+                // 一次请求里同时猜「哪些节点」和「哪几句」会把两件事都做糊。
+                val title = proposal.args["title"].orEmpty().trim()
+                val titles = proposal.args["titles"].orEmpty()
+                    .replace("\r", "")
+                    .split('\n')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                when {
+                    title.isEmpty() -> Applied(false, "目标名是空的", needsReload = false)
+                    titles.isEmpty() -> Applied(false, "没有选中的节点", needsReload = false)
+                    else -> {
+                        // 权重统一 3（核心）：起草阶段模型已经筛过一轮，
+                        // 剩下的都是它认为该进的；档位细分留给用户之后调。
+                        val id = CoreOps.goalSave(
+                            nodesDir, title, titles.associateWith { 3 }, "draft",
+                        )
+                        Applied(
+                            true,
+                            "已建「$title」· ${titles.size} 个节点，已切过去",
+                            goalId = id,
+                        )
+                    }
+                }
+            }
+
             ALIAS_SET -> {
                 val entries = proposal.args["entries"].orEmpty()
                     .replace("\r", "")
@@ -393,7 +438,9 @@ object AgentOps {
      * 那等于「全部取消」被理解成「全部加入」，是最坏的一种静默。
      */
     fun withSelection(proposal: AgentProposal, selected: List<String>): AgentProposal {
-        if (proposal.op != GOAL_BATCH) return proposal
+        // S248：`goal.create` 的卡也是勾选列表（起草出来的节点，用户可以逐个去掉），
+        // 两种 op 的 args 形状相同（titles / counts），所以走同一段回写。
+        if (proposal.op != GOAL_BATCH && proposal.op != GOAL_CREATE) return proposal
         val keep = selected.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         return proposal.copy(args = proposal.args + ("titles" to keep.joinToString("\n")))
     }

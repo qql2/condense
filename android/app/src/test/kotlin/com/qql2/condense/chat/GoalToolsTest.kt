@@ -436,6 +436,64 @@ class GoalToolsTest {
         assertTrue("不再带括号口径（实际：$d）", !d.contains("你移出过的条目会跳过"))
     }
 
+    /* ─────────── S248：AI 起草新目标搬进对话（goal.create） ─────────── */
+
+    @Test
+    fun `起草新目标_提案带标题与勾选行_卡默认全选`() {
+        val nodes = listOf(node("甲", 2), node("乙", 3))
+        val c = ctx(listOf(goal("g1", "已有目标", emptyMap())), "g1")
+        val ok = AgentTools.proposal(
+            "goal.create",
+            mapOf("title" to "XREAL 渲染管线", "titles" to "甲\n乙"),
+            "想搞懂渲染管线",
+            nodes, c,
+        )
+        val p = (ok as AgentTools.ProposalResult.Ok).proposal
+        assertEquals("op 必须是 goal.create", "goal.create", p.op)
+        assertTrue("卡上要写目标名（实际：${p.headline}）", p.headline.contains("XREAL 渲染管线"))
+        assertTrue("要报进队列条数（实际：${p.detail}）", p.detail.contains("5 条陈述进复习队列"))
+        assertEquals("两个节点都该在卡上", 2, AgentOps.batchRows(p.args).size)
+        assertEquals("默认全选", 2, AgentOps.batchDefaultSelection(p.args).size)
+        // 勾选回写只换 titles：目标名要是被当成节点行覆盖掉，建出来的目标就叫「甲」了
+        val applied = AgentOps.withSelection(p, listOf("乙"))
+        assertEquals("目标名不能被勾选改掉", "XREAL 渲染管线", applied.args["title"])
+        assertEquals("取消要生效", "乙", applied.args["titles"])
+    }
+
+    @Test
+    fun `起草重名目标要拒_让模型改用 goal_batch 或换名`() {
+        val c = ctx(listOf(goal("g1", "XREAL 渲染管线", emptyMap())), "g1")
+        val bad = AgentTools.proposal(
+            "goal.create",
+            mapOf("title" to "XREAL 渲染管线", "titles" to "甲"),
+            "", listOf(node("甲", 1)), c,
+        )
+        assertTrue("必须拒", bad is AgentTools.ProposalResult.Bad)
+        val why = (bad as AgentTools.ProposalResult.Bad).reason
+        assertTrue("要说清改走哪条路（实际：$why）", why.contains("goal.batch"))
+    }
+
+    @Test
+    fun `起草全是库里没有的标题要拒_并让人先读清单`() {
+        val c = ctx(emptyList(), null)
+        val bad = AgentTools.proposal(
+            "goal.create",
+            mapOf("title" to "新目标", "titles" to "不存在甲\n不存在乙"),
+            "", listOf(node("甲", 1)), c,
+        )
+        assertTrue("必须拒", bad is AgentTools.ProposalResult.Bad)
+        val why = (bad as AgentTools.ProposalResult.Bad).reason
+        assertTrue("要让人先读清单（实际：$why）", why.contains("goal.candidates"))
+    }
+
+    @Test
+    fun `空库时 goal_list 要引导用 goal_create_不再把人推回面板`() {
+        val c = ctx(emptyList(), null)
+        val out = AgentTools.runRead("goal.list", emptyMap(), emptyList(), c)!!
+        assertTrue("要指向 goal.create（实际：$out）", out.contains("goal.create"))
+        assertTrue("不该再说「去面板新建」（实际：$out）", !out.contains("面板新建"))
+    }
+
     /* ─────────── S242：整批卡默认全选，不止可见的 30 行 ─────────── */
 
     @Test
