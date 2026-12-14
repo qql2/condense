@@ -1377,25 +1377,32 @@ internal fun PendingCard(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (count > 0) {
-                            Text(
-                                "$count 条",
-                                style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                         // S243：展开这个节点看陈述/关系（复用 GoalsSheet 的 NodeItemsBlock，
                         // 就是原来面板里「点节点看下面有什么」那一套）——光看「3 条」没法判断
                         // 该不该勾它。
-                        IconButton(
-                            onClick = { openNode = if (open) null else title },
-                            modifier = Modifier.size(30.dp),
+                        //
+                        // S244：**「N 条」文字 + 箭头合成一整块可点区域**（用户以为点「4 条」
+                        // 也该展开）；箭头从 18dp 放大到 24dp——原来只有 30dp 的小圆点，
+                        // 手指点不中。上下各留 10dp，命中区约 44dp 高。
+                        Row(
+                            Modifier
+                                .clickable { openNode = if (open) null else title }
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (count > 0) {
+                                Text(
+                                    "$count 条",
+                                    style = Ty.caption(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.width(3.dp))
+                            }
                             Icon(
                                 if (open) Icons.Default.ExpandLess else Icons.Default.ChevronRight,
                                 contentDescription = if (open) "收起这个节点的陈述与关系" else "展开看陈述与关系",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(24.dp),
                             )
                         }
                     }
