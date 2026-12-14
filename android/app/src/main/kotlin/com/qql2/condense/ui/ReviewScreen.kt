@@ -151,8 +151,8 @@ fun ReviewScreen(
     goalId: String? = null,
     onSwitchGoal: (String?) -> Unit = {},
     /**
-     * 管理目标（S239）：胶囊行末尾那颗「新建」不再弹面板，而是跳去 Agent
-     * 让 AI 摆目标卡（新建 / 改名 / 删除 / 切换都在卡上）。
+     * 管理目标（S247）：胶囊行末尾那颗「新建」直接弹独立面板
+     * （新建 / 改名 / 删除 / 切换都在面板里）。
      */
     onManageGoals: () -> Unit = {},
     /**
@@ -802,7 +802,7 @@ private fun QueuePage(
                 }
                 // 文案固定写「新建」，不随状态变：只有一枚「＋」时，
                 // 用户得先猜它是「新建」还是「更多」——而这一枚恰恰是唯一的功能入口。
-                // S239：不再弹面板——这一枚只是「去 Agent，让 AI 把目标卡摆出来」。
+                // S247：直接弹面板——目标管理跟 AI 无关，不进对话。
                 GoalChip("新建", selected = false, leadingIcon = Icons.Default.Add) { onManageGoals() }
                 // S132：排序口径比「开始」次要，沿弧线抬到上面这一行；
                 // 主行只留主操作，它才落得到拇指弧的最低点。

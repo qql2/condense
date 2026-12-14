@@ -185,10 +185,10 @@ class SkillTest {
         assertNull(Skills.byId("no-such-skill"))
     }
     @Test
-    fun `目标面板没了_提示词一律先调 goal_manage 而不是把人推去面板`() {
+    fun `目标面板回到界面_提示词让用户去面板而不再由 AI 发卡`() {
         val body = Skills.GOAL.body
-        assertTrue("要用 goal.manage 摆卡（实际：$body）", body.contains("goal.manage"))
-        assertTrue("不能再出现「去目标面板」（实际：$body）", !body.contains("目标面板"))
-        assertTrue("要挡住正文复述清单（实际：$body）", body.contains("不要**用正文复述"))
+        assertTrue("不能再调 goal.manage（实际：$body）", !body.contains("goal.manage"))
+        assertTrue("要指向界面面板（实际：$body）", body.contains("面板"))
+        assertTrue("不许用正文列清单让人回数字选（实际：$body）", body.contains("不要用正文列清单"))
     }
 }

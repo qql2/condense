@@ -153,18 +153,6 @@ fun AgentScreen(
     onPrefillSent: () -> Unit = {},
     /** 「对话」Tab 里点某段节点记录 → 去脑图看那个节点（S173）。默认什么都不做。 */
     onOpenNodeChat: (String) -> Unit = {},
-    /**
-     * 目标卡（S239）：AI 调 `goal.manage` 时，这一轮就摆一张目标管理卡。
-     *
-     * 数据与动作都由持有方传（`MainActivity` 的 goals 快照 + 那四个已经存在的 lambda），
-     * 不在这里读盘：AGENT 页住 Pager 里，切页会被回收，卡不该自己养一份目标状态。
-     */
-    goals: List<com.qql2.condense.data.Goal> = emptyList(),
-    currentGoalId: String? = null,
-    onSwitchGoal: (String?) -> Unit = {},
-    onCreateGoal: (String) -> Unit = {},
-    onRenameGoal: (String, String) -> Unit = { _, _ -> },
-    onDeleteGoal: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -760,23 +748,6 @@ fun AgentScreen(
                                     selectTextId = if (selectTextId == t.id) null else t.id
                                 },
                                 nodes = nodes,
-                                // 目标卡（S239）：**由 AI 的工具调用触发**，不是页面上的按钮。
-                                // 放在正文与提案卡之间——提案卡可能几百行，排它后面就等于藏起来。
-                                toolCard = {
-                                    if (t.role == "agent" &&
-                                        t.steps.any { it.name == "goal.manage" }
-                                    ) {
-                                        Spacer(Modifier.height(8.dp))
-                                        GoalManageCard(
-                                            goals = goals,
-                                            currentGoalId = currentGoalId,
-                                            onSwitch = onSwitchGoal,
-                                            onCreate = onCreateGoal,
-                                            onRename = onRenameGoal,
-                                            onDelete = onDeleteGoal,
-                                        )
-                                    }
-                                },
                             )
                         }
                     }
@@ -962,14 +933,6 @@ private fun AgentBubble(
     onSelectText: () -> Unit = {},
     /** 全库节点（S243）：整批勾选卡里展开某一行时，要把这条节点的陈述与关系摊开给人看。 */
     nodes: List<CondenseNode> = emptyList(),
-    /**
-     * 工具卡插槽（S239）：AI 调了某个「有自己长相」的工具（目前只有 `goal.manage`），
-     * 就在**正文之后、提案卡之前**放一张。
-     *
-     * 为什么必须夹在中间：曾挂在气泡之后，结果一张 196 行的 goal.batch 提案卡把它顶到
-     * 屏幕外几千像素，用户看到的是「AI 说卡出来了，但屏幕上没有卡」。
-     */
-    toolCard: @Composable () -> Unit = {},
 ) {
     // 单击展开、长按进入多选（S173）。
     //
@@ -1077,8 +1040,6 @@ private fun AgentBubble(
                 )
             }
         }
-        // 工具卡（S239）：正文说完「目标在这」，卡就紧接着出现。
-        toolCard()
         // 批量执行：一轮 3~4 条同类改动时，逐条点是纯粹的机械劳动。
         // 但它是"一次性放开 N 道确认门"，所以必须两下确认，且按钮上写清数量。
         val waiting = turn.pendings.count { it.state == PendingState.WAITING }

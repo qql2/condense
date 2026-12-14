@@ -558,25 +558,12 @@ private fun AppRoot(
     val brainIndex = visibleScreens.indexOf(Screen.BRAIN)
     val pagerScrollEnabled = !(brainSheetOpen && pager.currentPage == brainIndex)
     /**
-     * 「管理目标」只剩对话这一条路（S239）：脑图 / 知识库 / 复习页的入口都只是
-     * 「跳到 Agent，让它把目标卡摆出来」。
-     *
-     * 为什么带 autoSend：停在「输入框里有一句话，请再按发送」等于这个入口点了没反应。
-     * 为什么关掉 autoAlias：那是「一键补别名」的写盘豁免，不能顺着交接漏给目标管理。
+     * 「管理目标」回到独立面板（S247）：切换 / 新建 / 改名 / 删除都是本机配置，
+     * 跟 AI 无关，不该由模型在对话里发一张卡。三个页面（脑图 / 知识库 / 复习）
+     * 的入口都直接弹同一份 [GoalsSheet]，不再跳 Agent、不再预填消息。
      */
-    val askManageGoals: () -> Unit = {
-        // 只摆卡，别顺手补节点：真机第一次跑，模型看完目标就去数候选，
-        // 120 秒内甩出一张 196 个节点的 goal.batch——用户点「管理目标」要的是那张卡，
-        // 不是一张要逐行取消的大提案。
-        agentPrefill = "帮我管理学习目标：只调 goal.manage 把目标卡摆出来，" +
-            "切换 / 新建 / 改名 / 删除都在卡上。先别动节点，我选完再说。"
-        agentPrefillSend = true
-        agentPrefillAutoAlias = false
-        agentPrefillSeq++
-        scope.launch {
-            pager.animateScrollToPage(visibleScreens.indexOf(Screen.AGENT).coerceAtLeast(0))
-        }
-    }
+    var showGoals by remember { mutableStateOf(false) }
+    val askManageGoals: () -> Unit = { showGoals = true }
     // 点胶囊 / 底部导航 / 代码里改 screen → 滚到对应页。
     //
     // **跨多页用跳，不用滚**（S182）。原来一律 animateScrollToPage：
@@ -718,9 +705,9 @@ private fun AppRoot(
     val switchGoal: (String?) -> Unit = { id ->
         AppPrefs.setReviewGoal(context, id)
         goalId = id
-        // S239：Agent 认的「当前目标」是 goals.json 的 active，不是这个本地偏好。
-        // 只写偏好会留下「用户切到 A、AI 还在按 B 补」的分叉——对话里那张目标卡
-        // 点哪行就是哪行，靠的就是这里把两份状态一起写。
+        // S239 修的分叉，S247 照样需要：Agent 补节点认的是 goals.json 的 active，
+        // 不是这个本地偏好。只写偏好会留下「用户切到 A、AI 还在按 B 补」——
+        // 面板里点哪行、AI 就按哪行，靠的就是这里把两份状态一起写。
         runCatching { CoreOps.setGoalActive(KnowledgeStore.nodesDir(context), id) }
     }
 
@@ -767,8 +754,7 @@ private fun AppRoot(
 
     var migrateMsg by remember { mutableStateOf<String?>(null) }
     var showConflicts by remember { mutableStateOf(false) }
-    // S239：目标面板**不再单独出现**——管理目标只有「跳 Agent、让 AI 把卡摆出来」这一条路。
-    // 三个页面的入口都指向 askManageGoals，这里不再有 showGoals 这个开关。
+    // S247：目标面板重新由入口直接弹出（showGoals 声明在 askManageGoals 那一块）。
 
     /* ── 退出前确认（S33） ── */
     //
@@ -1240,19 +1226,29 @@ private fun AppRoot(
                         brainOpenChat = title
                         screen = Screen.BRAIN
                     },
-                    // 目标卡（S239）：AI 调 goal.manage 时，在对话里摆一张可点的目标卡。
-                    // 数据就是这一份快照 + 复习页选中的那个 id；动作复用上面那四个 lambda——
-                    // 和原来的面板是同一份实现，所以卡上做的事和面板里点一下完全等价。
-                    goals = snapshot?.goals?.goals.orEmpty(),
-                    currentGoalId = goalId,
-                    onSwitchGoal = switchGoal,
-                    onCreateGoal = createGoal,
-                    onRenameGoal = renameGoal,
-                    onDeleteGoal = deleteGoal,
                 )
                 Screen.HAPTICS -> HapticsLab(onReload = { reload() })
                 }
             }
+        }
+
+        // 目标管理（S247）：三个入口共用这一份面板，渲染在页面之外——
+        // 从知识库 / 复习 / 脑图哪一页点「管理」，弹出来的都是同一个 GoalsSheet。
+        // 不放进 Agent 对话：这是纯本机配置，没有模型判断参与。
+        val goalsSnap = snapshot
+        if (showGoals && goalsSnap != null) {
+            GoalsSheet(
+                goals = goalsSnap.goals.goals,
+                // 细粒度起草要读正文（S158）；粗起草只认标题
+                nodes = goalsSnap.nodes,
+                currentGoalId = goalId,
+                onSwitch = switchGoal,
+                onCreate = createGoal,
+                onRename = renameGoal,
+                onDelete = deleteGoal,
+                onReload = { reload() },
+                onDismiss = { showGoals = false },
+            )
         }
 
         // 底部导航（S65 / S74 自绘）。
