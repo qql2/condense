@@ -455,4 +455,21 @@ class GoalToolsTest {
     fun `工具条上 goal_manage 的摘要说得是「打开卡」`() {
         assertEquals("打开目标管理卡", AgentTools.summarize("goal.manage", emptyMap()))
     }
+    /* ─────────── S242：整批卡默认全选，不止可见的 30 行 ─────────── */
+
+    @Test
+    fun `整批卡默认勾选是全部行_109个不会只加前30`() {
+        val titles = (1..109).map { "节点$it" }
+        val nodes = titles.map { node(it, 1) }
+        val c = ctx(listOf(goal("g1", "QA目标", emptyMap())), "g1")
+        val ok = AgentTools.proposal(
+            "goal.batch", mapOf("titles" to titles.joinToString("\n")), "", nodes, c,
+        )
+        val p = (ok as AgentTools.ProposalResult.Ok).proposal
+        assertEquals("109 个都该进卡", 109, AgentOps.batchRows(p.args).size)
+        val sel = AgentOps.batchDefaultSelection(p.args)
+        assertEquals("默认勾选必须是全部 109 个（以前只勾前 30 个）", 109, sel.size)
+        val applied = AgentOps.withSelection(p, sel.toList()).args["titles"]!!.split('\n')
+        assertEquals("确认时一个都不该丢", 109, applied.size)
+    }
 }

@@ -1306,14 +1306,19 @@ internal fun PendingCard(
     val done = p.state != PendingState.WAITING
     val failed = p.state == PendingState.FAILED
     val batch = p.proposal.op == AgentOps.GOAL_BATCH
-    // 卡片上限 30 行：候选可以上百个，一张卡铺 100 行等于把对话流顶到看不见底。
-    // 超出的部分**不进勾选集合**（withSelection 只写勾上的），所以不会悄悄多加入。
+    // S242：卡默认只铺 30 行（防一屏塞不下），但**勾选集合是全部行**——
+    // 以前 `picked` 只装 shown（前 30 个），超出部分被「…还有 N 个这次不列」直接丢掉，
+    // 用户点「加入选中的 30 个」就真的只加 30 个：109 个节点要分 4 次点。
+    // 现在默认全选，要挑就点「展开全部」逐行取消。
     val rows = remember(p.proposal.args) {
         if (batch) AgentOps.batchRows(p.proposal.args) else emptyList()
     }
-    val shown = remember(rows) { rows.take(CARD_MAX_ROWS) }
-    var picked by remember(shown) {
-        mutableStateOf<Set<String>>(shown.mapTo(LinkedHashSet()) { it.first })
+    var expanded by remember(rows) { mutableStateOf(false) }
+    val shown = remember(rows, expanded) {
+        if (!batch || expanded || rows.size <= CARD_MAX_ROWS) rows else rows.take(CARD_MAX_ROWS)
+    }
+    var picked by remember(rows) {
+        mutableStateOf(if (batch) AgentOps.batchDefaultSelection(p.proposal.args) else emptySet())
     }
     // M3 重构：整张提案卡 → Surface（不可点，容器角色分层）。
     // 失败态底色从 errorContainer 叠 50% 半透明改成 errorContainer 实色，
@@ -1369,13 +1374,19 @@ internal fun PendingCard(
                         }
                     }
                 }
-                if (rows.size > shown.size) {
-                    // 不静默：被折叠掉的那批这次不会加，用户要么再让它补一次，要么去面板
-                    Text(
-                        "…还有 ${rows.size - shown.size} 个这次不列（先加勾上的这批，剩下的可以再说一次「继续补」）",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (rows.size > CARD_MAX_ROWS) {
+                    // S242：折叠只是「先不铺出来」，**没勾掉的都会被加进去**。
+                    // 想挑某几个就展开逐行取消；按钮上的数量永远是 picked.size（全部）。
+                    TextButton(
+                        onClick = { expanded = !expanded },
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            if (expanded) "收起（只显示前 $CARD_MAX_ROWS 个）"
+                            else "展开全部 ${rows.size} 个（已全选，可逐行取消）",
+                            style = Ty.caption(),
+                        )
+                    }
                 }
             }
             Text(p.proposal.detail, style = Ty.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1448,7 +1459,10 @@ internal fun PendingCard(
     }
 }
 
-/** 整批卡最多铺几行（S201）。见 [PendingCard] 里的说明。 */
+/**
+ * 整批卡默认铺几行（S201）。**只决定默认显示多少行，不决定加入多少**（S242）：
+ * 勾选集合是全部行，折叠的那些也在里面——要排除就点「展开全部」逐行取消。
+ */
 private const val CARD_MAX_ROWS = 30
 
 @Composable

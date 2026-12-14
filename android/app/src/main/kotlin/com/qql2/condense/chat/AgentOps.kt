@@ -363,6 +363,17 @@ object AgentOps {
      * 卡片要能在**重开会话之后**照样显示「加进去会有多少条」——那时内存里的节点快照
      * 可能已经不是同一份了，而 args 是随会话一起落盘的。
      */
+    /**
+     * 整批卡的默认勾选集合（S242）：**全部行**，不是「看得见的前 30 行」。
+     *
+     * 卡片为了别把对话流顶到看不见底，默认只铺 30 行（`CARD_MAX_ROWS`）；
+     * 如果默认勾选也只取那 30 行，用户点「加入选中」就真的只加 30 个——
+     * 真机 2026-12-14：一张 109 个节点的 goal.batch，按钮写「加入选中的 30 个」，
+     * 还剩 79 个被标成「这次不列」，用户得反复点「继续补」。折叠只是显示，不该决定加多少。
+     */
+    fun batchDefaultSelection(args: Map<String, String>): Set<String> =
+        batchRows(args).mapTo(LinkedHashSet()) { it.first }
+
     fun batchRows(args: Map<String, String>): List<Pair<String, Int>> {
         val counts = args["counts"].orEmpty().lineSequence().mapNotNull { line ->
             val i = line.lastIndexOf('\t')
