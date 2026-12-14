@@ -522,8 +522,10 @@ private fun EmptyChat(node: CondenseNode) {
         // 文案用 android-dev 的「问这个节点」（S168 起这颗对话是问答引擎，不是教练）；
         // 也不用再补 fontWeight —— Ty.section() 已经捆了 SemiBold。
         Text("问这个节点", style = Ty.section())
+        // S245：删掉「它和 Agent 用的是同一个引擎：能查全库，也能改」这串写死的自夸，
+        // 只留产品承诺（改动要先确认）——用户关心的是「会不会偷偷改」，不是内部实现。
         Text(
-            "它和 Agent 用的是同一个引擎：能查全库，也能改；改动会先给一张卡，点确认才落盘。",
+            "改动先给一张卡，确认才落盘。",
             style = Ty.body(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

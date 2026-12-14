@@ -1520,9 +1520,10 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Spacer(Modifier.height(18.dp))
+        // S245：空态只留一句「它不会偷偷改」。原来那句「查结构、找重复、读某个节点、
+        // 提出改名与关系调整」是把能力清单写死在界面上，下面的「试试」已经各举了一条。
         Text(
-            "查结构、找重复、读某个节点、提出改名与关系调整。所有改动都要你逐条确认，" +
-                "确认前它碰不到磁盘。",
+            "所有改动先给你确认，确认前它碰不到磁盘。",
             style = Ty.body(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1539,13 +1540,9 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
             )
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-            "它记得这个库的约定（在右上角「记忆」里，你能改也能删）。",
-            style = Ty.caption(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        // 引用给 AI 的发现入口（S128）。这句话必须在这里说一次：
-        // 功能长在别的页面的长按上，不主动讲，用户永远不知道「把它改成…」到底在改哪个它。
+        // S245：「它记得这个库的约定（在右上角「记忆」里…）」是写死的入口说明——
+        // 右上角本来就写着「记忆」，再教一遍只是小字。删。
+        // 下面「引用给 AI」那句保留：入口长在别的页面的长按上，不主动讲用户找不到（S128 的判定）。
         Spacer(Modifier.height(10.dp))
         Text(
             "想让它改某一条？在复习页、脑图节点抽屉里长按那一条 →「引用给 AI」。",
