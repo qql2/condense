@@ -15,9 +15,9 @@ import org.junit.Test
  * 1. [ChatStream] 的缓冲语义——目标面板复用它，但用的是**另一种节奏**（每批一次请求、
  *    失败再发一次）。对话那边踩过的「节流吃掉最后一帧」「重连出现两遍前缀」在这里会
  *    以「每批都复现」的形式出现，所以单独钉一遍。
- * 2. 接线本身——`GoalsSheet` 里每一处 `chat` 都必须把 `onDelta` 接到同一条流上。
- *    这只能扫源码：Composable 跑不进 JVM 单测，而漏接的症状（用户看到一个不动的
- *    「正在挑…」）在单元测试里没有任何可断言的返回值。
+ * 2. 接线契约——S248 之后目标面板不再自己发 AI 请求（起草搬去 `goal.create`）。
+ *    这条只能扫源码：Composable 跑不进 JVM 单测，而「面板又长出第二条 AI 链路」
+ *    的症状（两套入口口径不一致）在单测里没有可断言的返回值。
  */
 class GoalAiStreamTest {
 
@@ -83,20 +83,25 @@ class GoalAiStreamTest {
     // ── 2) 接线契约 ─────────────────────────────────────────────────────
 
     @Test
-    fun `GoalsSheet 里每一处 chat 都把流接到同一条 goalStream`() {
-        val src = readSource("com/qql2/condense/ui/GoalsSheet.kt")
-        val calls = Regex("""\.chat\(""").findAll(src).count()
-        val wired = Regex("""onDelta = goalStream::onDelta""").findAll(src).count()
-        assertTrue("GoalsSheet 里至少要有一处 chat（否则这个测试在测空气）", calls >= 1)
+    fun `目标面板不再自己发 AI 请求_起草搬到 Agent 的 goal_create`() {
+        // S248：面板里那套「让 AI 挑节点」（起草 / 补齐 / 细粒度 / 断点续跑）整块删了，
+        // 起草改成对话工具 `goal.create`。这条钉住两件事：
+        //   1. 面板不许再长出第二条 AI 链路（两套入口 = 两套口径）；
+        //   2. 工具与执行层确实存在（否则「面板删了、AI 里也没有」= 功能消失）。
+        val panel = readSource("com/qql2/condense/ui/GoalsSheet.kt")
         assertEquals(
-            "每一处 chat 都必须接 onDelta（S197）：$calls 处调用 / $wired 处接线",
-            calls,
-            wired,
+            "面板只做配置，不该再有 chat 调用（S248）",
+            0,
+            Regex("""\.chat\(""").findAll(panel).count(),
         )
         assertTrue(
-            "目标 AI 不许关掉流式——用户要的就是看见它在跑",
-            !src.contains("stream = false"),
+            "面板不该再引用 goalStream（S248 起草搬走了）",
+            !panel.contains("goalStream"),
         )
+        val tools = readSource("com/qql2/condense/chat/AgentTools.kt")
+        assertTrue("起草要由 goal.create 提案（S248）", tools.contains("\"goal.create\""))
+        val ops = readSource("com/qql2/condense/chat/AgentOps.kt")
+        assertTrue("执行层要真建目标（S248）", ops.contains("GOAL_CREATE"))
     }
 
     @Test
