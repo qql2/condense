@@ -1427,9 +1427,10 @@ internal fun PendingCard(
                         onClick = { expanded = !expanded },
                         contentPadding = PaddingValues(0.dp),
                     ) {
+                        // S245：只留动作 + 数量。「（已全选，可逐行取消）」「只显示前 30 个」
+                        // 是写死的操作说明——按钮文字已经说了展开/收起，解释只是小字噪音。
                         Text(
-                            if (expanded) "收起（只显示前 $CARD_MAX_ROWS 个）"
-                            else "展开全部 ${rows.size} 个（已全选，可逐行取消）",
+                            if (expanded) "收起" else "展开全部 ${rows.size} 个",
                             style = Ty.caption(),
                         )
                     }
@@ -1463,7 +1464,7 @@ internal fun PendingCard(
                     }
                     Text(
                         when (p.state) {
-                            PendingState.PLANNED -> "计划中 · 解冻方案后可确认"
+                            PendingState.PLANNED -> "计划中"
                             PendingState.DONE -> p.result
                             PendingState.SKIPPED -> "已跳过"
                             PendingState.FAILED -> p.result
@@ -1491,15 +1492,8 @@ internal fun PendingCard(
                     }
                     ActionPill(text = "跳过", onClick = onSkip)
                 }
-                if (batch) {
-                    // 细到条目也走对话（S239）：面板没了，跟 AI 说一句就行，
-                    // 它会用 goal.items(title) 读条目 id、再提 goal.items.add。
-                    Text(
-                        "要细到每条陈述？补一句「细到陈述，逐条挑」再发一次。",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                // S245：删掉「要细到每条陈述？补一句…」——这是写死的用法教学，
+                // 想细到条目时直接跟 AI 说就会走到那条工具链，卡上不必先教一遍。
             }
         }
     }

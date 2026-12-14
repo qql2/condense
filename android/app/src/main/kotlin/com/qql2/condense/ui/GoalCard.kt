@@ -70,21 +70,22 @@ internal fun GoalManageCard(
     ) {
         Column(Modifier.padding(Sp.cardPad)) {
             Text("学习目标", style = Ty.section())
-            Text(
-                if (goals.isEmpty()) {
-                    "还没有目标。新建一个，AI 就会按它挑节点。"
-                } else {
-                    "${goals.size} 个 · 点一行切过去，AI 按选中的那个干活"
-                },
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp),
-            )
+            // S245：卡上只留标题和可操作的行。原来这里还有「N 个 · 点一行切过去，AI 按选中
+            // 的那个干活」和「不按目标过滤」——都是写死的解释，用户要的是「有哪些目标、点哪个」，
+            // 数量的意义由列表本身表达。空库仍需一句，否则只有一行「全部节点」看不出没目标。
+            if (goals.isEmpty()) {
+                Text(
+                    "还没有目标。",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
             Spacer(Modifier.height(Sp.sm))
 
             GoalRow(
                 label = "全部节点",
-                detail = "不按目标过滤",
+                detail = null,
                 selected = currentGoalId == null,
                 onSelect = { onSwitch(null) },
             )
@@ -131,7 +132,7 @@ internal fun GoalManageCard(
                     value = newTitle,
                     onValueChange = { newTitle = it.take(40) },
                     singleLine = true,
-                    placeholder = { Text("比如：XREAL 渲染管线", style = Ty.caption()) },
+                    placeholder = { Text("目标名字", style = Ty.caption()) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -162,14 +163,8 @@ internal fun GoalManageCard(
                     ActionPill(text = "取消", onClick = { creating = false })
                 }
             }
-
-            Text(
-                "想补节点就说「把新学的补进来」，AI 会读候选、在这轮下面给一张勾选卡。" +
-                    "要细到每条陈述，同样直接说。",
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = Sp.sm),
-            )
+            // S245：删掉卡底部那段「想补节点就说…」的教学。补节点是对话里说一句话的事，
+            // 模型在这一轮正文里本来就会讲；卡上再写一遍是写死的说明书，只是噪音。
         }
     }
 
@@ -225,7 +220,8 @@ internal fun GoalManageCard(
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
             text = {
                 Text(
-                    "「${g.title}」会被删掉；节点和陈述都不动，只是这层学习计划没了。这一步不可撤销。",
+                    // 必要警告只有一句：删的是什么、什么不会动、能不能回头。
+                    "只删这层计划，节点和陈述不动。不可撤销。",
                     style = Ty.body(),
                 )
             },
