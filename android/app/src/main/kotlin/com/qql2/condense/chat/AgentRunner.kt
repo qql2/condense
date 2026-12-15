@@ -494,45 +494,76 @@ object AgentRunner {
                                         }
                                         obs.append("继续：再调 alias.list(full=1) 拿下一批，直到没有要补的。\n\n")
                                     } else {
-                                        // S177：去重按**目标身份**，不按整份参数。
-                                        // 原来把 text/type/note 都算进键，模型换一句措辞就成了"新提案"，
-                                        // 同一条陈述上会并排两张一模一样的卡（真机复现：一轮里先重提旧版本、
-                                        // 再给新版，两张卡标题都是「融合…的 1 条陈述」）。
-                                        // 现在同目标 = 同一件事的更新版：**替换**旧卡，不并列。
-                                        val key = AgentProposalKey.of(p)
-                                        if (!seenProposals.add(key)) {
-                                            val at = pendings.indexOfFirst {
-                                                AgentProposalKey.of(it.proposal) == key
+                                        // S250：同一目标的 goal.batch 合并成一张卡。
+                                        // 模型即使拆成多批，用户也只看到一张卡、点一次确认。
+                                        val atBatch = if (p.op == AgentOps.GOAL_BATCH) {
+                                            pendings.indexOfFirst {
+                                                it.proposal.op == AgentOps.GOAL_BATCH &&
+                                                    it.proposal.args["goalId"] == p.args["goalId"]
                                             }
-                                            if (at >= 0) {
+                                        } else -1
+                                        if (atBatch >= 0) {
+                                            val old = pendings[atBatch].proposal
+                                            val merged = AgentOps.mergeGoalBatch(old, p)
+                                            val oldN = AgentOps.batchRows(old.args).size
+                                            val newN = merged?.let { AgentOps.batchRows(it.args).size } ?: oldN
+                                            if (merged != null && newN > oldN) {
+                                                addedProposal = true
                                                 val card = AgentPending(
-                                                    p,
+                                                    merged,
                                                     state = if (req.planOnly) PendingState.PLANNED
                                                     else PendingState.WAITING,
                                                 )
-                                                pendings[at] = card
+                                                pendings[atBatch] = card
                                                 sink.onPending(card)
                                                 obs.append(
-                                                    "[同一条的提案已更新为这一版，不要再改它了] " +
-                                                        "${p.headline}\n\n",
+                                                    "[已并入同一张补齐卡：现在共 $newN 个节点，仍是一张卡]\n\n",
                                                 )
                                             } else {
-                                                obs.append("[这条已经记过了，不要重复提]\n\n")
+                                                dupProposal = true
+                                                obs.append("[这些节点已经在这张补齐卡里了，不要重复提]\n\n")
                                             }
-                                            dupProposal = true
-                                        } else if (req.planOnly) {
-                                            addedProposal = true
-                                            val card = AgentPending(p, state = PendingState.PLANNED)
-                                            pendings += card
-                                            sink.onPending(card)
-                                            obs.append("[计划模式] 已记为计划卡（未执行）：${p.headline}\n\n")
-                                            planReady = true
                                         } else {
-                                            addedProposal = true
-                                            val card = AgentPending(p)
-                                            pendings += card
-                                            sink.onPending(card)
-                                            obs.append("[已记下提案，等待用户确认] ${p.headline}\n\n")
+                                            // S177：去重按**目标身份**，不按整份参数。
+                                            // 原来把 text/type/note 都算进键，模型换一句措辞就成了"新提案"，
+                                            // 同一条陈述上会并排两张一模一样的卡（真机复现：一轮里先重提旧版本、
+                                            // 再给新版，两张卡标题都是「融合…的 1 条陈述」）。
+                                            // 现在同目标 = 同一件事的更新版：**替换**旧卡，不并列。
+                                            val key = AgentProposalKey.of(p)
+                                            if (!seenProposals.add(key)) {
+                                                val at = pendings.indexOfFirst {
+                                                    AgentProposalKey.of(it.proposal) == key
+                                                }
+                                                if (at >= 0) {
+                                                    val card = AgentPending(
+                                                        p,
+                                                        state = if (req.planOnly) PendingState.PLANNED
+                                                        else PendingState.WAITING,
+                                                    )
+                                                    pendings[at] = card
+                                                    sink.onPending(card)
+                                                    obs.append(
+                                                        "[同一条的提案已更新为这一版，不要再改它了] " +
+                                                            "${p.headline}\n\n",
+                                                    )
+                                                } else {
+                                                    obs.append("[这条已经记过了，不要重复提]\n\n")
+                                                }
+                                                dupProposal = true
+                                            } else if (req.planOnly) {
+                                                addedProposal = true
+                                                val card = AgentPending(p, state = PendingState.PLANNED)
+                                                pendings += card
+                                                sink.onPending(card)
+                                                obs.append("[计划模式] 已记为计划卡（未执行）：${p.headline}\n\n")
+                                                planReady = true
+                                            } else {
+                                                addedProposal = true
+                                                val card = AgentPending(p)
+                                                pendings += card
+                                                sink.onPending(card)
+                                                obs.append("[已记下提案，等待用户确认] ${p.headline}\n\n")
+                                            }
                                         }
                                     }
                                 }

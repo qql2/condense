@@ -432,6 +432,63 @@ object AgentOps {
     }
 
     /**
+     * 同一目标的多个 `goal.batch` 并成一张卡（S250）。
+     *
+     * 真机（2026-12-15 22:17）：用户说「对当前目标进行补齐。」，模型把 224 个候选拆成
+     * 3 个 `goal.batch`（75/75/74），对话里出现 3 张待确认卡、「3 项待确认 / 全部执行」。
+     * 三张卡里的节点互不重复（600 条里 0 重叠），不是重复提案；但同一个目标连着确认
+     * 3 次，用户看到的就是同一件事被拆成三份——提示词曾写「几十个以上才分卡」是根因。
+     * 提示词改成「全部写进同一个、不分卡」是主修；这里再兜一道：
+     * 无论模型怎么拆，同一目标、同一轮内的 `goal.batch` 一律合并成一张卡。
+     *
+     * 纯函数（可单测）：只合标题集合、counts 与「已略过」；不同 goalId 返回 null。
+     * 标题按首次出现顺序去重；detail 的条数按合并后的 counts 重算。
+     */
+    fun mergeGoalBatch(existing: AgentProposal, incoming: AgentProposal): AgentProposal? {
+        if (existing.op != GOAL_BATCH || incoming.op != GOAL_BATCH) return null
+        val gid = existing.args["goalId"].orEmpty()
+        if (gid.isEmpty() || gid != incoming.args["goalId"].orEmpty()) return null
+        val titles = LinkedHashSet<String>()
+        titles += splitTitles(existing.args["titles"])
+        titles += splitTitles(incoming.args["titles"])
+        val counts = LinkedHashMap<String, Int>()
+        for (src in listOf(existing, incoming)) {
+            src.args["counts"].orEmpty().lineSequence().forEach { line ->
+                val i = line.lastIndexOf('\t')
+                if (i > 0) counts.getOrPut(line.substring(0, i)) {
+                    line.substring(i + 1).toIntOrNull() ?: 0
+                }
+            }
+        }
+        val stmts = titles.sumOf { counts[it] ?: 0 }
+        val skipped = listOf(existing.detail, incoming.detail)
+            .flatMap { d ->
+                d.lineSequence().drop(1)
+                    .map { it.trim().removePrefix("已略过：").trim() }
+                    .filter { it.isNotEmpty() }
+            }
+            .distinct()
+        val detail = buildString {
+            append("约 ").append(stmts).append(" 条陈述进复习队列")
+            if (skipped.isNotEmpty()) append("\n已略过：").append(skipped.joinToString("；"))
+        }
+        return existing.copy(
+            headline = "把 ${titles.size} 个节点补进目标「${existing.title}」",
+            detail = detail,
+            args = existing.args + mapOf(
+                "titles" to titles.joinToString("\n"),
+                "counts" to titles.joinToString("\n") { "$it\t${counts[it] ?: 0}" },
+            ),
+            why = existing.why.ifBlank { incoming.why },
+        )
+    }
+
+    private fun splitTitles(raw: String?): List<String> =
+        raw.orEmpty().replace("\r", "").split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+    /**
      * 把用户在卡上勾的标题写回提案（S201）。
      *
      * 勾空就写空：执行层会回「没有选中的节点」。**不能**在空的时候回退到原提案——

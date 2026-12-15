@@ -514,4 +514,70 @@ class GoalToolsTest {
         val applied = AgentOps.withSelection(p, sel.toList()).args["titles"]!!.split('\n')
         assertEquals("确认时一个都不该丢", 109, applied.size)
     }
+
+    /* ─────────── S250：同目标多个 goal.batch 并成一张卡（224 个候选被拆 3 张） ─────────── */
+
+    private fun batch(goalId: String, titles: List<String>, counts: List<Int>, skipped: String = "") =
+        AgentProposal(
+            op = AgentOps.GOAL_BATCH,
+            title = "QA目标",
+            headline = "把 ${titles.size} 个节点补进目标「QA目标」",
+            detail = buildString {
+                append("约 ${counts.sum()} 条陈述进复习队列")
+                if (skipped.isNotEmpty()) append("\n已略过：").append(skipped)
+            },
+            args = mapOf(
+                "goalId" to goalId,
+                "titles" to titles.joinToString("\n"),
+                "counts" to titles.indices.joinToString("\n") { "${titles[it]}\t${counts[it]}" },
+            ),
+        )
+
+    @Test
+    fun `同目标的多个goal_batch并成一张卡_标题去重条数重算跳过说明保留`() {
+        val a = batch("g1", listOf("甲", "乙"), listOf(2, 3))
+        val b = batch("g1", listOf("乙", "丙"), listOf(3, 4), skipped = "库里没有 丁")
+        val m = AgentOps.mergeGoalBatch(a, b)!!
+        val rows = AgentOps.batchRows(m.args)
+        assertEquals("并集且按首次出现顺序", listOf("甲", "乙", "丙"), rows.map { it.first })
+        assertEquals("甲的条数保留 2", 2, rows[0].second)
+        assertEquals("乙只算一次且条数仍 3", 3, rows[1].second)
+        assertEquals("丙的条数 4", 4, rows[2].second)
+        assertTrue("标题按并集改（实际：${m.headline}）", m.headline.contains("3 个节点"))
+        assertTrue("条数按并集重算（实际：${m.detail}）", m.detail.contains("约 9 条陈述"))
+        assertTrue("跳过说明不丢（实际：${m.detail}）", m.detail.contains("库里没有 丁"))
+        assertEquals("默认全选要覆盖并集", 3, AgentOps.batchDefaultSelection(m.args).size)
+    }
+
+    @Test
+    fun `不同目标的goal_batch不合并`() {
+        val a = batch("g1", listOf("甲"), listOf(1))
+        val b = batch("g2", listOf("乙"), listOf(1))
+        assertEquals(null, AgentOps.mergeGoalBatch(a, b))
+    }
+
+    @Test
+    fun `提示词不再写几十个以上才分卡_要求全部写进同一个goal_batch`() {
+        val body = Skills.GOAL.body
+        assertTrue("不能再写「几十个以上才分卡」（实际：$body）", !body.contains("几十个以上才分卡"))
+        assertTrue("要保留不分卡硬约束（实际：$body）", body.contains("一次做完，不要拆卡"))
+        assertTrue("要明说全部写进同一个 goal.batch（实际：$body）",
+            body.contains("同一个") && body.contains("goal.batch"))
+    }
+
+    @Test
+    fun `候选清单输出要求全部写进同一个goal_batch_不分卡`() {
+        val c = ctx(listOf(goal("g1", "QA目标", emptyMap())), "g1") {
+            AgentTools.CandidateStat(
+                total = 2, fresh = 0, truncated = false,
+                lines = listOf(
+                    AgentTools.CandidateLine("甲", false, 2),
+                    AgentTools.CandidateLine("乙", false, 1),
+                ),
+            )
+        }
+        val out = AgentTools.runRead("goal.candidates", mapOf("full" to "1"), emptyList(), c)!!
+        assertTrue("要写同一个 goal.batch（实际：$out）", out.contains("同一个"))
+        assertTrue("要写不要拆卡（实际：$out）", out.contains("不要按数量拆"))
+    }
 }
