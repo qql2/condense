@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -66,6 +69,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.qql2.condense.chat.AgentCompact
 import com.qql2.condense.chat.AgentLoop
 import com.qql2.condense.chat.AgentMemory
@@ -1242,16 +1246,13 @@ private fun QuoteChips(
 }
 
 /**
- * 回复上方的执行摘要（S251，参考 ChatGPT）。
+ * 回复上方的执行摘要（折叠态 S251 参考 ChatGPT，展开态 S252 参考智谱清言）。
  *
- * ChatGPT 在正文上方只放一行灰色小字（「正在搜索 9 个网站」→「用时 1 秒 ›」），
- * 点开才看过程。这里照搬这个层次，同时补上用户要的「这次调用了什么 Skill」：
- *
- * - 有 Skill：`✦ 已调用 Skill · 目标管理 · 3 个工具 ⌄`
- * - 只有工具：`✦ 已完成 · 3 个工具 ⌄`
- *
- * 原来是整条实底卡片「工具 3 次 ⌄」，压在正文上像一块提示框——过程是注脚，
- * 不该和正文抢第一眼。展开仍保留每一步的摘要与结果（最多 6 行 + 还有 N 行提示）。
+ * 折叠态：一行灰色小字（「已调用 Skill · 查重复、结构体检 · 6 个工具 ›」），无底色无卡片——
+ * ChatGPT 的「用时 1 秒 ›」就是这个重量。
+ * 展开态：照搬智谱清言「思考结束」展开块的层次——整段过程由左侧一条 1dp 竖线统一框住，
+ * 每个工具占一行摘要（主色圆点 + 摘要），结果作为摘要下方的灰色次级文本；
+ * 结果超过 6 行时折叠成「展开其余 N 行」，不再把摘要和结果混在同一列裸文本里刷屏。
  *
  * @param calledSkills 这一轮用到的 Skill id（落盘的 `turn.skills` 或 [SkillUsage.of] 推断）
  */
@@ -1272,13 +1273,14 @@ internal fun StepStrip(steps: List<AgentStep>, calledSkills: List<String> = empt
             append("已完成 · ${tools.size} 个工具")
         }
     }
+    val rail = MaterialTheme.colorScheme.outlineVariant
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .clip(Rd.small)
                 .clickable(role = Role.Button) { open = !open }
-                .padding(vertical = 4.dp),
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -1306,25 +1308,78 @@ internal fun StepStrip(steps: List<AgentStep>, calledSkills: List<String> = empt
         }
         if (open) {
             Column(
-                Modifier.padding(start = 21.dp, top = 2.dp, bottom = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier
+                    .padding(start = 7.dp, top = 2.dp, bottom = 6.dp)
+                    .drawBehind {
+                        val w = 1.dp.toPx()
+                        drawLine(
+                            color = rail,
+                            start = Offset(w / 2f, 0f),
+                            end = Offset(w / 2f, size.height),
+                            strokeWidth = w,
+                        )
+                    }
+                    .padding(start = 16.dp, end = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                tools.forEach { s ->
+                tools.forEach { StepRow(it) }
+            }
+        }
+    }
+}
+
+/**
+ * 展开块里的一个工具步骤（S252）：一行摘要在上，结果灰色次级文本在下。
+ *
+ * 结果行数不再无声截断（S238 的教训）：超过 6 行时给出「展开其余 N 行 / 收起」。
+ */
+@Composable
+private fun StepRow(step: AgentStep) {
+    val lines = remember(step) { step.result.trim().lines().filter { it.isNotBlank() } }
+    var full by remember(step) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Box(
+                Modifier
+                    .padding(top = 7.dp)
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+            )
+            Spacer(Modifier.width(9.dp))
+            Text(
+                step.summary,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (lines.isNotEmpty()) {
+            val shown = if (full) lines else lines.take(6)
+            Text(
+                shown.joinToString("\n"),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+                modifier = Modifier.padding(start = 14.dp),
+            )
+            if (lines.size > 6) {
+                TextButton(
+                    onClick = { full = !full },
+                    shape = Rd.pill,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    modifier = Modifier.padding(start = 10.dp),
+                ) {
                     Text(
-                        "· ${s.summary}",
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    // S238：原来直接 `take(6)`，第 7 行起**无声消失**——alias.list 返回 60 个
-                    // 标题，页面上只看到 4 行，看着像工具只给了 4 条。现在明说还剩几行。
-                    val all = s.result.lineSequence().toList()
-                    val body = all.take(6).joinToString("\n") +
-                        if (all.size > 6) "\n…还有 ${all.size - 6} 行" else ""
-                    Text(
-                        body,
-                        style = Ty.caption(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 8.dp),
+                        if (full) "收起" else "展开其余 ${lines.size - 6} 行",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
