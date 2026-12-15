@@ -24,7 +24,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -49,7 +55,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.chat.AgentProtocol
 import com.qql2.condense.chat.ChatDelta
+import com.qql2.condense.chat.Plain
+import com.qql2.condense.chat.SkillUsage
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -194,86 +203,69 @@ fun rememberChatStream(): ChatStreamHandle {
 }
 
 /**
- * 运行时的「模型实时数据流」。
+ * 运行时的回复流（S251，参考 ChatGPT）。
  *
- * 两块都是**已经收到的原文**：思考链路来自 reasoning 帧，输出文本来自 content 帧。
- * 网关不给思考帧时明说没给，不拿正文冒充思考，也不编一句「正在分析」。
- * 半截的工具协议在输出块里原样可见，但只有整段收齐才会被解析执行。
+ * ## 原来长什么样，为什么换掉
+ *
+ * 旧版是一张实底调试卡：「模型实时数据流 · 正在输出 / 思考 N 字 / 输出 N 字 /
+ * 思考链路（最近一段）/ 输出文本（最近一段）」。那是排查网关帧用的仪表盘，不是聊天：
+ * 用户看到「思考 1234 字 / 输出 88 字」会先怀疑自己按错了设置，而 ChatGPT 的回复流
+ * 只在正文上方留一行小字——「正在搜索 9 个网站」——正文本身就地长出来。
+ *
+ * 现在只保留两件用户真正关心的事：
+ * 1. **一行状态**：正在调用哪枚 Skill / 哪个工具在跑（`正在调用 Skill · 目标管理 · 读候选清单`）；
+ * 2. **流式正文**：去掉工具围栏后的可见文字，按聊天正文排版就地长出来。
+ *
+ * 思考帧不摊开原文（ChatGPT 也不把内部推理整段糊在回复里），只有尚未收到正文时
+ * 状态行显示「正在思考…」。调试需要的字数计数仍在 [ChatStream.Snapshot] 里，没删。
  */
 @Composable
-fun LiveStreamCard(s: ChatStream.Snapshot, title: String = "模型实时数据流", note: String? = null) {
+fun LiveStreamCard(
+    s: ChatStream.Snapshot,
+    note: String? = null,
+    skills: List<String> = emptyList(),
+) {
+    val names = SkillUsage.names(skills)
+    val status = when {
+        names.isNotEmpty() ->
+            "正在调用 Skill · " + names.joinToString("、") +
+                if (!note.isNullOrBlank()) " · $note" else ""
+        !note.isNullOrBlank() -> "正在处理 · $note"
+        s.phase == StreamPhase.THINKING -> "正在思考…"
+        s.text.isNotBlank() || s.textChars > 0 -> "正在回复…"
+        else -> "正在思考…"
+    }
+    val shown = remember(s.text) { Plain.of(AgentProtocol.liveVisible(s.text)) }
+    val pulse by rememberInfiniteTransition(label = "liveStatus")
+        .animateFloat(
+            initialValue = 0.4f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "liveStatusAlpha",
+        )
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 6.dp)
-            // M3 重构：实时流卡片是气泡里的一层内嵌块，走容器角色 Surface2.inset()（实色），
-            // 圆角走 M3 形状阶 Rd.inner；原来是 surfaceVariant 叠 35% 半透明 + 手写 10dp 圆角
-            .background(Surface2.inset(), Rd.inner)
-            .padding(12.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("$title · ${s.phase.label}", style = Ty.body(), fontWeight = FontWeight.Medium)
-        Text(
-            "思考 ${s.thinkingChars} 字 / 输出 ${s.textChars} 字",
-            style = Ty.caption(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        // S238：多批任务里「刚补完一批」比字数有用——用户靠它判断是在动还是卡住。
-        if (!note.isNullOrBlank()) {
-            Text(
-                note,
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 2.dp),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary.copy(alpha = pulse),
+                modifier = Modifier.size(15.dp),
             )
-        }
-        // 一帧都还没收到时不能断言「网关没给思考帧」——那是在替还不知道的事下结论。
-        // 只有确实收到过帧、且其中没有思考帧，才如实说明。
-        val anyFrame = s.thinkingChars + s.textChars > 0
-        if (!s.hasThinking && anyFrame) {
+            Spacer(Modifier.width(6.dp))
             Text(
-                "这个网关这次没返回思考帧；下面是模型的原始输出。",
+                status,
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        } else if (!anyFrame) {
-            Text(
-                "还没收到第一帧。",
-                style = Ty.caption(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        if (s.thinking.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text("思考链路（最近一段）", style = Ty.caption(), fontWeight = FontWeight.Medium)
-            LiveScroll(s.thinking)
-        }
-        if (s.text.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text("输出文本（最近一段）", style = Ty.caption(), fontWeight = FontWeight.Medium)
-            LiveScroll(s.text)
-        }
-    }
-}
-
-/** 流式文本贴底、可选中：与提取面板的 LiveBlock 同一套语义。 */
-@Composable
-private fun LiveScroll(text: String) {
-    val scroll = rememberScrollState()
-    LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
-    SelectionContainer {
-        Text(
-            text,
-            // M3 重构：等宽小字收成唯一一份 Ty.mono()（labelSmall + Monospace + 11/16sp + onSurfaceVariant），
-            // 不再在这里手拼一份
-            style = Ty.mono(),
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 150.dp)
-                .verticalScroll(scroll)
-                .padding(8.dp),
-        )
+        if (shown.isNotBlank()) ChatMarkdown(shown)
     }
 }
 
@@ -337,12 +329,12 @@ fun ChatComposer(
             // S218：输入区从「三个件并排」收成**一个容器**——千问 / 文心 / ChatGPT 都是这么做的：
             // 附着的上下文挂容器顶部，文字在中间，动作行在底部，发送键回到框内右下角。
             // 旧版是「新对话图标 + 胶囊输入框 + 框外圆形发送键」，输入框被挤到占位文案都要截断。
-            .clip(Rd.card)
+            // S251（参考 ChatGPT）：整块用大圆角胶囊式容器（M3 extraLarge 28dp），
+            // 去掉外框描边——ChatGPT 的输入框靠一层浅底和背景分层，描边会多一道硬线。
+            // 仍是一个容器装全部（S218）：header → 文字 → 动作行都在里面。
+            .clip(MaterialTheme.shapes.extraLarge)
             .background(Surface2.inset())
-            // 1dp 描边：这一屏只有这一处输入面，压在 surfaceContainer 的底栏上要能看见边界。
-            // 只靠底色，动态取色换一套之后它就和底栏糊成一片（参考产品全都给了这条边）。
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, Rd.card)
-            .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+            .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 8.dp),
     ) {
         // 顶部：这一句话带着什么（引用条 / Skill 一排）。没有的时候一行都不占。
         header?.let { it() }
@@ -464,9 +456,9 @@ private fun ComposerActionButton(
                 .clip(CircleShape)
                 .background(
                     when {
-                        // 停止是「打断正在发生的事」：用 error 色，与发送的成功感分开，
-                        // 且整颗实心——等待中它是唯一的可操作件，必须一眼看见
-                        canStop -> MaterialTheme.colorScheme.error
+                        // S251（参考 ChatGPT）：停止键是主色圆底 + 白色方块的「停止」，
+                        // 不是红色告警——生成中这颗是正常的主操作，不是出错。
+                        canStop -> MaterialTheme.colorScheme.primary
                         canSend -> MaterialTheme.colorScheme.primary
                         // 禁用态用容器角色实色，别用「主题色叠半透明」——
                         // 半透明在动态取色下会和框底色叠出第三种颜色
@@ -479,7 +471,7 @@ private fun ComposerActionButton(
                 Icon(
                     Icons.Default.Stop,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onError,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(18.dp),
                 )
             } else if (busy) {

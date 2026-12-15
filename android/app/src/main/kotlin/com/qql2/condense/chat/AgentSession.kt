@@ -71,6 +71,14 @@ data class AgentTurn(
      * 带默认值，旧会话文件读回来是空列表，不会反序列化失败。
      */
     val quotes: List<Quote> = emptyList(),
+    /**
+     * 这一轮用到的 Skill id（S251）。
+     *
+     * 存下来是为了回看历史时也能看见「当时按什么做法做的」——引用条里的 Skill 在发送时
+     * 就撤掉了，不落盘的话过一会儿就只剩步骤条里一串工具名。旧会话没有这个字段，
+     * 读回来是空表，[SkillUsage.of] 会用 steps 反推兜底。
+     */
+    val skills: List<String> = emptyList(),
 )
 
 /** 一次工具调用（或一次中间思考）在步骤条里的一行。 */

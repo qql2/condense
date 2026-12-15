@@ -53,6 +53,14 @@ object AgentChat {
     val liveStep = mutableStateOf<String?>(null)
 
     /**
+     * 这一轮已经确定的 Skill（S251）：引用里带的 + 已经跑过工具反推出来的。
+     *
+     * 和 [liveStep] 一样只描述「正在跑的那一炉」，轮末清空；要留到历史里的是
+     * `AgentTurn.skills`。界面拿它显示 ChatGPT 那种「正在调用 Skill · 目标管理」。
+     */
+    val liveSkills = mutableStateOf(listOf<String>())
+
+    /**
      * 这一轮的实时流。**不再用 `rememberChatStream()`**：那个包装在 `onDispose`
      * 里 `reset()`，切页回来正好把还在写字的流清空——与「对话没结束却被清屏」同一个病灶。
      *
@@ -89,6 +97,8 @@ object AgentChat {
         scopeNode.value = null
         turns.value = emptyList()
         err.value = null
+        liveStep.value = null
+        liveSkills.value = emptyList()
     }
 
     /** 换库 / 用户明确要「回到没有会话」时清干净。 */
@@ -101,6 +111,7 @@ object AgentChat {
         busy.value = false
         err.value = null
         liveStep.value = null
+        liveSkills.value = emptyList()
         if (streamRef.isInitialized()) stream.reset()
         sessionId.value = ""
         createdAt.value = 0L

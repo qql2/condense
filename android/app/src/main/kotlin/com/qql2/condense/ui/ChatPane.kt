@@ -78,6 +78,7 @@ import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.CHAT_PRESETS
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.Coach
+import com.qql2.condense.chat.SkillUsage
 import com.qql2.condense.chat.matchPreset
 import com.qql2.condense.chat.presetModelFor
 import com.qql2.condense.chat.PendingState
@@ -414,7 +415,7 @@ fun ChatPane(
                                         selectTextId = if (selectTextId == t.id) null else t.id
                                     },
                                 )
-                                if (t.steps.isNotEmpty()) StepStrip(t.steps)
+                                if (t.steps.isNotEmpty()) StepStrip(t.steps, SkillUsage.of(t))
                                 t.pendings.forEachIndexed { i, p ->
                                     PendingCard(
                                         p = p,

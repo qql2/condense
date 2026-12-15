@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -87,6 +89,7 @@ import com.qql2.condense.chat.Quote
 import com.qql2.condense.chat.QuoteBasket
 import com.qql2.condense.chat.QuoteKind
 import com.qql2.condense.chat.QuoteText
+import com.qql2.condense.chat.SkillUsage
 import com.qql2.condense.chat.AiJobs
 import com.qql2.condense.chat.ChatApi
 import com.qql2.condense.chat.ChatDelta
@@ -375,7 +378,20 @@ fun AgentScreen(
 
     LaunchedEffect(turns.size, busy) {
         if (turns.isNotEmpty()) {
-            listState.animateScrollToItem(if (busy) turns.size - 1 else turns.lastIndex)
+            // S251：忙时列表末尾多一条实时回复（index = turns.size，见下方 if (busy) item），
+            // 原来滚到 turns.size - 1 = 最后一条旧消息，流式正文恰恰在屏幕外。
+            val target = if (busy) turns.size else turns.lastIndex
+            listState.animateScrollToItem(target)
+        }
+    }
+
+    // 流式正文每 600ms 推一帧（ChatKit 节流），滚动跟着它贴底——ChatGPT 的回复是
+    // 在眼前长出来的，不是停在半截要人往下扒。用 scrollToItem 不用 animate：
+    // 高频动画会和手指滚动打架。
+    LaunchedEffect(turns.size, busy, stream.state.textChars, stream.state.thinkingChars, AgentChat.liveStep.value) {
+        if (busy && turns.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
+            val target = turns.size.coerceAtMost(listState.layoutInfo.totalItemsCount - 1)
+            listState.scrollToItem(target)
         }
     }
 
@@ -482,6 +498,11 @@ fun AgentScreen(
         busy = true
         // S238：上一轮的进度提示不能带进这一轮
         AgentChat.liveStep.value = null
+        // S251：这一轮引用的 Skill 在发送瞬间就记到实时状态上——引用条已被清掉，
+        // 这是「正在调用 Skill · …」唯一还能认人的地方。
+        AgentChat.liveSkills.value = QuoteBasket.items
+            .filter { it.kind == QuoteKind.SKILL }
+            .map { it.id }
         Haptics.tick(ctx)
         if (sessionId.isEmpty()) {
             sessionId = AgentSessionStore.newId()
@@ -533,6 +554,14 @@ fun AgentScreen(
                     // S238：只留最近一条。批量补别名里这是「自动补 60 个别名」这类进度，
                     // 比「思考 N 字」更能说明它在动。
                     AgentChat.liveStep.value = step.summary
+                    // S251：跑过哪个工具，就知道这一轮在按哪枚 Skill 的做法做。
+                    // 走 SkillUsage.called 而不是直接 append：和最终摘要行同一个排序（Skills.all）。
+                    SkillUsage.skillForTool(step.name)?.let { hit ->
+                        val cur = AgentChat.liveSkills.value
+                        if (hit.id !in cur) {
+                            AgentChat.liveSkills.value = SkillUsage.called(cur + hit.id, emptyList())
+                        }
+                    }
                 }
                 override fun onPending(pending: AgentPending) = Unit
                 // S238：批量补别名没有确认卡，写盘发生在循环里。重读一次库，
@@ -570,6 +599,7 @@ fun AgentScreen(
             } finally {
                 busy = false
                 AgentChat.liveStep.value = null
+                AgentChat.liveSkills.value = emptyList()
                 // S207：人可能已经不在这一页（切了 Tab），界面里那条防抖保存是停的。
                 // 这一轮必须现在落盘——否则用户不回来，刚跑完的回合就只活在内存里。
                 runCatching { AgentChat.persist(libraryRoot) }
@@ -633,7 +663,14 @@ fun AgentScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Agent", style = Ty.screen())
+                // S251：参考 ChatGPT 顶栏——对话开始后标题位写的是**这段对话叫什么**，
+                // 不是固定的页面名。空会话仍叫 Agent（这一页的身份），有会话就用首句标题。
+                Text(
+                    sessionTitle.ifBlank { "Agent" },
+                    style = Ty.screen(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                     // 普通会话：副标题只留库名。节点会话：写明它绑在哪个节点上——
                     // 这是它和节点抽屉里那段「同一份」的唯一可见证据。
@@ -763,7 +800,13 @@ fun AgentScreen(
                         }
                     }
                     if (busy) {
-                        item { LiveStreamCard(stream.state, note = AgentChat.liveStep.value) }
+                        item {
+                            LiveStreamCard(
+                                stream.state,
+                                note = AgentChat.liveStep.value,
+                                skills = AgentChat.liveSkills.value,
+                            )
+                        }
                     }
                 }
             }
@@ -976,9 +1019,9 @@ private fun AgentBubble(
             val bubbleText: @Composable () -> Unit = {
                 Text(
                     turn.text,
-                    style = Ty.row(),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    style = Ty.chatBody(),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
             }
             Row(
@@ -992,10 +1035,10 @@ private fun AgentBubble(
                     // 气泡 = M3 Surface：圆角走 Rd.inner（M3 medium），底色/字色走 primary + onPrimary，
                     // 原来是 background(primary, RoundedCornerShape(14.dp)) + 手写 onPrimary
                     Surface(
-                        modifier = Modifier.widthIn(max = 300.dp),
-                        shape = Rd.inner,
-                        color = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.widthIn(max = 320.dp),
+                        shape = Rd.card,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ) {
                         if (selectText) SelectionContainer { bubbleText() } else bubbleText()
                     }
@@ -1019,13 +1062,16 @@ private fun AgentBubble(
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (turn.steps.isNotEmpty()) StepStrip(turn.steps)
+        val calledSkills = SkillUsage.of(turn)
+        if (turn.steps.isNotEmpty() || calledSkills.isNotEmpty()) {
+            StepStrip(turn.steps, calledSkills)
+        }
         // S137：AI 的回答必须能选中——要拿它去核对、去粘到别处、去当下一轮的引用原文。
         // 单独包一层（而不是整列）：下面的提案卡里全是按钮，选中手势会和它们打架。
         if (turn.text.isNotBlank()) {
-            // S249：显示、引用、复制统一用去掉 `**` 的这份——屏幕上看到什么，复制到的就是什么。
-            // 模型爱写 `**学习**`，气泡是纯 Text，不处理就会把四个星号原样摆出来。
-            val shown = Plain.of(turn.text)
+            // S251：正文改走 [ChatMd]（标题 / 粗体 / 列表 / 表格），对齐 ChatGPT 的
+            // 阅读排版；复制和引用仍用去掉 `**` 的纯文本（S249 的口径不变）。
+            val copyText = Plain.of(turn.text)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1033,21 +1079,21 @@ private fun AgentBubble(
                 if (selectionActive) SelectionSlot(selected, onToggleSelect)
                 Box(tap) {
                     if (selectText) {
-                        SelectionContainer { Text(shown, style = Ty.body()) }
+                        SelectionContainer { ChatMarkdown(turn.text) }
                     } else {
-                        Text(shown, style = Ty.body())
+                        ChatMarkdown(turn.text)
                     }
                 }
             }
             if (expanded) {
                 BubbleActions(
                     // 「引用 AI 的回答」= 把这个回合的结论指给下一轮，比复述省事
-                    quoted = QuoteBasket.has(Quotes.message("", shown, "a$slot").key),
+                    quoted = QuoteBasket.has(Quotes.message("", copyText, "a$slot").key),
                     onQuote = {
-                        onToggleQuote(Quotes.message("AI 的回答", shown, "a$slot"))
+                        onToggleQuote(Quotes.message("AI 的回答", copyText, "a$slot"))
                         onDone()
                     },
-                    onCopy = { onCopy(shown); onDone() },
+                    onCopy = { onCopy(copyText); onDone() },
                     onDismiss = onDone,
                     selectText = selectText,
                     onSelectText = onSelectText,
@@ -1110,66 +1156,38 @@ private fun BubbleActions(
     onSelectText: () -> Unit = {},
 ) {
     Row(
-        Modifier
-            .clip(Rd.small)
-            // 临时操作条浮在内容之上：走浮层角色 Surface2.raised()（surfaceContainerHighest 实色），
-            // 原来是 surfaceVariant 叠 75% 半透明——半透明叠在消息上，动态取色一换层次就乱
-            .background(Surface2.raised())
-            .padding(horizontal = 10.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        // S251：参考 ChatGPT 回复下方那排动作——没有浮层底色、没有圆角卡片，
+        // 只是正文下的一行低对比度小字。以前那块 Surface2.raised 底在深色对话里像张浮条，
+        // 每条展开都像弹出一个菜单；动作本来就是消息的注脚，不是浮层。
+        Modifier.padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 三个动作都是 M3 TextButton：原来 Text + clickable 的命中区只有字那么高，
-        // 现在由规范补到 48dp 的最小点击目标；文案与字色一个都没动。
-        // 字号也不再手写 copy(fontSize = 11.sp)——主题里 labelSmall 就是 11sp。
-        TextButton(
-            onClick = onQuote,
-            shape = Rd.small,
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-        ) {
-            Text(
-                if (quoted) "取消引用" else "引用",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (quoted) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface,
-            )
+        // 三个动作都是 M3 TextButton，命中区仍由规范补到 48dp；底色拿掉之后靠
+        // onSurfaceVariant 收轻，和 ChatGPT 的灰色图标行同一个重量。
+        BubbleAction(if (quoted) "取消引用" else "引用", quoted) { onQuote() }
+        BubbleAction("复制", onClick = onCopy)
+        BubbleAction(if (selectText) "退出选字" else "选字", selectText) {
+            onSelectText()
+            onDismiss()
         }
-        TextButton(
-            onClick = onCopy,
-            shape = Rd.small,
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-        ) {
-            Text(
-                "复制",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        // 选字（S173）：长按改归多选之后，选一句话的入口挪到这里。
-        // 它是开关而不是一次性动作——开着的时候长按由系统选择器接管，
-        // 关掉才恢复"长按 = 多选"。
-        TextButton(
-            onClick = { onSelectText(); onDismiss() },
-            shape = Rd.small,
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-        ) {
-            Text(
-                if (selectText) "退出选字" else "选字",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        TextButton(
-            onClick = onDismiss,
-            shape = Rd.small,
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-        ) {
-            Text(
-                "收起",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        BubbleAction("收起", onClick = onDismiss)
+    }
+}
+
+@Composable
+private fun BubbleAction(text: String, emphasized: Boolean = false, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        shape = Rd.small,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (emphasized) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -1223,43 +1241,75 @@ private fun QuoteChips(
     }
 }
 
-/** 步骤条：一行摘要，展开看每一步的输入与结果。 */
+/**
+ * 回复上方的执行摘要（S251，参考 ChatGPT）。
+ *
+ * ChatGPT 在正文上方只放一行灰色小字（「正在搜索 9 个网站」→「用时 1 秒 ›」），
+ * 点开才看过程。这里照搬这个层次，同时补上用户要的「这次调用了什么 Skill」：
+ *
+ * - 有 Skill：`✦ 已调用 Skill · 目标管理 · 3 个工具 ⌄`
+ * - 只有工具：`✦ 已完成 · 3 个工具 ⌄`
+ *
+ * 原来是整条实底卡片「工具 3 次 ⌄」，压在正文上像一块提示框——过程是注脚，
+ * 不该和正文抢第一眼。展开仍保留每一步的摘要与结果（最多 6 行 + 还有 N 行提示）。
+ *
+ * @param calledSkills 这一轮用到的 Skill id（落盘的 `turn.skills` 或 [SkillUsage.of] 推断）
+ */
 @Composable
-internal fun StepStrip(steps: List<AgentStep>) {
-    var open by remember(steps.size) { mutableStateOf(false) }
-    // 步骤条**只报过程**，不放动作（S201）：目标补齐已经改成「对话里 AI 自己调工具、
-    // 完成后给勾选卡」，这里再挂一个「补齐目标」按钮就成了「先点按钮才跑」的老路。
-    //
-    // M3 重构：可点的一整块 → Surface(onClick=)（命中区/涟漪/role 由规范给）。
-    // 底色从 surfaceVariant 叠 55% 半透明改成容器角色 Surface2.inset()（surfaceContainerHigh 实色）：
-    // 步骤条压在消息流上，动态取色一换，半透明叠出来的层次就不成立了。
-    Surface(
-        onClick = { open = !open },
-        modifier = Modifier.fillMaxWidth(),
-        shape = Rd.inner,
-        color = Surface2.inset(),
-    ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-            // S249：原来写「工具 N 次 · 展开看过程 / 收起」——「展开看过程」是写死的用法教学，
-            // 一整条灰色小字只为教点哪里。改成数量 + 箭头：能点这件事由箭头说，
-            // 数量是运行时事实（这几个工具真跑过）。
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "工具 ${steps.size} 次",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(3.dp))
-                Icon(
-                    if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (open) "收起工具过程" else "展开工具过程",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            if (open) {
-                Spacer(Modifier.height(6.dp))
-                steps.forEach { s ->
+internal fun StepStrip(steps: List<AgentStep>, calledSkills: List<String> = emptyList()) {
+    var open by remember(steps.size, calledSkills) { mutableStateOf(false) }
+    val tools = remember(steps) {
+        steps.filter { it.name != "思考" && it.name != "格式" }
+    }
+    // 只有「思考」、没有一次工具调用、也没带 Skill 时不画摘要行（那就只是普通回答）。
+    if (tools.isEmpty() && calledSkills.isEmpty()) return
+    val names = SkillUsage.names(calledSkills)
+    val head = buildString {
+        if (names.isNotEmpty()) {
+            append("已调用 Skill · ").append(names.joinToString("、"))
+            if (tools.isNotEmpty()) append(" · ${tools.size} 个工具")
+        } else {
+            append("已完成 · ${tools.size} 个工具")
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(Rd.small)
+                .clickable(role = Role.Button) { open = !open }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                head,
+                style = Ty.caption(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                if (open) Icons.Default.ExpandLess else Icons.Default.ChevronRight,
+                contentDescription = if (open) "收起执行过程" else "展开执行过程",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        if (open) {
+            Column(
+                Modifier.padding(start = 21.dp, top = 2.dp, bottom = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                tools.forEach { s ->
                     Text(
                         "· ${s.summary}",
                         style = Ty.caption(),
@@ -1274,7 +1324,7 @@ internal fun StepStrip(steps: List<AgentStep>) {
                         body,
                         style = Ty.caption(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(start = 8.dp),
                     )
                 }
             }

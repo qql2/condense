@@ -294,6 +294,22 @@ object AgentProtocol {
     }
 
     /**
+     * 流式中的可见正文（S251，参考 ChatGPT）。
+     *
+     * 流到一半时 `stream.state.text` 里既有正文也有**还没收尾的工具调用围栏/DSML**。
+     * 原来的调试卡把原始输出原样摊开，用户会看到半截 JSON 在回答里长出来；ChatGPT
+     * 的回复流里从来没有工具协议，只有正文（工具调用由上方状态行说）。
+     *
+     * 口径：取第一个工具块标记**之前**的正文；整段都是工具块时返回空串（界面只显示状态行）。
+     * 不改原文（落盘仍用解析后的 `reply.visible`），纯展示裁切。
+     */
+    fun liveVisible(raw: String): String {
+        val markers = listOf("```condense", "```json", "<condense>", "<|DSML", "<｜DSML")
+        val cut = markers.map { raw.indexOf(it) }.filter { it >= 0 }.minOrNull() ?: raw.length
+        return DSML_TAG.replace(raw.substring(0, cut), "").trim()
+    }
+
+    /**
      * 格式没通过解析时的回灌提示（S154）。
      *
      * 之前 `calls` 为空就直接收尾：模型不知道自己写错了，用户看到的是"AI 说了话，

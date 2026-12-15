@@ -145,6 +145,20 @@ object Ty {
     )
 
     /**
+     * 聊天正文（S251，参考 ChatGPT）：M3 bodyLarge + 1.62 行高。
+     *
+     * 对话页的段落是连续读的，不是卡片里扫一眼的行；M3 默认 bodyLarge 16/24 在中文长段
+     * 里偏挤。只给聊天回复用这一档，不动全局字阶（Theme 里「字阶不覆盖」的裁定仍成立）。
+     */
+    @Composable
+    @ReadOnlyComposable
+    fun chatBody(): TextStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = 16.sp,
+        lineHeight = 26.sp,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
+
+    /**
      * 阅读正文：陈述、答案、选项——M3 bodyLarge。
      *
      * 比 [body] 大一档：这些字是**要被读进去的**，说明文字那种 12sp 在这里会显得"待办清单"。

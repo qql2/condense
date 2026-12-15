@@ -681,6 +681,10 @@ object AgentRunner {
                 steps = steps,
                 pendings = pendings,
                 plan = req.planOnly,
+                skills = SkillUsage.called(
+                    req.quotes.filter { it.kind == QuoteKind.SKILL }.map { it.id },
+                    steps,
+                ),
             ),
             summary = summary,
             summarized = summarized,
