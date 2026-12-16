@@ -251,14 +251,23 @@ pub fn conflict_apply(
         .iter()
         .filter(|n| **n != name)
         .count();
+    let mut absorbed = String::from("[");
+    for (i, n) in a.absorbed.iter().enumerate() {
+        if i > 0 {
+            absorbed.push(',');
+        }
+        absorbed.push_str(&jstr(n));
+    }
+    absorbed.push(']');
     Ok(format!(
-        "{{\"ok\":true,\"nodeName\":{},\"conflicts\":{},\"archived\":{},\"remaining\":{},\"written\":{}}}",
+        "{{\"ok\":true,\"nodeName\":{},\"conflicts\":{},\"archived\":{},\"absorbed\":{},\"remaining\":{},\"written\":{}}}",
         jstr(&a.node_name),
         a.conflicts,
         match &a.archived {
             Some(p) => jstr(&p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default()),
             None => "null".to_string(),
         },
+        absorbed,
         remaining,
         // 把写下去的节点一并带回：界面要立刻显示合并结果，而自己再读一遍文件
         // 就是第二套读法（读出来的可能已经是下一次同步写过的内容）。

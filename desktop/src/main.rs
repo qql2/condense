@@ -450,6 +450,9 @@ fn cmd_merge(args: &[String]) {
                     Some(path) => println!("   副本归档 → {}", path.display()),
                     None => println!("   副本归档失败（副本还留在 nodes/ 里）"),
                 }
+                if !a.absorbed.is_empty() {
+                    println!("   同一节点另有 {} 份副本已被这次合并覆盖，一并归档", a.absorbed.len());
+                }
                 println!();
             }
             Err(e) => {

@@ -384,6 +384,58 @@ fn 裁决后写回并归档副本() {
 }
 
 #[test]
+fn 同一节点被覆盖的旧副本随合并一并归档() {
+    // 同步器两轮冲突会给同一节点留两份副本：新副本 = 旧副本 + 后来补的别名。
+    // 合了新副本之后，旧副本的内容已经全在主文件里 → 不该再让用户对同一节点点一次。
+    let root = tmpdir("absorb");
+    let old = "测试节点.md.sync-conflict-20261214-135102-OLDDEV1.md";
+    let new = "测试节点.md.sync-conflict-20261214-135156-NEWDEV2.md";
+    std::fs::write(root.join("nodes/测试节点.md"), write_node(&node(Spec::default())).unwrap()).unwrap();
+    std::fs::write(root.join(".sync/测试节点.md"), write_node(&node(Spec::default())).unwrap()).unwrap();
+    let same = node(Spec { line2: "对方改的第二句。", ..Default::default() });
+    std::fs::write(root.join("nodes").join(old), write_node(&same).unwrap()).unwrap();
+    let mut with_alias = same.clone();
+    with_alias.aliases.push("别名".into());
+    std::fs::write(root.join("nodes").join(new), write_node(&with_alias).unwrap()).unwrap();
+
+    let p = sync_merge::analyze(&root.join("nodes"), &root.join(".sync"), new).unwrap();
+    assert!(p.clean(), "只改了对方那一版没动过的地方，不该报冲突");
+    let a = sync_merge::apply(&root.join("nodes"), &root.join(".sync"), &root.join("backup"), new, &BTreeMap::new()).unwrap();
+
+    assert_eq!(a.absorbed, vec![old.to_string()], "被新副本覆盖的旧副本要一起归档");
+    assert!(!root.join("nodes").join(old).exists(), "旧副本不能继续留在 nodes/ 里当冲突");
+    assert!(!root.join("nodes").join(new).exists());
+    let backups: Vec<_> = std::fs::read_dir(root.join("backup")).unwrap().filter_map(|e| e.ok()).collect();
+    assert_eq!(backups.len(), 2, "两份副本都进 backup/，合错了还能找回");
+    assert!(root.join("nodes/测试节点.md").is_file());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 内容有出入的旧副本不会被吞掉() {
+    // 旧副本里有新副本没有的改法（这里改了第一条陈述）→ 不能被当成「已覆盖」归档，
+    // 否则那一版的内容就只剩 backup 里的一份，用户不会再被提示处理它。
+    let root = tmpdir("no-absorb");
+    let old = "测试节点.md.sync-conflict-20261214-135102-OLDDEV1.md";
+    let new = "测试节点.md.sync-conflict-20261214-135156-NEWDEV2.md";
+    std::fs::write(root.join("nodes/测试节点.md"), write_node(&node(Spec::default())).unwrap()).unwrap();
+    std::fs::write(root.join(".sync/测试节点.md"), write_node(&node(Spec::default())).unwrap()).unwrap();
+    std::fs::write(
+        root.join("nodes").join(old),
+        write_node(&node(Spec { line1: "旧副本独有的第一句。", line2: "对方改的第二句。", ..Default::default() })).unwrap(),
+    ).unwrap();
+    std::fs::write(
+        root.join("nodes").join(new),
+        write_node(&node(Spec { line2: "对方改的第二句。", ..Default::default() })).unwrap(),
+    ).unwrap();
+
+    let a = sync_merge::apply(&root.join("nodes"), &root.join(".sync"), &root.join("backup"), new, &BTreeMap::new()).unwrap();
+    assert!(a.absorbed.is_empty(), "有未合入内容的副本必须留在收件箱里");
+    assert!(root.join("nodes").join(old).is_file(), "旧副本还得在，等用户处理");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn 坏副本不拖垮其他副本() {
     let root = tmpdir("broken");
     write_fixture(

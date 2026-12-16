@@ -429,7 +429,7 @@ fn union_unique<T: Clone + PartialEq>(a: &[T], b: &[T]) -> Vec<T> {
     out
 }
 
-fn status_rank(s: &str) -> u8 {
+pub(crate) fn status_rank(s: &str) -> u8 {
     match s {
         "你的" => 3,
         "正式" => 2,

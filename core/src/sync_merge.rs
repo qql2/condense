@@ -8,8 +8,8 @@
  * 顺序不能反：**先写主文件成功，再动副本**。反过来的话写失败时副本已被移走，
  * 等于把对方那一版藏起来，用户连手工合的机会都没有。
  */
-use crate::merge::{base_name_of, merge_with, Conflict};
-use crate::node_file::{is_conflict_copy, read_node, write_node, CondenseNode};
+use crate::merge::{base_name_of, merge_with, status_rank, Conflict};
+use crate::node_file::{is_conflict_copy, read_node, write_node, CondenseNode, Srs};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -53,6 +53,11 @@ pub struct Applied {
     pub archived: Option<PathBuf>,
     /// 处理时实际有几处冲突被裁决
     pub conflicts: usize,
+    /// 同一节点下**内容已经被这次合并覆盖**的其他冲突副本（已一并归档）
+    ///
+    /// 同步器一轮冲突常给同一个节点留下两份副本（时间戳不同、内容后者是前者的增量）。
+    /// 主文件已经包含了它们，再让用户对同一节点点一次「合并」只会看到一张一模一样的修复卡。
+    pub absorbed: Vec<String>,
 }
 
 /// 列出目录下所有冲突副本名（已排序）。
@@ -196,12 +201,82 @@ pub fn apply(
     }
     let archived = archive(nodes_dir, backup_dir, conflict_name);
 
+    // 同步器给同一个节点留下的其他副本：如果内容**已经全在主文件里**，随这次合并一起
+    // 归档到 backup/。否则收件箱里会再冒出一张同标题的卡，让用户把同一件事再点一遍。
+    let mut absorbed = Vec::new();
+    for other in list_conflicts(nodes_dir) {
+        if base_name_of(&other) != node_name {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(nodes_dir.join(&other)) else { continue };
+        let Ok(copy) = read_node(&text) else { continue };
+        if covered_by(&r.merged, &copy) && archive(nodes_dir, backup_dir, &other).is_some() {
+            absorbed.push(other);
+        }
+    }
+
     Ok(Applied {
         node_name,
         written: r.merged,
         archived,
         conflicts: r.conflicts.len(),
+        absorbed,
     })
+}
+
+/// `main` 是否已经包含了 `copy` 的**全部**内容（多一份副本合不出新东西）。
+///
+/// 保守判据：任何一处「副本有、主文件没有或不一样」都算没覆盖——宁可让用户多合一次，
+/// 也不能把还没进主文件的内容归档掉。理由常见于同步器两轮冲突：后一版副本 = 前一版
+/// 副本 + 后来补的别名/边，旧副本就是新副本的真子集。
+fn covered_by(main: &CondenseNode, copy: &CondenseNode) -> bool {
+    if main.title != copy.title {
+        return false;
+    }
+    if status_rank(&main.status) < status_rank(&copy.status) {
+        return false;
+    }
+    if !copy.aliases.iter().all(|a| main.aliases.contains(a)) {
+        return false;
+    }
+    if !srs_covers(&main.srs, &copy.srs) {
+        return false;
+    }
+    if !srs_map_covers(&main.srs_stmt, &copy.srs_stmt)
+        || !srs_map_covers(&main.srs_edge, &copy.srs_edge)
+    {
+        return false;
+    }
+    // 陈述：同脚注 id 且文本一致（id 是陈述的稳定标识）
+    if !copy
+        .statements
+        .iter()
+        .all(|s| main.statements.iter().any(|m| m.footnote_id == s.footnote_id && m.text == s.text))
+    {
+        return false;
+    }
+    // 边：同 (type, to)，说明一致，认可程度不低
+    for e in &copy.edges {
+        let Some(m) = main.edges.iter().find(|m| m.r#type == e.r#type && m.to == e.to) else {
+            return false;
+        };
+        if m.note_text != e.note_text || status_rank(&m.status) < status_rank(&e.status) {
+            return false;
+        }
+    }
+    // 构建留痕：副本里的每条都要在主文件里（追得到「这份内容是哪来的」）
+    if !copy.built.iter().all(|b| main.built.contains(b)) {
+        return false;
+    }
+    true
+}
+
+fn srs_covers(main: &Srs, copy: &Srs) -> bool {
+    main == copy || (main.reps > copy.reps && main.interval >= copy.interval)
+}
+
+fn srs_map_covers(main: &BTreeMap<String, Srs>, copy: &BTreeMap<String, Srs>) -> bool {
+    copy.iter().all(|(k, c)| main.get(k).is_some_and(|m| srs_covers(m, c)))
 }
 
 fn key_of(c: &Conflict) -> String {
