@@ -186,19 +186,24 @@ fun ConflictScreen(
                                         // M3 重构：成功是**瞬时操作结果** → 走 snackbar（undo.notify），
                                         // 不再占详情页一截内联文字。M3 规范：操作结果用 snackbar 报，
                                         // 且它不打断用户——合并完直接进下一份，条子在底部自己走。
+                                        // 同一节点若还有被这次合并覆盖的旧副本，内核已一并归档（absorbed），
+                                        // 提示里带一句，免得用户以为「怎么少了一份」。
                                         undo.notify(
                                             "已合并「${target.title}」" +
                                                 (out.archived?.let { " · 副本已归档" } ?: "") +
-                                                (if (out.remaining > 0) " · 还剩 ${out.remaining} 份同节点副本" else ""),
+                                                (if (out.absorbed.isNotEmpty()) " · 并入 ${out.absorbed.size} 份重复副本" else "") +
+                                                (if (out.remaining > 0) " · 还剩 ${out.remaining} 份" else ""),
                                         )
                                         msg = null
                                         // 同一节点还有别的副本就直接进下一份：不然要回列表再找一遍，
-                                        // 而「同一个节点反复冲突」正是副本多于一份的场景
-                                        val next = pendings.firstOrNull {
-                                            it.conflictName != target.conflictName && it.nodeName == target.nodeName
-                                        }
-                                        pendings = pendings.filterNot { it.conflictName == target.conflictName }
-                                        handled += 1
+                                        // 而「同一个节点反复冲突」正是副本多于一份的场景。
+                                        // 被 absorbed 的副本已经从磁盘消失，也要从本地待办里拿掉——
+                                        // 否则自动跳过去只会看到一份读不出来的旧卡。
+                                        val before = pendings.size
+                                        val (remaining, next) =
+                                            nextPendingAfterResolve(pendings, target, out.absorbed)
+                                        pendings = remaining
+                                        handled += before - remaining.size
                                         current = next
                                     } catch (e: Exception) {
                                         Haptics.reject(view)
@@ -227,8 +232,17 @@ private fun ConflictList(
     badNames: List<Pair<String, String>>,
     onOpen: (ConflictResolver.Pending) -> Unit,
 ) {
+    // 同一节点的多份副本只出一张卡（S253）：同步器一轮冲突常给一个节点留两份副本
+    // （后一份 = 前一份 + 后来补的别名/边），逐份平铺会让用户看到两张一模一样的
+    // 「修复」卡放在收件箱里。点开时给**最新**那份（文件名里的时间戳字典序即时间序）：
+    // 合完它，被覆盖的旧副本会由内核一并归档，这个节点一次就处理完。
+    val groups = remember(pendings) { groupPendingByNode(pendings) }
     LazyColumn(Modifier.fillMaxSize()) {
-        items(pendings, key = { it.conflictName }) { p ->
+        items(groups, key = { it.first().nodeName }) { group ->
+            val p = newestPending(group) ?: return@items
+            val copies = group.size
+            val need = group.sumOf { it.conflicts.size }
+            val mineMissing = group.any { it.mineMissing }
             // 可点卡 → M3 Card(onClick=)：命中区/涟漪/role 由规范给，
             // 原来是 Card + 外挂 clickable（涟漪会画到卡片形状外面）。
             // 底色分两档：能自动合的走容器角色 Surface2.card()；
@@ -239,7 +253,7 @@ private fun ConflictList(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 5.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (p.clean) Surface2.card()
+                    containerColor = if (need == 0) Surface2.card()
                     else MaterialTheme.colorScheme.errorContainer,
                 ),
             ) {
@@ -247,12 +261,17 @@ private fun ConflictList(
                     Text(p.title, style = Ty.section(), fontWeight = FontWeight.Medium)
                     Text(
                         when {
-                            p.mineMissing -> "本机还没有这个节点 · 直接采用副本内容"
-                            p.clean -> "改动不重叠，可以自动合并"
-                            else -> "有 ${p.conflicts.size} 处需要你定"
+                            copies > 1 -> "同一节点 $copies 份副本 · " + when {
+                                mineMissing -> "本机还没有这个节点"
+                                need > 0 -> "共 $need 处需要你定"
+                                else -> "改动不重叠，可以自动合并"
+                            }
+                            mineMissing -> "本机还没有这个节点 · 直接采用副本内容"
+                            need > 0 -> "有 $need 处需要你定"
+                            else -> "改动不重叠，可以自动合并"
                         },
                         style = Ty.body(),
-                        color = if (p.clean) MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (need == 0) MaterialTheme.colorScheme.onSurfaceVariant
                         else MaterialTheme.colorScheme.error,
                     )
                     Text(
@@ -379,6 +398,44 @@ private fun ConflictDetail(
  * 两版都完整显示（不截断到一行）——判「哪一版是我想留的」靠的就是读全文，
  * 截断了人只能凭猜测点，那不如不给他选。
  */
+/** 冲突详情底部操作条（取消 / 合并）的高度：1dp 分隔线 + 上下各 10dp + 40dp 按钮，取整 64dp。 */
+internal val ConflictActionBarHeight = 64.dp
+
+/**
+ * 冲突列表按节点归组（S253）。
+ *
+ * 同一个节点可能同时挂着多份同步冲突副本；收件箱按节点只出一张卡，
+ * 组间顺序保持稳定（按节点首次出现的顺序）。
+ */
+internal fun groupPendingByNode(
+    pendings: List<ConflictResolver.Pending>,
+): List<List<ConflictResolver.Pending>> =
+    pendings.groupBy { it.nodeName }.values.toList()
+
+/**
+ * 一组副本里先处理哪份：文件名带时间戳（`.sync-conflict-yyyyMMdd-HHmmss-…`），
+ * 字典序最大 = 最新。合它最可能把旧副本的内容一起覆盖掉（内核据此自动归档旧副本），
+ * 从而一个节点一次处理完、不出现第二张同题卡。
+ */
+internal fun newestPending(
+    group: List<ConflictResolver.Pending>,
+): ConflictResolver.Pending? = group.maxByOrNull { it.conflictName }
+
+/**
+ * 处理完一份副本后的待办变化：
+ * - 去掉刚处理的那份，以及内核一并归档的 [absorbed]（它们已不在磁盘上）；
+ * - 同一节点还有剩余副本就返回它（详情页直接推进去），否则返回 null 回列表。
+ */
+internal fun nextPendingAfterResolve(
+    pendings: List<ConflictResolver.Pending>,
+    target: ConflictResolver.Pending,
+    absorbed: List<String>,
+): Pair<List<ConflictResolver.Pending>, ConflictResolver.Pending?> {
+    val gone = setOf(target.conflictName) + absorbed
+    val remaining = pendings.filterNot { it.conflictName in gone }
+    return remaining to remaining.firstOrNull { it.nodeName == target.nodeName }
+}
+
 @Composable
 private fun ConflictRow(
     conflict: MergeConflict,

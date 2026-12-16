@@ -142,6 +142,7 @@ object CoreOps {
         val nodeName: String = "",
         val conflicts: Int = 0,
         val archived: String? = null,
+        val absorbed: List<String> = emptyList(),
         val remaining: Int = 0,
         val written: CondenseNode? = null,
     )
@@ -234,6 +235,7 @@ object CoreOps {
             written = written,
             archived = r.archived,
             remaining = r.remaining,
+            absorbed = r.absorbed,
         )
     }
 

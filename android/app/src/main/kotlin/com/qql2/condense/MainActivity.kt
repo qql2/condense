@@ -115,6 +115,7 @@ import com.qql2.condense.ui.CondenseTheme
 import com.qql2.condense.ui.Handedness
 import com.qql2.condense.ui.LocalHandedness
 import com.qql2.condense.ui.navOrderFor
+import com.qql2.condense.ui.ConflictActionBarHeight
 import com.qql2.condense.ui.ConflictScreen
 import com.qql2.condense.ui.DataScreen
 import com.qql2.condense.ui.ExtractRunner
@@ -896,7 +897,13 @@ private fun AppRoot(
                             ConflictResolver.resolve(context, KnowledgeStore.nodesDir(context), p, d)
                         }
                     },
-                    onClose = { showConflicts = false },
+                    // 关掉冲突页时重扫一次（S253）：这一页里已经合掉的副本在磁盘上没了，
+                    // 不重扫的话数据页还挂着旧的「30 份冲突」，再点进去会拿已删除的文件名
+                    // 去分析，冒出一排「打不开」。静默刷新，不闪「读取中」。
+                    onClose = {
+                        showConflicts = false
+                        reload(silent = true)
+                    },
                     onDone = {
                         showConflicts = false
                         reload()
@@ -1290,12 +1297,18 @@ private fun AppRoot(
     // M3 规定 snackbar **不能压在底部导航上**（"should not appear in front of
     // navigation or other important UI elements"），所以抬到导航栏上方；一次只一条，
     // 两条共用一个 host 就不必再手写错开偏移——那是自绘时代才需要的。
+    //
+    // 冲突页再抬高一档（S253）：冲突详情底部有一条「取消 / 合并」操作条，snackbar 如果
+    // 还贴在导航栏上方，正好压住它——刚合完跳到下一份时，用户点不到「合并」。
+    // 整条操作条的高度让出来，条子悬在它上面，不挡按钮。
     UndoHost(
         controller = undo,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
-            .padding(bottom = Sp.navBar + 12.dp),
+            .padding(
+                bottom = Sp.navBar + 12.dp + if (showConflicts) ConflictActionBarHeight else 0.dp,
+            ),
     )
 
     }
