@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.qql2.condense.data.CompareStatus
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.KnowledgeStore
 import com.qql2.condense.data.Proposal
@@ -69,6 +70,11 @@ fun QualityScreen(
     var generatedAt by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableStateOf(0) }
+    // S256：比对流水线的状态。这是「为什么这里是空的」的唯一答案来源——
+    // 没有它，用户分不清「AI 看过了没问题」和「这条流水线从来没跑过」。
+    val root = nodesDir.parentFile ?: nodesDir
+    var cmp by remember { mutableStateOf(CompareStatus.read(root)) }
+    var comparing by remember { mutableStateOf(false) }
     val alias = remember(nodes) { com.qql2.condense.data.AliasCoverage.of(nodes) }
     // 进场窗口（S29）：和复习列表同一条规矩——只给第一屏，划进来的一律直接出现。
     var settled by remember { mutableStateOf(false) }
@@ -87,6 +93,9 @@ fun QualityScreen(
                 }
                 .onFailure { err = it.message ?: "读提案失败" }
         }
+        // 状态文件与提案一起重读：比对刚跑完时两者必须同时更新，
+        // 否则会出现「提案 3 条 · 状态说没跑过」这种自相矛盾的界面。
+        cmp = withContext(Dispatchers.IO) { CompareStatus.read(root) }
     }
 
     // **fillMaxSize 不能省**（S44）：只写 fillMaxWidth 时，这一列会被分页容器居中，
@@ -125,6 +134,31 @@ fun QualityScreen(
         // 别名是这一页的**常驻**内容（S203），不跟着提案的加载/空态消失：
         // 「这个库有没有别名的习惯」跟「今天有没有待裁决提案」是两件独立的事。
         LazyColumn(verticalArrangement = Arrangement.spacedBy(Sp.sm)) {
+            // S256：比对流水线状态放最上面——这一页空着的时候，用户第一眼要读到
+            // 「为什么空」，而不是一句「没有待裁决的提案」。
+            item {
+                CompareCard(
+                    state = cmp,
+                    comparing = comparing,
+                    onRun = { all ->
+                        if (comparing) return@CompareCard
+                        comparing = true
+                        scope.launch {
+                            runCatching {
+                                // 默认只比最新一批（几分钟内能回来）；全库由用户明确点
+                                CompareStatus.run(ctx, root, nodes, if (all) "" else null)
+                            }.onSuccess {
+                                cmp = it
+                                tick++
+                            }.onFailure {
+                                err = it.message ?: "比对失败"
+                                cmp = withContext(Dispatchers.IO) { CompareStatus.read(root) }
+                            }
+                            comparing = false
+                        }
+                    },
+                )
+            }
             item {
                 AliasCard(
                     summary = alias,
@@ -179,6 +213,81 @@ fun QualityScreen(
             ) {
                 ActionPill(text = "重新读取", onClick = { tick++ })
             }
+        }
+    }
+}
+
+/**
+ * 比对流水线状态卡（S256）。
+ *
+ * 这一页空着的真正原因，用户没有任何办法从别处知道。三种空态必须分开说：
+ * 1. 从没跑过（老版本 / 新库）——**这是流程失效**，不是没问题；
+ * 2. 跑了，但没有新陈述（范围写清）；
+ * 3. 看了 N 条，没有值得裁决的问题——**这才是真的没问题**。
+ */
+@Composable
+private fun CompareCard(
+    state: com.qql2.condense.data.CompareStatus.State?,
+    comparing: Boolean,
+    onRun: (all: Boolean) -> Unit,
+) {
+    SectionCard(
+        title = "比对流水线",
+        subtitle = if (comparing) "正在比对…" else (state?.at?.let { "上次 $it" } ?: "从没跑过"),
+    ) {
+        when {
+            comparing -> {
+                Text(
+                    "正在把新陈述和已有图谱逐条比。每 6 条一批问模型；融合提案当场自动执行。" +
+                        "第一次跑要几分钟，跑完这里会写结论。",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            state == null -> {
+                Text(
+                    "这里空着不是「没有问题」：这台机器从来没跑过比对（旧版没有这一环）。",
+                    style = Ty.body(),
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Text(
+                    "点「比对最新一批」跑一次，跑完会把「看了多少条、得几条提案」写在这里。",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            else -> {
+                Text(
+                    state.verdict,
+                    style = Ty.body(),
+                    color = if (state.error != null) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    "范围：${state.sinceLabel}" +
+                        (if (state.ms > 0) " · 用时 ${state.ms / 1000}s" else ""),
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "提取落盘后会自己跑一次；换库/大改之后想手动核对就点下面。",
+                    style = Ty.caption(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Sp.sm)) {
+            ActionPill(
+                text = "比对最新一批",
+                tone = PillTone.PRIMARY,
+                enabled = !comparing,
+                onClick = { onRun(false) },
+            )
+            ActionPill(
+                text = "全库比对",
+                enabled = !comparing,
+                onClick = { onRun(true) },
+            )
         }
     }
 }

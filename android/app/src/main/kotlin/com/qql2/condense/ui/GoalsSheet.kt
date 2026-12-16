@@ -522,8 +522,9 @@ private data class DraftItemRow(val label: String, val inGoal: Boolean)
  * 把一个节点的全部条目（陈述 + 关系）摊平成可抽查的清单（S160 二轮）。
  *
  * picked == null（粗模式）：整节点进目标，每行都是 inGoal，原序返回。
- * picked != null（细粒度）：挑中的排在前面、没挑中的跟在后面——抽查时先看 AI 选了
- * 什么，再看它放掉了什么；两组内部保持节点原有顺序（sortByDescending 是稳定排序）。
+ * picked != null（细粒度）：**没采用的排在前面**、采用的跟在后面——抽查时先看 AI
+ * 放掉了什么（那是用户唯一没法从别处知道的信息），再看它选了什么；
+ * 两组内部保持节点原有顺序（稳定排序）。
  */
 private fun nodeItemRows(
     n: com.qql2.condense.data.CondenseNode,
@@ -543,7 +544,9 @@ private fun nodeItemRows(
             keep == null || e.noteId in keep,
         )
     }
-    if (keep != null) rows.sortByDescending { it.inGoal }
+    // S256：✗（没采用）排前面。预览只铺 5 行，原来 adopted 在前时界面上永远只有 ✓，
+    // 打叉的那几条被「…还有 N 条」折在下面——用户说的「看不出哪些没采用」就是这个。
+    if (keep != null) rows.sortBy { it.inGoal }
     return rows
 }
 
@@ -568,10 +571,13 @@ internal fun NodeItemsBlock(
     val inCount = rows.count { it.inGoal }
     Column(modifier.padding(top = 2.dp)) {
         Text(
+            // S256：把「不采用」的条数写在标题上。原来只写「挑了 3 / 共 12 条」，
+            // 扫一眼分不出剩下的 9 条是「打叉了」还是「没显示」——用户的原话是
+            // 「每个节点展开都是打勾，看不出哪些陈述/关系是没采用、没进入目标的」。
             if (picked == null) {
                 "${n.statements.size} 条陈述 · ${n.edges.size} 条关系"
             } else {
-                "挑了 $inCount / 共 ${rows.size} 条"
+                "挑了 $inCount / 共 ${rows.size} 条 · ${rows.size - inCount} 条 ✗ 不进目标"
             },
             style = Ty.caption(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,

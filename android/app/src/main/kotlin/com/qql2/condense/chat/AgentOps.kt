@@ -226,6 +226,10 @@ object AgentOps {
                     Applied(false, "没有选中的节点", needsReload = false)
                 } else {
                     val r = CoreOps.goalApplyAdditions(nodesDir, goalId, titles)
+                    // S256：卡上逐条打过叉的条目（用户移出过 / 上次已判定不要）不能跟着
+                    // 整节点补进来——否则卡面写着 ✗、目标里却进去了，等于又骗一次用户。
+                    // 整节点落盘之后再按 `dropItems` 精确拿出去；条数很少，逐条调用不会慢。
+                    val keptOut = dropItems(nodesDir, goalId, proposal.args["dropItems"].orEmpty())
                     if (r.added.isEmpty()) {
                         // 全被跳过不是异常：AI 读的是旧快照、或者标题写错了。把原因原样交回去，
                         // 模型下一轮自己会重读清单（静默成功会让它以为已经补完了）。
@@ -237,7 +241,10 @@ object AgentOps {
                             true,
                             buildString {
                                 append("已补进 ").append(r.added.size).append(" 个节点（")
-                                append(r.items).append(" 条陈述进队列）")
+                                append(r.items).append(" 条陈述/关系进队列）")
+                                // S256：去重状态自证——每条落盘都记了 ai_in，下次不再重判。
+                                append(" · 更新 ").append(r.items).append(" 条归属状态")
+                                if (keptOut > 0) append("，").append(keptOut).append(" 条按卡面 ✗ 没写进去")
                                 if (r.skipped.isNotEmpty()) {
                                     append(" · 跳过 ").append(r.skipped.size).append(" 个：")
                                     append(r.skipped.joinToString("；") { "${it.title}（${it.why}）" })
@@ -267,9 +274,13 @@ object AgentOps {
                         val id = CoreOps.goalSave(
                             nodesDir, title, titles.associateWith { 3 }, "draft",
                         )
+                        // S256：卡上写了「逐条核对 N 条」，结果行也要给同一个口径——
+                        // 用户核对的是条目，不是节点数。
+                        val items = parseItemLists(proposal.args["itemPicks"].orEmpty())
+                            .values.sumOf { it.size }
                         Applied(
                             true,
-                            "已建「$title」· ${titles.size} 个节点，已切过去",
+                            "已建「$title」· ${titles.size} 个节点 / $items 条条目，已切过去",
                             goalId = id,
                         )
                     }
@@ -369,6 +380,7 @@ object AgentOps {
                 }
                 // S254：AI 看完的整张清单落判定留痕——挑中的是 ai_in / ai_out，
                 // 没挑中的未判定条目也记成 AI 判定（下次不再重复判）。失败不挡主流程。
+                var marked = 0
                 if (r.ok > 0) {
                     val byTitle = LinkedHashMap<String, MutableList<String>>()
                     for (line in picksRaw.replace("\r", "").split('\n')) {
@@ -378,13 +390,13 @@ object AgentOps {
                         if (t.isNotEmpty() && ids.isNotEmpty()) byTitle.getOrPut(t) { mutableListOf() } += ids
                     }
                     for ((t, ids) in byTitle) {
-                        runCatching {
+                        marked += runCatching {
                             CoreOps.goalAiReview(
                                 nodesDir, goalId, t,
                                 add = if (wantIn) ids else emptyList(),
                                 drop = if (wantIn) emptyList() else ids,
                             )
-                        }
+                        }.getOrDefault(0)
                     }
                 }
                 when {
@@ -396,6 +408,9 @@ object AgentOps {
                         true,
                         buildString {
                             append(if (wantIn) "已加 " else "已移出 ").append(r.ok).append(" 条陈述/关系")
+                            // S256：把「去重状态更新」显式说出来——这批判定落盘之后，
+                            // 下一次 AI 不会再对同一批条目重新来回决定。
+                            append(" · 更新 ").append(marked).append(" 条判定状态（下次不再重复判）")
                             if (r.bad > 0) append(" · ").append(r.bad).append(" 条失败：").append(
                                 r.failed.take(3).joinToString("；"),
                             )
@@ -466,6 +481,71 @@ object AgentOps {
             .filter { it.isNotEmpty() }
             .map { it to (counts[it] ?: 0) }
             .toList()
+    }
+
+    /**
+     * 整批卡里每个节点**真的会进目标**的条目 id（S256）。
+     *
+     * 卡面展开时把它交给 `NodeItemsBlock`：picked 非空 → 没挑中的会显式打叉。
+     * 数据随提案 args 落盘，重开会话后还能对上（那时内存里的节点快照可能已经变了）。
+     */
+    fun batchItemPicks(args: Map<String, String>): Map<String, List<String>> =
+        parseItemLists(args["itemPicks"].orEmpty())
+
+    /**
+     * 条目级提案（`goal.items.add/drop`）的「采用 / 移出」清单。
+     *
+     * 它的格式比整批卡多一列计数：`标题\t条数\tid1、id2`，这里只取首尾两列。
+     */
+    fun itemPicksOf(args: Map<String, String>): Map<String, List<String>> {
+        val out = LinkedHashMap<String, List<String>>()
+        for (line in args["picks"].orEmpty().replace("\r", "").lineSequence()) {
+            val cols = line.trim().split('\t')
+            val t = cols.getOrNull(0)?.trim().orEmpty()
+            val ids = cols.getOrNull(2)
+                ?.split('、')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                .orEmpty()
+            if (t.isNotEmpty() && ids.isNotEmpty()) out[t] = ids
+        }
+        return out
+    }
+
+    private fun parseItemLists(raw: String): Map<String, List<String>> {
+        val out = LinkedHashMap<String, List<String>>()
+        for (line in raw.replace("\r", "").lineSequence()) {
+            val l = line.trim()
+            if (l.isEmpty()) continue
+            val tab = l.indexOf('\t')
+            if (tab <= 0) continue
+            val t = l.substring(0, tab).trim()
+            val ids = l.substring(tab + 1)
+                .split('、', ',', ';')
+                .map { it.trim() }.filter { it.isNotEmpty() }
+            if (t.isNotEmpty() && ids.isNotEmpty()) out[t] = ids
+        }
+        return out
+    }
+
+    /**
+     * 按 `dropItems`（标题\tid…）把条目从目标里拿出去（S256）。
+     *
+     * 整节点补进来之后调用：卡上打叉的条目不跟着进目标。`byAi=true` 不冒充用户操作，
+     * 已有用户态（user_out）也不会被覆盖——只是这一批不写进去。
+     *
+     * @return 成功处理的条目数（界面用它写「N 条按卡面 ✗ 没写进去」）
+     */
+    private fun dropItems(nodesDir: File, goalId: String, raw: String): Int {
+        val map = parseItemLists(raw)
+        if (map.isEmpty() || goalId.isEmpty()) return 0
+        var n = 0
+        for ((title, ids) in map) {
+            for (id in ids) {
+                runCatching {
+                    CoreOps.goalSetItemIn(nodesDir, goalId, title, id, false, byAi = true)
+                }.onSuccess { n++ }
+            }
+        }
+        return n
     }
 
     /**

@@ -1151,6 +1151,27 @@ private fun AppRoot(
                         }
                     },
                     onOpenConflicts = { showConflicts = true },
+                    // S256：提取搬进 Agent。按钮还在这里（用户习惯在这儿找），
+                    // 点下去开**一段新会话**并当场开跑——不占用正在跑的那一段。
+                    onExtractViaAgent = { names ->
+                        if (names.isEmpty()) return@DataScreen
+                        com.qql2.condense.chat.AgentChat.newSession()
+                        agentPrefill = buildString {
+                            append("把下面这几篇材料用 extract 技能提取进库：")
+                            append(names.joinToString("、")).append("\n")
+                            append("做法：先 extract.list 核对材料名（逐字复制，不要自己编），")
+                            append("每篇 extract.read(material=…, from=0) 读完 → extract.stage 暂存 → ")
+                            append("读完调 extract.apply 提交。落盘之后会自动跑一次比对。")
+                        }
+                        agentPrefillSend = true
+                        agentPrefillAutoAlias = false
+                        agentPrefillSeq++
+                        scope.launch {
+                            pager.animateScrollToPage(
+                                visibleScreens.indexOf(Screen.AGENT).coerceAtLeast(0),
+                            )
+                        }
+                    },
                     // 多库切换：切完立刻重扫（快照、目标、冲突都跟着换库）
                     libraries = LibraryRoot.libraries(context),
                     currentLibrary = LibraryRoot.root(context),

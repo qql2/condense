@@ -157,6 +157,15 @@ fun DataScreen(
     onAccessGranted: () -> Unit = {},
     /** 进入冲突收件箱 */
     onOpenConflicts: () -> Unit = {},
+    /**
+     * 提取入口交给 Agent（S256）：传要提取的材料名，调用方开一段**新会话**并当场开跑。
+     *
+     * 原来这颗按钮直接跑旧的 `ExtractRunner` 流水线（固定分片 + 固定提示词），
+     * 和 Agent 里的 `extract.*` 是两套做法。现在统一到 Agent：
+     * 材料清单带过去，读原文/暂存/落盘全部走 `extract.read/stage/apply`，
+     * 过程在会话里可见、可中断、可并行。
+     */
+    onExtractViaAgent: (List<String>) -> Unit = {},
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onCycleTheme: (ThemeMode) -> Unit = {},
     /** 调试模式：决定「手感」这类开发者页面是否出现在顶部 Tab 里。 */
@@ -732,7 +741,12 @@ fun DataScreen(
 
         // 材料 → 图谱：手机端自己跑提取（S10-6）。
         // 放在设置卡下面、统计卡上面：它是「往库里加东西」的动作，属于最常用的一类。
-        MaterialsCard(s, libraryKey = currentLibrary?.absolutePath ?: "", onChanged = onReload)
+        MaterialsCard(
+            s,
+            libraryKey = currentLibrary?.absolutePath ?: "",
+            onChanged = onReload,
+            onExtractViaAgent = onExtractViaAgent,
+        )
 
         StatsCard(s, debug = debug)
 
@@ -1399,7 +1413,13 @@ private const val LIVE_TAIL_CHARS = 1_200
 private const val NOTIF_TICK_MS = 10_000L
 
 @Composable
-private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: () -> Unit) {
+private fun MaterialsCard(
+    s: KnowledgeSnapshot?,
+    libraryKey: String,
+    onChanged: () -> Unit,
+    /** S256：提取入口交给 Agent（材料名 → 开新会话开跑）。 */
+    onExtractViaAgent: (List<String>) -> Unit = {},
+) {
     val ctx = LocalContext.current
     // S59：**不能是 rememberCoroutineScope()**。切 tab 时 Pager 把这页从组合里摘掉，
     // Composable 的 scope 跟着取消，提取就成了半截。交给进程级的 ExtractRunner。
@@ -2553,7 +2573,14 @@ private fun MaterialsCard(s: KnowledgeSnapshot?, libraryKey: String, onChanged: 
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(onClick = { runExtract(pending) }, enabled = !busy && pending.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = {
+                            // S256：提取搬进 Agent——按钮留着（用户习惯在这里找它），
+                            // 点下去开一段新会话，把这批材料交给 extract 技能。
+                            onExtractViaAgent(pending.map { it.name })
+                        },
+                        enabled = !busy && pending.isNotEmpty(),
+                    ) {
                         Text(if (busy) "提取中…" else "提取未提取的（${pending.size}）")
                     }
                     // 面板收起来时，进度得有个地方能看见、能点回去（S35）。

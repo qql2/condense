@@ -100,8 +100,48 @@ fun ConflictScreen(
         val r = withContext(Dispatchers.IO) {
             ConflictResolver.analyzeAll(context, nodesDir, conflicts)
         }
-        pendings = r.first
+        // S256：**能自动合的当场合掉**，不再让用户点进详情页按一次「合并」。
+        //
+        // 原来的规矩是「动的是他的知识库，所以任何合并都要人点一下」。但 `clean` 的语义
+        // 恰恰是「两边改的不是同一处，内核已经算出了唯一结果」——那一按不产生任何选择，
+        // 只是让人重复确认机器已经确定的事。真正需要人定的是 `conflicts` 非空的那些，
+        // 那部分保持逐条选（合并有损，替他选等于丢内容）。
+        val resolved = mutableSetOf<String>()
+        val kept = mutableListOf<ConflictResolver.Pending>()
+        var auto = 0
+        var autoErr: String? = null
+        for (p in r.first) {
+            if (!p.clean) {
+                kept += p
+                continue
+            }
+            try {
+                val out = onResolve(p, emptyMap())
+                auto++
+                resolved += p.conflictName
+                resolved += out.absorbed
+            } catch (e: Exception) {
+                // 自动合失败不吞：这份留在列表里，下一次人点开还能合（错误原因一并说）
+                autoErr = "「${p.title}」自动合并失败：${e.message ?: e.javaClass.simpleName}"
+                kept += p
+            }
+        }
+        pendings = if (resolved.isEmpty()) kept else kept.filter { it.conflictName !in resolved }
+            // S256：自动合完之后，**按磁盘事实再筛一遍**。同一节点常有多份副本，
+            // 合掉其中一份时其余副本可能已被内核一起归档（absorbed 未必列全），
+            // 列表里留着它们就会出现「还剩 20 份」而磁盘上只剩 1 份的自相矛盾。
+            .filter { java.io.File(nodesDir, it.conflictName).isFile }
         badNames = r.second
+        handled += auto
+        if (auto > 0) {
+            Haptics.confirm(view)
+            msg = "已自动合并 $auto 份（改动不重叠，无需你裁决）" +
+                (if (autoErr != null) " · $autoErr" else "")
+            isErr = autoErr != null
+        } else if (autoErr != null) {
+            msg = autoErr
+            isErr = true
+        }
         waiting = false
     }
 

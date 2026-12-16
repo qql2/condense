@@ -99,6 +99,13 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- AI 并行面板（S256）：多会话并行时在通知栏显示「几个在跑 / 心跳 / 停止 / 出错」。
+             dataSync：它跟着 Agent 的网络请求一起活，不读定位、不放音频。 -->
+        <service
+            android:name=".AgentPanelService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- 后台保活（S227）：空的无障碍服务，只为让系统绑定它。
              对照实验证明「有绑定的无障碍 = 整个 UID 不被厂商 freezer 冻结」，
              而这台机器上其它层（前台服务类型、静音音频、定位订阅、Doze 白名单、

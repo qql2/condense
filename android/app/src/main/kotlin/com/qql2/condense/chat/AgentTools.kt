@@ -3,6 +3,8 @@ package com.qql2.condense.chat
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.GoalsFile
+import com.qql2.condense.data.MARK_AI_OUT
+import com.qql2.condense.data.MARK_USER_OUT
 import com.qql2.condense.data.markLabel
 import com.qql2.condense.data.parseGoals
 import java.io.File
@@ -1527,13 +1529,20 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                     )
                 }
                 val stmts = pick.sumOf { it.statements.size }
+                // S256：新目标里还没有任何排除/判定，所以**整节点采用**：每条都会进目标。
+                // 把这份事实写进卡里（含「0 条 ✗」），用户展开就能确认它是逐条对齐过的。
+                val keepLines = pick.joinToString("\n") { n ->
+                    "${n.title}\t" + itemRows(n).map { it.id }.joinToString("、")
+                }
+                val itemTotal = pick.sumOf { itemRows(it).size }
                 ProposalResult.Ok(
                     AgentProposal(
                         op = name,
                         title = title,
                         headline = "新建目标「$title」· ${pick.size} 个节点",
                         detail = buildString {
-                            append("约 ").append(stmts).append(" 条陈述进复习队列")
+                            append("约 ").append(stmts).append(" 条陈述进复习队列\n")
+                            append("逐条核对：").append(itemTotal).append(" 条全部进新目标，0 条 ✗")
                             if (unknown.isNotEmpty()) {
                                 append("\n已略过：库里没有 ").append(unknown.joinToString("、"))
                             }
@@ -1542,6 +1551,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                             "title" to title,
                             "titles" to pick.joinToString("\n") { it.title },
                             "counts" to pick.joinToString("\n") { "${it.title}\t${it.statements.size}" },
+                            "itemPicks" to keepLines,
                         ),
                         why = why,
                     ),
@@ -1596,6 +1606,28 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                 }
                 val stmts = pick.sumOf { it.statements.size }
                 val counts = pick.joinToString("\n") { "${it.title}\t${it.statements.size}" }
+                // S256：**逐条对账**。整节点补进来也要说清「哪几条真的会进目标」。
+                //
+                // 用户移出过的、之前已被判定不要（ai_out / user_out）的条目不会悄悄塞回去，
+                // 卡上对它们逐条打叉——否则用户展开只看到一片 ✓，分不清 AI 是「每条都判过」
+                // 还是「整块塞进来」；也看不出「上次判过不要的这条不会被反复重判」。
+                val keepLines = mutableListOf<String>()
+                val dropLines = mutableListOf<String>()
+                var keptTotal = 0
+                var outTotal = 0
+                for (n in pick) {
+                    val excl = cur.excludedItems[n.title].orEmpty().toSet()
+                    val rows = itemRows(n)
+                    val keep = rows.filter {
+                        val st = cur.markOf(n.title, it.id)
+                        it.id !in excl && st != MARK_AI_OUT && st != MARK_USER_OUT
+                    }.map { it.id }
+                    val out = rows.map { it.id }.filter { it !in keep }
+                    keptTotal += keep.size
+                    outTotal += out.size
+                    if (keep.isNotEmpty()) keepLines += "${n.title}\t${keep.joinToString("、")}"
+                    if (out.isNotEmpty()) dropLines += "${n.title}\t${out.joinToString("、")}"
+                }
                 ProposalResult.Ok(
                     AgentProposal(
                         op = name,
@@ -1607,7 +1639,16 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                             // 已经写着的那份状态，抄到卡上只是又一行灰字，说明不了这次动作。
                             // S247 删过一半（「勾上的会当场展开成条目…」），这一行是同类：
                             // 写死的前缀 + 别处已有的数字。
-                            append("约 ").append(stmts).append(" 条陈述进复习队列")
+                            append("约 ").append(stmts).append(" 条陈述进复习队列\n")
+                            // S256：粒度自证。用户最想知道的不是「加几个节点」，是
+                            // 「它到底细到每一条没有」——这里把总数、采用数、打叉数一次写清。
+                            append("逐条核对：").append(keptTotal + outTotal).append(" 条，采用 ")
+                                .append(keptTotal).append(" 条")
+                            if (outTotal > 0) {
+                                append("，").append(outTotal).append(" 条 ✗ 不进目标（你移出过 / 已判定不要）")
+                            } else {
+                                append("，0 条 ✗")
+                            }
                             val skipped = buildList {
                                 if (unknown.isNotEmpty()) add("库里没有 " + unknown.joinToString("、"))
                                 if (already.isNotEmpty()) add("已在目标里 " + already.joinToString("、"))
@@ -1616,7 +1657,15 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                             if (skipped.isNotEmpty()) append("\n已略过：").append(skipped.joinToString("；"))
                         },
                         // goalId 在构造时定死：确认卡上写的是哪个目标，就写进哪个目标
-                        args = args + mapOf("goalId" to cur.id, "titles" to pick.joinToString("\n") { it.title }, "counts" to counts),
+                        args = args + mapOf(
+                            "goalId" to cur.id,
+                            "titles" to pick.joinToString("\n") { it.title },
+                            "counts" to counts,
+                            // S256：卡上展开每个节点用的「采用 / 打叉」两份清单。
+                            // 随会话落盘，重开会话后照样能看；执行也按它落（打叉的不写进去）。
+                            "itemPicks" to keepLines.joinToString("\n"),
+                            "dropItems" to dropLines.joinToString("\n"),
+                        ),
                         why = why,
                     ),
                 )
@@ -1695,6 +1744,9 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                     )
                 }
                 val total = take.values.sumOf { it.size }
+                // S256：AI 看完的整张清单条数——执行时这些没挑中的也会落成判定（ai_out），
+                // 下次不再重复判。把它的量写进卡里，用户才知道「它不会反复来回重写同一批」。
+                val reviewed = take.keys.sumOf { t -> node(t)?.let { itemRows(it).size } ?: 0 }
                 val perNode = take.entries.joinToString("\n") { (t, rows) ->
                     "$t\t${rows.size}\t" + rows.joinToString("、") { it.id }
                 }
@@ -1715,6 +1767,11 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                                 append(rows.joinToString("、") { it.label }).append('\n')
                             }
                             append(if (wantIn) "加进去后按条进复习队列" else "移出后这几条不再进复习队列")
+                            // S256：去重状态自证。看完 = 采用 + 记为不要；后者的判定落盘之后
+                            // 下一次不会再拿出来重判（核心 record_ai_review_at 的行为）。
+                            append("\n看完 ").append(reviewed).append(" 条，")
+                                .append(if (wantIn) "采用 " else "移出 ").append(total).append(" 条，")
+                                .append(reviewed - total).append(" 条记成判定（下次不再重复判）")
                             val skipped = buildList {
                                 if (unknownNode.isNotEmpty()) add("库里没有 " + unknownNode.joinToString("、"))
                                 if (unknownItem.isNotEmpty()) add("id 对不上 " + unknownItem.joinToString("、"))

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +104,7 @@ import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.isOnline
 import com.qql2.condense.data.CondenseNode
+import com.qql2.condense.data.CompareStatus
 import com.qql2.condense.data.UsageEntry
 import com.qql2.condense.data.UsageLog
 import com.qql2.condense.haptic.Haptics
@@ -200,6 +203,35 @@ fun AgentScreen(
     var memoryText by remember { mutableStateOf("") }
     var cfg by remember { mutableStateOf(ChatSettings.load(ctx)) }
     val listState = rememberLazyListState()
+
+    // ── 自动跟随（S256）──
+    //
+    // 原来的两条 LaunchedEffect 是**无条件**把列表拽到底：模型生成比人读得快，
+    // 用户往上看历史，每一帧流式推送都把他拽回底部——GPT-4 / Claude 的做法相反：
+    // 你一动手就交还控制权，只有本来就在底部时才跟随；想跟回来点一下「回到底部」。
+    var followBottom by remember { mutableStateOf(true) }
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    val atBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            info.totalItemsCount == 0 || (last != null && last.index >= info.totalItemsCount - 1)
+        }
+    }
+    LaunchedEffect(dragging, atBottom) {
+        if (dragging) followBottom = false
+        else if (atBottom) followBottom = true
+    }
+
+    // 并行/保活状态的心跳时钟（S256）：只驱动显示，不驱动任务。
+    // 3 秒一跳足够看出「心跳停了」，又不会让整页每帧重组。
+    var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(3000)
+            nowTick = System.currentTimeMillis()
+        }
+    }
 
     // ── 会话（S121）──
     var sessionId by AgentChat.sessionId
@@ -300,27 +332,29 @@ fun AgentScreen(
             val s = snapshot()
             AiJobs.scope.launch { withContext(Dispatchers.IO) { AgentSessionStore.save(libraryRoot, s) } }
         }
-        sessionId = AgentSessionStore.newId()
-        createdAt = System.currentTimeMillis()
-        sessionTitle = ""
-        summarized = 0
-        summary = ""
-        scopeNode = null
-        turns = emptyList()
-        err = null
+        // S256：开的是**另一段运行时**——上一段的忙/错/流/回合全部留在它自己身上，
+        // 两段可以同时跑（并行面板里各占一行），切回来内容还在。
+        AgentChat.newSession()
+        followBottom = true
         showHistory = false
         actionsFor = null
     }
 
     fun openSession(s: AgentSessionFile) {
-        sessionId = s.id
-        createdAt = s.createdAt
-        sessionTitle = s.title
-        summarized = s.summarized
-        summary = s.summary
-        scopeNode = s.nodeTitle.ifBlank { null }
-        turns = s.turns.map { t -> t.copy(id = AgentRunner.newTurnId()) }
-        err = null
+        val existed = AgentChat.all().any { it.id == s.id }
+        val rt = AgentChat.runtime(s.id)
+        AgentChat.activate(s.id)
+        // 内存里已经有的那一段是**更新**的（可能正在跑）：不拿磁盘覆盖它。
+        if (!existed || rt.turns.value.isEmpty()) {
+            rt.createdAtState.value = s.createdAt
+            rt.sessionTitle.value = s.title
+            rt.summarized.value = s.summarized
+            rt.summary.value = s.summary
+            rt.scopeNode.value = s.nodeTitle.ifBlank { null }
+            rt.turns.value = s.turns.map { t -> t.copy(id = AgentRunner.newTurnId()) }
+            rt.err.value = null
+        }
+        followBottom = true
         showHistory = false
         actionsFor = null
     }
@@ -333,8 +367,10 @@ fun AgentScreen(
         // S240：摘下来之后要落到一个**新的空会话 id**，不能是空串——空串等于
         // 「还没有会话」，切页回来 LaunchedEffect 会从磁盘读最近一条，屏幕上又冒出
         // 一段旧对话（用户报的「删了切页回来又出现」）。判定挪进 AgentChat 可单测。
-        if (id == sessionId) {
+        if (id == AgentChat.sessionId.value) {
             AgentChat.clearCurrentSession(AgentSessionStore.newId())
+        } else {
+            AgentChat.forget(id)
         }
         AiJobs.scope.launch {
             withContext(Dispatchers.IO) { AgentSessionStore.delete(libraryRoot, id) }
@@ -381,7 +417,7 @@ fun AgentScreen(
 
 
     LaunchedEffect(turns.size, busy) {
-        if (turns.isNotEmpty()) {
+        if (turns.isNotEmpty() && followBottom) {
             // S251：忙时列表末尾多一条实时回复（index = turns.size，见下方 if (busy) item），
             // 原来滚到 turns.size - 1 = 最后一条旧消息，流式正文恰恰在屏幕外。
             val target = if (busy) turns.size else turns.lastIndex
@@ -392,8 +428,9 @@ fun AgentScreen(
     // 流式正文每 600ms 推一帧（ChatKit 节流），滚动跟着它贴底——ChatGPT 的回复是
     // 在眼前长出来的，不是停在半截要人往下扒。用 scrollToItem 不用 animate：
     // 高频动画会和手指滚动打架。
+    // S256：只在用户没往上翻（followBottom）时才贴；否则他读到哪儿就停在哪儿。
     LaunchedEffect(turns.size, busy, stream.state.textChars, stream.state.thinkingChars, AgentChat.liveStep.value) {
-        if (busy && turns.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
+        if (followBottom && busy && turns.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
             val target = turns.size.coerceAtMost(listState.layoutInfo.totalItemsCount - 1)
             listState.scrollToItem(target)
         }
@@ -419,6 +456,20 @@ fun AgentScreen(
         }
     }
 
+    /**
+     * 写盘之后的自动收尾（S256）。
+     *
+     * 目前只有一件事：**提取落盘 → 跑一次比对**。质检台的提案就是比对产出的，
+     * 而这条路以前根本没人接（内核有实现、Android 从不调用）——于是「每次提取
+     * 都没内容」。放在这里而不是 `AgentOps` 里：那里是纯执行层，不该知道模型 Key。
+     */
+    fun afterWrite(op: String) {
+        if (op != "extract.apply") return
+        AiJobs.scope.launch {
+            runCatching { CompareStatus.run(ctx, libraryRoot, nodes) }
+        }
+    }
+
     /** 确认一条提案：**只有这里会真的写盘**，而且只写用户点过的那一条。 */
     fun confirm(turnId: Long, index: Int, selected: List<String> = emptyList()) {
         val turn = turns.firstOrNull { it.id == turnId } ?: return
@@ -440,6 +491,7 @@ fun AgentScreen(
                 Haptics.confirm(view)
                 r.goalId?.let(onGoalCreated)
                 if (AgentOps.touchesGraph(p.proposal.op)) onReload()
+                afterWrite(p.proposal.op)
             } else {
                 Haptics.reject(view)
             }
@@ -479,6 +531,7 @@ fun AgentScreen(
                     done++
                     r.goalId?.let(onGoalCreated)
                     if (AgentOps.touchesGraph(p.proposal.op)) touched = true
+                    afterWrite(p.proposal.op)
                 }
             }
             if (touched) onReload()
@@ -493,42 +546,46 @@ fun AgentScreen(
      * [AgentLoop.stopReason] 里（纯函数、有单测），这里只负责"按判据停下来"。
      */
     fun run(task: String, planOnly: Boolean = planFirst, autoAlias: Boolean = false) {
-        if (task.isBlank() || busy) return
+        // S256：**这一炉绑在发起它的那段会话上**。原来所有写入都走全局委托，
+        // 用户跑到一半切去另一段会话，回合一回来就写进了别人那段（丢消息 + 串台）。
+        if (AgentChat.sessionId.value.isEmpty()) AgentChat.newSession()
+        val rt = AgentChat.active
+        if (task.isBlank() || rt.busy.value) return
         if (!cfg.configured) {
-            err = "还没配置模型 Key。设置 → 模型，填一次；Agent 和对话共用同一个。"
+            rt.err.value = "还没配置模型 Key。设置 → 模型，填一次；Agent 和对话共用同一个。"
             return
         }
-        err = null
-        busy = true
+        rt.err.value = null
+        rt.busy.value = true
+        // S256：并行面板（通知栏）。切走之后用户还能看见「几个在跑 + 各自心跳」。
+        com.qql2.condense.AgentPanelService.start(ctx)
+        // S256：用户自己发的话一定是要看回复的——重新跟随到底部。
+        followBottom = true
         // S238：上一轮的进度提示不能带进这一轮
-        AgentChat.liveStep.value = null
+        rt.liveStep.value = null
         // S251：这一轮引用的 Skill 在发送瞬间就记到实时状态上——引用条已被清掉，
         // 这是「正在调用 Skill · …」唯一还能认人的地方。
-        AgentChat.liveSkills.value = QuoteBasket.items
+        rt.liveSkills.value = QuoteBasket.items
             .filter { it.kind == QuoteKind.SKILL }
             .map { it.id }
         Haptics.tick(ctx)
-        if (sessionId.isEmpty()) {
-            sessionId = AgentSessionStore.newId()
-            createdAt = System.currentTimeMillis()
-        }
         // 引用在这一刻**定格**：之后用户再加/减引用，不该改这一轮发出去的内容
         val quoted = QuoteBasket.items.toList()
         // Skill 是「这一轮怎么做」，用完即弃（S213）：对象引用继续留着，Skill 撤下来。
         // 撤在这里而不是 onSend 里：预填自动开跑（S203）走的是同一个 run，一条路径就够了。
         QuoteBasket.dropSkills()
-        turns = turns + AgentTurn(AgentRunner.newTurnId(), "user", task, quotes = quoted)
+        rt.turns.value = rt.turns.value + AgentTurn(AgentRunner.newTurnId(), "user", task, quotes = quoted)
         val req = AgentRunner.RunRequest(
             cfg = cfg,
             libraryRoot = libraryRoot,
             libraryLabel = libraryLabel,
             task = task,
-            turns = turns,
+            turns = rt.turns.value,
             quotes = quoted,
             planOnly = planOnly,
             autoAlias = autoAlias,
-            summary = summary,
-            summarized = summarized,
+            summary = rt.summary.value,
+            summarized = rt.summarized.value,
             nodes = nodes,
             libraries = {
                 com.qql2.condense.data.LibraryRoot.libraries(ctx)
@@ -540,30 +597,30 @@ fun AgentScreen(
                 }
             },
             usageTagPrefix = if (scopeNode != null) "节点对话" else "Agent",
-            // 归属固定是「Agent」页——停止按钮调的就是这一路（S212）。
-            // 不能跟 usageTagPrefix 走：那个带作用域（从节点进来是"节点对话"），
-            // 而这里说的是「哪一页在跑」，认错了停止键就打空。
-            owner = AgentChat.OWNER,
+            // S256：归属名跟着**会话**走（"Agent:<会话id>"）。原来固定 "Agent"，
+            // 并行两段时停止键会打到同一条记录上；现在一段一条，互不误杀。
+            owner = rt.owner,
+            sessionId = rt.id,
             usageNote = (scopeNode ?: task).take(24),
         )
         AiJobs.scope.launch {
             // 循环已抽到 AgentRunner（S168）：节点里的对话跑的是同一份。
             // 这里只做「把引擎吐出来的东西接到界面状态上」。
             val sink = object : AgentRunner.RunSink {
-                override fun onResetStream() = stream.reset()
-                override fun onDelta(delta: ChatDelta) = stream.onDelta(delta)
+                override fun onResetStream() = rt.stream.reset()
+                override fun onDelta(delta: ChatDelta) = rt.stream.onDelta(delta)
                 // 步骤与提案最终都装在 result.turn 里一次性上屏——
                 // 与抽引擎之前的行为一模一样（当时也是先攒后放）。
                 override fun onStep(step: AgentStep) {
                     // S238：只留最近一条。批量补别名里这是「自动补 60 个别名」这类进度，
                     // 比「思考 N 字」更能说明它在动。
-                    AgentChat.liveStep.value = step.summary
+                    rt.liveStep.value = step.summary
                     // S251：跑过哪个工具，就知道这一轮在按哪枚 Skill 的做法做。
                     // 走 SkillUsage.called 而不是直接 append：和最终摘要行同一个排序（Skills.all）。
                     SkillUsage.skillForTool(step.name)?.let { hit ->
-                        val cur = AgentChat.liveSkills.value
+                        val cur = rt.liveSkills.value
                         if (hit.id !in cur) {
-                            AgentChat.liveSkills.value = SkillUsage.called(cur + hit.id, emptyList())
+                            rt.liveSkills.value = SkillUsage.called(cur + hit.id, emptyList())
                         }
                     }
                 }
@@ -588,25 +645,26 @@ fun AgentScreen(
             }
             try {
                 val out = AgentRunner.run(req, sink)
-                summary = out.summary
-                summarized = out.summarized
-                out.error?.let { err = it }
+                rt.summary.value = out.summary
+                rt.summarized.value = out.summarized
+                out.error?.let { rt.err.value = it }
                 if (out.error == null) {
                     // 停止也留一条回合（S212）：把停止前已经流出来的正文接上「已停止」，
                     // 已付过钱的内容不该因为按了停止就消失。
-                    turns = turns + if (out.stopped) {
-                        out.turn.copy(text = AgentRunner.stoppedTurnText(stream.state.text))
+                    // S256：写回**发起这一轮的那段会话**，不是「现在屏幕上那段」。
+                    rt.turns.value = rt.turns.value + if (out.stopped) {
+                        out.turn.copy(text = AgentRunner.stoppedTurnText(rt.stream.state.text))
                     } else {
                         out.turn
                     }
                 }
             } finally {
-                busy = false
-                AgentChat.liveStep.value = null
-                AgentChat.liveSkills.value = emptyList()
+                rt.busy.value = false
+                rt.liveStep.value = null
+                rt.liveSkills.value = emptyList()
                 // S207：人可能已经不在这一页（切了 Tab），界面里那条防抖保存是停的。
                 // 这一轮必须现在落盘——否则用户不回来，刚跑完的回合就只活在内存里。
-                runCatching { AgentChat.persist(libraryRoot) }
+                runCatching { AgentChat.persist(libraryRoot, rt) }
             }
         }
     }
@@ -728,6 +786,22 @@ fun AgentScreen(
         // 存档失败必须说出来：对话还在屏幕上，用户以为存住了，重开却是空的
         saveErr?.let { NoticeLine(it, error = true) }
 
+        // ── 并行会话条 + 保活状态（S256）──
+        // 用户要的两件事在一行里：**一共几个 AI 在跑**（每段一个点 + 事实状态），
+        // 以及**它靠什么在后台活着**（无障碍绑定 / cgroup.freeze / 心跳年龄）。
+        val runRev = AgentRunner.revision.value
+        val sessionRev = AgentChat.revision.value
+        val records = remember(runRev, nowTick, sessionRev) { AgentRunner.states() }
+        SessionStrip(
+            runtimes = remember(sessionRev) { AgentChat.all() },
+            activeId = sessionId,
+            states = records,
+            now = nowTick,
+            onPick = { AgentChat.activate(it) },
+            onNew = { newSession() },
+        )
+        KeepAliveLine(now = nowTick, states = records)
+
         // 顶栏与消息区之间的分隔线：M3 HorizontalDivider（1dp + outlineVariant 实色），
         // 原来是 outlineVariant 叠 40% 半透明——静态分层走角色，不走 alpha
         Hairline()
@@ -812,6 +886,26 @@ fun AgentScreen(
                             )
                         }
                     }
+                }
+            }
+            // S256：用户翻上去之后给一个**看得见的回程**。没有它，「不再自动跟随」
+            // 就变成「回复出来了但不知道去哪儿看」——尤其流式正文还在长。
+            if (turns.isNotEmpty() && !followBottom) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = 8.dp),
+                ) {
+                    ActionPill(
+                        text = if (busy) "↓ 回到底部（正在生成）" else "↓ 回到底部",
+                        onClick = {
+                            followBottom = true
+                            AiJobs.scope.launch {
+                                val target = if (busy) turns.size else turns.lastIndex
+                                listState.animateScrollToItem(target.coerceAtLeast(0))
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -1417,6 +1511,11 @@ internal fun PendingCard(
     val rows = remember(p.proposal.args) {
         if (batch) AgentOps.batchRows(p.proposal.args) else emptyList()
     }
+    // S256：每个节点**真的会进目标**的条目 id。展开时交给 NodeItemsBlock：
+    // picked 非空 → 没采用的逐条打叉。args 里没有这份清单（旧会话）时为 null = 粗模式全 ✓。
+    val itemPicks = remember(p.proposal.args) {
+        if (batch) AgentOps.batchItemPicks(p.proposal.args) else AgentOps.itemPicksOf(p.proposal.args)
+    }
     var expanded by remember(rows) { mutableStateOf(false) }
     // S243：点行尾箭头展开的是**哪一个节点**（同时只开一个，跟「展开全部节点行」不是一回事）
     var openNode by remember(rows) { mutableStateOf<String?>(null) }
@@ -1513,7 +1612,12 @@ internal fun PendingCard(
                                 modifier = Modifier.padding(start = 28.dp, bottom = 4.dp),
                             )
                         } else {
-                            NodeItemsBlock(n, null, Modifier.padding(start = 28.dp, bottom = 4.dp))
+                            // S256：传「真会进目标的条目」而不是 null——没采用的那几条会显式打叉。
+                            NodeItemsBlock(
+                                n,
+                                itemPicks[title],
+                                Modifier.padding(start = 28.dp, bottom = 4.dp),
+                            )
                         }
                     }
                 }
@@ -1538,6 +1642,39 @@ internal fun PendingCard(
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // S256：条目级提案（goal.items.add/drop）也要能逐条核对——
+            // 原来只有一段灰字「· 节点：3 条 …」，看不到同一个节点里**没采用**的是哪几条。
+            // 这里给每个涉及的节点一行开关，展开就是 ✓/✗ 清单（与整批卡同一份 NodeItemsBlock）。
+            if (!batch && !done && itemPicks.isNotEmpty()) {
+                itemPicks.forEach { (title, ids) ->
+                    val n = nodes.firstOrNull { it.title == title }
+                    if (n != null) {
+                        val open = openNode == title
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { openNode = if (open) null else title }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "逐条核对「$title」",
+                                style = Ty.caption(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                if (open) Icons.Default.ExpandLess else Icons.Default.ChevronRight,
+                                contentDescription = if (open) "收起这个节点的陈述与关系" else "展开逐条核对",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        if (open) {
+                            NodeItemsBlock(n, ids, Modifier.padding(start = 8.dp, bottom = 4.dp))
+                        }
+                    }
+                }
+            }
             if (done) {
                 // 结果行：状态图标 + 文字。字符「✓/✗」跟着字阶走，放在句首像正文的一部分；
                 // 真图标有固定视觉框，读屏也会念出状态名而不是跳过一个符号。

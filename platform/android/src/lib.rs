@@ -1061,6 +1061,29 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
             out.push_str("]}");
             Ok(out)
         }
+        "compare_run" => {
+            // S256：质检台的比对流水线（D20）。core 早就有 `compare::run_compare`，
+            // 但 Android 从来没调过它——proposals.json 一直是开工前那份，
+            // 于是「裁决台没有消息」不是「没问题」，是**这条路根本没接上**。
+            // since = "" 表示全库；正常由界面传「最新一批陈述的时间」。
+            let root = session_root(dir);
+            let since = opt_str_arg("since").unwrap_or_default();
+            let api_key = str_arg("apiKey")?;
+            let model = str_arg("model")?;
+            let user = opt_str_arg("user").unwrap_or_else(|| "你".to_string());
+            let (new_count, total) = condense::compare::run_compare(
+                &root.join("nodes"),
+                &since,
+                &api_key,
+                &model,
+                &user,
+                &root.join("proposals.json"),
+            )?;
+            Ok(format!(
+                "{{\"ok\":true,\"newStatements\":{},\"proposals\":{}}}",
+                new_count, total
+            ))
+        }
         "session_list" => {
             // dir 传进来的是 nodesDir；会话目录是它的**兄弟**（`<库根>/sessions`）。
             // 少了 parent() 就会去找 `nodes/sessions`——文件一直都在，只是永远读不到。

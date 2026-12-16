@@ -42,28 +42,116 @@ object AgentRunner {
      */
     const val MAX_ALIAS_BATCHES = 12
 
-    /* ────────────────── 停止（S212） ────────────────── */
+    /* ────────────────── 运行登记（S212 → S256 并行） ────────────────── */
 
     /**
-     * 当前在跑的那一炉（null = 空转）。
+     * 一条正在跑（或刚跑完）的运行记录（S256）。
      *
-     * 取消入口在 `ChatApi` 自己身上（`cancel()` 会 `disconnect()`，阻塞中的 `read()`
-     * 当场抛异常）。而 `ChatApi` 是 `run()` 里的局部变量，UI 摸不到——所以跑的时候
-     * 把它登记在这里，停止按钮顺着这条线把 socket 断掉。
+     * ## 为什么从「三个 volatile 字段」改成登记表
      *
-     * 为什么不是「取消协程」：协程取消只在挂起点生效，而读响应体是**阻塞 IO**，
-     * 不响应取消。断连接才是这件事唯一的有效做法（提取那条路 S162 已经这样做了）。
+     * 原来只有一份 `runningApi / runningOwner / stopRequested`：同一时刻**只能跑一炉**，
+     * 第二炉会把第一炉的取消通道覆盖掉——停止键因此会打错人，并行也根本无从谈起。
+     * 现在每次 run 登记一条，键是 owner（每个会话一个，见 `AgentChatRuntime.owner`），
+     * 停止按 owner 精确断那条 socket，互不影响。
      */
-    @Volatile
-    private var runningApi: ChatApi? = null
+    data class RunRecord(
+        val owner: String,
+        val session: String,
+        val startedAt: Long,
+        /** 最后一次真的收到东西（流式片段 / 步骤 / 请求返回）的时刻——心跳的事实来源。 */
+        val lastEventAt: Long,
+        /** running / stopped / error / done */
+        val state: String,
+        val note: String = "",
+    )
 
-    /** 登记的是哪一路（"Agent" / "节点对话"）。停止按它认人，不误杀另一路。 */
-    @Volatile
-    private var runningOwner: String = ""
+    private class Handle(
+        val owner: String,
+        val session: String,
+        val api: ChatApi,
+        val startedAt: Long,
+    ) {
+        @Volatile var lastEventAt: Long = startedAt
+        @Volatile var stopped: Boolean = false
+    }
 
-    /** 用户点了停止。循环在**每次发请求前**看它：停了就不再买下一轮。 */
-    @Volatile
-    private var stopRequested: Boolean = false
+    private val runs = java.util.concurrent.ConcurrentHashMap<String, Handle>()
+
+    /** 刚跑完的（保留最近 8 条，给并行面板显示「停止 / 出错」）。 */
+    private val finished = java.util.concurrent.ConcurrentHashMap<String, RunRecord>()
+
+    /** 面板的观察信号：运行表有变化就自增（Compose 读它重组）。 */
+    val revision = androidx.compose.runtime.mutableStateOf(0)
+
+    private fun bump() {
+        revision.value++
+    }
+
+    /** 正在跑几炉。 */
+    fun runningCount(): Int = runs.size
+
+    /** 现在的并行面板：活跃的 + 最近结束的。 */
+    fun states(): List<RunRecord> {
+        val now = System.currentTimeMillis()
+        val live = runs.values.map {
+            RunRecord(it.owner, it.session, it.startedAt, it.lastEventAt, if (it.stopped) "stopped" else "running")
+        }
+        return (live + finished.values.toList()).sortedByDescending { it.startedAt }
+    }
+
+    fun isRunning(owner: String): Boolean = runs.containsKey(owner)
+
+    /**
+     * 停止当前这一炉。**立刻有效**：`cancel()` 关掉 socket，
+     * 卡在读响应上的线程当场返回（不是等这一轮跑完再停）。
+     *
+     * @param owner 只停这一路；空 = 停任何正在跑的
+     * @return 真的停到了东西（false = 那一路没在跑）
+     */
+    fun stop(owner: String = ""): Boolean {
+        val targets = if (owner.isEmpty()) runs.values.toList() else listOfNotNull(runs[owner])
+        if (targets.isEmpty()) return false
+        for (h in targets) {
+            h.stopped = true
+            h.api.cancel(ChatApi.CancelReason.USER)
+            finished[h.owner] = RunRecord(
+                h.owner, h.session, h.startedAt, h.lastEventAt, "stopped", "按了停止",
+            )
+        }
+        bump()
+        return true
+    }
+
+    /** 停掉某一类归属的全部运行（换库、退出页面）。 */
+    fun stopPrefix(prefix: String): Int {
+        var n = 0
+        for (h in runs.values.toList()) {
+            if (h.owner == prefix || h.owner.startsWith("$prefix:")) {
+                if (stop(h.owner)) n++
+            }
+        }
+        return n
+    }
+
+    /** 结束一条记录：清理活跃表，留一条「最近结束」给面板。 */
+    private fun finish(owner: String, session: String, startedAt: Long, lastEventAt: Long, state: String, note: String) {
+        runs.remove(owner)
+        finished[owner] = RunRecord(owner, session, startedAt, lastEventAt, state, note)
+        // 只留最近 8 条：面板是「现在在跑什么」，不是台账
+        if (finished.size > 8) {
+            finished.entries
+                .sortedByDescending { it.value.startedAt }
+                .drop(8)
+                .forEach { finished.remove(it.key) }
+        }
+        bump()
+    }
+
+    /** 测试/换库用：清掉「最近结束」里的记录。 */
+    fun clearFinished() {
+        finished.clear()
+        bump()
+    }
 
     /** 停止后那一轮的开头/结尾说的话。 */
     const val STOPPED_NOTE: String = "（已停止）"
@@ -78,22 +166,7 @@ object AgentRunner {
         if (partial.isBlank()) STOPPED_NOTE else partial.trimEnd() + "\n\n" + STOPPED_NOTE
 
     /** 正在跑的那一路是谁（null = 没人跑）。测试与界面都靠它判断「停止键有没有用」。 */
-    fun currentOwner(): String? = runningApi?.let { runningOwner }
-
-    /**
-     * 停止当前这一炉。**立刻有效**：`cancel()` 关掉 socket，
-     * 卡在读响应上的线程当场返回（不是等这一轮跑完再停）。
-     *
-     * @param owner 只停这一路；空 = 停任何正在跑的
-     * @return 真的停到了东西（false = 那一路没在跑）
-     */
-    fun stop(owner: String = ""): Boolean {
-        val api = runningApi ?: return false
-        if (owner.isNotEmpty() && runningOwner != owner) return false
-        stopRequested = true
-        api.cancel(ChatApi.CancelReason.USER)
-        return true
-    }
+    fun currentOwner(): String? = runs.keys.firstOrNull()
 
     /** 节点作用域：用户是从哪个节点里发起这次对话的。 */
     data class NodeScope(
@@ -127,8 +200,10 @@ object AgentRunner {
         val usageTagPrefix: String = "Agent",
         /** 账本里的备注（任务前 24 字） */
         val usageNote: String = "",
-        /** 这一炉归属于谁（"Agent" / "节点对话"）。停止按钮按它认人（S212）。 */
+        /** 这一炉归属于谁（"Agent:会话id" / "节点对话"）。停止按钮按它认人（S212/S256）。 */
         val owner: String = "Agent",
+        /** 会话 id（S256）：并行面板按它显示「哪一段在跑」。空 = 非会话类任务。 */
+        val sessionId: String = "",
         /**
          * 批量补别名（S238）：`alias.set` 直接写盘、不挂确认卡，且一批补完接着跑下一批。
          *
@@ -186,7 +261,10 @@ object AgentRunner {
     /**
      * 跑一轮。**不抛异常**：失败折进 [RunResult.error]，因为两个入口都需要"把错误留在对话里"。
      */
-    suspend fun run(req: RunRequest, sink: RunSink): RunResult = try {
+    suspend fun run(req: RunRequest, sink: RunSink): RunResult {
+    var registered: Handle? = null
+    var endState: String? = null
+    return try {
         val cfg = req.cfg
         val memBlock = withContext(Dispatchers.IO) { AgentMemory.promptBlock(req.libraryRoot) }
         // 记忆全文另读一份（promptBlock 可能被截断），给提案校验做去重用
@@ -216,11 +294,22 @@ object AgentRunner {
             }
         }
         val api = ChatApi(cfg.endpoint, cfg.apiKey, cfg.model)
-        // 取消通道登记（S212）：整轮共用这一个实例，UI 点停止能顺着它断连。
-        // 先清 stopRequested 再登记，顺序反了就会把上一轮的「已停」带进这一轮。
-        stopRequested = false
-        runningOwner = req.owner
-        runningApi = api
+        // 取消通道登记（S212 → S256 并行）：每次 run 一条记录，键是 owner。
+        // 两段会话可以同时跑；停止只断它自己这一条 socket。
+        val handle = Handle(req.owner, req.sessionId, api, System.currentTimeMillis())
+        runs[req.owner] = handle
+        // 同一段会话又开始跑了：清掉它上一次的结束记录，面板不会同时显示「活跃」和「已停止」。
+        finished.remove(req.owner)
+        registered = handle
+        bump()
+        // 每次真的收到东西都刷心跳：面板上的「心跳 N 秒前」必须来自事实，而不是它自己的定时器。
+        fun touch() {
+            handle.lastEventAt = System.currentTimeMillis()
+        }
+        fun emit(delta: ChatDelta) {
+            touch()
+            sink.onDelta(delta)
+        }
 
         // ── 上下文压缩（S121）──
         var working = AgentSessionFile(
@@ -293,7 +382,7 @@ object AgentRunner {
 
         loop@ while (true) {
             // 喊停之后**不再发新请求**（上一条连接已经被 stop() 断掉了）。
-            if (stopRequested) {
+            if (handle.stopped) {
                 stopped = true
                 break@loop
             }
@@ -301,10 +390,10 @@ object AgentRunner {
             var planReady = false
             sink.onResetStream()
             var r = withContext(Dispatchers.IO) {
-                api.chat(system, history.toList(), pendingInput, stream = true, onDelta = sink::onDelta)
+                api.chat(system, history.toList(), pendingInput, stream = true, onDelta = ::emit)
             }
             // 关思考重试是"换个办法再买一次"，喊停之后不该再买
-            if (!stopRequested && r is ChatResult.Fail && AgentLoop.shouldRetryWithoutThinking(r.reason)) {
+            if (!handle.stopped && r is ChatResult.Fail && AgentLoop.shouldRetryWithoutThinking(r.reason)) {
                 sink.onResetStream()
                 r = withContext(Dispatchers.IO) {
                     api.chat(
@@ -314,16 +403,17 @@ object AgentRunner {
                             "\n\n（上一轮只输出了思考过程、没有正文。这一轮直接给正文或工具块，不要只思考。）",
                         thinking = false,
                         stream = true,
-                        onDelta = sink::onDelta,
+                        onDelta = ::emit,
                     )
                 }
             }
             logResult(r)
+            touch()
             when (r) {
                 is ChatResult.Fail -> {
                     // 用户喊停断出来的异常与网络断了长得一样，只有 byUserStop 分得清。
                     // 分开处置：停止 → 静默收尾；真失败 → 红字留在对话里。
-                    if (r.byUserStop || stopRequested) stopped = true else error = r.reason
+                    if (r.byUserStop || handle.stopped) stopped = true else error = r.reason
                     break@loop
                 }
 
@@ -628,7 +718,7 @@ object AgentRunner {
                                 api.chat(
                                     system, history.toList(),
                                     obs.toString() + "\n\n" + AgentPrompt.WRAP_UP,
-                                    stream = true, onDelta = sink::onDelta,
+                                    stream = true, onDelta = ::emit,
                                 )
                             }
                             if (wrap is ChatResult.Ok) {
@@ -692,8 +782,9 @@ object AgentRunner {
             summarized = summarized,
             error = error,
             stopped = stopped,
-        )
+        ).also { endState = if (stopped) "stopped" else if (error != null) "error" else "done" }
     } catch (e: Exception) {
+        endState = "error"
         RunResult(
             turn = AgentTurn(id = newTurnId(), role = "agent", text = ""),
             summary = req.summary,
@@ -701,10 +792,15 @@ object AgentRunner {
             error = e.message ?: e.javaClass.simpleName,
         )
     } finally {
-        // 注销取消通道。无条件清是安全的：界面层的 busy 挡着同一时刻只会有一炉，
-        // 而这一句一定在本轮返回值之后、下一次 run 开始之前执行。
-        runningApi = null
-        runningOwner = ""
-        stopRequested = false
+        // 注销登记并留一条「最近结束」给并行面板。心跳用最后事件时刻，不是现在——
+        // 面板上的「心跳 N 秒前」必须反映它最后一次真的产出的时间。
+        registered?.let { h ->
+            finish(
+                h.owner, h.session, h.startedAt, h.lastEventAt,
+                state = endState ?: if (h.stopped) "stopped" else "done",
+                note = "",
+            )
+        }
+    }
     }
 }

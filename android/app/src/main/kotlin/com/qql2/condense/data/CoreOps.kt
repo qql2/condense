@@ -783,6 +783,37 @@ object CoreOps {
         return decode<OkReply>(raw, "忽略提案").remaining
     }
 
+    /**
+     * 跑一次比对流水线（S256）：新摄入的陈述 × 已有图谱 → 写 `proposals.json`。
+     *
+     * 这是 `compare::run_compare` 的 Android 入口。**原来没有这一环**：内核有实现、
+     * Web 端在用，手机端只读 `proposals.json` 不生成——质检台永远是空的。
+     *
+     * 耗时：每 6 条新陈述一批调用模型；融合提案会当场自动执行（内核行为）。
+     * 调用方应放在 IO 线程、并给界面一个「比对中」的状态。
+     *
+     * @param since 只比对比这个时间新的陈述（上海时区字符串，前缀比较）；
+     *              空 = 全库
+     */
+    fun compareRun(
+        dir: File,
+        apiKey: String,
+        model: String,
+        since: String = "",
+        user: String = "你",
+    ): CompareResult {
+        val args = "{\"since\":\"${esc(since)}\",\"apiKey\":\"${esc(apiKey)}\"," +
+            "\"model\":\"${esc(model)}\",\"user\":\"${esc(user)}\"}"
+        return decode<CompareResult>(call(dir, "compare_run", args, "比对图谱"), "比对图谱")
+    }
+
+    @Serializable
+    data class CompareResult(
+        val ok: Boolean = false,
+        val newStatements: Int = 0,
+        val proposals: Int = 0,
+    )
+
     @Serializable
     private data class OkReply(
         val ok: Boolean = false,
