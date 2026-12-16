@@ -255,6 +255,23 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `解析_XML 围栏丢了右尖括号_换行加三反引号收尾_也要执行`() {
+        // S255 真机：模型写 `<condense` 后直接换行，块尾是 ```。以前漏认，整段 JSON 糊正文。
+        val reply = "<condense\n" +
+            "{\"op\":\"tool\",\"name\":\"extract.list\",\"args\":{},\"why\":\"看有哪些材料\"}\n" +
+            "```\n\n" +
+            "<condense\n" +
+            "{\"op\":\"tool\",\"name\":\"extract.status\",\"args\":{\"material\":\"react_demo.md\"},\"why\":\"看进度\"}\n" +
+            "```"
+        val r = AgentProtocol.parse(reply)
+        assertEquals(2, r.calls.size)
+        assertEquals("extract.list", r.calls[0].name)
+        assertEquals("extract.status", r.calls[1].name)
+        assertEquals("react_demo.md", r.calls[1].args["material"])
+        assertTrue("工具 JSON 不能漏给用户（实际：${r.visible}）", r.visible.isBlank())
+    }
+
+    @Test
     fun `解析_DSML 与 XML 围栏混在同一轮_都要执行`() {
         val reply = """
 <｜DSML｜ calls>

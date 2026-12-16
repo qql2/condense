@@ -108,4 +108,30 @@ class ExtractReactTest {
         assertTrue(ExtractReact.read(root, "没有这篇.md", null, null).contains("没有材料"))
         assertTrue(ExtractReact.read(root, "../goals.json", null, null).contains("没有材料"))
     }
+
+    @Test
+    fun `真机同款简写_字符串陈述与source别名_暂存前归一成内核格式`() {
+        // S255 真机 2026-12-16：模型写 statements:["句子",…]（字符串数组）而内核要对象数组，
+        // 原样落盘时 0 节点、14 条格式不对。暂存前必须归一：字符串→{kind,content}，别名边→from/to/type。
+        val root = root("normalize")
+        val text = "睡眠与记忆巩固。慢波睡眠帮助陈述性记忆。"
+        File(root, "raw/材料C.md").writeText(text)
+        val result = """{"nodes":[
+            {"title":"慢波睡眠","statements":["慢波睡眠帮助陈述性记忆。","深度睡眠期海马重放白天序列。"]},
+            {"title":"睡眠纺锤波","statements":[{"text":"纺锤波与陈述性记忆相关。","kind":"ai_inferred","citations":["无对象引文"]}]}
+        ],"edges":[
+            {"source":"睡眠纺锤波","target":"慢波睡眠","relation":"mention","note":"机制相关"}
+        ]}"""
+        val out = ExtractReact.stage(root, "材料C.md", result, readTo = text.length)
+        assertTrue(out.contains("新增 2 节点 / 1 边"))
+        val s = ExtractReactStore.load(root, "材料C.md")!!
+        assertTrue("字符串陈述要转成含 content 的对象（实际：${s.nodes}）", s.nodes[0].contains("\"content\""))
+        assertTrue("text 字段也要补成 content（实际：${s.nodes[1]}）", s.nodes[1].contains("纺锤波与陈述性记忆相关"))
+        assertFalse("非法引文要丢掉", s.nodes[1].contains("无对象引文"))
+        assertTrue("边要归一为 from/to/type（实际：${s.edges}）", s.edges[0].contains("\"from\"") && s.edges[0].contains("\"to\""))
+        assertTrue("边类型大小写对齐内核枚举（实际：${s.edges}）", s.edges[0].contains("Mention"))
+        // 合成后的 content 应是内核可读的：nodes[].statements[].content
+        val content = PartialJson.assemble(s.nodes, s.edges)
+        assertTrue(content.contains("\"statements\":[{\"kind\":\"ai_written\",\"content\":\"慢波睡眠帮助陈述性记忆。\"}"))
+    }
 }

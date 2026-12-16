@@ -1510,6 +1510,15 @@ private fun StatementList(
                     // 两个动作并排一行（S190）：竖着排会多占一行，展开后最后一行
                     // 正好落到导航栏底下——看得见、点不到。
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 长按/「更多信息」打开同一个抽屉：长按在某些机型上会被手势吞掉，
+                        // 展开后给一个显式入口，归属来源状态（AI 判定 / 你手动改过）才看得到。
+                        TextButton(
+                            onClick = {
+                                quoteId = st.footnoteId
+                                msg = null
+                            },
+                            contentPadding = ButtonDefaults.TextButtonContentPadding,
+                        ) { Text("更多信息", style = MaterialTheme.typography.labelMedium) }
                         TextButton(
                             onClick = {
                                 editingId = st.footnoteId
@@ -2023,7 +2032,17 @@ private fun EdgeList(
                             // 改/删/历史都落到 owner 上——同一个关系在哪一端看都该能改。
                             if (editable) {
                                 Spacer(Modifier.height(2.dp))
+                                // 第一行：信息 / 编辑类动作 + 删除。按钮一多，六个并排会把
+                                // 「加入这次目标」挤成两行、把「删掉」顶出屏幕（真机踩过），
+                                // 所以目标归属（在不在这次目标里）单独放第二行。
                                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    // 与陈述行同一个理由：显式「更多信息」入口，打开归属来源状态抽屉。
+                                    TextButton(
+                                        onClick = {
+                                            quoteKey = key
+                                            msg = null
+                                        },
+                                    ) { Text("更多信息", style = MaterialTheme.typography.labelMedium) }
                                     TextButton(
                                         onClick = {
                                             editingKey = key
@@ -2035,11 +2054,28 @@ private fun EdgeList(
                                     TextButton(onClick = { buildChain = owner to r.noteId!! }) {
                                         Text("改动历史", style = MaterialTheme.typography.labelMedium)
                                     }
-                                    // 目标归属（S190/S191）：入边按 **owner** 的目标归属算，
-                                    // 写盘也写 owner；用当前节点那一份永远查不到。
-                                    if (goalId != null && r.noteId != null) {
-                                        val id = r.noteId
-                                        val boss = owner.title
+                                    Spacer(Modifier.weight(1f))
+                                    TextButton(
+                                        onClick = {
+                                            val nid = r.noteId
+                                            if (nid != null) {
+                                                run("已删掉这条关系") {
+                                                    actions.removeEdge(owner, nid)
+                                                }
+                                            }
+                                        },
+                                        enabled = !busy,
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error,
+                                        ),
+                                    ) { Text(if (busy) "删除中…" else "删掉", style = MaterialTheme.typography.labelMedium) }
+                                }
+                                // 第二行：目标归属（S190/S191）。入边按 **owner** 的目标归属算，
+                                // 写盘也写 owner；用当前节点那一份永远查不到。
+                                if (goalId != null && r.noteId != null) {
+                                    val id = r.noteId
+                                    val boss = owner.title
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         // S254：inGoalRow / goalKey 在行头已经统一算好（含乐观覆盖），
                                         // 展开后的按钮与行样式读同一份，避免「样式在目标内、按钮说加入」。
                                         TextButton(
@@ -2062,21 +2098,6 @@ private fun EdgeList(
                                             )
                                         }
                                     }
-                                    Spacer(Modifier.weight(1f))
-                                    TextButton(
-                                        onClick = {
-                                            val nid = r.noteId
-                                            if (nid != null) {
-                                                run("已删掉这条关系") {
-                                                    actions.removeEdge(owner, nid)
-                                                }
-                                            }
-                                        },
-                                        enabled = !busy,
-                                        colors = ButtonDefaults.textButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.error,
-                                        ),
-                                    ) { Text(if (busy) "删除中…" else "删掉", style = MaterialTheme.typography.labelMedium) }
                                 }
                             }
                         }

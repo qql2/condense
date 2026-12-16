@@ -126,8 +126,11 @@ object AgentProtocol {
      * 与三反引号分开处理：收尾符不一样（`</condense>` vs ` ``` `），塞进一个正则会把
      * 两种块的边界搅在一起。不认的后果同样是整块 JSON 糊在正文里。
      */
+    // S255 真机（2026-12-16）：模型把 XML 围栏写成 `<condense` 后直接换行、收尾用 ```——
+    // `<condense>` 的 `>` 丢了。整段工具 JSON 被当成正文糊在对话里，两个工具一步没跑。
+    // 所以 `>` 改为可选（允许 `<condense\n{…}\n``` `），收尾同时认 `</condense>` 与反引号。
     private val XML_FENCE = Regex(
-        "<condense>\\s*\\n?(.*?)(?:</condense>|\\z)",
+        "<condense\\s*>?\\s*\\n?(.*?)(?:</condense>|```|\\z)",
         setOf(RegexOption.DOT_MATCHES_ALL),
     )
 
@@ -304,7 +307,7 @@ object AgentProtocol {
      * 不改原文（落盘仍用解析后的 `reply.visible`），纯展示裁切。
      */
     fun liveVisible(raw: String): String {
-        val markers = listOf("```condense", "```json", "<condense>", "<|DSML", "<｜DSML")
+        val markers = listOf("```condense", "```json", "<condense", "<|DSML", "<｜DSML")
         val cut = markers.map { raw.indexOf(it) }.filter { it >= 0 }.minOrNull() ?: raw.length
         return DSML_TAG.replace(raw.substring(0, cut), "").trim()
     }

@@ -4,6 +4,14 @@ import com.qql2.condense.data.CoreOps
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.security.MessageDigest
 
@@ -286,8 +294,8 @@ object ExtractReact {
             return "这次 result 里没捞出完整节点/边（需要 JSON：{\"nodes\":[{title,statements:[…]}],\"edges\":[…]}" +
                 "）；请重发这一片的提取结果，格式照内核提取同一套。"
         }
-        val newNodes = PartialJson.dedupeNodes(s.nodes + got.nodes)
-        val newEdges = PartialJson.dedupeEdges(s.edges + got.edges)
+        val newNodes = PartialJson.dedupeNodes(s.nodes + got.nodes.map { normalizeStaged(it) })
+        val newEdges = PartialJson.dedupeEdges(s.edges + got.edges.map { normalizeStagedEdge(it) })
         val addedN = newNodes.size - s.nodes.size
         val addedE = newEdges.size - s.edges.size
         val cursor = (readTo ?: s.cursor).coerceIn(0, text.length).let { maxOf(it, s.cursor) }
@@ -317,6 +325,91 @@ object ExtractReact {
     }
 
     /** 提交提案前给确认卡看的摘要。 */
+    /**
+     * S255 真机（2026-12-16）：模型按 Skill 里的简短 schema 写 `statements: ["句子", …]`
+     * （字符串数组），而内核 `parse_extraction` 要 `statements: [{"content": …}]`（对象数组）。
+     * 原样落盘时内核把每条陈述都判「缺 content，跳过」→ 0 节点、边全悬空——整篇白提。
+     * 暂存前统一归一成内核格式：字符串陈述 → {kind: ai_written, content: 句子}；
+     * 对象陈述把 text/statement 补成 content；没有合法 file+quote 的引文丢掉。
+     */
+    private val stagedJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    private fun textOf(el: kotlinx.serialization.json.JsonElement?): String? =
+        el?.let { e -> runCatching { if (e is JsonPrimitive) e.content else null }.getOrNull() }
+            ?.trim()?.takeIf { it.isNotEmpty() }
+
+    internal fun normalizeStaged(raw: String): String {
+        val o = runCatching { stagedJson.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return raw
+        val title = textOf(o["title"]) ?: return raw
+        val rawStmts = (o["statements"] ?: o["content"])?.let { e ->
+            when (e) {
+                is JsonArray -> e.toList()
+                is JsonPrimitive -> listOf(e)
+                else -> null
+            }
+        }.orEmpty()
+        val stmts = buildJsonArray {
+            for (el in rawStmts) {
+                when (el) {
+                    is JsonPrimitive -> textOf(el)?.let { s ->
+                        add(buildJsonObject {
+                            put("kind", JsonPrimitive("ai_written"))
+                            put("content", JsonPrimitive(s))
+                        })
+                    }
+                    is JsonObject -> {
+                        val content = textOf(el["content"]) ?: textOf(el["text"]) ?: textOf(el["statement"])
+                        if (content == null) continue
+                        val kind = textOf(el["kind"])?.takeIf { it == "ai_written" || it == "ai_inferred" } ?: "ai_written"
+                        val cites = buildJsonArray {
+                            (el["citations"] as? JsonArray)?.forEach { c ->
+                                if (c is JsonObject) {
+                                    val file = textOf(c["file"]) ?: return@forEach
+                                    val quote = textOf(c["quote"]) ?: return@forEach
+                                    add(buildJsonObject {
+                                        put("file", JsonPrimitive(file))
+                                        put("quote", JsonPrimitive(quote))
+                                        val line = textOf(c["line"])?.toLongOrNull() ?: 0L
+                                        put("line", JsonPrimitive(line))
+                                    })
+                                }
+                            }
+                        }
+                        add(buildJsonObject {
+                            put("kind", JsonPrimitive(kind))
+                            put("content", JsonPrimitive(content))
+                            textOf(el["question"])?.let { put("question", JsonPrimitive(it)) }
+                            if (cites.isNotEmpty()) put("citations", cites)
+                        })
+                    }
+                    else -> {}
+                }
+            }
+        }
+        if (stmts.isEmpty()) return raw
+        return buildJsonObject {
+            put("title", JsonPrimitive(title))
+            put("statements", stmts)
+        }.toString()
+    }
+
+    private val EDGE_TYPES = listOf("Base", "Child", "Use", "Mention", "Contradicts")
+
+    /** 边同样归一：source/target/relation 别名补成 from/to/type，类型大小写对齐内核枚举。 */
+    internal fun normalizeStagedEdge(raw: String): String {
+        val o = runCatching { stagedJson.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return raw
+        val from = textOf(o["from"]) ?: textOf(o["source"]) ?: return raw
+        val to = textOf(o["to"]) ?: textOf(o["target"]) ?: return raw
+        val t0 = textOf(o["type"]) ?: textOf(o["relation"]) ?: textOf(o["kind"]) ?: return raw
+        val type = EDGE_TYPES.firstOrNull { it.equals(t0, ignoreCase = true) } ?: t0
+        return buildJsonObject {
+            put("from", JsonPrimitive(from))
+            put("to", JsonPrimitive(to))
+            put("type", JsonPrimitive(type))
+            put("note", JsonPrimitive(textOf(o["note"]) ?: ""))
+        }.toString()
+    }
+
     fun pendingSummary(root: File, material: String): String {
         val s = ExtractReactStore.load(root, material)
             ?: return "还没有《$material》的 ReAct 会话"
