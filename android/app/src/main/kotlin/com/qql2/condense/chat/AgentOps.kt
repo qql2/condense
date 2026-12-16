@@ -360,10 +360,32 @@ object AgentOps {
                 // 犯不上为此在 FFI 上再加一个只给手机用的批量协议。
                 val goalId = proposal.args["goalId"].orEmpty()
                 val wantIn = proposal.args["mode"] == "add"
-                val r = applyItemPicks(proposal.args["picks"].orEmpty(), wantIn) { title, id, into ->
+                val picksRaw = proposal.args["picks"].orEmpty()
+                val r = applyItemPicks(picksRaw, wantIn) { title, id, into ->
                     runCatching {
-                        CoreOps.goalSetItemIn(nodesDir, goalId, title, id, into)
+                        // S254：这是 AI 的判定 → byAi=true，记 ai_in / ai_out（不冒充用户操作）。
+                        CoreOps.goalSetItemIn(nodesDir, goalId, title, id, into, byAi = true)
                     }.map { }
+                }
+                // S254：AI 看完的整张清单落判定留痕——挑中的是 ai_in / ai_out，
+                // 没挑中的未判定条目也记成 AI 判定（下次不再重复判）。失败不挡主流程。
+                if (r.ok > 0) {
+                    val byTitle = LinkedHashMap<String, MutableList<String>>()
+                    for (line in picksRaw.replace("\r", "").split('\n')) {
+                        val cols = line.trim().split('\t')
+                        val t = cols.getOrNull(0)?.trim().orEmpty()
+                        val ids = cols.getOrNull(2)?.split('、')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+                        if (t.isNotEmpty() && ids.isNotEmpty()) byTitle.getOrPut(t) { mutableListOf() } += ids
+                    }
+                    for ((t, ids) in byTitle) {
+                        runCatching {
+                            CoreOps.goalAiReview(
+                                nodesDir, goalId, t,
+                                add = if (wantIn) ids else emptyList(),
+                                drop = if (wantIn) emptyList() else ids,
+                            )
+                        }
+                    }
                 }
                 when {
                     r.ok == 0 -> Applied(
@@ -379,6 +401,21 @@ object AgentOps {
                             )
                         },
                     )
+                }
+            }
+
+            "extract.apply" -> {
+                // S255：ReAct 提取的最终落盘。暂存状态在 <库根>/.react_extract 里，
+                // 这里调内核 extractApply（与旧 UI 提取同一条落盘路径），成功后会话标 applied。
+                val material = proposal.args["material"].orEmpty()
+                if (material.isBlank()) {
+                    Applied(false, "material 为空，无法落盘")
+                } else {
+                    runCatching { ExtractReact.apply(libraryRoot, material) }
+                        .fold(
+                            onSuccess = { Applied(true, it) },
+                            onFailure = { Applied(false, it.message ?: "落盘失败") },
+                        )
                 }
             }
 

@@ -129,6 +129,31 @@ object Skills {
 """.trim()
     )
 
+    /**
+     * 文档提取（S255）：ReAct 会话式提取，替代旧的分段 UI。
+     *
+     * 要点：Agent 自己规划（按标题/主题，不机械切字数）→ 读一片 → 提一片 → 暂存 →
+     * 看观察再决定下一步；每一步落本机会话文件，断了用 extract.status 接着来。
+     */
+    val EXTRACT = Skill(
+        id = "extract",
+        title = "文档提取",
+        hint = "ReAct 边读边提，可断点续传",
+        tools = listOf(
+            "extract.list", "extract.status", "extract.plan", "extract.read",
+            "extract.stage", "extract.apply",
+        ),
+        body = """
+文档提取（ReAct，自己规划执行）：
+- extract.list 看材料；extract.status 看上次游标/计划，有进度就接着来，别从 0 重读。
+- 按标题/主题 extract.plan 自己规划，别按固定字数机械分段；每片要完整。
+- 循环 extract.read(from=游标) → 立刻 extract.stage(result={"nodes":[…],"edges":[…]}, readTo=end, note=…)；
+  stage 按标题/边去重，跨片关系照常输出。看返回新增/累计数判断漏没漏，再定下一片。
+- 读完（游标到 totalChars）只提一张 extract.apply 让用户确认落盘，别边读边提多卡。
+- 中途停了不怕：会话已落盘，下次 extract.status 续。正文只说分几步、到哪、暂存多少、差什么。
+""".trim()
+    )
+
     /** 查重复：同层重复与父子重叠。 */
     val DEDUPE = Skill(
         id = "dedupe",
@@ -201,7 +226,7 @@ object Skills {
     )
 
     /** 输入栏上那一排，按这个顺序。 */
-    val all: List<Skill> = listOf(GOAL, DEDUPE, LINT, ALIAS, LIB_COPY)
+    val all: List<Skill> = listOf(GOAL, EXTRACT, DEDUPE, LINT, ALIAS, LIB_COPY)
 
     /** 每轮都进 system 的那几枚。 */
     val alwaysOn: List<Skill> get() = all.filter { it.alwaysOn }

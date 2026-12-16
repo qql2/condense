@@ -89,13 +89,82 @@ pub struct Goal {
     pub excluded_nodes: Vec<String>,
     /// 同上，条目级：节点 → 用户手动移出过的条目 id（陈述脚注 id / 边 note id）
     pub excluded_items: BTreeMap<String, Vec<String>>,
+    /// S254：条目**归属来源状态**（目标 × 节点 × 条目 id）。
+    ///
+    /// 缺省（没有记录）= 未看过：AI 没判定过，用户也没决定过。
+    /// 记录值见 [MARK_AI_IN] / [MARK_AI_OUT] / [MARK_AI_OUT_USER_IN] / [MARK_USER_IN] / [MARK_USER_OUT]。
+    ///
+    /// 为什么要有：以前只有「在 items / 不在 items」这个结果，谁做的决定查不到。
+    /// 于是 AI 每次补目标都从零看起（把用户亲手加回来的又当没看见），用户也无法
+    /// 在界面上确认「这条到底是谁判的」。有了来源，AI 只处理没看过的，用户裁决永远优先。
+    pub marks: BTreeMap<String, BTreeMap<String, String>>,
     pub log: Vec<GoalLog>,
+}
+
+/// 条目归属来源（S254）。缺省 = 未看过；其余五种是**最后一次决定性动作**。
+pub const MARK_AI_IN: &str = "ai_in";
+pub const MARK_AI_OUT: &str = "ai_out";
+/// AI 判定排除过，用户又手动把它归入目标（用户覆盖了 AI 的判断）。
+pub const MARK_AI_OUT_USER_IN: &str = "ai_out_user_in";
+/// 用户手动归入（AI 没判定过，或判定过加入）。
+pub const MARK_USER_IN: &str = "user_in";
+/// 用户手动移出（不管 AI 之前怎么判）。
+pub const MARK_USER_OUT: &str = "user_out";
+
+fn valid_mark(s: &str) -> bool {
+    matches!(s, MARK_AI_IN | MARK_AI_OUT | MARK_AI_OUT_USER_IN | MARK_USER_IN | MARK_USER_OUT)
 }
 
 impl Goal {
     /// 这个节点有句子在目标里吗（界面：标题 chip、脑图淡出都问它）
+    ///
+    /// S254：**待展开的节点（legacy_nodes）也算在目标内**。以前只看 items，
+    /// 界面「+ 目标」刚点完的节点（只写进 nodes）读回来就像没加过一样。
     pub fn in_goal(&self, node: &str) -> bool {
         self.items.get(node).is_some_and(|v| !v.is_empty())
+            || self.legacy_nodes.iter().any(|(t, w)| t == node && *w >= 2)
+    }
+
+    /// 这条的归属来源。`None` = 未看过（AI 没判过、用户没操作过）。
+    pub fn mark_of(&self, node: &str, item: &str) -> Option<&str> {
+        self.marks.get(node).and_then(|m| m.get(item)).map(String::as_str)
+    }
+
+    /// 这条还是「未看过」的白纸吗（AI 只处理这些）。
+    pub fn is_item_untouched(&self, node: &str, item: &str) -> bool {
+        self.mark_of(node, item).is_none()
+    }
+
+    fn set_mark(&mut self, node: &str, item: &str, state: &str) {
+        let m = self.marks.entry(node.to_string()).or_default();
+        m.insert(item.to_string(), state.to_string());
+    }
+
+    /// 记一次归属判定（S254）。`by_user` 决定写进用户态还是 AI 态。
+    ///
+    /// 铁律：**AI 永远不覆盖用户裁决**（user_in / user_out / ai_out_user_in）；
+    /// 用户手动归入一条被 AI 排除过的条目 → 记成 [MARK_AI_OUT_USER_IN]（「AI 说不要、你加回来」）。
+    fn apply_mark_judgment(&mut self, node: &str, item: &str, in_goal: bool, by_user: bool) {
+        let prev = self.mark_of(node, item).map(str::to_string);
+        let next = if by_user {
+            if in_goal {
+                if matches!(prev.as_deref(), Some(MARK_AI_OUT) | Some(MARK_AI_OUT_USER_IN)) {
+                    MARK_AI_OUT_USER_IN
+                } else {
+                    MARK_USER_IN
+                }
+            } else {
+                MARK_USER_OUT
+            }
+        } else {
+            match prev.as_deref() {
+                Some(MARK_USER_IN) | Some(MARK_USER_OUT) | Some(MARK_AI_OUT_USER_IN) => return,
+                _ => {
+                    if in_goal { MARK_AI_IN } else { MARK_AI_OUT }
+                }
+            }
+        };
+        self.set_mark(node, item, next);
     }
 
     /// 这一条在不在目标里
@@ -338,6 +407,24 @@ impl GoalsFile {
                         }
                     }
                 }
+                // S254 归属状态表。缺字段/坏条目都按「没记录」处理，不认识的状态跳过
+                // （文件是手改过的概率不低，读不出来不该让整个目标消失）。
+                let mut marks: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+                if let Some(JsonValue::Obj(map)) = g.get("marks") {
+                    for (node, v) in map {
+                        if let JsonValue::Obj(m) = v {
+                            let mut one: BTreeMap<String, String> = BTreeMap::new();
+                            for (item, st) in m {
+                                if let Some(st) = st.as_str().filter(|x| valid_mark(x)) {
+                                    one.insert(item.clone(), st.to_string());
+                                }
+                            }
+                            if !one.is_empty() {
+                                marks.insert(node.clone(), one);
+                            }
+                        }
+                    }
+                }
                 out.goals.push(Goal {
                     id,
                     title: g.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
@@ -347,6 +434,7 @@ impl GoalsFile {
                     legacy_nodes,
                     excluded_nodes,
                     excluded_items,
+                    marks,
                     log,
                 });
             }
@@ -431,15 +519,37 @@ impl GoalsFile {
                     Some(n) => format!(r#""{}""#, json_escape(n)),
                     None => "null".into(),
                 };
+                // S254：归属状态表。没有记录就不写这一段（与 excluded 同一条纪律）。
+                let marks = if g.marks.is_empty() {
+                    String::new()
+                } else {
+                    let nodes: Vec<String> = g
+                        .marks
+                        .iter()
+                        .filter(|(_, m)| !m.is_empty())
+                        .map(|(node, m)| {
+                            let one: Vec<String> = m
+                                .iter()
+                                .map(|(item, st)| {
+                                    format!(r#""{}":"{}""#, json_escape(item), json_escape(st))
+                                })
+                                .collect();
+                            format!(r#""{}":{{{}}}"#, json_escape(node), one.join(","))
+                        })
+                        .collect();
+                    if nodes.is_empty() { String::new() }
+                    else { format!(r#","marks":{{{}}}"#, nodes.join(",")) }
+                };
                 format!(
-                    r#"{{"id":"{}","title":"{}","created":"{}","note":{},{},"log":[{}]{}}}"#,
+                    r#"{{"id":"{}","title":"{}","created":"{}","note":{},{},"log":[{}]{}{}}}"#,
                     json_escape(&g.id),
                     json_escape(&g.title),
                     json_escape(&g.created),
                     note,
                     weights,
                     log.join(","),
-                    excluded
+                    excluded,
+                    marks
                 )
             })
             .collect();
@@ -490,6 +600,15 @@ pub fn set_item_by(
     if goal.items.is_empty() && !goal.legacy_nodes.is_empty() {
         return Err("这个目标还是旧的节点粒度，先跑一次迁移（goals_expand）".into());
     }
+    // S254：AI 判定永远不覆盖用户裁决（user_in / user_out / 覆盖态）。
+    // 用户亲手移出的，AI 再加回来等于白点；用户亲手加入的，AI 也不能撤掉。
+    if !by_user {
+        if let Some(prev) = goal.mark_of(node_title, item_id) {
+            if matches!(prev, MARK_USER_IN | MARK_USER_OUT | MARK_AI_OUT_USER_IN) {
+                return Ok(format!("「{node_title}」这条由你手动决定过，保持不动"));
+            }
+        }
+    }
     let what = if in_goal {
         {
             let v = goal.items.entry(node_title.to_string()).or_default();
@@ -516,6 +635,8 @@ pub fn set_item_by(
         }
         format!("「{node_title}」移出一条")
     };
+    // S254：记录这次判定的来源（AI / 用户）。用户态永不被 AI 覆盖。
+    goal.apply_mark_judgment(node_title, item_id, in_goal, by_user);
     goal.log.push(stamp_log(&what));
     Ok(what)
 }
@@ -565,6 +686,10 @@ pub fn set_node_items_by(
         let skipped = item_ids.len() - kept.len();
         goal.items.insert(node_title.to_string(), kept.clone());
         goal.include_node(node_title);
+        // S254：整节点加入的每条都记来源（用户手动 / AI 补齐）。
+        for id in &kept {
+            goal.apply_mark_judgment(node_title, id, true, by_user);
+        }
         if skipped > 0 {
             format!(
                 "「{node_title}」整个加进目标（{} 条，跳过你移出过的 {} 条）",
@@ -575,6 +700,12 @@ pub fn set_node_items_by(
             format!("「{node_title}」整个加进目标（{} 条）", kept.len())
         }
     } else {
+        // S254：整节点移出前先把涉及的条目记成「排除」——否则下次 AI 又把它挑回来。
+        let prev_ids: Vec<String> = goal.items.get(node_title).cloned().unwrap_or_default();
+        let all: Vec<String> = prev_ids.iter().chain(item_ids.iter()).cloned().collect();
+        for id in &all {
+            goal.apply_mark_judgment(node_title, id, false, by_user);
+        }
         goal.items.remove(node_title);
         goal.legacy_nodes.retain(|(t, _)| t != node_title);
         if by_user {
@@ -694,6 +825,11 @@ pub fn expand_legacy_at(
                 Ok(ids) if !ids.is_empty() => {
                     nodes_hit += 1;
                     items_hit += ids.len();
+                    // S254：节点级加入是用户动作（界面「+ 目标」/ 整个节点加进来），
+                    // 展开出的每条都记成 user_in。
+                    for id in &ids {
+                        g.apply_mark_judgment(&title, id, true, true);
+                    }
                     g.items.insert(title, ids);
                     any = true;
                 }
@@ -805,7 +941,8 @@ pub fn save_goal_at(
         excluded_nodes: Vec::new(),
         excluded_items: BTreeMap::new(),
         log,
-    });
+            marks: Default::default(),
+});
     gf.active = gf.goals.last().map(|g| g.id.clone());
     save_at(goals_path, &gf)?;
     Ok(gf)
@@ -957,6 +1094,8 @@ pub fn maintain_digest_at(
             *ind.entry(e.to.clone()).or_insert(0) += 1;
         }
         let earliest = n.built.iter().map(|b| b.at.as_str()).min().unwrap_or("");
+        // S254：「可用条目」= 既没被用户否决、也还没被任何人判定过（未看过）。
+        // AI 只补这些白纸条目——看过/用户操作过的会被去重掉。
         let usable = n
             .statements
             .iter()
@@ -968,6 +1107,7 @@ pub fn maintain_digest_at(
                     .get(&n.title)
                     .is_some_and(|v| v.iter().any(|x| x == id))
             })
+            .filter(|id| goal.mark_of(&n.title, id).is_none())
             .count();
         raw.push((n.title, n.edges.len(), is_after(earliest, &created), usable));
     }
@@ -1050,8 +1190,7 @@ pub fn apply_additions_at(
         if gf
             .find_mut(goal_id)
             .expect("上面已确认 id 存在")
-            .items
-            .contains_key(t)
+            .in_goal(t)
         {
             skipped.push((t.to_string(), "已经在目标里".into()));
             continue;
@@ -1075,8 +1214,9 @@ pub fn apply_additions_at(
                     ));
                     continue;
                 }
-                // 复用整节点展开（新建目标走的也是它），不发明第二套写盘逻辑
-                set_node_items(&mut gf, goal_id, t, true, &kept)?;
+                // 复用整节点展开（新建目标走的也是它），不发明第二套写盘逻辑。
+                // S254：这里 by_user=false —— 是 AI 选中整节点补进来的，来源记 ai_in。
+                set_node_items_by(&mut gf, goal_id, t, true, &kept, false)?;
                 items_added += kept.len();
                 added.push(t.to_string());
             }
@@ -1087,6 +1227,57 @@ pub fn apply_additions_at(
         save_at(goals_path, &gf)?;
     }
     Ok(ApplyReport { added, skipped, items_added })
+}
+
+/// S254：AI 看完某节点的条目清单后落**判定留痕**（不增删 items、不写 log）。
+///
+/// 规则：
+/// - `add` 里的记 `ai_in`（AI 决定加入）；
+/// - `drop` 里的记 `ai_out`（AI 决定移出）；
+/// - 其余**未判定**的默认条目也按当前是否在目标记 `ai_in` / `ai_out`——
+///   AI 已经看完整张清单，没挑中就是「看过并判定不要」，下次不再重复判；
+/// - 已有记录的（AI 判过 / 用户定过）不碰；用户态永不被覆盖（`apply_mark_judgment` 保证）。
+///
+/// 返回实际改了状态的条目数。给 `goal.items.add/drop` 提案执行收尾用。
+pub fn record_ai_review_at(
+    goals_path: &std::path::Path,
+    nodes_dir: &std::path::Path,
+    goal_id: &str,
+    node_title: &str,
+    add: &[String],
+    drop: &[String],
+) -> Result<usize, String> {
+    let all = item_ids_at(nodes_dir, node_title)?;
+    let mut gf = load_at(goals_path);
+    let goal = gf
+        .find_mut(goal_id)
+        .ok_or_else(|| format!("目标 {goal_id} 不存在"))?;
+    if goal.items.is_empty() && !goal.legacy_nodes.is_empty() {
+        return Err("这个目标还是旧的节点粒度，先跑一次迁移（goals_expand）".into());
+    }
+    let mut changed = 0usize;
+    for id in &all {
+        let decision: Option<bool> = if add.iter().any(|x| x == id) {
+            Some(true)
+        } else if drop.iter().any(|x| x == id) {
+            Some(false)
+        } else if goal.mark_of(node_title, id).is_none() {
+            // 看完整张清单没挑中：按当前位置记一个 AI 判定（在目标里 = 判应留，不在 = 判不要）
+            Some(goal.has_item(node_title, id))
+        } else {
+            None
+        };
+        let Some(in_goal) = decision else { continue };
+        let before = goal.mark_of(node_title, id).map(str::to_string);
+        goal.apply_mark_judgment(node_title, id, in_goal, false);
+        if goal.mark_of(node_title, id) != before.as_deref() {
+            changed += 1;
+        }
+    }
+    if changed > 0 {
+        save_at(goals_path, &gf)?;
+    }
+    Ok(changed)
 }
 
 pub fn stamp_log(what: &str) -> GoalLog {
@@ -1242,6 +1433,7 @@ mod save_goal_tests {
             legacy_nodes: Vec::new(),
             excluded_nodes: Vec::new(),
             excluded_items: BTreeMap::new(),
+            marks: Default::default(),
             log: Vec::new(),
         });
         set_item(&mut gf, "g1", "编码", "编码-s1", true).unwrap();
@@ -1274,7 +1466,8 @@ mod save_goal_tests {
             id: "g1".into(), title: "t".into(), created: "".into(), note: None,
             items: BTreeMap::new(), legacy_nodes: Vec::new(),
             excluded_nodes: Vec::new(), excluded_items: BTreeMap::new(), log: Vec::new(),
-        });
+            marks: Default::default(),
+});
         set_item(&mut gf, "g1", "编码", "编码-s1", true).unwrap();
         assert!(gf.goals[0].in_goal("编码"));
         set_item(&mut gf, "g1", "编码", "编码-s1", false).unwrap();
@@ -1377,6 +1570,7 @@ mod save_goal_tests {
                 legacy_nodes: Vec::new(),
             excluded_nodes: Vec::new(),
             excluded_items: BTreeMap::new(),
+            marks: Default::default(),
                 log: vec![stamp_log("种子")],
             });
         }
@@ -1571,7 +1765,8 @@ mod save_goal_tests {
             legacy_nodes: vec![("编码".into(), 2)],
             excluded_nodes: Vec::new(), excluded_items: BTreeMap::new(),
             log: Vec::new(),
-        });
+            marks: Default::default(),
+});
         save_at(&p, &gf).unwrap();
         assert!(apply_additions_at(&p, &nodes, "old", &["新概念甲".into()])
             .unwrap_err()
@@ -1635,6 +1830,7 @@ mod goal_exclude_tests {
             legacy_nodes: Vec::new(),
             excluded_nodes: Vec::new(),
             excluded_items: BTreeMap::new(),
+            marks: Default::default(),
             log: Vec::new(),
         });
         let ids = item_ids_at(&root.join("nodes"), "甲").unwrap();
@@ -1693,21 +1889,25 @@ mod goal_exclude_tests {
     #[test]
     fn ai_剔除不进排除列表() {
         let (p, nodes) = seed("byai");
-        let ids = item_ids_at(&nodes, "甲").unwrap();
+        // AI 只处理未看过的条目（S254）：对已经被用户加进目标的 甲 不越权，
+        // 这里用未看过的 乙 来验证「AI 剔除只记 ai_out，不进排除列表」。
+        let yi = item_ids_at(&nodes, "乙").unwrap();
         let mut gf = load_at(&p);
-        // AI 细粒度挑剩：by_user = false
-        set_item_by(&mut gf, "g1", "甲", &ids[0], false, false).unwrap();
+        set_item_by(&mut gf, "g1", "乙", &yi[0], false, false).unwrap();
         save_at(&p, &gf).unwrap();
         let g = &load_at(&p).goals[0];
         assert!(g.excluded_items.is_empty(), "AI 的判断不许变成用户的否决");
-        assert!(!g.has_item("甲", &ids[0]), "条目本身还是移出了");
+        assert!(!g.has_item("乙", &yi[0]), "条目本身还是移出了");
+        assert_eq!(g.mark_of("乙", &yi[0]), Some(MARK_AI_OUT), "AI 的判定要留痕（ai_out）");
 
         // 用户手动移出才记账
+        let ids = item_ids_at(&nodes, "甲").unwrap();
         let mut gf = load_at(&p);
         set_item_by(&mut gf, "g1", "甲", &ids[1], false, true).unwrap();
         save_at(&p, &gf).unwrap();
         let g = &load_at(&p).goals[0];
         assert_eq!(g.excluded_items["甲"], vec![ids[1].clone()]);
+        assert_eq!(g.mark_of("甲", &ids[1]), Some(MARK_USER_OUT), "用户手动移出 → user_out");
     }
 
     #[test]
@@ -1776,6 +1976,7 @@ mod goal_legacy_mix_tests {
             legacy_nodes: Vec::new(),
             excluded_nodes: Vec::new(),
             excluded_items: BTreeMap::new(),
+            marks: Default::default(),
             log: Vec::new(),
         });
         let ids = item_ids_at(&nodes_dir, "甲").unwrap();
@@ -1801,5 +2002,256 @@ mod goal_legacy_mix_tests {
         assert!(after.goals[0].items.contains_key("乙"), "展开后应进 items");
         assert!(after.goals[0].items.contains_key("甲"), "展开不该动已有条目");
         assert!(after.goals[0].legacy_nodes.is_empty(), "展开完 legacy 应清空");
+    }
+}
+
+/// S254：条目归属来源状态（marks）——AI 判定 / 用户裁决的记账与优先级。
+mod goal_mark_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("condense-goalmark-{name}"));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p.join("goals.json")
+    }
+
+    fn node(dir: &std::path::Path, title: &str, stmts: &[&str]) {
+        use crate::extract::{process_content, NodeStore};
+        use crate::node_file::{title_to_filename, write_node as wn};
+        let nodes_dir = dir.join("nodes");
+        fs::create_dir_all(&nodes_dir).unwrap();
+        let st: Vec<String> = stmts
+            .iter()
+            .map(|s| {
+                format!(
+                    r#"{{"content":"{s}","kind":"ai_written","citations":[{{"file":"m.md","line":1,"quote":"{s}"}}]}}"#
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{"nodes":[{{"title":"{title}","statements":[{}]}}],"edges":[]}}"#,
+            st.join(",")
+        );
+        let mut store = NodeStore::new();
+        process_content(&mut store, "m.md", &json, "m", "t", false).unwrap();
+        store.apply_edges();
+        for n in store.nodes.values() {
+            fs::write(
+                nodes_dir.join(format!("{}.md", title_to_filename(&n.title))),
+                wn(n).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+
+    fn seed(name: &str) -> (std::path::PathBuf, std::path::PathBuf, Vec<String>) {
+        let p = tmp(name);
+        let root = p.parent().unwrap().to_path_buf();
+        node(&root, "甲", &["甲一", "甲二"]);
+        node(&root, "乙", &["乙一"]);
+        let mut gf = GoalsFile::default();
+        gf.goals.push(Goal {
+            id: "g1".into(),
+            title: "目标".into(),
+            created: "2026-12-01T10:00".into(),
+            note: None,
+            items: BTreeMap::new(),
+            legacy_nodes: Vec::new(),
+            excluded_nodes: Vec::new(),
+            excluded_items: BTreeMap::new(),
+            marks: BTreeMap::new(),
+            log: Vec::new(),
+        });
+        save_at(&p, &gf).unwrap();
+        let ids = item_ids_at(&root.join("nodes"), "甲").unwrap();
+        (p, root.join("nodes"), ids)
+    }
+
+    #[test]
+    fn 缺省未看过_白纸不写_marks_字段() {
+        let (p, nodes, _) = seed("default");
+        let raw = fs::read_to_string(&p).unwrap();
+        assert!(!raw.contains("\"marks\""), "没有记录不该凭空多出 marks 字段：{raw}");
+        assert!(apply_additions_at(&p, &nodes, "g1", &["乙".into()]).is_ok());
+        let g = &load_at(&p).goals[0];
+        let yids = item_ids_at(&nodes, "乙").unwrap();
+        assert_eq!(g.mark_of("乙", &yids[0]), Some(MARK_AI_IN), "AI 补齐整节点 → ai_in");
+    }
+
+    #[test]
+    fn 状态往返读写_并只认已知取值() {
+        let (p, _nodes, _) = seed("roundtrip");
+        let mut gf = load_at(&p);
+        {
+            let g = gf.find_mut("g1").unwrap();
+            g.set_mark("甲", "a-1", MARK_AI_IN);
+            g.set_mark("甲", "a-2", MARK_USER_OUT);
+            g.set_mark("甲", "a-3", MARK_AI_OUT_USER_IN);
+            g.set_mark("乙", "b-1", MARK_AI_OUT);
+        }
+        save_at(&p, &gf).unwrap();
+        let raw = fs::read_to_string(&p).unwrap();
+        assert!(raw.contains(r#""marks":{"#), "marks 段该落盘：{raw}");
+        assert!(raw.contains(r#""a-1":"ai_in""#));
+        assert!(raw.contains(r#""a-2":"user_out""#));
+        assert!(raw.contains(r#""a-3":"ai_out_user_in""#));
+        let back = load_at(&p);
+        let g = &back.goals[0];
+        assert_eq!(g.mark_of("甲", "a-1"), Some(MARK_AI_IN));
+        assert_eq!(g.mark_of("甲", "a-2"), Some(MARK_USER_OUT));
+        assert_eq!(g.mark_of("甲", "a-3"), Some(MARK_AI_OUT_USER_IN));
+        assert_eq!(g.mark_of("乙", "b-1"), Some(MARK_AI_OUT));
+        assert_eq!(g.mark_of("乙", "没看过"), None);
+
+        // 手改成不认识的值 → 当没记录（不崩、不猜）
+        let bad = raw.replace("\"ai_in\"", "\"wat\"");
+        let parsed = GoalsFile::parse(&bad).unwrap();
+        assert_eq!(parsed.goals[0].mark_of("甲", "a-1"), None);
+    }
+
+    #[test]
+    fn AI_不覆盖用户裁决_用户加回被AI排除的记覆盖态() {
+        let (p, _nodes, ids) = seed("prio");
+        let mut gf = load_at(&p);
+        let g = gf.find_mut("g1").unwrap();
+        let id0 = &ids[0];
+        let id1 = &ids[1];
+
+        // AI 先判定加入、又判定排除某条
+        set_item_by(&mut gf, "g1", "甲", id0, true, false).unwrap();
+        assert_eq!(gf.goals[0].mark_of("甲", id0), Some(MARK_AI_IN));
+        set_item_by(&mut gf, "g1", "甲", id0, false, false).unwrap();
+        assert_eq!(gf.goals[0].mark_of("甲", id0), Some(MARK_AI_OUT));
+        assert!(!gf.goals[0].has_item("甲", id0));
+
+        // 用户亲手加回 → 记 ai_out_user_in
+        set_item_by(&mut gf, "g1", "甲", id0, true, true).unwrap();
+        assert_eq!(gf.goals[0].mark_of("甲", id0), Some(MARK_AI_OUT_USER_IN));
+        assert!(gf.goals[0].has_item("甲", id0));
+
+        // 之后 AI 再怎么判都不许改用户态（用户优先）
+        set_item_by(&mut gf, "g1", "甲", id0, false, false).unwrap();
+        set_item_by(&mut gf, "g1", "甲", id0, true, false).unwrap();
+        assert_eq!(
+            gf.goals[0].mark_of("甲", id0),
+            Some(MARK_AI_OUT_USER_IN),
+            "AI 不得覆盖用户裁决"
+        );
+
+        // 用户手动移出 → user_out
+        set_item_by(&mut gf, "g1", "甲", id0, false, true).unwrap();
+        assert_eq!(gf.goals[0].mark_of("甲", id0), Some(MARK_USER_OUT));
+        // AI 再想加回：状态不动、items 里也不该出现（AI 不覆盖用户裁决）
+        set_item_by(&mut gf, "g1", "甲", id0, true, false).unwrap();
+        assert_eq!(gf.goals[0].mark_of("甲", id0), Some(MARK_USER_OUT));
+        assert!(!gf.goals[0].has_item("甲", id0), "AI 不能把用户移出的条目再加回来");
+
+        // 另一条：用户直接加入（AI 没判过）→ user_in
+        set_item_by(&mut gf, "g1", "甲", id1, true, true).unwrap();
+        assert_eq!(gf.goals[0].mark_of("甲", id1), Some(MARK_USER_IN));
+        // AI 想撤掉用户手动加的 → 不做（用户优先）
+        set_item_by(&mut gf, "g1", "甲", id1, false, false).unwrap();
+        assert_eq!(gf.goals[0].mark_of("甲", id1), Some(MARK_USER_IN));
+        assert!(gf.goals[0].has_item("甲", id1), "AI 不能撤掉用户手动加入的条目");
+        let _ = p;
+    }
+
+    #[test]
+    fn 整节点迭代也记来源_全判过的节点不再进候选() {
+        let (p, nodes, ids) = seed("node-mark");
+        // 甲整节点由用户加进来 → 每条 user_in
+        let mut gf = load_at(&p);
+        set_node_items(&mut gf, "g1", "甲", true, &ids).unwrap();
+        for id in &ids {
+            assert_eq!(gf.goals[0].mark_of("甲", id), Some(MARK_USER_IN));
+        }
+        save_at(&p, &gf).unwrap();
+
+        // 乙（单条）被 AI 补齐 → ai_in；此时两个节点都不该出现在候选池
+        apply_additions_at(&p, &nodes, "g1", &["乙".into()]).unwrap();
+        let d = maintain_digest_at(&p, &nodes, "g1", 100).unwrap();
+        assert_eq!(d.candidate_total, 0, "已判过的节点不该再当候选：{}", d.candidates);
+        assert!(d.candidates.is_empty());
+
+        // 加一个新节点丙（未判过）→ 仍能当候选
+        let root = p.parent().unwrap();
+        node(root, "丙", &["丙一"]);
+        let d2 = maintain_digest_at(&p, &nodes, "g1", 100).unwrap();
+        assert!(d2.candidates.contains("丙"), "没看过的节点应照常候选：{}", d2.candidates);
+
+        // 整节点移出（用户）→ 每条 user_out，从 items 消失
+        let mut gf = load_at(&p);
+        set_node_items(&mut gf, "g1", "甲", false, &ids).unwrap();
+        assert!(gf.goals[0].items.get("甲").is_none());
+        for id in &ids {
+            assert_eq!(gf.goals[0].mark_of("甲", id), Some(MARK_USER_OUT));
+        }
+    }
+
+    #[test]
+    fn 待展开节点算在目标内() {
+        let (_p, _nodes, _) = seed("legacy-ingoal");
+        let mut g = Goal {
+            id: "g".into(),
+            title: "t".into(),
+            created: "2026-12-01".into(),
+            note: None,
+            items: BTreeMap::new(),
+            legacy_nodes: vec![("节点甲".into(), 2), ("旧档".into(), 1)],
+            excluded_nodes: Vec::new(),
+            excluded_items: BTreeMap::new(),
+            marks: BTreeMap::new(),
+            log: Vec::new(),
+        };
+        assert!(g.in_goal("节点甲"), "待展开节点（待展开档位 >=2）在目标内");
+        assert!(!g.in_goal("旧档"), "档位 1 旧义是「了解」= 不在");
+        g.items.insert("节点乙".into(), vec!["i1".into()]);
+        assert!(g.in_goal("节点乙"));
+        assert!(!g.in_goal("不存在"));
+    }
+
+    #[test]
+    fn 展开待展开节点时记成用户加入() {
+        let (p, nodes, _) = seed("legacy-expand-mark");
+        let mut gf = load_at(&p);
+        set_weight(&mut gf, "g1", "乙", 2).unwrap(); // 节点级加入 → legacy
+        save_at(&p, &gf).unwrap();
+        assert!(expand_legacy_at(&p, &nodes).unwrap().is_some());
+        let back = load_at(&p);
+        let g = &back.goals[0];
+        let yids = item_ids_at(&nodes, "乙").unwrap();
+        assert_eq!(g.mark_of("乙", &yids[0]), Some(MARK_USER_IN), "界面整节点加入是用户动作");
+    }
+
+    #[test]
+    fn AI_整清单复看_挑中的记判定_其余默认也记_不覆盖用户且不写日志() {
+        let (p, nodes, ids) = seed("ai-review");
+        let log_before = load_at(&p).goals[0].log.len();
+        // 用户先手动加入 id[0] → user_in
+        let mut gf = load_at(&p);
+        set_item_by(&mut gf, "g1", "甲", &ids[0], true, true).unwrap();
+        save_at(&p, &gf).unwrap();
+        // AI 复看整张清单：明确挑中 id[1]（记 ai_in）
+        let changed = record_ai_review_at(
+            &p, &nodes, "g1", "甲", &[ids[1].clone()], &[],
+        ).unwrap();
+        assert_eq!(changed, 1, "只有 id[1] 从白纸变成 ai_in；用户态不该被改");
+        let g = &load_at(&p).goals[0];
+        assert_eq!(g.mark_of("甲", &ids[0]), Some(MARK_USER_IN), "用户态永不被 AI 覆盖");
+        assert_eq!(g.mark_of("甲", &ids[1]), Some(MARK_AI_IN));
+        assert_eq!(g.log.len(), log_before + 1, "review 不另写 log（用户那次写盘之外）");
+
+        // 乙整节点都没看过：review 时不挑任何条 → 全部记 ai_out（看过并判定不要）
+        record_ai_review_at(&p, &nodes, "g1", "乙", &[], &[]).unwrap();
+        let g = &load_at(&p).goals[0];
+        let yids = item_ids_at(&nodes, "乙").unwrap();
+        assert_eq!(g.mark_of("乙", &yids[0]), Some(MARK_AI_OUT), "看完整张清单没挑中 = ai_out");
+        assert!(!g.has_item("乙", &yids[0]), "留痕不改成员");
+
+        // 再跑一次幂等：全都有记录，不该改任何东西
+        let changed2 = record_ai_review_at(&p, &nodes, "g1", "乙", &[], &[]).unwrap();
+        assert_eq!(changed2, 0);
+        let _ = p;
     }
 }

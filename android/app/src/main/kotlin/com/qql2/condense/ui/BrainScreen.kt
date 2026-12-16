@@ -1787,6 +1787,9 @@ fun BrainScreen(
                         goalTitle = goalTitle,
                         goalItemIds = activeGoal?.items?.get(sn.title)?.toSet().orEmpty(),
                         goalItemsByNode = activeGoal?.items?.mapValues { it.value.toSet() }.orEmpty(),
+                        // S254：整节点在不在目标里（含 legacy 待展开）+ 各条目的归属来源状态
+                        goalNodeInGoal = activeGoal?.inGoal(sn.title) == true,
+                        goalMarksByNode = activeGoal?.marks.orEmpty(),
                         actions = actions.copy(
                             // 改名后中心切到新名字、抽屉跟过去：旧 title 已经不存在了
                             onRenamed = { newTitle ->

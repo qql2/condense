@@ -3,6 +3,7 @@ package com.qql2.condense.chat
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.CoreOps
 import com.qql2.condense.data.GoalsFile
+import com.qql2.condense.data.markLabel
 import com.qql2.condense.data.parseGoals
 import java.io.File
 import kotlin.math.max
@@ -49,6 +50,11 @@ object AgentTools {
         "lib.list",
         "lib.search",
         "lib.node",
+        "extract.list",
+        "extract.status",
+        "extract.plan",
+        "extract.read",
+        "extract.stage",
     )
 
     /** 写工具名。每一个都只产提案，不执行。 */
@@ -70,6 +76,7 @@ object AgentTools {
         "goal.items.drop",
         "alias.set",
         "lib.copy",
+        "extract.apply",
     )
 
     /**
@@ -87,6 +94,9 @@ object AgentTools {
          */
         val candidates: ((goalId: String) -> CandidateStat?)? = null,
     )
+
+    /** 文档提取面（S255）：ReAct 会话的本地工作目录（库根）。 */
+    data class ExtractCtx(val root: File)
 
     /** 候选的三个人口：总数、其中目标建立后新摄入的、以及有没有被 limit 截断。 */
     data class CandidateStat(
@@ -163,6 +173,13 @@ object AgentTools {
 - lib.list() 有哪些知识库（当前 / 其它），各自节点数
 - lib.search(q, lib?) 在**别的库**里按标题/别名/陈述找节点（不给 lib 就搜其它全部）
 - lib.node(lib, title) 读别的库里一个节点的陈述与关系（只读）
+- extract.list() 有哪些原材料（是否已提取 + 已有 ReAct 会话的游标/暂存数）
+- extract.status(material) 看一篇材料的 ReAct 会话：计划、游标、已暂存节点/边、最近步骤
+- extract.plan(material, steps="1. 概念与边界\n2. …") 把语义步骤计划写进本机会话（断点续传带着）
+- extract.read(material, from=0, limit=4000) 读原文一片（按标题/主题自己定界，不机械切）
+- extract.stage(material, result={"nodes":[…],"edges":[…]}, readTo=4000, note="…")
+  把这一片提成的结果暂存进本机会话（按标题/边去重、逐片落盘、可断点续传）
+（最终落盘是写操作：extract.apply(material) 提案，用户确认后才写出知识节点）
 
 可以提出写操作（**不会立即执行**，要用户逐条确认）：${WRITE.joinToString(" / ")}
 - stmt.absorb(title, text, absorbs=脚注id换行分隔, question?) 把几条陈述融合成一条（旧陈述进历史，不丢内容）
@@ -184,6 +201,7 @@ object AgentTools {
 - goal.items.drop(entries="标题|e1") 把某节点的几条陈述/关系移出当前目标
 - alias.set(entries="标题|别名1、别名2" 换行分隔) 一次给一批节点补别名（一张卡确认）
 - lib.copy(lib, titles=["标题1","标题2"]) 把别的库的节点**整棵**复制过来（陈述 + 别名 + 出边）
+- extract.apply(material) 把这篇材料的 ReAct 暂存结果落盘成知识节点（一张卡确认）
 
 目标的补 / 移 / 挑怎么排步骤，**见本提示词末尾「常驻做法 · 目标管理」**——那几条是硬约束
 （尤其「一次做完不要拆卡」和「标题逐字复制」），不是建议。
@@ -217,6 +235,8 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
         goal: GoalCtx? = null,
         /** 多库面（S204）。为空 = 这一路拿不到库列表，lib.* 照实说拿不到。 */
         lib: LibCtx? = null,
+        /** 文档提取面（S255）。为空 = 这一路拿不到库目录，extract.* 照实说拿不到。 */
+        extract: ExtractCtx? = null,
     ): String? =
         when (name) {
             "graph.overview" -> overview(nodes)
@@ -253,6 +273,33 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                 args["limit"]?.toIntOrNull() ?: 12,
             )
             "lib.node" -> libNode(lib, args["lib"].orEmpty(), args["title"].orEmpty())
+            "extract.list" -> extract?.let { ExtractReact.list(it.root) }
+                ?: "拿不到库目录，暂时列不了原材料。"
+            "extract.status" -> extract?.let {
+                ExtractReact.status(it.root, args["material"].orEmpty())
+            } ?: "拿不到库目录，看不了提取会话。"
+            "extract.plan" -> extract?.let {
+                ExtractReact.plan(it.root, args["material"].orEmpty(), args["steps"].orEmpty())
+            } ?: "拿不到库目录，写不了提取计划。"
+            "extract.read" -> extract?.let { c ->
+                val material = args["material"].orEmpty()
+                ExtractReact.read(
+                    c.root,
+                    material,
+                    from = args["from"]?.trim()?.toIntOrNull(),
+                    limit = args["limit"]?.trim()?.toIntOrNull(),
+                )
+            } ?: "拿不到库目录，读不了原文。"
+            "extract.stage" -> extract?.let { c ->
+                ExtractReact.stage(
+                    c.root,
+                    args["material"].orEmpty(),
+                    result = args["result"].orEmpty(),
+                    readTo = args["readTo"]?.trim()?.toIntOrNull()
+                        ?: args["read_to"]?.trim()?.toIntOrNull(),
+                    note = args["note"],
+                )
+            } ?: "拿不到库目录，暂存不了提取结果。"
             else -> null
         }
 
@@ -478,13 +525,18 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
         sb.append("：\n")
         for (r in rows.take(60)) {
             val mark = if (cur != null && cur.hasItem(t, r.id)) "[在] " else "[不在] "
-            sb.append("- ").append(r.id).append(" · ").append(mark).append(r.label).append('\n')
+            // S254：归属来源状态一并给模型看——模型据此知道哪些是「还没判定过」的，
+            // 哪些是用户亲手定的（不许碰）、哪些是 AI 已经判过的（不重复判）。
+            val st = if (cur != null) " · ${markLabel(cur.markOf(t, r.id))}" else ""
+            sb.append("- ").append(r.id).append(" · ").append(mark).append(r.label).append(st).append('\n')
         }
         if (rows.size > 60) {
             sb.append("…还有 ").append(rows.size - 60).append(" 条没列出来（这个节点条目太多）\n")
         }
         sb.append("\n要挑几条进目标就提 goal.items.add：entries 写成「标题|id1、id2」，一行一个节点，")
         sb.append("id 逐字复制上面的（s 开头是陈述、e 开头是关系）。整节点全要就用 goal.batch。")
+        sb.append("\n只能挑状态是「还没判定过」的条目：你手动定过的、AI 已经判过的都会被拒；")
+        sb.append("其余没挑中的未判定条目会记成 AI 判定排除，下次不再重复判。")
         return sb.toString().trimEnd()
     }
 
@@ -1134,10 +1186,44 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
         knownMemory: String = "",
         /** 多库面（S204）。只有 `lib.copy` 用它。 */
         lib: LibCtx? = null,
+        /** 文档提取面（S255）。只有 `extract.apply` 用它。 */
+        extract: ExtractCtx? = null,
     ): ProposalResult {
         val byTitle = nodes.associateBy { it.title }
         fun node(t: String?) = t?.let { byTitle[it] }
         return when (name) {
+            "extract.apply" -> {
+                val c = extract ?: return ProposalResult.Bad("拿不到库目录，无法提交提取结果")
+                val material = args["material"].orEmpty().trim()
+                if (material.isEmpty()) return ProposalResult.Bad("material 为空：要提交哪篇材料？先 extract.list()")
+                val s = ExtractReactStore.load(c.root, material)
+                    ?: return ProposalResult.Bad("《$material》还没有 ReAct 会话：先 extract.read + extract.stage")
+                if (s.status == "applied") {
+                    return ProposalResult.Bad("《$material》已经提交落盘过了，不用重复提")
+                }
+                if (s.isEmpty) {
+                    return ProposalResult.Bad("《$material》会话里没有暂存节点：先把原文读完并 extract.stage")
+                }
+                ProposalResult.Ok(
+                    AgentProposal(
+                        op = name,
+                        title = material,
+                        headline = "把《$material》的 ReAct 提取结果落盘",
+                        detail = buildString {
+                            append("暂存 ").append(s.nodeCount).append(" 个节点 / ")
+                            append(s.edgeCount).append(" 条边")
+                            append("（读完 ").append(s.cursor).append("/").append(s.totalChars).append(" 字）\n")
+                            if (s.cursor < s.totalChars) {
+                                append("注意：原文还有 ").append(s.totalChars - s.cursor)
+                                append(" 字没读，没读的部分不会进库。\n")
+                            }
+                            append("确认后写入知识节点并生成提取缓存；重复概念按标题合并。")
+                        },
+                        args = args + ("material" to material),
+                        why = why,
+                    ),
+                )
+            }
             "stmt.absorb" -> {
                 val t = args["title"].orEmpty()
                 val n = node(t) ?: return ProposalResult.Bad("没有节点「$t」")
@@ -1556,6 +1642,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                 val unknownItem = mutableListOf<String>()
                 val noop = mutableListOf<String>()
                 val droppedByUser = mutableListOf<String>()
+                val alreadyJudged = mutableListOf<String>()
                 for ((t, ids) in picks) {
                     val n = node(t)
                     if (n == null) {
@@ -1572,6 +1659,13 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                         val r = rows.firstOrNull { it.id == id }
                         if (r == null) {
                             unknownItem += "$t|$id"
+                            continue
+                        }
+                        // S254：AI 只处理「未看过」（没有记录）的默认条目。
+                        // AI 判过的、用户亲手定过的都不许再动——否则反反复复进出目标。
+                        val prevMark = cur.markOf(t, id)
+                        if (prevMark != null) {
+                            alreadyJudged += "$t|$id（${markLabel(prevMark)}）"
                             continue
                         }
                         val inNow = cur.hasItem(t, id)
@@ -1595,6 +1689,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                             if (unknownItem.isNotEmpty()) append("条目 id 对不上：").append(unknownItem.joinToString("、")).append("。")
                             if (noop.isNotEmpty()) append("本来就这样：").append(noop.joinToString("、")).append("。")
                             if (droppedByUser.isNotEmpty()) append("用户移出过：").append(droppedByUser.joinToString("、")).append("。")
+                            if (alreadyJudged.isNotEmpty()) append("已判定过：").append(alreadyJudged.joinToString("、")).append("。")
                             append("先 goal.items(title) 重新读一遍条目 id，逐字复制。")
                         },
                     )
@@ -1625,6 +1720,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                                 if (unknownItem.isNotEmpty()) add("id 对不上 " + unknownItem.joinToString("、"))
                                 if (noop.isNotEmpty()) add("本来就这样 " + noop.joinToString("、"))
                                 if (droppedByUser.isNotEmpty()) add("你移出过 " + droppedByUser.joinToString("、"))
+                                if (alreadyJudged.isNotEmpty()) add("已判定过 " + alreadyJudged.joinToString("、"))
                             }
                             if (skipped.isNotEmpty()) append("\n已略过：").append(skipped.joinToString("；"))
                         },
@@ -1870,6 +1966,13 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
         "goal.batch" -> "补 ${args["titles"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点进目标"
         "goal.create" -> "新建目标「${args["title"].orEmpty()}」· ${args["titles"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点"
         "goal.items" -> "看「${args["title"].orEmpty()}」的陈述与关系"
+        "extract.list" -> "看原材料清单与 ReAct 会话进度"
+        "extract.status" -> "看《${args["material"].orEmpty()}》的提取会话"
+        "extract.plan" -> "给《${args["material"].orEmpty()}》写提取计划"
+        "extract.read" -> "读《${args["material"].orEmpty()}》原文" +
+            (args["from"]?.let { " 从 $it 字起" } ?: "")
+        "extract.stage" -> "暂存《${args["material"].orEmpty()}》这一片提取结果"
+        "extract.apply" -> "把《${args["material"].orEmpty()}》的 ReAct 提取结果落盘"
         "goal.items.add" -> "给 ${args["entries"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点加条目进目标"
         "goal.items.drop" -> "从 ${args["entries"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点移出条目"
         "alias.list" -> if (args["full"]?.let { it == "1" || it.equals("true", true) } == true) {

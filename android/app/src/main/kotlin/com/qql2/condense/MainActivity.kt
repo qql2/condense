@@ -1037,7 +1037,12 @@ private fun AppRoot(
                                         ""
                                     } else {
                                         val what = withContext(Dispatchers.IO) {
-                                            CoreOps.goalSetWeight(dir, gid, node.title, weight)
+                                            val w = CoreOps.goalSetWeight(dir, gid, node.title, weight)
+                                            // S254：整节点加入先记成待展开（legacy_nodes），
+                                            // 写完立刻展开成条目——否则 reload 回来的目标里
+                                            // 看不到刚加的节点，chip 又变回「+ 目标」（真机踩过）。
+                                            if (weight >= 2) CoreOps.goalExpandLegacy(dir)
+                                            w
                                         }
                                         reload()
                                         what
@@ -1289,26 +1294,19 @@ private fun AppRoot(
         }
     }
 
-    // 全局反馈条（S41 / M3 重构）：撤销与「再按一次退出」共用这一个 SnackbarHost。
+    // 全局反馈条（S41 / 改到顶部）：撤销与「再按一次退出」共用这一个 SnackbarHost。
     //
-    // 偏移量跟着 [Sp.navBar] 算（S74）：导航栏缩了 28dp，这里如果还写死 118，
-    // 条子就会从导航栏上方飘到半空里去。
-    //
-    // M3 规定 snackbar **不能压在底部导航上**（"should not appear in front of
-    // navigation or other important UI elements"），所以抬到导航栏上方；一次只一条，
-    // 两条共用一个 host 就不必再手写错开偏移——那是自绘时代才需要的。
-    //
-    // 冲突页再抬高一档（S253）：冲突详情底部有一条「取消 / 合并」操作条，snackbar 如果
-    // 还贴在导航栏上方，正好压住它——刚合完跳到下一份时，用户点不到「合并」。
-    // 整条操作条的高度让出来，条子悬在它上面，不挡按钮。
+    // 2026-12-16 实测（真机 RMX3357）：底部是全屏**操作最密**的一条——脑图页的
+    // 「下一个候选」主按钮、底部导航、冲突页的「取消/合并」条都贴底；提示条放底部
+    // 不是挡住主按钮就是被抬到半空。顶部只有一排目标筛选/标题，误触成本低得多。
+    // 贴顶但让出状态栏 + 一排标题/筛选胶囊的高度（56dp，M3 top app bar 同高）——
+    // 实测直接贴状态栏会压住脑图顶上的「全部 / 了解即可 / 管理」那排按钮。
     UndoHost(
         controller = undo,
         modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .navigationBarsPadding()
-            .padding(
-                bottom = Sp.navBar + 12.dp + if (showConflicts) ConflictActionBarHeight else 0.dp,
-            ),
+            .align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .padding(top = 56.dp),
     )
 
     }

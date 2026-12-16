@@ -896,6 +896,30 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 r.items_added
             ))
         }
+        "goal_ai_review" => {
+            // S254：AI 看完某节点的条目清单后落判定留痕（ai_in / ai_out），
+            // 不改成员、不写 log；用户裁决和已有记录不覆盖。见 core goals::record_ai_review_at。
+            let root = session_root(dir);
+            let goal_id = str_arg("goalId")?;
+            let title = str_arg("title")?;
+            let arr = |k: &str| -> Vec<String> {
+                a.get(k)
+                    .and_then(|v| v.as_arr())
+                    .map(|xs| xs.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default()
+            };
+            let add = arr("add");
+            let drop = arr("drop");
+            let n = condense::goals::record_ai_review_at(
+                &root.join("goals.json"),
+                &root.join("nodes"),
+                &goal_id,
+                &title,
+                &add,
+                &drop,
+            )?;
+            Ok(format!("{{\"ok\":true,\"marked\":{n}}}"))
+        }
         "goal_save" => {
             // 保存目标（AI 起草你认可 / 手动建都走这里）。
             // 逻辑在 core（goals::save_goal_at）：校验、排序、新建即激活、日志文案都只有一处，
@@ -956,6 +980,7 @@ pub fn op(dir: &str, name: &str, args: &str) -> Result<String, String> {
                 legacy_nodes: Vec::new(),
                 excluded_nodes: Vec::new(),
                 excluded_items: std::collections::BTreeMap::new(),
+                marks: std::collections::BTreeMap::new(),
                 log: vec![condense::goals::stamp_log("手机端新建")],
             });
             let content = gf.to_json();

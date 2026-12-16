@@ -267,6 +267,8 @@ object AgentRunner {
         val steps = mutableListOf<AgentStep>()
         val pendings = mutableListOf<AgentPending>()
         val seenProposals = HashSet<String>()
+        // S255：文档提取面（ReAct 会话工具）读的是当前库根目录的 raw/out/nodes
+        val extractCtx = AgentTools.ExtractCtx(req.libraryRoot)
         // S238：这一轮的图快照。批量补别名会边写边刷新它——否则 alias.list 读的还是开工前
         // 那份，刚补过的 60 个永远留在缺口里，模型会对着同一批原地打转。
         var nodesNow = req.nodes
@@ -383,7 +385,7 @@ object AgentRunner {
                         // 工具调用放到 IO：`goal.candidates` 要扫 nodes/，lib.* 要解析别的库，
                         // 都是在主线程上会卡住界面的活。只读工具没有 UI 状态，挪走是安全的。
                         val read = withContext(Dispatchers.IO) {
-                            AgentTools.runRead(call.name, call.args, nodesNow, goalCtx, libCtx)
+                            AgentTools.runRead(call.name, call.args, nodesNow, goalCtx, libCtx, extractCtx)
                         }
                         if (read != null) {
                             val callKey = call.name + "\u0000" + call.args.entries
@@ -405,7 +407,7 @@ object AgentRunner {
                             when (
                                 val pr = AgentTools.proposal(
                                     call.name, call.args, call.why, nodesNow, goalCtx, knownMemory,
-                                    libCtx,
+                                    libCtx, extractCtx,
                                 )
                             ) {
                                 is AgentTools.ProposalResult.Ok -> {

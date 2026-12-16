@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
@@ -102,6 +103,7 @@ import com.qql2.condense.data.SpeakResult
 import com.qql2.condense.data.RenameOutcome
 import com.qql2.condense.data.ReplaceOutcome
 import com.qql2.condense.data.SourceKind
+import com.qql2.condense.data.markLabel
 import com.qql2.condense.haptic.Haptics
 import com.qql2.condense.sheet.SheetHeights
 import com.qql2.condense.sheet.SheetMath
@@ -249,6 +251,13 @@ fun NodeSheet(
      * 拿当前节点那一份去查会永远查不到。
      */
     goalItemsByNode: Map<String, Set<String>> = emptyMap(),
+    /** 整个节点是否已在目标里（S254：含待展开的 legacy 节点，不能只看条目集合） */
+    goalNodeInGoal: Boolean = false,
+    /**
+     * 每个节点条目的**归属来源状态**（S254：节点 → 条目 id → 状态字符串）。
+     * 缺记录 = 未看过；UI 在长按「更多信息」里显示 [markLabel]。
+     */
+    goalMarksByNode: Map<String, Map<String, String>> = emptyMap(),
     /** 关系列表里「跳到那个节点」：脑图中心切过去，抽屉收起让出画面。 */
     onJumpToNode: (String) -> Unit = {},
     /**
@@ -713,6 +722,7 @@ fun NodeSheet(
                     GoalNodeChip(
                         marked = goalIdsNow.size,
                         total = node.statements.size + node.edges.size,
+                        inGoalNode = goalNodeInGoal || goalIdsNow.isNotEmpty(),
                         onPick = { inGoal ->
                             scope.launch {
                                 runCatching { actions.setGoalWeight(node, if (inGoal) 2 else 0) }
@@ -809,6 +819,7 @@ fun NodeSheet(
                     pager = pager,
                     goalItemIds = goalIdsNow,
                     goalItemsByNode = goalItemsByNode,
+                    goalMarksByNode = goalMarksByNode,
                     goalOverride = goalOverride,
                     onOptimisticGoal = { id, v -> goalOverride = goalOverride + (id to v) },
                     onJumpToNode = onJumpToNode,
@@ -1195,6 +1206,8 @@ private fun DetailBody(
     goalId: String? = null,
     goalItemIds: Set<String> = emptySet(),
     goalItemsByNode: Map<String, Set<String>> = emptyMap(),
+    /** S254：节点 → 条目 id → 归属来源状态（长按「更多信息」显示） */
+    goalMarksByNode: Map<String, Map<String, String>> = emptyMap(),
     /** 本地先行覆盖（key = 节点标题\u0000条目 id），入边要按 owner 查（S191） */
     goalOverride: Map<String, Boolean> = emptyMap(),
     /** 本地先行：点 chip 时先翻 UI，再写盘（S189） */
@@ -1247,6 +1260,7 @@ private fun DetailBody(
                     onJumpToNode = onJumpToNode,
                     mentions = mentions,
                     goalId = goalId, goalItemIds = goalItemIds,
+                    goalMarks = goalMarksByNode[node.title].orEmpty(),
                     onToggleItem = onToggleItem, onOptimisticGoal = onOptimisticGoal,
                 )
                 1 -> EdgeList(
@@ -1254,6 +1268,7 @@ private fun DetailBody(
                     mentions = mentions,
                     goalId = goalId, goalItemIds = goalItemIds,
                     goalItemsByNode = goalItemsByNode,
+                    goalMarksByNode = goalMarksByNode,
                     goalOverride = goalOverride,
                     onToggleItem = onToggleItem, onOptimisticGoal = onOptimisticGoal,
                 )
@@ -1282,6 +1297,8 @@ private fun StatementList(
     goalId: String? = null,
     /** 这个节点里在目标中的条目 id */
     goalItemIds: Set<String> = emptySet(),
+    /** S254：这个节点条目的归属来源状态（条目 id → 状态；缺记录 = 未看过） */
+    goalMarks: Map<String, String> = emptyMap(),
     /** (条目 id, 是否进目标) → 内核给的人话 */
     onToggleItem: (suspend (String, Boolean) -> String)? = null,
     /** 本地先行：点 chip 时先翻 UI，再写盘（S189） */
@@ -1361,6 +1378,16 @@ private fun StatementList(
             // 篮子在别的页面也会变（Agent 里点「移除」），存状态就会两边不一致
             val selfQuote = Quotes.statement(node, st, i)
             val quoted = QuoteBasket.has(selfQuote)
+            // S254 样式区分：在目标里的条目铺 secondaryContainer 容器色（M3 tonal 层级），
+            // 目标外用透明（页面本色）。不只靠一行字说明——扫一眼整列就能看出哪些在目标内。
+            val inGoalRow = st.footnoteId in goalItemIds
+            Surface(
+                color = if (inGoalRow) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                shape = Rd.inner,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1377,7 +1404,7 @@ private fun StatementList(
                             msg = null
                         },
                     )
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -1403,6 +1430,16 @@ private fun StatementList(
                             isError = false
                             msg = "已取消引用"
                         })
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    // 在目标内：M3 标准勾图标 + 容器色，与目标外一眼分得开
+                    if (inGoalRow) {
+                        Icon(
+                            Icons.Default.CheckCircle,
+                            contentDescription = "在目标内",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(
@@ -1541,6 +1578,7 @@ private fun StatementList(
                     }
                 }
             }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
         }
         val m = msg
@@ -1581,6 +1619,13 @@ private fun StatementList(
                     isError = false
                     msg = "已复制这句陈述"
                 },
+                // S254：「更多信息」里显示这条陈述对当前目标的归属来源状态
+                extra = {
+                    MarkStateRow(
+                        mark = goalMarks[qid],
+                        inGoal = qid in goalItemIds,
+                    )
+                },
             )
         }
     }
@@ -1598,6 +1643,34 @@ private fun StatementList(
             )
         }
     }
+}
+
+/**
+ * S254：长按「更多信息」里的**目标归属来源状态**。
+ *
+ * 状态五档（含缺省「还没判定过」）全部由 [markLabel] 转一句人话：
+ * AI 没判过/用户没动过、AI 判加入、AI 判排除、AI 排过但用户手动加回、用户手动加入/移出。
+ * 用户看到的不只是「在不在」，还有「这条是谁定下来的」——以后 AI 补目标时也照这个去重。
+ */
+@Composable
+private fun MarkStateRow(mark: String?, inGoal: Boolean) {
+    ListItem(
+        headlineContent = {
+            Text(
+                "目标归属 · ${if (inGoal) "在目标内" else "在目标外"}",
+                style = Ty.caption(),
+            )
+        },
+        supportingContent = {
+            Text(
+                markLabel(mark),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.padding(horizontal = 8.dp),
+    )
 }
 
 @Composable
@@ -1639,6 +1712,8 @@ private fun EdgeList(
     goalId: String? = null,
     goalItemIds: Set<String> = emptySet(),
     goalItemsByNode: Map<String, Set<String>> = emptyMap(),
+    /** S254：各节点条目的归属来源状态（长按「更多信息」显示） */
+    goalMarksByNode: Map<String, Map<String, String>> = emptyMap(),
     goalOverride: Map<String, Boolean> = emptyMap(),
     onToggleItem: (suspend (String, Boolean) -> String)? = null,
     onOptimisticGoal: (String, Boolean) -> Unit = { _, _ -> },
@@ -1733,6 +1808,24 @@ private fun EdgeList(
                     isError = false
                     msg = "已复制这条关系"
                 },
+                // S254：「更多信息」里显示这条关系对当前目标的归属来源状态
+                extra = {
+                    val rid = r.noteId
+                    if (rid != null) {
+                        val ot = r.ownerTitle.ifEmpty { node.title }
+                        val gk = "$ot\u0000$rid"
+                        val inG = goalId != null && (
+                            goalOverride[gk] ?: (
+                                rid in goalItemsByNode[ot].orEmpty() ||
+                                    (ot == node.title && rid in goalItemIds)
+                                )
+                            )
+                        MarkStateRow(
+                            mark = goalMarksByNode[ot]?.get(rid),
+                            inGoal = inG,
+                        )
+                    }
+                },
             )
         }
     }
@@ -1773,6 +1866,28 @@ private fun EdgeList(
                     // 入边没有本地 noteId → 造不出引用（Quotes.edge 返回 null），只保留复制
                     val selfQuote = Quotes.edge(node, r)
                     val quoted = selfQuote != null && QuoteBasket.has(selfQuote)
+                    // S254：这条关系在不在目标里 + 归属来源状态。
+                    // 入边按 owner 算（边写在对面节点里）；出边也查 owner 的集合，
+                    // 同时兼容当前节点的乐观覆盖（goalItemIds）。旧实现只在展开后才算，
+                    // 且入边没查 goalOverride 之外的状态 → 按钮经常卡在「加入这次目标」。
+                    val rid = r.noteId
+                    val bossTitle = owner.title
+                    val goalKey = if (rid != null) "$bossTitle\u0000$rid" else null
+                    val inGoalRow = goalId != null && rid != null && (
+                        goalOverride[goalKey] ?: (
+                            rid in goalItemsByNode[bossTitle].orEmpty() ||
+                                (bossTitle == node.title && rid in goalItemIds)
+                            )
+                        )
+                    val markState = if (rid != null) goalMarksByNode[bossTitle]?.get(rid) else null
+                    Surface(
+                        color = if (inGoalRow) MaterialTheme.colorScheme.secondaryContainer
+                        else Color.Transparent,
+                        shape = Rd.inner,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -1791,7 +1906,7 @@ private fun EdgeList(
                             msg = null
                         },
                     )
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
                     ) {
                         Row(verticalAlignment = Alignment.Top) {
                             // 关系类型色：与脑图那条连线、图例、复习卡同一个值。
@@ -1828,6 +1943,16 @@ private fun EdgeList(
                                             contentDescription = "入边：对方指向这里",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    // 在目标内：M3 标准勾图标 + 行容器色
+                                    if (inGoalRow) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = "在目标内",
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                 }
@@ -1915,25 +2040,24 @@ private fun EdgeList(
                                     if (goalId != null && r.noteId != null) {
                                         val id = r.noteId
                                         val boss = owner.title
-                                        val key = "$boss\u0000$id"
-                                        val inGoal = goalOverride[key]
-                                            ?: (id in goalItemsByNode[boss].orEmpty())
+                                        // S254：inGoalRow / goalKey 在行头已经统一算好（含乐观覆盖），
+                                        // 展开后的按钮与行样式读同一份，避免「样式在目标内、按钮说加入」。
                                         TextButton(
                                             onClick = {
-                                                val next = !inGoal
-                                                onOptimisticGoal(key, next)
+                                                val next = !inGoalRow
+                                                onOptimisticGoal(goalKey!!, next)
                                                 scope.launch {
                                                     runCatching { actions.setGoalItem(owner, id, next) }
                                                         .onSuccess { msg = it; isError = false }
                                                         .onFailure {
-                                                            onOptimisticGoal(key, !next)
+                                                            onOptimisticGoal(goalKey, !next)
                                                             msg = "改目标归属失败：${it.message}"; isError = true
                                                         }
                                                 }
                                             },
                                         ) {
                                             Text(
-                                                if (inGoal) "移出这次目标" else "加入这次目标",
+                                                if (inGoalRow) "移出这次目标" else "加入这次目标",
                                                 style = MaterialTheme.typography.labelMedium,
                                             )
                                         }
@@ -1999,6 +2123,7 @@ private fun EdgeList(
                                 )
                             }
                         }
+                    }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 }
@@ -2258,20 +2383,29 @@ private fun unusedHeightsGuard(h: SheetHeights) = h.peek
 private fun GoalNodeChip(
     marked: Int,
     total: Int,
+    /** S254：整个节点在不在目标里（含待展开 legacy——这时 items 可能是空的） */
+    inGoalNode: Boolean = false,
     onPick: (Boolean) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    // 待展开的 legacy 节点：inGoalNode=true 但 marked=0。老实现只看 marked==0 就显示
+    // 「+ 目标」且点了只能加——用户根本找不到「移出目标」入口（真机反馈的「一直是加目标按钮」）。
+    val anyIn = inGoalNode || marked > 0
     Box {
         SuggestionChip(
-            onClick = { if (marked == 0) onPick(true) else open = true },
+            onClick = { if (!anyIn) onPick(true) else open = true },
             label = {
                 Text(
-                    if (marked == 0) "目标" else "$marked / $total 条",
+                    when {
+                        !anyIn -> "目标"
+                        marked == 0 -> "在目标"
+                        else -> "$marked / $total 条"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                 )
             },
             icon = {
-                if (marked == 0) {
+                if (!anyIn) {
                     Icon(
                         Icons.Default.Add,
                         contentDescription = null,
@@ -2281,9 +2415,9 @@ private fun GoalNodeChip(
             },
             shape = Rd.pill,
             colors = SuggestionChipDefaults.suggestionChipColors(
-                containerColor = if (marked == 0) MaterialTheme.colorScheme.surfaceVariant
+                containerColor = if (!anyIn) MaterialTheme.colorScheme.surfaceVariant
                 else MaterialTheme.colorScheme.primaryContainer,
-                labelColor = if (marked == 0) MaterialTheme.colorScheme.primary
+                labelColor = if (!anyIn) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onPrimaryContainer,
             ),
         )
@@ -2292,7 +2426,8 @@ private fun GoalNodeChip(
                 enabled = false,
                 text = {
                     Text(
-                        "已进目标 $marked / $total 条",
+                        if (marked == 0 && inGoalNode) "整个节点在目标里（条目待展开）"
+                        else "已进目标 $marked / $total 条",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

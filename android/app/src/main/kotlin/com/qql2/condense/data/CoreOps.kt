@@ -729,6 +729,30 @@ object CoreOps {
     }
 
     /**
+     * S254：AI 看完某节点条目清单后的**判定留痕**。
+     *
+     * 只改 marks，不增删 items、不写 log；add 记 ai_in，drop 记 ai_out，
+     * 其余未判定条目按当前位置记 ai_in / ai_out（看完整张清单没挑中 = 判定不要）。
+     * 用户手动定过的（user_in / user_out / ai_out_user_in）和已有记录不覆盖。
+     */
+    fun goalAiReview(
+        dir: File,
+        goalId: String,
+        title: String,
+        add: List<String> = emptyList(),
+        drop: List<String> = emptyList(),
+    ): Int {
+        val addArr = add.joinToString(",") { "\"${esc(it)}\"" }
+        val dropArr = drop.joinToString(",") { "\"${esc(it)}\"" }
+        val args = "{\"goalId\":\"${esc(goalId)}\",\"title\":\"${esc(title)}\"," +
+            "\"add\":[$addArr],\"drop\":[$dropArr]}"
+        val raw = call(dir, "goal_ai_review", args, "记目标判定")
+        @Serializable
+        data class R(val ok: Boolean = false, val marked: Int = 0)
+        return decode<R>(raw, "记目标判定").marked
+    }
+
+    /**
      * 旧目标（节点档）→ 条目档（S75）。幂等；没做事返回 null。
      *
      * 幂等意味着它可以挂在每次启动上：第一次把 N 个节点展开成 M 条，之后每次都是空转。

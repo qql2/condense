@@ -21,6 +21,25 @@ import kotlinx.serialization.json.jsonPrimitive
  * 「字段少一个就整份解析失败」：goal 文件是手写过的，容错比严格重要
  * （读不出来只是没目标，不该让整个知识库打不开）。
  */
+// S254：条目归属来源状态（与内核 goals.rs 的 MARK_* 常量逐字一致）。
+const val MARK_AI_IN = "ai_in"
+const val MARK_AI_OUT = "ai_out"
+const val MARK_AI_OUT_USER_IN = "ai_out_user_in"
+const val MARK_USER_IN = "user_in"
+const val MARK_USER_OUT = "user_out"
+val MARK_STATES = setOf(MARK_AI_IN, MARK_AI_OUT, MARK_AI_OUT_USER_IN, MARK_USER_IN, MARK_USER_OUT)
+
+/** 状态 → 给人看的一句话（UI「更多信息」/ 抽屉里的归属说明共用这一份）。 */
+fun markLabel(state: String?): String = when (state) {
+    null, "" -> "还没判定过"
+    MARK_AI_IN -> "AI 判定加入"
+    MARK_AI_OUT -> "AI 判定排除"
+    MARK_AI_OUT_USER_IN -> "AI 排除过 · 你手动加回"
+    MARK_USER_IN -> "你手动加入"
+    MARK_USER_OUT -> "你手动移出"
+    else -> state
+}
+
 data class Goal(
     val id: String,
     val title: String,
@@ -41,6 +60,13 @@ data class Goal(
     val excludedNodes: List<String> = emptyList(),
     /** 用户逐条移出过的条目（节点 → 条目 id）。AI 挑剩的不算，只有用户点的才进 */
     val excludedItems: Map<String, List<String>> = emptyMap(),
+    /**
+     * S254：条目归属来源状态（节点 → 条目 id → 状态字符串）。
+     *
+     * 缺省（没有键）= 未看过：AI 没判定过，用户也没决定过。
+     * 其余值见 [MARK_AI_IN] 等；UI 在「更多信息」里直接显示，AI 只处理没记录的白纸条目。
+     */
+    val marks: Map<String, Map<String, String>> = emptyMap(),
 ) {
     /**
      * 节点级视图：这个节点在不在目标里。
@@ -48,15 +74,26 @@ data class Goal(
      * 三档降成二分之后这里只剩「在/不在」，但保留成 Map 是为了让脑图那边
      * （按标题查一次就知道要不要淡出）的代码不用改形状。
      */
-    val nodes: Map<String, Int> =
-        // 没迁移的旧目标还要靠节点档显示（否则设置页会显示「0 个节点」）
-        if (items.isNotEmpty()) items.filterValues { it.isNotEmpty() }.mapValues { 2 }
-        else legacyNodes
+    val nodes: Map<String, Int> = run {
+        // S254：**两段可以同时存在**（核心 S197 起：界面「+ 目标」只给节点级信息 →
+        // 先记 legacy_nodes 待展开）。老实现「有 items 就只认 items」会把刚点完加入的
+        // 节点整个抹掉——抽屉里的 chip 又变回「+ 目标」，脑图淡出/候选池也不认它。
+        // 现在取并集：items 里有的算在；legacy 档原样保留（档位 <2 的仍只是旧数据，
+        // 供设置页/旧文件显示，inGoal 才按 ≥2 判断）。
+        val out = LinkedHashMap<String, Int>()
+        legacyNodes.forEach { (node, w) -> out[node] = w }
+        items.filterValues { it.isNotEmpty() }.keys.forEach { out[it] = 2 }
+        out
+    }
 
     /** 还没迁移的旧目标：编辑条目之前必须先跑一次 goals_expand */
     val isLegacy: Boolean get() = items.isEmpty() && legacyNodes.isNotEmpty()
 
-    fun inGoal(node: String): Boolean = items[node]?.isNotEmpty() == true
+    fun inGoal(node: String): Boolean =
+        items[node]?.isNotEmpty() == true || (legacyNodes[node] ?: 0) >= 2
+
+    /** S254：这条陈述/关系的归属来源状态；null = 未看过（AI 没判过、用户没操作过）。 */
+    fun markOf(node: String, item: String): String? = marks[node]?.get(item)
 
     fun hasItem(node: String, item: String): Boolean = items[node]?.contains(item) == true
 
@@ -138,16 +175,31 @@ fun parseGoals(json: String): GoalsFile {
                 if (ids.isEmpty()) null else node to ids.distinct()
             }?.toMap() ?: emptyMap()
         }.getOrDefault(emptyMap())
+        // S254：legacy 不再因为 items 非空就丢（核心 S197 起两段可同时存在）。
+        // 同一个标题以 items 为准（去重），其余待展开标题保留。
+        val legacyPending = legacy.filterKeys { it !in items }
+        val marks = runCatching {
+            o["marks"]?.jsonObject?.mapNotNull { (node, v) ->
+                val m = runCatching {
+                    v.jsonObject.mapNotNull { (item, st) ->
+                        val s = runCatching { st.jsonPrimitive.content }.getOrNull()
+                        if (s != null && s in MARK_STATES) item to s else null
+                    }.toMap()
+                }.getOrNull().orEmpty()
+                if (m.isEmpty()) null else node to m
+            }?.toMap() ?: emptyMap()
+        }.getOrDefault(emptyMap())
         Goal(
             id = id,
             title = title,
             created = o.strOrNull("created").orEmpty(),
             note = o.strOrNull("note"),
             items = items,
-            legacyNodes = if (items.isEmpty()) legacy else emptyMap(),
+            legacyNodes = legacyPending,
             logCount = runCatching { o["log"]?.jsonArray?.size ?: 0 }.getOrDefault(0),
             excludedNodes = excludedNodes,
             excludedItems = excludedItems,
+            marks = marks,
         )
     }
     // active 指向一个不存在的目标时按「没有激活目标」处理（不崩、不猜）

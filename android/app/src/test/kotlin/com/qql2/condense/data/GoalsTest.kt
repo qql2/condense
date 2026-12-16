@@ -149,4 +149,50 @@ class GoalsTest {
         assertTrue(bad.excludedNodes.isEmpty() && bad.excludedItems.isEmpty())
         assertEquals(1, bad.itemTotal)
     }
+
+    @Test
+    fun `S254_legacy 与 items 并存时不丢待展开节点`() {
+        // 内核 S197 起：整节点「+ 目标」会先记 legacy_nodes 等下次启动展开。
+        // 老解析「有 items 就只认 items」会把刚加进来的整节点抹掉 → chip 又变回「+ 目标」。
+        val g = parseGoals(
+            """
+            {"goals":[{"id":"g1","title":"T","created":"","items":{"甲":["甲-乙一"]},
+            "nodes":{"甲":3,"乙":3,"丙":1},"log":[]}],"active":"g1"}
+            """.trimIndent(),
+        ).activeGoal!!
+        assertTrue(g.inGoal("甲"))
+        assertTrue("待展开节点也算在目标里", g.inGoal("乙"))
+        assertFalse("档位 1 不算在", g.inGoal("丙"))
+        assertEquals(setOf("甲", "乙", "丙"), g.nodes.keys)
+        assertEquals(setOf("乙", "丙"), g.legacyNodes.keys)
+    }
+
+    @Test
+    fun `S254_marks 解析与标签_只认已知状态`() {
+        val g = parseGoals(
+            """
+            {"goals":[{"id":"g1","title":"T","created":"","items":{"甲":["甲-乙一"]},
+            "marks":{"甲":{"甲-乙一":"user_in","甲-乙二":"ai_out","甲-乙三":"乱写的"}},"log":[]}],"active":"g1"}
+            """.trimIndent(),
+        ).activeGoal!!
+        assertEquals(MARK_USER_IN, g.markOf("甲", "甲-乙一"))
+        assertEquals(MARK_AI_OUT, g.markOf("甲", "甲-乙二"))
+        assertNull("未知状态当没记录", g.markOf("甲", "甲-乙三"))
+        assertNull("没出现过的条目 = 未看过", g.markOf("甲", "甲-乙四"))
+        assertNull(g.markOf("没有的节点", "x"))
+        assertEquals("你手动加入", markLabel(g.markOf("甲", "甲-乙一")))
+        assertEquals("还没判定过", markLabel(null))
+        assertEquals("AI 排除过 · 你手动加回", markLabel(MARK_AI_OUT_USER_IN))
+    }
+
+    @Test
+    fun `S254_marks 缺字段与坏值容错`() {
+        val none = parseGoals("""{"goals":[{"id":"a","title":"T","items":{}}],"active":"a"}""").activeGoal!!
+        assertTrue(none.marks.isEmpty())
+        val bad = parseGoals(
+            """{"goals":[{"id":"a","title":"T","items":{},
+            "marks":{"甲":{"ok":"ai_in","bad":"nope"},"乙":"不是对象"}}],"active":"a"}""",
+        ).activeGoal!!
+        assertEquals(mapOf("甲" to mapOf("ok" to MARK_AI_IN)), bad.marks)
+    }
 }
