@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
@@ -56,6 +55,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
@@ -85,6 +85,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +113,20 @@ import com.qql2.condense.sheet.Snap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+/**
+ * S261：陈述/关系行「不在当前目标里」的淡化程度。
+ *
+ * M3 的弱化内容口径（disabled content 0.38）：整行一起淡，不换色相、不删内容——
+ * 目标外的条目仍能读、能点、能引用，只是视觉权重退一格。
+ * 目标内一律保持普通行（不铺容器底色、不加圆角、不加勾），不再用「高亮目标内」
+ * 去和「目标外透明」对照；那一套让本来普通的一行显得又圆又重。
+ */
+internal const val GOAL_OUT_ROW_ALPHA = 0.38f
+
+/** S261：行透明度 = 选了目标且该条不在目标里才淡；没选目标时所有行一视同仁。 */
+internal fun goalRowAlpha(hasGoal: Boolean, inGoal: Boolean): Float =
+    if (hasGoal && !inGoal) GOAL_OUT_ROW_ALPHA else 1f
 
 private val KIND_LABEL = mapOf(
     SourceKind.AI_WRITTEN to "AI 新加",
@@ -1378,19 +1394,19 @@ private fun StatementList(
             // 篮子在别的页面也会变（Agent 里点「移除」），存状态就会两边不一致
             val selfQuote = Quotes.statement(node, st, i)
             val quoted = QuoteBasket.has(selfQuote)
-            // S254 样式区分：在目标里的条目铺 secondaryContainer 容器色（M3 tonal 层级），
-            // 目标外用透明（页面本色）。不只靠一行字说明——扫一眼整列就能看出哪些在目标内。
-            val inGoalRow = st.footnoteId in goalItemIds
-            Surface(
-                color = if (inGoalRow) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                shape = Rd.inner,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
+            // S261：陈述行不再铺 secondaryContainer 圆角容器、不再加 CheckCircle——
+            // 那些是 S254 给「目标内」的强调，会让普通行看起来又圆又重，且和目标外
+            // 的对比只靠一层浅底色。现在所有行都是普通行；选了目标时，只把不在
+            // 当前目标里的行整行淡化（M3 0.38），「在不在目标内」仍由读屏语义说明。
+            val hasGoal = goalId != null
+            val inGoalRow = hasGoal && st.footnoteId in goalItemIds
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .alpha(goalRowAlpha(hasGoal, inGoalRow))
+                    .semantics {
+                        if (hasGoal) stateDescription = if (inGoalRow) "在目标内" else "不在当前目标"
+                    }
                     // 长按：**开抽屉**（引用给 AI / 复制原文），不是直接复制（S128）。
                     // 直接复制会把「引用」挤掉，而复制本来就是次要动作。
                     .combinedClickable(
@@ -1404,7 +1420,7 @@ private fun StatementList(
                             msg = null
                         },
                     )
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -1430,16 +1446,6 @@ private fun StatementList(
                             isError = false
                             msg = "已取消引用"
                         })
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    // 在目标内：M3 标准勾图标 + 容器色，与目标外一眼分得开
-                    if (inGoalRow) {
-                        Icon(
-                            Icons.Default.CheckCircle,
-                            contentDescription = "在目标内",
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(16.dp),
-                        )
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(
@@ -1586,7 +1592,6 @@ private fun StatementList(
                         )
                     }
                 }
-            }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
         }
@@ -1889,17 +1894,17 @@ private fun EdgeList(
                             )
                         )
                     val markState = if (rid != null) goalMarksByNode[bossTitle]?.get(rid) else null
-                    Surface(
-                        color = if (inGoalRow) MaterialTheme.colorScheme.secondaryContainer
-                        else Color.Transparent,
-                        shape = Rd.inner,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
+                    // S261：关系行与陈述行同一套——普通行，不铺圆角容器；不在当前
+                    // 目标里的整行淡化（M3 0.38），读屏语义说明在不在目标内。
                     Column(
                         Modifier
                             .fillMaxWidth()
+                            .alpha(goalRowAlpha(goalId != null, inGoalRow))
+                            .semantics {
+                                if (goalId != null) {
+                                    stateDescription = if (inGoalRow) "在目标内" else "不在当前目标"
+                                }
+                            }
                     // 所有关系都能展开：入边也要能跳到对面那个节点。
                     // **点这一下只展开，不跳转** —— 用户明确要「有个确认的过程」，
                     // 一碰就飞走会把「想看看说明」变成「不知去哪了」。
@@ -1915,7 +1920,7 @@ private fun EdgeList(
                             msg = null
                         },
                     )
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
                     ) {
                         Row(verticalAlignment = Alignment.Top) {
                             // 关系类型色：与脑图那条连线、图例、复习卡同一个值。
@@ -1952,16 +1957,6 @@ private fun EdgeList(
                                             contentDescription = "入边：对方指向这里",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                    // 在目标内：M3 标准勾图标 + 行容器色
-                                    if (inGoalRow) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Icon(
-                                            Icons.Default.CheckCircle,
-                                            contentDescription = "在目标内",
-                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                 }
@@ -2144,7 +2139,6 @@ private fun EdgeList(
                                 )
                             }
                         }
-                    }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 }
