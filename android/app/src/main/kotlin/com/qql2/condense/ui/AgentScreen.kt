@@ -190,12 +190,11 @@ fun AgentScreen(
     val stream = AgentChat.stream
     var err by AgentChat.err
     /**
-     * 输入框左下角的快捷操作面板（Skill 一排 + 「先出方案」）是不是展开（S259）。
+     * 输入框左下角 ＋ 的快捷操作浮层是不是开着（S259 折进 ＋；S260 改弹出浮层）。
      *
-     * 默认收起：底部只留一颗 ＋ 按钮，点一下把 Skill 和先出方案折出来，再点收起。
-     * 理由（用户 2026-12-17）：「把 Skill 和其它快捷操作都折进一颗加号按钮」——
-     * 输入框底部只该有「加号」和「发送」两颗，不再平铺 Skill / 先出方案占一行。
-     * 发出任意一条消息后自动收起（见下面的 LaunchedEffect），不把展开态带进下一轮。
+     * 默认关：底部只有一颗 ＋（左）与发送（右）。点 ＋ 在**输入框上方**弹出圆角菜单卡
+     * （Skill 列表 + 先出方案，参照 ChatGPT 的 ＋ 菜单），不顶高输入框、不推消息区；
+     * 选一项切换并收起，点外部 / 返回键也收起。发出任意一条消息后同样自动收起。
      */
     var railOpen by remember { mutableStateOf(false) }
     var showMemory by remember { mutableStateOf(false) }
@@ -446,12 +445,10 @@ fun AgentScreen(
         }
     }
 
-    // 发出一条就把快捷操作面板收起来（S220；S259 默认就是收起的，这里管的是展开态）。
+    // 发出一条就把快捷操作浮层收起来（S220；S260 改成弹出层后同样成立）。
     //
     // 用 turns.size 当钥匙：每发出一条（或被别人塞进一条）就收一次。
-    // 这样「点 ＋ → 选了一个 Skill → 发送」之后它会自己收回去，
-    // 不用再补一次「发送后收起」的调用；而用户在对话中途点开的那次仍然摊着，
-    // 直到他真的把这句话发出去——那时这一排已经过期了（Skill 已在发送瞬间快照）。
+    // 避免「开着菜单直接长按发送 / 语音输入」把浮层带进下一轮（Skill 已在发送瞬间快照）。
     LaunchedEffect(turns.size) {
         if (turns.isNotEmpty()) railOpen = false
     }
@@ -971,71 +968,60 @@ fun AgentScreen(
             // 把停止键并进文字那一行（inlineStop），输入区从「文字行 + 动作行」收成「一行 + 一颗键」。
             // 参考产品在生成中都是这个形态：一次只有一件事在发生。
             val leadingSlot: @Composable () -> Unit = {
-                // S259：Skill 与「先出方案」全部折进这一颗 ＋（参考 ChatGPT 输入框左下角）：
-                // 收起时底部只剩「＋ … 发送」，画面里不再平铺两枚快捷开关。
-                // 展开时 ＋ 变成 ×（主色实底），上面 header 里出现 Skill 一排与先出方案。
-                // 先出方案开着时即使收起也用主色提醒「有个快捷开关正在生效」。
+                // S259：Skill 与「先出方案」全部折进这一颗 ＋（参考 ChatGPT 输入框左下角）。
+                // S260：点 ＋ 不再原地展开 header，而是在输入框上方弹出浮层菜单（QuickActionMenu），
+                // 输入框高度与消息区位置保持不动；先出方案开着时 ＋ 用主色提示有开关生效。
                 IconPill(
-                    icon = if (railOpen) Icons.Default.Close else Icons.Default.Add,
-                    contentDescription = if (railOpen) "收起快捷操作" else "快捷操作",
+                    icon = Icons.Default.Add,
+                    contentDescription = "快捷操作",
                     onClick = { railOpen = !railOpen },
                     tone = if (railOpen || planFirst) PillTone.PRIMARY else PillTone.NORMAL,
                 )
             }
-            ChatComposer(
-                value = draft,
-                onValueChange = { draft = it },
-                onSend = {
-                    val t = draft.trim()
-                    draft = ""
-                    actionsFor = null
-                    run(t)
-                },
-                busy = busy,
-                placeholder = "问它一件事，或让它改图…",
-                header = {
-                    // 引用条（S128）：它和「这句话指的是什么」是同一个动作的两半。
-                    // 现在是一排可换行的小 chip（点一枚即移除），不再一行一条占三行。
-                    QuoteTray(
-                        items = QuoteBasket.items,
-                        onRemove = { q -> QuoteBasket.remove(q.key) },
+            // Popup 的锚点 = 整个输入框容器：菜单底边贴在输入框上沿之上 8dp，
+            // 左缘与输入框对齐；不参与布局，所以输入框和消息区不会被顶动。
+            Box(Modifier.fillMaxWidth()) {
+                ChatComposer(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    onSend = {
+                        val t = draft.trim()
+                        draft = ""
+                        actionsFor = null
+                        run(t)
+                    },
+                    busy = busy,
+                    placeholder = "问它一件事，或让它改图…",
+                    header = {
+                        // 引用条（S128）：它和「这句话指的是什么」是同一个动作的两半。
+                        // 现在是一排可换行的小 chip（点一枚即移除），不再一行一条占三行。
+                        QuoteTray(
+                            items = QuoteBasket.items,
+                            onRemove = { q -> QuoteBasket.remove(q.key) },
+                        )
+                    },
+                    onLongSend = { planFirst = !planFirst },
+                    // 忙时发送键 = 停止（S212）：断掉正在等的那条连接，当场回到可输入状态
+                    onStop = { AgentChat.stop() },
+                    sendDesc = "发送。长按切换先出方案",
+                    leading = if (busy) null else leadingSlot,
+                )
+                if (railOpen && !busy) {
+                    QuickActionMenu(
+                        planFirst = planFirst,
+                        onToggleSkill = { s ->
+                            Haptics.tick(ctx)
+                            QuoteBasket.toggle(s.quote())
+                            railOpen = false
+                        },
+                        onTogglePlan = {
+                            planFirst = !planFirst
+                            railOpen = false
+                        },
+                        onDismiss = { railOpen = false },
                     )
-                    // Skill 一排（S213）：点一下 = 把那条 Skill 引用进这一轮（引用条立刻长出一枚 chip），
-                    // 不是「打开某个面板」——用户要的是「这句话按目标管理的做法来做」，
-                    // 而不是离开对话去别的地方操作。
-                    //
-                    // S220：**不再是常驻一排**。参考产品的交互都是「空态摆功能、对话态让位」：
-                    // Kimi 空态框里是「上传文件 / 查看更多工具」，一进对话就收成框内那颗 ＋；
-                    // Duck.ai 空态框里有「工具 / 快速 / 模型」，发送后这些全部从框里消失。
-                    // S259：Skill 一排 + 「先出方案」都收进左下角 ＋ 按钮，点开才摊在这里；
-                    // 选完 Skill 引用条立刻出现，面板可继续选或点 ＋ 收起。
-                    if (railOpen && !busy) {
-                        SkillRail()
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "快捷操作",
-                                style = Ty.caption(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            TextToggle("先出方案", planFirst) { planFirst = !planFirst }
-                        }
-                    }
-                },
-                onLongSend = { planFirst = !planFirst },
-                // 忙时发送键 = 停止（S212）：断掉正在等的那条连接，当场回到可输入状态
-                onStop = { AgentChat.stop() },
-                sendDesc = "发送。长按切换先出方案",
-                // 「先出方案」从「框上方一条独立 bar」搬进动作行（S218）。
-                //
-                // 参考产品把模式开关都放在框内动作行（文心的「对话 ⌄」、千问的「思考研究」）：
-                // 它是一句话的属性，不是一个要单独宣布、还得手动关掉的事件。
-                // 顺带省掉一整条 bar——那一条只在开着时出现，出现时把消息区和输入框一起往上顶。
-                leading = if (busy) null else leadingSlot,
-            )
+                }
+            }
         }
     }
 }
