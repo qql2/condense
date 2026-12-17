@@ -55,16 +55,43 @@ if ! adb shell am start -W -n "$ACTIVITY"; then
   adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
 fi
 
+# 软渲染（swiftshader）下面板很慢，SystemUI 会时不时 ANR 弹一个
+# "System UI isn't responding"，正好糊在截图中央。关掉它比等它自己消失快。
+dismiss_anr() {
+  local focus
+  focus="$(adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus || true)"
+  case "$focus" in
+    *"not responding"*|*"Application Not Responding"*)
+      echo "点掉系统 ANR 弹窗：$focus"
+      adb shell input keyevent KEYCODE_BACK || true
+      sleep 2
+      ;;
+  esac
+}
+
+say "等应用拿到焦点"
+# 光 sleep 不可靠：截图常常拍在 SystemUI 还压着的时候。
+for i in $(seq 1 12); do
+  focus="$(adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus || true)"
+  case "$focus" in
+    *"$PKG"*) echo "焦点已在应用：$focus"; break ;;
+    *) dismiss_anr ;;
+  esac
+  sleep 3
+done
+
 # 等首帧、字体、初始数据加载稳定
-sleep 12
+sleep 10
 
 say "截图 1：首屏"
+dismiss_anr
 adb exec-out screencap -p > "$OUT/screenshot-01-home.png"
 
 # 换一屏再截：只截首屏会漏掉只在其它页面崩的路径。
 # 坐标按 pixel_6（1080x2400）底部导航估的，点不中也不致命。
 adb shell input tap 540 2200 || true
-sleep 6
+sleep 8
+dismiss_anr
 adb exec-out screencap -p > "$OUT/screenshot-02-tab.png"
 
 say "抓 logcat"
