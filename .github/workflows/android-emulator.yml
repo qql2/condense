@@ -133,37 +133,13 @@ jobs:
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
             -partition-size 2048
+          # 具体步骤在 android/scripts/emulator-smoke.sh 里。
+          # 放文件而不是写在这儿：runner 用 /usr/bin/sh(dash) 执行这段，
+          # 多行 if 会被拆断（首跑实录：Syntax error: end of file unexpected）。
           script: |
-            set -euxo pipefail
-
-            adb logcat -c || true
-            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-
-            # -W 等启动完成；冷启动经常超过默认超时，给足 60 秒
-            adb shell am start -W -n com.qql2.condense/.MainActivity || \
-              adb shell monkey -p com.qql2.condense -c android.intent.category.LAUNCHER 1
-
-            # 等界面稳定（首帧、字体、数据加载）
-            sleep 12
-
-            adb exec-out screencap -p > artifacts/screenshot-01-home.png
-
-            # 换个 tab 再截一张：只截首屏容易漏掉只在其它页面崩的路径
-            adb shell input tap 540 2200 || true
-            sleep 6
-            adb exec-out screencap -p > artifacts/screenshot-02-tab.png
-
-            adb logcat -d -v threadtime > artifacts/logcat.txt || true
-
-            # 崩溃就红：只看本进程的 FATAL，别被模拟器里其它系统进程的噪声误导
-            if grep -E "FATAL EXCEPTION|AndroidRuntime: *Process: com.qql2.condense" artifacts/logcat.txt; then
-              echo "::error::应用崩溃，崩溃栈见 artifacts/logcat.txt"
-              grep -A 40 "FATAL EXCEPTION" artifacts/logcat.txt | tail -60
-              exit 1
-            fi
-
-            # 进程还活着才算起来过（有些启动失败不抛 FATAL，只是悄悄退出）
-            adb shell pidof com.qql2.condense || { echo "::error::进程不存在，应用未能保持运行"; exit 1; }
+            bash "$GITHUB_WORKSPACE/android/scripts/emulator-smoke.sh" \
+                 "$GITHUB_WORKSPACE/android/app/build/outputs/apk/debug/app-debug.apk" \
+                 "$GITHUB_WORKSPACE/artifacts"
 
       - name: Instrumented tests (connectedDebugAndroidTest)
         working-directory: android

@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# 云端安卓冒烟：装包 → 启动 → 截图 → 抓日志 → 崩溃就非零退出。
+#
+# 为什么独立成文件而不是写在 workflow 的 script 里：
+# android-emulator-runner 用 /usr/bin/sh（dash）执行那段脚本，多行 if 块会被
+# 拆断，首跑就吃到 `Syntax error: end of file unexpected (expecting "fi")`。
+# 落成 .sh 用 bash 跑，既能本地复跑，也不用为了迁就 dash 把脚本挤成一行。
+#
+# 用法：emulator-smoke.sh [apk 路径] [产物目录]
+#   默认读 android/app/build/outputs/apk/debug/app-debug.apk（在 android/ 下跑）
+#   或 app/build/outputs/apk/debug/app-debug.apk（在 android/ 下、CI 里跑）
+set -euo pipefail
+
+PKG=com.qql2.condense
+ACTIVITY="$PKG/.MainActivity"
+
+APK="${1:-app/build/outputs/apk/debug/app-debug.apk}"
+OUT="${2:-artifacts}"
+
+mkdir -p "$OUT"
+
+say() { printf '\n=== %s ===\n' "$*"; }
+
+say "设备状态"
+adb devices -l
+adb wait-for-device
+# emulator-runner 已经等过 boot，这里再确认一次，避免"起来了但还没到 launcher"
+adb shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
+adb shell wm size || true
+
+say "安装 $APK"
+adb logcat -c || true
+adb install -r "$APK"
+
+say "启动 $ACTIVITY"
+# -W 等启动返回；个别机型上 am start 会返回非零但其实起来了，退化用 monkey 兜一次
+if ! adb shell am start -W -n "$ACTIVITY"; then
+  echo "am start 失败，改用 monkey 走 LAUNCHER 入口"
+  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+fi
+
+# 等首帧、字体、初始数据加载稳定
+sleep 12
+
+say "截图 1：首屏"
+adb exec-out screencap -p > "$OUT/screenshot-01-home.png"
+
+# 换一屏再截：只截首屏会漏掉只在其它页面崩的路径。
+# 坐标按 pixel_6（1080x2400）底部导航估的，点不中也不致命。
+adb shell input tap 540 2200 || true
+sleep 6
+adb exec-out screencap -p > "$OUT/screenshot-02-tab.png"
+
+say "抓 logcat"
+adb logcat -d -v threadtime > "$OUT/logcat.txt" || true
+
+say "判死刑"
+CRASH=0
+if grep -E "FATAL EXCEPTION" "$OUT/logcat.txt"; then
+  echo "::error::应用崩溃，崩溃栈见 artifacts/logcat.txt"
+  # 只把本进程的栈贴出来，别让系统进程的噪声淹掉重点
+  grep -A 40 "FATAL EXCEPTION" "$OUT/logcat.txt" | tail -60 || true
+  CRASH=1
+fi
+
+# 进程还活着才算真起来过：有些启动失败不抛 FATAL，只是悄悄退出
+if ! adb shell pidof "$PKG"; then
+  echo "::error::进程 $PKG 不存在，应用未能保持运行"
+  CRASH=1
+fi
+
+# 降级路径的痕迹：没有 native 内核时 CoreBridge 会 runCatching 吞掉
+# UnsatisfiedLinkError。不当失败，但要让人看见——冒烟图只能证明界面能画。
+grep -c "UnsatisfiedLinkError" "$OUT/logcat.txt" 2>/dev/null \
+  && echo "::warning::日志里有 UnsatisfiedLinkError（缺 native 内核，符合未编 .so 的预期）" || true
+
+if [ "$CRASH" -ne 0 ]; then
+  exit 1
+fi
+
+say "冒烟通过"
+ls -l "$OUT"
