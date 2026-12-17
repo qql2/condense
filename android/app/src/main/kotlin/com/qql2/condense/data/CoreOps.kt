@@ -772,48 +772,6 @@ object CoreOps {
         val msg: String = "",
     )
 
-    /**
-     * 忽略一条提案：从 proposals.json 删掉它，返回剩余条数。
-     *
-     * 实现在 core（`compare::dismiss`），Web 端 `/api/proposals/dismiss` 用的是同一份。
-     * **是删不是标记**——这份文件是「这一次比对得出的待办清单」，处理完就该减少。
-     */
-    fun proposalDismiss(dir: File, id: String): Int {
-        val raw = call(dir, "proposal_dismiss", "{\"id\":\"${esc(id)}\"}", "忽略提案")
-        return decode<OkReply>(raw, "忽略提案").remaining
-    }
-
-    /**
-     * 跑一次比对流水线（S256）：新摄入的陈述 × 已有图谱 → 写 `proposals.json`。
-     *
-     * 这是 `compare::run_compare` 的 Android 入口。**原来没有这一环**：内核有实现、
-     * Web 端在用，手机端只读 `proposals.json` 不生成——质检台永远是空的。
-     *
-     * 耗时：每 6 条新陈述一批调用模型；融合提案会当场自动执行（内核行为）。
-     * 调用方应放在 IO 线程、并给界面一个「比对中」的状态。
-     *
-     * @param since 只比对比这个时间新的陈述（上海时区字符串，前缀比较）；
-     *              空 = 全库
-     */
-    fun compareRun(
-        dir: File,
-        apiKey: String,
-        model: String,
-        since: String = "",
-        user: String = "你",
-    ): CompareResult {
-        val args = "{\"since\":\"${esc(since)}\",\"apiKey\":\"${esc(apiKey)}\"," +
-            "\"model\":\"${esc(model)}\",\"user\":\"${esc(user)}\"}"
-        return decode<CompareResult>(call(dir, "compare_run", args, "比对图谱"), "比对图谱")
-    }
-
-    @Serializable
-    data class CompareResult(
-        val ok: Boolean = false,
-        val newStatements: Int = 0,
-        val proposals: Int = 0,
-    )
-
     @Serializable
     private data class OkReply(
         val ok: Boolean = false,
@@ -879,21 +837,6 @@ object CoreOps {
         val args = if (node.isNullOrBlank()) "{}" else "{\"node\":\"${esc(node)}\"}"
         val raw = call(dir, "session_list", args, "读对话记录")
         return decode<SessionsReply>(raw, "读对话记录").sessions
-    }
-
-    @Serializable
-    private data class ProposalsReply(
-        val generatedAt: String? = null,
-        val proposals: List<Proposal> = emptyList(),
-    )
-
-    /** 质检台的数据：AI 比对报告。没有 proposals.json 时返回空列表（不是错误）。 */
-    data class Proposals(val generatedAt: String?, val items: List<Proposal>)
-
-    fun proposals(dir: File): Proposals {
-        val raw = call(dir, "proposals_list", "{}", "读提案")
-        val r = decode<ProposalsReply>(raw, "读提案")
-        return Proposals(r.generatedAt, r.proposals)
     }
 
     @Serializable
