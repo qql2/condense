@@ -89,15 +89,19 @@ jobs:
       # jniLibs 里的 .so 不进仓库（跨机器编出来体积大、也容易和源码不同步），
       # 所以默认不编时 APK 里没有内核——CoreBridge 走 runCatching 降级，
       # 界面照常渲染，冒烟的目的（看界面、抓崩溃栈）不受影响。
+      # 不编的代价是界面会显示「内核未加载 (UnsatisfiedLinkError: dlopen failed:
+      # library "libcondense_android.so" not found)」——这是降级行为的实拍，
+      # 不是 bug；要看内核真的跑起来，就勾 with-native。
       - name: Build native core (optional)
         if: ${{ inputs.with-native }}
-        working-directory: android
         run: |
           rustup target add aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk --locked
+          # crate 在 platform/android，包名带连字符、产物名 libcondense_android.so
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cargo ndk -t arm64-v8a -t x86_64 -o app/src/main/jniLibs build --release
-          ls -l app/src/main/jniLibs/*/
+          cargo ndk --platform 26 -t arm64-v8a -t x86_64 \
+            -o android/app/src/main/jniLibs build --release -p condense-android
+          ls -l android/app/src/main/jniLibs/*/libcondense_android.so
 
       - name: Assemble debug APK
         working-directory: android
