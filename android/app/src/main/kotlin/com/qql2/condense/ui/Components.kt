@@ -152,6 +152,11 @@ fun RowItem(
     title: String,
     modifier: Modifier = Modifier,
     hint: String? = null,
+    /**
+     * 自定义副标题内容（需要状态点/状态色时用，例如会话列表的运行状态）。
+     * 给了它就替代 [hint] 的纯文本行。
+     */
+    supportingContent: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     /** 行首的图标/头像。ListItem 的 leadingContent 槽位，别再自己往 Row 里塞。 */
     leadingContent: (@Composable () -> Unit)? = null,
@@ -172,7 +177,7 @@ fun RowItem(
     val content: @Composable () -> Unit = {
         Text(title, style = Ty.row(), maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
-    val supporting: (@Composable () -> Unit)? = hint?.let {
+    val supporting: (@Composable () -> Unit)? = supportingContent ?: hint?.let {
         { Text(it, style = Ty.caption(), maxLines = 2, overflow = TextOverflow.Ellipsis) }
     }
     val trailingSlot: (@Composable () -> Unit)? =

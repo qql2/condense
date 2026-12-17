@@ -1,19 +1,9 @@
 package com.qql2.condense.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,12 +14,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.qql2.condense.chat.AgentChatRuntime
 import com.qql2.condense.chat.AgentRunner
 import com.qql2.condense.data.A11yKeepService
 import com.qql2.condense.data.VendorKeepAlive
@@ -39,99 +28,49 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 并行会话条（S256）。
+ * 一段会话的运行状态语（S258）。
  *
- * 一行一段会话，每段带**事实状态**：活跃（心跳 N 秒）、已停止、出错。
- * 状态不来自「界面记得它点过什么」，而来自 [AgentRunner] 的运行登记表——
- * 那段里真的还有 socket 在跑才叫活跃；最后一次收到东西的时间就是心跳。
- *
- * 点一行切过去；末尾「＋」开新的一段（两段可以同时跑）。
+ * 顶栏不再有「并行会话」条；并行状态搬进会话列表的每一行。文案只从
+ * [AgentRunner.RunRecord] 的真实状态与心跳间隔算出来，不猜、不靠界面记得点过什么。
  */
-@Composable
-internal fun SessionStrip(
-    runtimes: List<AgentChatRuntime>,
-    activeId: String,
-    states: List<AgentRunner.RunRecord>,
-    now: Long,
-    onPick: (String) -> Unit,
-    onNew: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        runtimes.forEach { rt ->
-            val rec = states.firstOrNull { it.session == rt.id }
-            val (label, tone) = statusOf(rt, rec, now)
-            val selected = rt.id == activeId
-            Row(
-                Modifier
-                    .clip(CircleShape)
-                    .background(
-                        if (selected) MaterialTheme.colorScheme.primaryContainer
-                        else Surface2.card(),
-                    )
-                    .clickable { onPick(rt.id) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Spacer(
-                    Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(tone),
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    rt.label,
-                    style = Ty.caption(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 120.dp),
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSurface,
-                )
-                if (label.isNotEmpty()) {
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        label,
-                        style = Ty.caption(),
-                        color = if (rec?.state == "error") MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        ActionPill(text = "＋ 并行会话", onClick = onNew)
+internal enum class RunTone { LIVE, WARN, ERROR, MUTED }
+
+internal data class RunBadge(val label: String, val tone: RunTone)
+
+/**
+ * 一段会话当前显示什么状态。没有登记记录（普通历史会话）返回 null，不硬凑状态。
+ *
+ * 「活跃」按最后一次真的收到东西的时间算；90 秒没动静改成「心跳停 Ns」——
+ * 它不是「一定死了」（模型可能正在长思考），但用户该看见这个数字。
+ */
+internal fun sessionBadge(rec: AgentRunner.RunRecord?, now: Long): RunBadge? {
+    if (rec == null) return null
+    if (rec.state == "running") {
+        val age = (now - rec.lastEventAt).coerceAtLeast(0) / 1000
+        return if (age >= 90) RunBadge("心跳停 ${age}s", RunTone.WARN)
+        else RunBadge("活跃 · ${age}s", RunTone.LIVE)
+    }
+    return when (rec.state) {
+        "stopped" -> RunBadge("已停止", RunTone.MUTED)
+        "error" -> RunBadge("出错", RunTone.ERROR)
+        "done" -> RunBadge("已完成", RunTone.MUTED)
+        else -> null
     }
 }
 
-/** 一段会话的状态：只看运行登记表与真实心跳间隔，不猜。 */
+/** 状态色：活跃走主题主色，心跳停走琥珀，出错走错误色，结束走次要文字色。 */
 @Composable
-private fun statusOf(
-    rt: AgentChatRuntime,
-    rec: AgentRunner.RunRecord?,
-    now: Long,
-): Pair<String, Color> {
-    val running = rec?.state == "running"
-    if (running) {
-        val age = (now - rec.lastEventAt).coerceAtLeast(0) / 1000
-        // 90 秒没有任何产出 = 心跳停了。它不是「一定死了」（模型可能正在长思考），
-        // 但用户该看见这个数字——而不是一个永远在转的圈。
-        val label = if (age >= 90) "心跳停 ${age}s" else "活跃 · ${age}s"
-        val tone = if (age >= 90) Color(0xFFE0A800) else MaterialTheme.colorScheme.primary
-        return label to tone
-    }
-    return when (rec?.state) {
-        "stopped" -> "已停止" to MaterialTheme.colorScheme.onSurfaceVariant
-        "error" -> "出错" to MaterialTheme.colorScheme.error
-        "done" -> "已完成" to MaterialTheme.colorScheme.onSurfaceVariant
-        else -> "" to MaterialTheme.colorScheme.outline
-    }
+internal fun RunTone.color(): Color = when (this) {
+    RunTone.LIVE -> MaterialTheme.colorScheme.primary
+    RunTone.WARN -> Color(0xFFE0A800)
+    RunTone.ERROR -> MaterialTheme.colorScheme.error
+    RunTone.MUTED -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+/** 状态文字的字重：运行中/出错更醒目，结束态不抢戏。 */
+internal fun RunTone.weight(): FontWeight = when (this) {
+    RunTone.LIVE, RunTone.WARN, RunTone.ERROR -> FontWeight.SemiBold
+    RunTone.MUTED -> FontWeight.Normal
 }
 
 /**
@@ -142,6 +81,8 @@ private fun statusOf(
  * 1. 无障碍服务**是否真的被系统绑着**（唯一实测有效的防冻结手段）；
  * 2. 本进程当前 `cgroup.freeze` 的读数（0 = 没被冻，1 = 冻了）；
  * 3. 正在跑的那段多久没产出了（心跳年龄）。
+ *
+ * S258：只剩保活这一行；「几个会话在跑、各自状态」改在会话列表里看。
  */
 @Composable
 internal fun KeepAliveLine(now: Long, states: List<AgentRunner.RunRecord>) {
@@ -178,6 +119,7 @@ internal fun KeepAliveLine(now: Long, states: List<AgentRunner.RunRecord>) {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

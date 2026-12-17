@@ -77,6 +77,7 @@ import com.qql2.condense.chat.AgentLoop
 import com.qql2.condense.chat.AgentMemory
 import com.qql2.condense.chat.AgentOps
 import com.qql2.condense.chat.AgentChat
+import com.qql2.condense.chat.AgentChatRuntime
 import com.qql2.condense.chat.AgentRunner
 import com.qql2.condense.chat.AgentPending
 import com.qql2.condense.chat.AgentPrompt
@@ -232,6 +233,14 @@ fun AgentScreen(
             nowTick = System.currentTimeMillis()
         }
     }
+
+    // S258：并行状态从顶栏条搬进「会话」列表。
+    // 顶栏的会话按钮、会话列表的每行状态与保活行都读这两份运行登记表；
+    // 订阅 AgentRunner / AgentChat 的 revision，进程里任一在跑/切换都会触发重组。
+    val runRev = AgentRunner.revision.value
+    val sessionRev = AgentChat.revision.value
+    val records = remember(runRev) { AgentRunner.states() }
+    val runtimes = remember(sessionRev) { AgentChat.all() }
 
     // ── 会话（S121）──
     var sessionId by AgentChat.sessionId
@@ -392,7 +401,10 @@ fun AgentScreen(
     if (showHistory) {
         AgentHistorySheet(
             sessions = sessions,
+            runtimes = runtimes,
+            records = records,
             currentId = sessionId,
+            now = nowTick,
             planFirst = planFirst,
             onTogglePlan = { planFirst = it },
             onNew = { newSession() },
@@ -753,8 +765,10 @@ fun AgentScreen(
                     showMemory = true
                 })
                 Spacer(Modifier.width(2.dp))
-                // 历史里带「新对话」：会话管理是一件事，不该在顶栏占两个位置。
-                TextAction(text = "历史", onClick = {
+                // S258：用户要的「会话列表」按钮（替代原来的「历史」）：
+                // 列表里带每段会话的运行状态，像 ChatGPT 侧边栏一样管理并行会话；
+                // 顶栏不再另放并行会话条/「＋ 并行会话」。
+                TextAction(text = "会话", onClick = {
                     AiJobs.scope.launch {
                         sessions = withContext(Dispatchers.IO) { AgentSessionStore.list(libraryRoot) }
                     }
@@ -786,20 +800,9 @@ fun AgentScreen(
         // 存档失败必须说出来：对话还在屏幕上，用户以为存住了，重开却是空的
         saveErr?.let { NoticeLine(it, error = true) }
 
-        // ── 并行会话条 + 保活状态（S256）──
-        // 用户要的两件事在一行里：**一共几个 AI 在跑**（每段一个点 + 事实状态），
-        // 以及**它靠什么在后台活着**（无障碍绑定 / cgroup.freeze / 心跳年龄）。
-        val runRev = AgentRunner.revision.value
-        val sessionRev = AgentChat.revision.value
-        val records = remember(runRev, nowTick, sessionRev) { AgentRunner.states() }
-        SessionStrip(
-            runtimes = remember(sessionRev) { AgentChat.all() },
-            activeId = sessionId,
-            states = records,
-            now = nowTick,
-            onPick = { AgentChat.activate(it) },
-            onNew = { newSession() },
-        )
+        // ── 保活状态（S256；S258 去掉顶栏并行会话条）──
+        // 「几个会话在跑、各自什么状态」已经搬进顶栏「会话」列表里；
+        // 这里只剩切后台还活不活的事实行。
         KeepAliveLine(now = nowTick, states = records)
 
         // 顶栏与消息区之间的分隔线：M3 HorizontalDivider（1dp + outlineVariant 实色），
@@ -1807,15 +1810,67 @@ private fun NoticeLine(text: String, error: Boolean = false) {
 }
 
 /**
- * 会话历史（S121）。
+ * 把磁盘会话列表与进程里的会话合并成要显示的列表（S258）。
+ *
+ * 为什么不能只显示磁盘列表：刚点「新对话」或第一轮还在跑的会话可能还没落盘
+ * （落盘有 400ms 防抖 / 跑完才写），只读磁盘会让正在跑的那段从列表里消失。
+ * 已经在内存里的会话则以内存为准——标题、回合数比磁盘新，磁盘只补时间/摘要元信息。
+ */
+internal fun effectiveSessions(
+    disk: List<AgentSessionFile>,
+    runtimes: List<AgentChatRuntime>,
+    activeId: String,
+): List<AgentSessionFile> {
+    val byId = runtimes.associateBy { it.id }
+    val diskIds = disk.map { it.id }.toSet()
+    // 只在内存里的那段（当前新会话 / 还没存过盘）：排最上面
+    val fresh = runtimes.filter { rt ->
+        rt.id.isNotEmpty() && rt.id !in diskIds &&
+            (rt.id == activeId || rt.turns.value.isNotEmpty() || rt.busy.value)
+    }.map { rt ->
+        AgentSessionFile(
+            id = rt.id,
+            title = rt.label,
+            nodeTitle = rt.scopeNode.value.orEmpty(),
+            createdAt = rt.createdAtState.value,
+            updatedAt = rt.createdAtState.value,
+            summarized = rt.summarized.value,
+            summary = rt.summary.value,
+            turns = rt.turns.value,
+        )
+    }
+    val merged = disk.map { d ->
+        val rt = byId[d.id] ?: return@map d
+        if (rt.turns.value.isEmpty()) d
+        else d.copy(
+            title = rt.sessionTitle.value.ifBlank { AgentSessionStore.titleOf(rt.turns.value) },
+            nodeTitle = rt.scopeNode.value.orEmpty(),
+            summarized = rt.summarized.value,
+            summary = rt.summary.value,
+            turns = rt.turns.value,
+        )
+    }
+    return fresh + merged
+}
+
+/**
+ * 会话列表（S121；S258 接替「历史」按钮，成为顶栏唯一会话入口，像 ChatGPT 侧边栏）。
+ *
+ * 每行除了标题、时间、条数，还显示这段会话的**运行状态**：
+ * 活跃 · Ns / 心跳停 Ns / 已完成 / 已停止 / 出错。
+ * 状态来自 [AgentRunner.states] 的真实登记表，与时间心跳，不靠界面猜；
+ * 并行跑的几段各自一行，点一行就切过去。
  *
  * 只有一个动作是新的：**打开**。其余（新建、删除）都是这个列表的附属动作。
- * 不做重命名：标题取首条用户消息，改标题的收益远低于"多一步、还要想叫啥"。
+ * 不做重命名之外的花样：标题取首条用户消息，改标题的收益远低于"多一步、还要想叫啥"。
  */
 @Composable
 private fun AgentHistorySheet(
     sessions: List<AgentSessionFile>,
+    runtimes: List<AgentChatRuntime>,
+    records: List<AgentRunner.RunRecord>,
     currentId: String,
+    now: Long,
     planFirst: Boolean,
     onTogglePlan: (Boolean) -> Unit,
     onNew: () -> Unit,
@@ -1829,10 +1884,11 @@ private fun AgentHistorySheet(
     var query by remember { mutableStateOf("") }
     var editingId by remember { mutableStateOf<String?>(null) }
     var editText by remember { mutableStateOf("") }
-    val shown = remember(sessions, query) {
+    // 磁盘 + 内存合并：正在跑/刚新建还没落盘的那段也在列表里（S258）
+    val rows = effectiveSessions(sessions, runtimes, currentId)
+    val shown = rows.filter { s ->
         val q = query.trim()
-        if (q.isEmpty()) sessions
-        else sessions.filter { AgentSessionStore.searchText(it).contains(q, ignoreCase = true) }
+        q.isEmpty() || AgentSessionStore.searchText(s).contains(q, ignoreCase = true)
     }
 
     CondenseSheet(
@@ -1869,7 +1925,7 @@ private fun AgentHistorySheet(
                     onClick = { onTogglePlan(!planFirst) },
                 )
             }
-            if (sessions.isNotEmpty()) {
+            if (rows.isNotEmpty()) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -1881,7 +1937,7 @@ private fun AgentHistorySheet(
             }
             if (shown.isEmpty()) {
                 Text(
-                    if (sessions.isEmpty()) "还没有存下来的会话。直接问它一件事，这一轮结束就会存下来。"
+                    if (rows.isEmpty()) "还没有存下来的会话。直接问它一件事，这一轮结束就会存下来。"
                     else "没有命中「$query」的会话。",
                     style = Ty.caption(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1919,20 +1975,54 @@ private fun AgentHistorySheet(
                     }
                     return@forEach
                 }
-                // 轨迹回放（S123）：会话里存了每一步工具调用，历史列表先把它报出来，
+                // 轨迹回放（S123）：会话里存了每一步工具调用，列表先把它报出来，
                 // 用户点进去展开步骤条就能复盘"它当时到底看了什么"
                 val toolSteps = s.turns.sumOf { t ->
                     t.steps.count { it.name != "思考" && it.name != "格式" }
                 }
+                // 并行状态（S258）：运行登记表里有记录才显示，普通历史会话不硬加状态。
+                // 极端时 busy=true 但登记表还没写进来，兜底显示「运行中」而不是空白。
+                val rt = runtimes.firstOrNull { it.id == s.id }
+                val badge = sessionBadge(records.firstOrNull { it.session == s.id }, now)
+                    ?: if (rt?.busy?.value == true) RunBadge("运行中", RunTone.LIVE) else null
+                val meta = (if (s.nodeTitle.isNotBlank()) "节点里的对话 · " else "") +
+                    AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
+                    (if (toolSteps > 0) " · ${toolSteps} 次工具" else "") +
+                    (if (s.summary.isNotBlank()) " · 已压缩" else "")
                 // M3 重构：自绘 Row + background + clickable → ListItem（RowItem 基元）。
                 // 「当前这一条」原来只是底色不同，读屏听不出来；现在补上 selected 语义，
                 // 底色走容器角色（Surface2.accent 选中 / 透明未选），不再 surfaceVariant 直铺。
                 RowItem(
-                    title = (if (current) "· " else "") + s.title,
-                    hint = (if (s.nodeTitle.isNotBlank()) "节点里的对话 · " else "") +
-                        AgentSessionStore.humanTime(s.updatedAt) + " · ${s.turns.size} 条" +
-                        (if (toolSteps > 0) " · ${toolSteps} 次工具" else "") +
-                        (if (s.summary.isNotBlank()) " · 已压缩" else ""),
+                    title = (if (current) "· " else "") + s.title.ifBlank { "新会话" },
+                    supportingContent = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (badge != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(badge.tone.color()),
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        badge.label,
+                                        style = Ty.caption(),
+                                        color = badge.tone.color(),
+                                        fontWeight = badge.tone.weight(),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Text(
+                                meta,
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
                     onClick = { onOpen(s) },
                     selected = current,
                     containerColor = if (current) Surface2.accent() else Color.Transparent,
