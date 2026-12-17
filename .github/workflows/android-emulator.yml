@@ -135,11 +135,10 @@ jobs:
             -partition-size 2048
           # 具体步骤在 android/scripts/emulator-smoke.sh 里。
           # 放文件而不是写在这儿：runner 用 /usr/bin/sh(dash) 执行这段，
-          # 多行 if 会被拆断（首跑实录：Syntax error: end of file unexpected）。
-          script: |
-            bash "$GITHUB_WORKSPACE/android/scripts/emulator-smoke.sh" \
-                 "$GITHUB_WORKSPACE/android/app/build/outputs/apk/debug/app-debug.apk" \
-                 "$GITHUB_WORKSPACE/artifacts"
+          # 多行 if 会被拆断（第二跑实录：Syntax error: end of file unexpected），
+          # 续行符也会被当字面量传成参数（第三跑实录：安装 \）。
+          # 所以这里只留一行、不带参数，路径由脚本自己按仓库根解析。
+          script: bash "$GITHUB_WORKSPACE/android/scripts/emulator-smoke.sh"
 
       - name: Instrumented tests (connectedDebugAndroidTest)
         working-directory: android

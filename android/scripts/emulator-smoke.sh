@@ -7,15 +7,31 @@
 # 落成 .sh 用 bash 跑，既能本地复跑，也不用为了迁就 dash 把脚本挤成一行。
 #
 # 用法：emulator-smoke.sh [apk 路径] [产物目录]
-#   默认读 android/app/build/outputs/apk/debug/app-debug.apk（在 android/ 下跑）
-#   或 app/build/outputs/apk/debug/app-debug.apk（在 android/ 下、CI 里跑）
+#   两个参数都可省。省了按仓库根自动找，因为 workflow 那边传参要跨行，
+#   而 android-emulator-runner 会把续行符当字面量（第三跑实录：
+#   `=== 安装 \ ===`，反斜杠被当成了 apk 路径）。
 set -euo pipefail
 
 PKG=com.qql2.condense
 ACTIVITY="$PKG/.MainActivity"
 
-APK="${1:-app/build/outputs/apk/debug/app-debug.apk}"
-OUT="${2:-artifacts}"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+
+if [ "$#" -ge 1 ] && [ -n "$1" ]; then
+  APK="$1"
+else
+  APK=""
+  for candidate in "$ROOT/android/app/build/outputs/apk/debug/app-debug.apk" \
+                   "app/build/outputs/apk/debug/app-debug.apk"; do
+    if [ -f "$candidate" ]; then APK="$candidate"; break; fi
+  done
+  if [ -z "$APK" ]; then
+    echo "::error::找不到 debug APK，先跑 ./gradlew :app:assembleDebug" >&2
+    exit 1
+  fi
+fi
+
+OUT="${2:-$ROOT/artifacts}"
 
 mkdir -p "$OUT"
 
