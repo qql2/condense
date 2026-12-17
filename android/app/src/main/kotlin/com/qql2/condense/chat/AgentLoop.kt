@@ -258,10 +258,10 @@ object AgentProtocol {
         }.toString()
     }
 
-    /** `"0.6"` → 数字、`"true"` → 布尔；认不出就当字符串（不抛）。 */
+    /** `"0.6"` → 数字、`"true"` → 布尔、`["a","b"]` → 数组；认不出就当字符串（不抛）。 */
     private fun literal(text: String): JsonElement =
         runCatching { Json.parseToJsonElement(text) }.getOrNull()
-            ?.takeIf { it !is JsonObject && it !is JsonArray }
+            ?.takeIf { it !is JsonObject }
             ?: JsonPrimitive(text)
 
     /**

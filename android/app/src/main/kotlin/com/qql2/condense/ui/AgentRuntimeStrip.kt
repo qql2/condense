@@ -173,6 +173,7 @@ internal fun KeepAliveLine(now: Long, states: List<AgentRunner.RunRecord>) {
     val live = states.filter { it.state == "running" }
     val beat = live.maxOfOrNull { it.lastEventAt }
     val age = beat?.let { (now - it).coerceAtLeast(0) / 1000 }
+    if (live.isEmpty() && freeze != "1") return
     Row(
         Modifier
             .fillMaxWidth()
@@ -181,21 +182,9 @@ internal fun KeepAliveLine(now: Long, states: List<AgentRunner.RunRecord>) {
     ) {
         Text(
             buildString {
-                append("保活 ")
-                append(if (a11y) "无障碍✅" else if (keepWanted) "无障碍未绑定❌" else "无障碍未开")
-                // cgroup.freeze 在 ColorOS/Android 15 上对普通 App 是 Permission denied，
-                // 读不到就照实写「系统不开放」，不拿它假装「没被冻」。
-                append(" · 冻结 ")
-                append(
-                    when (freeze) {
-                        "1" -> "1（被冻）"
-                        "0" -> "0（未冻）"
-                        else -> "系统不开放"
-                    },
-                )
-                append(" · 心跳最长间隔 ${maxGap / 1000}s")
-                append(" · 电池白名单 ").append(if (battery) "有" else "无")
-                if (age != null) append(" · 心跳 ${age}s 前") else append(" · 空闲")
+                append(if (a11y) "保活正常" else "无障碍未绑定")
+                if (freeze == "1") append(" · 已冻结")
+                if (age != null) append(" · 心跳 ${age}s 前")
             },
             style = Ty.caption(),
             color = if (a11y && freeze != "1") MaterialTheme.colorScheme.onSurfaceVariant

@@ -10,6 +10,9 @@ import com.qql2.condense.data.parseGoals
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Agent 的工具面（S120）。
@@ -168,7 +171,7 @@ object AgentTools {
 - graph.audit(scope=isolated|all) 一次给全孤立节点（或全部节点）的陈述 + 全库标题（补边/全量检查先用它，别逐个 node.read）
 - graph.edges() 全库关系清单（from/type/to/noteId/说明），纠类型先用它
 - goal.list() 当前学习目标覆盖了哪些节点（动目标之前先看边界）
-- goal.items(title) 某节点的条目清单：每条陈述 / 关系一行，带 id 与「在不在目标里」
+- goal.items(title) / goal.items(titles=["标题1","标题2"]) 某（批）节点的条目清单：每条陈述 / 关系一行，带 id 与「在不在目标里」
 - goal.candidates(full=1) 当前目标还差哪些节点没纳入。不带 full 只给数量；
   带 full=1 给**标题清单**（* = 目标建立后新摄入；标题 · 连接数）
 - alias.list(full=1) 别名覆盖：多少个节点有别名、哪些还没有。不带 full 只给数量
@@ -197,9 +200,9 @@ object AgentTools {
 - goal.create(title, titles=["标题1","标题2"]) **起草一个新目标**：把这一批节点一次建进去
   （一张卡勾选确认，确认后建好并切过去）。用户说「帮我建个目标：想搞懂 X」时用它，
   不要只让用户自己去面板新建
-- goal.batch(titles=["标题1","标题2"]) 把要补的节点**全部**写进这一个提案（一张卡勾选确认，上百个也不分卡）
-- goal.items.add(entries="标题|s1、s2") 只把某节点的**几条陈述/关系**加进当前目标；
-  条目 id 先 `goal.items(title)` 读，逐字复制。一行一个节点，可以一次给多个节点
+- goal.batch(titles=["标题1","标题2"]) 仅在用户明确要求「整节点加入」时把整批节点写进一个提案（默认请用 goal.items + goal.items.add 挑陈述与关系）
+- goal.items.add(entries="标题|s1、s2") 把节点的**陈述/关系**加进当前目标（补齐目标的默认做法）；
+  条目 id 先 `goal.items(title)` 或 `goal.items(titles=[...])` 读，逐字复制。一行一个节点，可以一次给多个节点
 - goal.items.drop(entries="标题|e1") 把某节点的几条陈述/关系移出当前目标
 - alias.set(entries="标题|别名1、别名2" 换行分隔) 一次给一批节点补别名（一张卡确认）
 - lib.copy(lib, titles=["标题1","标题2"]) 把别的库的节点**整棵**复制过来（陈述 + 别名 + 出边）
@@ -261,8 +264,9 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
             "goal.candidates" -> goalCandidates(
                 goal,
                 args["full"]?.let { it == "1" || it.equals("true", true) } == true,
+                nodes,
             )
-            "goal.items" -> args["title"]?.let { goalItems(goal, nodes, it) }
+            "goal.items" -> (args["titles"] ?: args["title"])?.let { goalItemsMulti(goal, nodes, it) }
             "alias.list" -> aliasList(
                 nodes,
                 args["full"]?.let { it == "1" || it.equals("true", true) } == true,
@@ -445,7 +449,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
      *
      * 截断必须说出来：清单来自内核 digest，上限之外还有候选时，「补完了」这句话是假的。
      */
-    private fun goalCandidates(goal: GoalCtx?, full: Boolean): String {
+    private fun goalCandidates(goal: GoalCtx?, full: Boolean, nodes: List<CondenseNode> = emptyList()): String {
         val ctx = goal ?: return "拿不到 goals.json（这一路读不了目标）。"
         val cur = currentGoal(ctx) ?: return "当前没有激活的目标，谈不上补齐。"
         val stat = ctx.candidates?.invoke(cur.id)
@@ -477,6 +481,21 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                 append("\n候选清单没解析出来（内核返回的格式变了？），先别动目标，也别替补了哪些。")
             }
         }
+        val listed = lines.mapTo(HashSet()) { it.title }
+        val extra = if (stat.truncated && nodes.isNotEmpty()) {
+            nodes.filter { n ->
+                n.title.isNotBlank() &&
+                    n.title !in listed &&
+                    !cur.isExcludedNode(n.title) &&
+                    !cur.inGoal(n.title) &&
+                    itemRows(n).any { r ->
+                        cur.markOf(n.title, r.id) == null &&
+                            !cur.excludedItems[n.title].orEmpty().contains(r.id)
+                    }
+            }.sortedByDescending { it.edges.size }
+        } else {
+            emptyList()
+        }
         return buildString {
             append(head)
             append("\n候选清单（* = 目标建立后新摄入；标题 · 连接数）：\n")
@@ -484,18 +503,21 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                 append(if (l.fresh) "* " else "- ").append(l.title)
                 append(" · ").append(l.degree).append('\n')
             }
-            if (stat.truncated) {
+            for (n in extra) {
+                append("- ").append(n.title).append(" · ").append(n.edges.size).append('\n')
+            }
+            if (stat.truncated && extra.isEmpty()) {
                 append("…还有 ${stat.total - lines.size} 个没列出来（清单被截断，别声称补全了）\n")
             }
             // 口径写死在工具返回里，而不是只写在目录里：这一屏是模型真正看着写提案的地方。
-            append("\n要补就提 goal.batch：titles 用上面的标题、一行一个，**逐字复制**，")
-            append("（清单这一次就够，不要重复调本工具；直接提 goal.batch。）")
-            // 参数写成 JSON 数组：行式 `标题: 值` 里塞真换行会让整块 JSON 解析失败，
-            // 真机就是这样连着三轮「格式不对 → 重新读清单」。数组由协议层拼成换行串。
-            append("titles 写成 JSON 数组：titles=[\"标题1\",\"标题2\"]（别在字符串里塞真换行）。")
-            append("要补的全部标题写进**同一个** goal.batch，不要按数量拆成几张卡")
-            append("（一张卡装得下全部，默认全选）。")
-            append("不要带 * 和连接数。口径是宁多勿缺——用户会在卡上取消不要的，你漏掉的他看不见；")
+            append("\n默认按「陈述与关系」条目级补齐：把上面的候选节点分批调 goal.items(titles=[\"标题1\",\"标题2\"]) ")
+            append("（每批最多 60 个）**全部读完**，不要只读第一批就停；读出陈述（s 开头）和关系（e 开头）后，")
+            append("挑出该进目标的条目，全部写进**同一个** goal.items.add；")
+            append("不要直接用 goal.batch 整节点塞，除非用户明确要求整节点加入。")
+            append("（清单这一次就够，不要重复调本工具。）\n")
+            append("若用户明确要求整节点加入，才提 goal.batch：titles 写成 JSON 数组：titles=[\"标题1\",\"标题2\"]（别在字符串里塞真换行），")
+            append("逐字复制上面的标题、不要带 * 和连接数，全部写进**同一个** goal.batch，不要按数量拆成几张卡。")
+            append("口径是宁多勿缺——用户会在卡上取消不要的，你漏掉的他看不见；")
             append("但「用户手动移出过」的那几个别再列。")
         }
     }
@@ -510,35 +532,95 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
      * id 只在这里出现：模型要逐字复制它去提 goal.items.add，拿不到就只能瞎猜。
      * 与 `alias.list` 同一套路数——**清单必须在工具返回里，不能指望模型自己编 id**。
      */
-    private fun goalItems(goal: GoalCtx?, nodes: List<CondenseNode>, title: String): String {
+    private fun parseTitleList(raw: String): List<String> {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            val arr = runCatching { Json.parseToJsonElement(trimmed) as? JsonArray }.getOrNull()
+            if (arr != null) {
+                return arr.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }
+                    .map { it.removePrefix("* ").trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+            }
+        }
+        return raw.replace("\r", "")
+            .split('\n', '|', ';', '、')
+            .map { it.trim().trim('"', '\'').removePrefix("* ").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    private fun goalItemsMulti(goal: GoalCtx?, nodes: List<CondenseNode>, raw: String): String {
+        val titles = parseTitleList(raw)
+        if (titles.isEmpty()) return "title 为空：要看哪个节点？"
+        if (titles.size == 1) return goalItems(goal, nodes, titles[0])
+        val cap = 60
+        val shown = titles.take(cap)
+        val body = shown.joinToString("\n---\n") { goalItems(goal, nodes, it, pendingOnly = true) }
+        return if (titles.size > cap) {
+            "$body\n\n（本次已展开前 $cap 个节点，还有 ${titles.size - cap} 个请继续调 goal.items 读完）"
+        } else {
+            body
+        }
+    }
+
+    private fun goalItems(
+        goal: GoalCtx?,
+        nodes: List<CondenseNode>,
+        title: String,
+        pendingOnly: Boolean = false,
+    ): String {
         val t = title.trim()
         if (t.isEmpty()) return "title 为空：要看哪个节点？"
         val n = nodes.firstOrNull { it.title == t }
             ?: return "这个库里没有「$t」。先用 graph.search 找准确标题。"
         val cur = currentGoal(goal)
-        val rows = itemRows(n)
-        if (rows.isEmpty()) return "「$t」里没有可标的条目（没有陈述也没有关系）。"
-        val inCount = rows.count { cur != null && cur.hasItem(t, it.id) }
-        val sb = StringBuilder()
-        sb.append("「").append(t).append("」共 ").append(rows.size).append(" 条条目")
-        if (cur != null) {
-            sb.append("（目标「").append(cur.title).append("」里已有 ").append(inCount).append(" 条）")
+        val allRows = itemRows(n)
+        if (allRows.isEmpty()) return "「$t」里没有可标的条目（没有陈述也没有关系）。"
+        val rows = if (pendingOnly && cur != null) {
+            allRows.filter { r ->
+                cur.markOf(t, r.id) == null &&
+                    !cur.excludedItems[t].orEmpty().contains(r.id) &&
+                    !cur.hasItem(t, r.id)
+            }
+        } else {
+            allRows
         }
-        sb.append("：\n")
+        if (pendingOnly && rows.isEmpty()) {
+            return "「$t」没有未判定的条目（全部已判定或已在目标里）。"
+        }
+        val inCount = allRows.count { cur != null && cur.hasItem(t, it.id) }
+        val sb = StringBuilder()
+        sb.append("「").append(t).append("」")
+        if (pendingOnly) {
+            sb.append("未判定 ").append(rows.size).append(" 条：\n")
+        } else {
+            sb.append("共 ").append(allRows.size).append(" 条条目")
+            if (cur != null) {
+                sb.append("（目标「").append(cur.title).append("」里已有 ").append(inCount).append(" 条）")
+            }
+            sb.append("：\n")
+        }
         for (r in rows.take(60)) {
-            val mark = if (cur != null && cur.hasItem(t, r.id)) "[在] " else "[不在] "
-            // S254：归属来源状态一并给模型看——模型据此知道哪些是「还没判定过」的，
-            // 哪些是用户亲手定的（不许碰）、哪些是 AI 已经判过的（不重复判）。
-            val st = if (cur != null) " · ${markLabel(cur.markOf(t, r.id))}" else ""
-            sb.append("- ").append(r.id).append(" · ").append(mark).append(r.label).append(st).append('\n')
+            if (pendingOnly) {
+                sb.append("- ").append(r.id).append(" · ").append(r.label).append('\n')
+            } else {
+                val mark = if (cur != null && cur.hasItem(t, r.id)) "[在] " else "[不在] "
+                // S254：归属来源状态一并给模型看——模型据此知道哪些是「还没判定过」的，
+                // 哪些是用户亲手定的（不许碰）、哪些是 AI 已经判过的（不重复判）。
+                val st = if (cur != null) " · ${markLabel(cur.markOf(t, r.id))}" else ""
+                sb.append("- ").append(r.id).append(" · ").append(mark).append(r.label).append(st).append('\n')
+            }
         }
         if (rows.size > 60) {
             sb.append("…还有 ").append(rows.size - 60).append(" 条没列出来（这个节点条目太多）\n")
         }
-        sb.append("\n要挑几条进目标就提 goal.items.add：entries 写成「标题|id1、id2」，一行一个节点，")
-        sb.append("id 逐字复制上面的（s 开头是陈述、e 开头是关系）。整节点全要就用 goal.batch。")
-        sb.append("\n只能挑状态是「还没判定过」的条目：你手动定过的、AI 已经判过的都会被拒；")
-        sb.append("其余没挑中的未判定条目会记成 AI 判定排除，下次不再重复判。")
+        if (!pendingOnly) {
+            sb.append("\n要挑几条进目标就提 goal.items.add：entries 写成「标题|id1、id2」，一行一个节点，")
+            sb.append("id 逐字复制上面的（s 开头是陈述、e 开头是关系）。整节点全要就用 goal.batch。")
+            sb.append("\n只能挑状态是「还没判定过」的条目：你手动定过的、AI 已经判过的都会被拒；")
+            sb.append("其余没挑中的未判定条目会记成 AI 判定排除，下次不再重复判。")
+        }
         return sb.toString().trimEnd()
     }
 
@@ -1706,6 +1788,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                     val excl = cur.excludedItems[t].orEmpty()
                     for (id in ids) {
                         val r = rows.firstOrNull { it.id == id }
+                            ?: rows.singleOrNull { it.id == "$t-$id" }
                         if (r == null) {
                             unknownItem += "$t|$id"
                             continue
@@ -1760,26 +1843,10 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                             "从 ${take.size} 个节点移出 $total 条陈述/关系"
                         },
                         detail = buildString {
-                            append("目标现在：").append(cur.items.size).append(" 个节点 / ")
-                                .append(cur.itemTotal).append(" 条\n")
-                            for ((t, rows) in take) {
-                                append("· ").append(t).append("：").append(rows.size).append(" 条  ")
-                                append(rows.joinToString("、") { it.label }).append('\n')
-                            }
-                            append(if (wantIn) "加进去后按条进复习队列" else "移出后这几条不再进复习队列")
-                            // S256：去重状态自证。看完 = 采用 + 记为不要；后者的判定落盘之后
-                            // 下一次不会再拿出来重判（核心 record_ai_review_at 的行为）。
-                            append("\n看完 ").append(reviewed).append(" 条，")
-                                .append(if (wantIn) "采用 " else "移出 ").append(total).append(" 条，")
-                                .append(reviewed - total).append(" 条记成判定（下次不再重复判）")
-                            val skipped = buildList {
-                                if (unknownNode.isNotEmpty()) add("库里没有 " + unknownNode.joinToString("、"))
-                                if (unknownItem.isNotEmpty()) add("id 对不上 " + unknownItem.joinToString("、"))
-                                if (noop.isNotEmpty()) add("本来就这样 " + noop.joinToString("、"))
-                                if (droppedByUser.isNotEmpty()) add("你移出过 " + droppedByUser.joinToString("、"))
-                                if (alreadyJudged.isNotEmpty()) add("已判定过 " + alreadyJudged.joinToString("、"))
-                            }
-                            if (skipped.isNotEmpty()) append("\n已略过：").append(skipped.joinToString("；"))
+                            append("目标现有 ").append(cur.items.size).append(" 节点 / ")
+                                .append(cur.itemTotal).append(" 条")
+                            val skippedCount = unknownNode.size + unknownItem.size + noop.size + droppedByUser.size + alreadyJudged.size
+                            if (skippedCount > 0) append(" · 略过 ").append(skippedCount).append(" 条无效/已判")
                         },
                         args = args + mapOf(
                             "goalId" to cur.id,
@@ -2022,7 +2089,11 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
         "goal.remove" -> "移出目标「${args["title"].orEmpty()}」"
         "goal.batch" -> "补 ${args["titles"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点进目标"
         "goal.create" -> "新建目标「${args["title"].orEmpty()}」· ${args["titles"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点"
-        "goal.items" -> "看「${args["title"].orEmpty()}」的陈述与关系"
+        "goal.items" -> {
+            val raw = args["titles"] ?: args["title"].orEmpty()
+            val cnt = raw.lineSequence().count { it.isNotBlank() }
+            if (cnt > 1) "看 $cnt 个节点的陈述与关系" else "看「${raw.trim()}」的陈述与关系"
+        }
         "extract.list" -> "看原材料清单与 ReAct 会话进度"
         "extract.status" -> "看《${args["material"].orEmpty()}》的提取会话"
         "extract.plan" -> "给《${args["material"].orEmpty()}》写提取计划"

@@ -888,26 +888,6 @@ fun AgentScreen(
                     }
                 }
             }
-            // S256：用户翻上去之后给一个**看得见的回程**。没有它，「不再自动跟随」
-            // 就变成「回复出来了但不知道去哪儿看」——尤其流式正文还在长。
-            if (turns.isNotEmpty() && !followBottom) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 12.dp, bottom = 8.dp),
-                ) {
-                    ActionPill(
-                        text = if (busy) "↓ 回到底部（正在生成）" else "↓ 回到底部",
-                        onClick = {
-                            followBottom = true
-                            AiJobs.scope.launch {
-                                val target = if (busy) turns.size else turns.lastIndex
-                                listState.animateScrollToItem(target.coerceAtLeast(0))
-                            }
-                        },
-                    )
-                }
-            }
         }
 
         // ── 计划模式收尾条 ──
@@ -1646,7 +1626,9 @@ internal fun PendingCard(
             // 原来只有一段灰字「· 节点：3 条 …」，看不到同一个节点里**没采用**的是哪几条。
             // 这里给每个涉及的节点一行开关，展开就是 ✓/✗ 清单（与整批卡同一份 NodeItemsBlock）。
             if (!batch && !done && itemPicks.isNotEmpty()) {
-                itemPicks.forEach { (title, ids) ->
+                val pickList = itemPicks.entries.toList()
+                val shownPicks = if (expanded || pickList.size <= 10) pickList else pickList.take(10)
+                shownPicks.forEach { (title, ids) ->
                     val n = nodes.firstOrNull { it.title == title }
                     if (n != null) {
                         val open = openNode == title
@@ -1658,13 +1640,13 @@ internal fun PendingCard(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "逐条核对「$title」",
+                                "$title · ${ids.size} 条",
                                 style = Ty.caption(),
                                 modifier = Modifier.weight(1f),
                             )
                             Icon(
                                 if (open) Icons.Default.ExpandLess else Icons.Default.ChevronRight,
-                                contentDescription = if (open) "收起这个节点的陈述与关系" else "展开逐条核对",
+                                contentDescription = if (open) "收起" else "展开",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -1672,6 +1654,17 @@ internal fun PendingCard(
                         if (open) {
                             NodeItemsBlock(n, ids, Modifier.padding(start = 8.dp, bottom = 4.dp))
                         }
+                    }
+                }
+                if (pickList.size > 10) {
+                    TextButton(
+                        onClick = { expanded = !expanded },
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            if (expanded) "收起" else "展开全部 ${pickList.size} 个",
+                            style = Ty.caption(),
+                        )
                     }
                 }
             }

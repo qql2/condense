@@ -441,6 +441,7 @@ object AgentRunner {
                             sink.onStep(st)
                         }
                     }
+                    if (step > 1) history += ChatMsg("user", pendingInput)
                     AgentLoop.pinTurn(history, firstUserInput, reply.visible, step)
                     if (reply.calls.isEmpty()) {
                         // 块写了、但格式没通过解析——不能静默收尾（S154）
