@@ -60,6 +60,7 @@ object AgentTools {
         "extract.plan",
         "extract.read",
         "extract.stage",
+        "system.notices",
     )
 
     /** 写工具名。每一个都只产提案，不执行。 */
@@ -184,6 +185,7 @@ object AgentTools {
 - extract.read(material, from=0, limit=4000) 读原文一片（按标题/主题自己定界，不机械切）
 - extract.stage(material, result={"nodes":[…],"edges":[…]}, readTo=4000, note="…")
   把这一片提成的结果暂存进本机会话（按标题/边去重、逐片落盘、可断点续传）
+- system.notices() 查看系统待处理建议（缺别名节点、当前目标未判断的新陈述/关系、孤立节点）
 （最终落盘是写操作：extract.apply(material) 提案，用户确认后才写出知识节点）
 
 可以提出写操作（**不会立即执行**，要用户逐条确认）：${WRITE.joinToString(" / ")}
@@ -306,6 +308,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                     note = args["note"],
                 )
             } ?: "拿不到库目录，暂存不了提取结果。"
+            "system.notices" -> systemNotices(nodes, goal)
             else -> null
         }
 
@@ -2113,6 +2116,7 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
         "lib.search" -> "在「${args["lib"].orEmpty().ifBlank { "其它库" }}」搜「${args["q"].orEmpty()}」"
         "lib.node" -> "读「${args["lib"].orEmpty()}」的《${args["title"].orEmpty()}》"
         "lib.copy" -> "从「${args["lib"].orEmpty()}」复制 ${args["titles"].orEmpty().lineSequence().count { it.isNotBlank() }} 个节点"
+        "system.notices" -> "看系统建议"
         else -> name
     }
 
@@ -2127,4 +2131,75 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
 
     /** 两段文本的覆盖率，给 UI 的"为什么"用。 */
     fun similarity(a: String, b: String): Double = min(1.0, dice(a, b))
+
+    /* ────────────────── 系统建议（S259）────────────────── */
+
+    data class NoticeSummary(
+        val missingAliases: Int,
+        val goalCandidates: Int,
+        val isolatedNodes: Int,
+    ) {
+        val label: String
+            get() = buildList {
+                if (missingAliases > 0) add("缺别名 $missingAliases")
+                if (goalCandidates > 0) add("待入目标 $goalCandidates")
+                if (isolatedNodes > 0) add("孤立 $isolatedNodes")
+            }.joinToString(" · ")
+    }
+
+    fun noticeSummary(nodes: List<CondenseNode>, libraryRoot: File): NoticeSummary? {
+        val goals = runCatching {
+            val f = File(libraryRoot, "goals.json")
+            if (f.isFile) parseGoals(f.readText()) else GoalsFile.EMPTY
+        }.getOrDefault(GoalsFile.EMPTY)
+        return noticeSummary(nodes, GoalCtx(goals, candidates = null))
+    }
+
+    fun noticeSummary(nodes: List<CondenseNode>, goal: GoalCtx?): NoticeSummary? {
+        val real = nodes.filter { it.title.isNotBlank() }
+        if (real.isEmpty()) return null
+        val missingAliases = real.count { n -> n.aliases.none { it.isNotBlank() } }
+        val cur = goal?.let(::currentGoal)
+        val goalCandidates = if (cur != null) {
+            real.count { n ->
+                !cur.isExcludedNode(n.title) &&
+                    !cur.inGoal(n.title) &&
+                    itemRows(n).any { r ->
+                        cur.markOf(n.title, r.id) == null &&
+                            !cur.excludedItems[n.title].orEmpty().contains(r.id)
+                    }
+            }
+        } else {
+            0
+        }
+        val known = real.mapTo(HashSet()) { it.title }
+        val isolatedNodes = real.count { n ->
+            n.edges.none { it.to in known } && real.none { m -> m.edges.any { it.to == n.title } }
+        }
+        if (missingAliases == 0 && goalCandidates == 0 && isolatedNodes == 0) return null
+        return NoticeSummary(
+            missingAliases = missingAliases,
+            goalCandidates = goalCandidates,
+            isolatedNodes = isolatedNodes,
+        )
+    }
+
+    private fun systemNotices(nodes: List<CondenseNode>, goal: GoalCtx?): String {
+        val summary = noticeSummary(nodes, goal)
+            ?: return "当前没有待处理系统建议（别名、目标新条目、孤立节点均已处理）。"
+        val cur = goal?.let(::currentGoal)
+        return buildString {
+            append("系统建议：\n")
+            if (summary.missingAliases > 0) {
+                append("- 缺别名 ${summary.missingAliases} 个节点：调 alias.list(full=1) 拿清单，再用 alias.set 补齐\n")
+            }
+            if (summary.goalCandidates > 0 && cur != null) {
+                append("- 目标「${cur.title}」有 ${summary.goalCandidates} 个节点含未判断的新陈述/关系：")
+                append("调 goal.candidates(full=1) 看清单，再用 goal.items + goal.items.add 挑入\n")
+            }
+            if (summary.isolatedNodes > 0) {
+                append("- 孤立节点 ${summary.isolatedNodes} 个：调 graph.audit(scope=isolated) 看陈述，再用 edge.add 补关系\n")
+            }
+        }.trimEnd()
+    }
 }

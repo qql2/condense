@@ -797,7 +797,14 @@ fun AgentScreen(
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (turns.isEmpty()) {
+                var notice by remember { mutableStateOf<AgentTools.NoticeSummary?>(null) }
+                LaunchedEffect(nodes, libraryRoot) {
+                    notice = withContext(Dispatchers.IO) {
+                        AgentTools.noticeSummary(nodes, libraryRoot)
+                    }
+                }
                 AgentIntro(
+                    notice = notice,
                     onPick = { run(it) },
                     onMemory = {
                         memoryText = AgentMemory.read(libraryRoot)
@@ -1717,7 +1724,11 @@ internal fun PendingCard(
 private const val CARD_MAX_ROWS = 30
 
 @Composable
-private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
+private fun AgentIntro(
+    notice: AgentTools.NoticeSummary? = null,
+    onPick: (String) -> Unit,
+    onMemory: () -> Unit,
+) {
     val samples = listOf(
         "给这个库做一次结构体检，先说结论" to "graph.lint",
         "找出内容重复的节点，按可疑程度排序，别急着改" to "redundancy",
@@ -1738,6 +1749,14 @@ private fun AgentIntro(onPick: (String) -> Unit, onMemory: () -> Unit) {
             style = Ty.body(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (notice != null) {
+            RowItem(
+                title = "系统建议：${notice.label}",
+                onClick = { onPick("请调用 system.notices 查看系统建议，并依次帮我处理。") },
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.clip(Rd.inner),
+            )
+        }
         Spacer(Modifier.height(6.dp))
         Text("试试", style = Ty.caption(), color = MaterialTheme.colorScheme.primary)
         samples.forEach { (label, _) ->

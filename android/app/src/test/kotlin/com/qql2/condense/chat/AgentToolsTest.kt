@@ -3,6 +3,8 @@ package com.qql2.condense.chat
 import com.qql2.condense.data.CondenseNode
 import com.qql2.condense.data.Edge
 import com.qql2.condense.data.Footnote
+import com.qql2.condense.data.Goal
+import com.qql2.condense.data.GoalsFile
 import com.qql2.condense.data.NodeStatus
 import com.qql2.condense.data.SourceKind
 import com.qql2.condense.data.Statement
@@ -337,5 +339,93 @@ class AgentBatchAuditTest {
         assertNotNull(out)
         assertTrue("要带类型：$out", out!!.contains("--Use-->"))
         assertTrue("要带 noteId：$out", out.contains("noteId=e-1"))
+    }
+}
+
+class SystemNoticesTest {
+    @Test
+    fun `全干净时 noticeSummary 返回 null 且 system_notices 提示无需处理`() {
+        val a = CondenseNode(
+            title = "甲",
+            aliases = listOf("甲别名"),
+            statements = listOf(Statement("甲使用乙。", "s1")),
+            edges = listOf(Edge("Use", "乙", noteId = "e1")),
+        )
+        val b = CondenseNode(
+            title = "乙",
+            aliases = listOf("乙别名"),
+            statements = listOf(Statement("乙是工具。", "s2")),
+        )
+        val goal = AgentTools.GoalCtx(
+            GoalsFile(
+                goals = listOf(
+                    Goal(
+                        id = "g1",
+                        title = "理解甲乙",
+                        created = "2026-11-01T09:00",
+                        note = null,
+                        items = mapOf(
+                            "甲" to listOf("s1", "e1"),
+                            "乙" to listOf("s2"),
+                        ),
+                        legacyNodes = emptyMap(),
+                        logCount = 0,
+                    ),
+                ),
+                active = "g1",
+            ),
+        )
+        assertNull(AgentTools.noticeSummary(listOf(a, b), goal))
+        val out = AgentTools.runRead("system.notices", emptyMap(), listOf(a, b), goal = goal)
+        assertNotNull(out)
+        assertTrue(out!!.contains("当前没有待处理系统建议"))
+    }
+
+    @Test
+    fun `有缺别名_孤立节点_待入目标时_noticeSummary与system_notices准确汇总`() {
+        val a = CondenseNode(
+            title = "甲",
+            aliases = listOf("甲别名"),
+            statements = listOf(Statement("甲使用乙。", "s1")),
+            edges = listOf(Edge("Use", "乙", noteId = "e1")),
+        )
+        val b = CondenseNode(
+            title = "乙",
+            aliases = emptyList(),
+            statements = listOf(Statement("乙是工具。", "s2")),
+        )
+        val c = CondenseNode(
+            title = "丙",
+            aliases = emptyList(),
+            statements = listOf(Statement("丙孤立。", "s3")),
+        )
+        val goal = AgentTools.GoalCtx(
+            GoalsFile(
+                goals = listOf(
+                    Goal(
+                        id = "g1",
+                        title = "理解甲乙",
+                        created = "2026-11-01T09:00",
+                        note = null,
+                        items = mapOf("甲" to listOf("s1", "e1")),
+                        legacyNodes = emptyMap(),
+                        logCount = 0,
+                    ),
+                ),
+                active = "g1",
+            ),
+        )
+        val summary = AgentTools.noticeSummary(listOf(a, b, c), goal)
+        assertNotNull(summary)
+        assertEquals(2, summary!!.missingAliases)
+        assertEquals(2, summary.goalCandidates)
+        assertEquals(1, summary.isolatedNodes)
+        assertEquals("缺别名 2 · 待入目标 2 · 孤立 1", summary.label)
+
+        val out = AgentTools.runRead("system.notices", emptyMap(), listOf(a, b, c), goal = goal)
+        assertNotNull(out)
+        assertTrue("要有缺别名提示：$out", out!!.contains("alias.list(full=1)"))
+        assertTrue("要有目标候选提示：$out", out.contains("goal.candidates(full=1)"))
+        assertTrue("要有孤立节点提示：$out", out.contains("graph.audit(scope=isolated)"))
     }
 }
