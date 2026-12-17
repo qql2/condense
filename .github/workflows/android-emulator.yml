@@ -59,6 +59,22 @@ jobs:
       - name: Prepare artifact dirs
         run: mkdir -p artifacts
 
+      # 空盘：ubuntu-latest 的系统盘被一堆用不上的 SDK/运行时占着，
+      # 而 API 36 的模拟器要建 ~7.4G 的 userdata 分区，不腾地方直接 FATAL：
+      #   "Not enough space to create userdata partition. Available: 6936.68 MB, need 7372.80 MB"
+      # 删的都是这个仓库用不到的（dotnet / ghc / boost / 预装 NDK——我们自己按需装）。
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      /usr/local/lib/android/sdk/system-images/android-2[0-9] 2>/dev/null || true
+          # 编 native 时 runner 预装的 NDK 还要留着，别顺手删掉
+          if [ "${{ inputs.with-native }}" != "true" ]; then
+            sudo rm -rf /usr/local/lib/android/sdk/ndk 2>/dev/null || true
+          fi
+          sudo apt-get clean
+          df -h /
+
       # 模拟器要 KVM 加速。默认 runner 上 /dev/kvm 存在但当前用户没权限，
       # 这条 udev 规则把权限放开（官方 emulator-runner 文档给的做法）。
       - name: Enable KVM
@@ -111,8 +127,12 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
+          # -partition-size 2G：pixel_6 + API 36 默认给 userdata 留 7G 多，
+          # runner 上正好卡在"差 400M"上，缩到 2G 既够装我们的 APK，
+          # 也不用为了一个冒烟去跟磁盘较劲。
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+            -partition-size 2048
           script: |
             set -euxo pipefail
 
