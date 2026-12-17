@@ -190,16 +190,14 @@ fun AgentScreen(
     val stream = AgentChat.stream
     var err by AgentChat.err
     /**
-     * Skill 那一排现在是不是摊开的（S220）。
+     * 输入框左下角的快捷操作面板（Skill 一排 + 「先出方案」）是不是展开（S259）。
      *
-     * 默认摊开：空会话第一眼要看得见「这句话能按哪些做法做」，否则它藏在一枚文字按钮后面，
-     * 等于没有。**但一进对话就收起来**：这一排 48dp 说的是「下一句话」，
-     * 而对话一旦开始，屏幕的主角是消息——Duck.ai 发送后连「工具 / 模型」都从框里删掉，
-     * Kimi 也把「上传文件 / 更多工具」收成框内一颗 ＋。
-     *
-     * 收起来不等于消失：动作行留着一枚「Skill」（[SkillEntry]），点一下原位摊开。
+     * 默认收起：底部只留一颗 ＋ 按钮，点一下把 Skill 和先出方案折出来，再点收起。
+     * 理由（用户 2026-12-17）：「把 Skill 和其它快捷操作都折进一颗加号按钮」——
+     * 输入框底部只该有「加号」和「发送」两颗，不再平铺 Skill / 先出方案占一行。
+     * 发出任意一条消息后自动收起（见下面的 LaunchedEffect），不把展开态带进下一轮。
      */
-    var railOpen by remember { mutableStateOf(true) }
+    var railOpen by remember { mutableStateOf(false) }
     var showMemory by remember { mutableStateOf(false) }
     var memoryText by remember { mutableStateOf("") }
     var cfg by remember { mutableStateOf(ChatSettings.load(ctx)) }
@@ -448,10 +446,10 @@ fun AgentScreen(
         }
     }
 
-    // 一进对话就把 Skill 排收起来（S220）。
+    // 发出一条就把快捷操作面板收起来（S220；S259 默认就是收起的，这里管的是展开态）。
     //
     // 用 turns.size 当钥匙：每发出一条（或被别人塞进一条）就收一次。
-    // 这样「点开一排 → 选了一个 Skill → 发送」之后它会自己收回去，
+    // 这样「点 ＋ → 选了一个 Skill → 发送」之后它会自己收回去，
     // 不用再补一次「发送后收起」的调用；而用户在对话中途点开的那次仍然摊着，
     // 直到他真的把这句话发出去——那时这一排已经过期了（Skill 已在发送瞬间快照）。
     LaunchedEffect(turns.size) {
@@ -973,21 +971,16 @@ fun AgentScreen(
             // 把停止键并进文字那一行（inlineStop），输入区从「文字行 + 动作行」收成「一行 + 一颗键」。
             // 参考产品在生成中都是这个形态：一次只有一件事在发生。
             val leadingSlot: @Composable () -> Unit = {
-                // Skill 排收起后，入口留在这里。不收成「齿轮/三条杠」那种图标——
-                // 它旁边就是「先出方案」，两枚都是「这句话怎么做」，用同一种字面量并列才读得懂。
-                // 有已选条目时带上数量：收起状态下这是唯一还能看出「这一轮带着 Skill」的地方。
-                if (!railOpen) {
-                    SkillEntry(
-                        count = QuoteBasket.items.count { it.kind == QuoteKind.SKILL },
-                        onOpen = { railOpen = true },
-                    )
-                    // 两枚字面量并排：TextToggle 自带左右 8dp，再补 6dp 才拉开成「两件事」，
-                    // 否则 48dp 高的一行里它们会连读成「Skill 先出方案」一个短语
-                    Spacer(Modifier.width(6.dp))
-                }
-                // 忙时这一枚不出现：Duck.ai / Kimi 在生成中都不留可点的模式开关，
-                // 而它改的是**下一句**的行为，人却以为改的是正在跑的这一轮。
-                TextToggle("先出方案", planFirst) { planFirst = !planFirst }
+                // S259：Skill 与「先出方案」全部折进这一颗 ＋（参考 ChatGPT 输入框左下角）：
+                // 收起时底部只剩「＋ … 发送」，画面里不再平铺两枚快捷开关。
+                // 展开时 ＋ 变成 ×（主色实底），上面 header 里出现 Skill 一排与先出方案。
+                // 先出方案开着时即使收起也用主色提醒「有个快捷开关正在生效」。
+                IconPill(
+                    icon = if (railOpen) Icons.Default.Close else Icons.Default.Add,
+                    contentDescription = if (railOpen) "收起快捷操作" else "快捷操作",
+                    onClick = { railOpen = !railOpen },
+                    tone = if (railOpen || planFirst) PillTone.PRIMARY else PillTone.NORMAL,
+                )
             }
             ChatComposer(
                 value = draft,
@@ -1014,9 +1007,23 @@ fun AgentScreen(
                     // S220：**不再是常驻一排**。参考产品的交互都是「空态摆功能、对话态让位」：
                     // Kimi 空态框里是「上传文件 / 查看更多工具」，一进对话就收成框内那颗 ＋；
                     // Duck.ai 空态框里有「工具 / 快速 / 模型」，发送后这些全部从框里消失。
-                    // 我们这一排 48dp 从第一条消息起就一直占着输入区——而它服务的是「下一句话」，
-                    // 忙的时候点它根本不影响已经在跑的那一轮（Skill 在发送那一刻就快照进引用了）。
-                    if (railOpen && !busy) SkillRail()
+                    // S259：Skill 一排 + 「先出方案」都收进左下角 ＋ 按钮，点开才摊在这里；
+                    // 选完 Skill 引用条立刻出现，面板可继续选或点 ＋ 收起。
+                    if (railOpen && !busy) {
+                        SkillRail()
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "快捷操作",
+                                style = Ty.caption(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            TextToggle("先出方案", planFirst) { planFirst = !planFirst }
+                        }
+                    }
                 },
                 onLongSend = { planFirst = !planFirst },
                 // 忙时发送键 = 停止（S212）：断掉正在等的那条连接，当场回到可输入状态

@@ -1,7 +1,6 @@
 package com.qql2.condense.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -165,45 +164,6 @@ private fun rememberSwallowHorizontal(scroll: ScrollState): NestedScrollConnecti
 
         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
             if (scroll.maxValue > 0 && available.x != 0f) Velocity(available.x, 0f) else Velocity.Zero
-    }
-}
-
-/**
- * Skill 排收起之后，留在动作行里的那枚入口（S220）。
- *
- * ## 为什么是一枚文字，不是图标
- *
- * 它和右边的「先出方案」是同一类东西——「这句话按什么做法做」。两枚用同一种字面量并列，
- * 读起来是一句话的两个开关；换成齿轮 / 三条杠 / ＋ 之后，一个是图标一个是文字，
- * 人得先猜图标是什么，再回来对位置。
- *
- * ## 为什么带数量
- *
- * 收起状态下，「这一轮带了哪些 Skill」只剩引用条上的 chip 能看出来（一按发送就清空了）。
- * 数量是给还没发送的那一刻用的：装备了 2 个却忘了装第 3 个，是这一屏最贵的错。
- *
- * 命中区仍是 48dp；视觉上只有几个字，和 [TextToggle] 完全同高同色，不会多出一条基线。
- */
-@Composable
-internal fun SkillEntry(count: Int, onOpen: () -> Unit) {
-    Row(
-        Modifier
-            .minimumInteractiveComponentSize()
-            .clip(Rd.pill)
-            .clickable(role = Role.Button, onClick = onOpen)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            if (count > 0) "Skill · $count" else "Skill",
-            style = MaterialTheme.typography.labelLarge,
-            // 带了 Skill 就用主色：和「先出方案」开着时同一套信号（颜色 = 这一句的属性变了）
-            color = if (count > 0) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = if (count > 0) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-            softWrap = false,
-        )
     }
 }
 
