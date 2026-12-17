@@ -124,7 +124,6 @@ import com.qql2.condense.ui.HapticsLab
 import com.qql2.condense.ui.LoadingBlock
 import com.qql2.condense.ui.NodeSheet
 import com.qql2.condense.ui.NodeSheetActions
-import com.qql2.condense.ui.QualityScreen
 import com.qql2.condense.ui.Rd
 import com.qql2.condense.ui.ReviewScreen
 import com.qql2.condense.ui.Sp
@@ -305,7 +304,6 @@ class MainActivity : ComponentActivity() {
 private fun Screen.tabIcon(): androidx.compose.ui.graphics.vector.ImageVector = when (this) {
     Screen.BRAIN -> Icons.Filled.Hub
     Screen.REVIEW -> Icons.Filled.Autorenew
-    Screen.QUALITY -> Icons.AutoMirrored.Filled.FactCheck
     Screen.DATA -> Icons.AutoMirrored.Filled.MenuBook
     Screen.AGENT -> Icons.Filled.AutoAwesome
     Screen.HAPTICS -> Icons.Filled.Vibration
@@ -329,12 +327,11 @@ internal object InputPageState {
 private enum class Screen(val label: String) {
     BRAIN("脑图"),
     REVIEW("复习"),
-    QUALITY("质检"),
     DATA("知识库"),
 
     /**
      * Agent 工作台（S120）。放在知识库与手感之间：
-     * 左边三个是"看/背/审"，Agent 是"让它替我做"，和它们属于同一条主链路；
+     * 左边两个是"看/背"，Agent 是"让它替我做"，和它们属于同一条主链路；
      * 手感是开发者页，永远在最后。
      */
     AGENT("Agent"),
@@ -516,10 +513,8 @@ private fun AppRoot(
     // 动画速度（S97）：慢/标准/快，同样是本机手感
     var animSpeed by remember { mutableStateOf(AppPrefs.animSpeed(context)) }
     val visibleScreens = remember(debug) {
-        // 质检台不是开发者页：AI 给的裁决建议，普通用户也该看得到。
-        // Agent（S120）同理：它是"让它替我做"的主入口，不进调试开关。
         Screen.entries.filter {
-            it == Screen.BRAIN || it == Screen.REVIEW || it == Screen.QUALITY ||
+            it == Screen.BRAIN || it == Screen.REVIEW ||
                 it == Screen.DATA || it == Screen.AGENT || debug
         }
     }
@@ -1203,31 +1198,6 @@ private fun AppRoot(
                         // 反过来的话请求会在「还没有 BrainScreen」的时候被丢掉。
                         brainFocus = title
                         screen = Screen.BRAIN
-                    },
-                )
-                Screen.QUALITY -> QualityScreen(
-                    nodesDir = KnowledgeStore.nodesDir(context),
-                    nodes = snapshot?.nodes.orEmpty(),
-                    // 与数据页同一个跳法：先记请求再切页，否则切过去时 BrainScreen
-                    // 还没重组，请求会被丢掉。
-                    onOpenNode = { title ->
-                        brainFocus = title
-                        screen = Screen.BRAIN
-                    },
-                    // 质检台 → Agent（S203）：带任务过去并当场开跑。
-                    // 先写请求再切页，和上面两条交接同一条纪律。
-                    onAskAgent = { task ->
-                        agentPrefill = task
-                        agentPrefillSend = true
-                        // S238：这一路就是「一键补全」——用户点这一下等于授权整库补别名，
-                        // 别再让他对着每一批 60 个点一次确认。
-                        agentPrefillAutoAlias = true
-                        agentPrefillSeq++
-                        scope.launch {
-                            pager.animateScrollToPage(
-                                visibleScreens.indexOf(Screen.AGENT).coerceAtLeast(0),
-                            )
-                        }
                     },
                 )
                 // Agent 工作台（S120）。它拿的是**同一份内存快照**：

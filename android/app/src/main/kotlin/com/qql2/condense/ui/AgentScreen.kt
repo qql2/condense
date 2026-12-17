@@ -105,7 +105,6 @@ import com.qql2.condense.chat.ChatResult
 import com.qql2.condense.chat.ChatSettings
 import com.qql2.condense.chat.isOnline
 import com.qql2.condense.data.CondenseNode
-import com.qql2.condense.data.CompareStatus
 import com.qql2.condense.data.UsageEntry
 import com.qql2.condense.data.UsageLog
 import com.qql2.condense.haptic.Haptics
@@ -463,20 +462,6 @@ fun AgentScreen(
         }
     }
 
-    /**
-     * 写盘之后的自动收尾（S256）。
-     *
-     * 目前只有一件事：**提取落盘 → 跑一次比对**。质检台的提案就是比对产出的，
-     * 而这条路以前根本没人接（内核有实现、Android 从不调用）——于是「每次提取
-     * 都没内容」。放在这里而不是 `AgentOps` 里：那里是纯执行层，不该知道模型 Key。
-     */
-    fun afterWrite(op: String) {
-        if (op != "extract.apply") return
-        AiJobs.scope.launch {
-            runCatching { CompareStatus.run(ctx, libraryRoot, nodes) }
-        }
-    }
-
     /** 确认一条提案：**只有这里会真的写盘**，而且只写用户点过的那一条。 */
     fun confirm(turnId: Long, index: Int, selected: List<String> = emptyList()) {
         val turn = turns.firstOrNull { it.id == turnId } ?: return
@@ -498,7 +483,6 @@ fun AgentScreen(
                 Haptics.confirm(view)
                 r.goalId?.let(onGoalCreated)
                 if (AgentOps.touchesGraph(p.proposal.op)) onReload()
-                afterWrite(p.proposal.op)
             } else {
                 Haptics.reject(view)
             }
@@ -538,7 +522,6 @@ fun AgentScreen(
                     done++
                     r.goalId?.let(onGoalCreated)
                     if (AgentOps.touchesGraph(p.proposal.op)) touched = true
-                    afterWrite(p.proposal.op)
                 }
             }
             if (touched) onReload()

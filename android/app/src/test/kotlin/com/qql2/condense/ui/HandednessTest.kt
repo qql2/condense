@@ -47,7 +47,7 @@ class HandednessTest {
      */
     @Test
     fun `换手不改变导航顺序`() {
-        val tabs = listOf("脑图", "复习", "质检", "知识库", "Agent", "手感")
+        val tabs = listOf("脑图", "复习", "知识库", "Agent", "手感")
         assertEquals(tabs, tabs.navOrderFor(Handedness.RIGHT))
         assertEquals("左手也是同一排——位置本身就是语义", tabs, tabs.navOrderFor(Handedness.LEFT))
     }
