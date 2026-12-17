@@ -6,6 +6,8 @@ plugins {
     // （加了反而报错：The 'org.jetbrains.kotlin.android' plugin is no longer required since AGP 9.0）
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    // 截图测试（A 方案）：Roborazzi 提供 recordRoborazziDebug / compareRoborazziDebug 任务
+    alias(libs.plugins.roborazzi)
 }
 
 // 真实语料对账用的节点目录。不把 500+ 个 md 塞进 git，靠参数传：
@@ -109,6 +111,9 @@ android {
     }
 
     testOptions {
+        // 截图测试（A 方案）要在 JVM 里读到真实的 res/ 资源（主题、字体、图标），
+        // 不开这个 Robolectric 只能拿到空资源，截出来的图跟线上不是一回事。
+        unitTests.isIncludeAndroidResources = true
         // all 的参数是 (Test) -> Unit，接收者是参数不是 this，所以用 it
         unitTests.all {
             // 把语料目录透传进测试 JVM（gradle 命令行的 -D 到不了测试进程，必须显式设）
@@ -151,6 +156,18 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
+    // 截图测试（A 方案）：Robolectric 跑 Android 运行时 + Roborazzi 出 PNG。
+    // 澄清一句：它验证的是**布局与样式**（Compose 画出来的像素），
+    // 不验证 native 内核——Robolectric 里 System.loadLibrary 会失败，
+    // CoreBridge 走 runCatching 降级路径，所以内核相关数据一律由测试自己喂假数据。
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    // Compose 测试需要宿主 Activity，只在 debug 变体的 manifest 里补一个空的（release 不受影响）
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
 /**

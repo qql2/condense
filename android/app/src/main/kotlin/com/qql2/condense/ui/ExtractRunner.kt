@@ -38,8 +38,14 @@ object ExtractRunner {
     /**
      * 进程级 scope。**Main.immediate**：UI 状态的赋值要落在主线程，
      * 否则 Compose 的快照写入会抛「not in a mutable snapshot」。
+     *
+     * `by lazy`（S257）：原来这里是热初始化，类一加载就去碰 `Dispatchers.Main`，
+     * 于是纯 JVM 单测（ExtractReportTest 只读 [runState] / 调 [stop]）一碰这个 object
+     * 就 `ExceptionInInitializerError`——因为 JVM 里没有 Looper，Main 调度器起不来。
+     * 改成惰性后：真机首次真正要跑任务时才建 scope，行为不变；单测不再被无关的
+     * 调度器初始化拖死。
      */
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
     val busyState = mutableStateOf(false)
     val runState = mutableStateOf<ExtractRun?>(null)

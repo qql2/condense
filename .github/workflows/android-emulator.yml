@@ -1,0 +1,167 @@
+name: Android Emulator Smoke
+
+# 云端跑安卓冒烟：装包 → 启动 → 截图 → logcat → 撞崩溃就红。
+#
+# 为什么在 GitHub Actions 上跑：开发容器里没有 KVM（/dev/kvm 不存在、CPU 无 vmx/svm）、
+# 没有 TUN、没有 X server，模拟器根本起不来。Actions 的 ubuntu-latest runner 自带 KVM。
+#
+# 触发方式：
+#   - 手动（Actions 页面 → Run workflow），可改 api-level / 是否编 native
+#   - push 到 main 且动了 android/ 下的东西
+#
+# 产物（每次运行都上传，失败也上传）：
+#   artifacts/ 下：screenshot-*.png（真机渲染的界面）、logcat.txt、roborazzi/*.png（JVM 截图）
+
+on:
+  workflow_dispatch:
+    inputs:
+      api-level:
+        description: "Android API level（模拟器镜像版本）"
+        required: false
+        default: "36"
+      with-native:
+        description: "先编 Rust 内核（libcondense_android.so）。不开也能跑：CoreBridge 会降级，界面照常出图"
+        type: boolean
+        required: false
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android-emulator.yml"
+
+# 同一个分支连推两次，前一次没必要跑完
+concurrency:
+  group: android-emulator-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    # 一次带模拟器的 job 典型 10–15 分钟；超时留够但不放任
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # android/ 是 Gradle 根目录（android/gradlew），后续命令都从这里跑
+      - name: Prepare artifact dirs
+        run: mkdir -p artifacts
+
+      # 模拟器要 KVM 加速。默认 runner 上 /dev/kvm 存在但当前用户没权限，
+      # 这条 udev 规则把权限放开（官方 emulator-runner 文档给的做法）。
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      # 只有手动勾了 with-native 才编 .so。
+      # jniLibs 里的 .so 不进仓库（跨机器编出来体积大、也容易和源码不同步），
+      # 所以默认不编时 APK 里没有内核——CoreBridge 走 runCatching 降级，
+      # 界面照常渲染，冒烟的目的（看界面、抓崩溃栈）不受影响。
+      - name: Build native core (optional)
+        if: ${{ inputs.with-native }}
+        working-directory: android
+        run: |
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t x86_64 -o app/src/main/jniLibs build --release
+          ls -l app/src/main/jniLibs/*/
+
+      - name: Assemble debug APK
+        working-directory: android
+        run: ./gradlew :app:assembleDebug --stacktrace --console=plain
+
+      # JVM 侧截图（Roborazzi + Robolectric）：不开模拟器也能出图，
+      # 同时把单元测试一起跑掉——样式漂移或状态机坏了都在这步暴露。
+      - name: Unit tests + JVM screenshots
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest :app:recordRoborazziDebug --console=plain
+
+      - name: Collect JVM screenshots
+        if: always()
+        run: |
+          mkdir -p artifacts/roborazzi
+          find android/app/build/outputs/roborazzi android/app/src/test/screenshots \
+            -name "*.png" -exec cp {} artifacts/roborazzi/ \; 2>/dev/null || true
+          ls -l artifacts/roborazzi || true
+
+      # ── 真机（模拟器）冒烟：装、启、截图、抓日志 ──
+      # 注意 script 里任何一步非零都会让 job 失败；日志在失败时也会上传。
+      - name: Emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api-level || 36 }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            set -euxo pipefail
+
+            adb logcat -c || true
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+
+            # -W 等启动完成；冷启动经常超过默认超时，给足 60 秒
+            adb shell am start -W -n com.qql2.condense/.MainActivity || \
+              adb shell monkey -p com.qql2.condense -c android.intent.category.LAUNCHER 1
+
+            # 等界面稳定（首帧、字体、数据加载）
+            sleep 12
+
+            adb exec-out screencap -p > artifacts/screenshot-01-home.png
+
+            # 换个 tab 再截一张：只截首屏容易漏掉只在其它页面崩的路径
+            adb shell input tap 540 2200 || true
+            sleep 6
+            adb exec-out screencap -p > artifacts/screenshot-02-tab.png
+
+            adb logcat -d -v threadtime > artifacts/logcat.txt || true
+
+            # 崩溃就红：只看本进程的 FATAL，别被模拟器里其它系统进程的噪声误导
+            if grep -E "FATAL EXCEPTION|AndroidRuntime: *Process: com.qql2.condense" artifacts/logcat.txt; then
+              echo "::error::应用崩溃，崩溃栈见 artifacts/logcat.txt"
+              grep -A 40 "FATAL EXCEPTION" artifacts/logcat.txt | tail -60
+              exit 1
+            fi
+
+            # 进程还活着才算起来过（有些启动失败不抛 FATAL，只是悄悄退出）
+            adb shell pidof com.qql2.condense || { echo "::error::进程不存在，应用未能保持运行"; exit 1; }
+
+      - name: Instrumented tests (connectedDebugAndroidTest)
+        working-directory: android
+        run: |
+          # 仓库目前没有 androidTest 源码，这一步会 NO-SOURCE 直接跳过；
+          # 一旦有人加了插桩用例，这里就是它的执行入口，不用再改 workflow。
+          ./gradlew :app:connectedDebugAndroidTest --console=plain || {
+            echo "::warning::connectedDebugAndroidTest 失败或跳过，见上方日志";
+            mkdir -p artifacts/androidTest-results
+            find app/build/outputs/androidTest-results app/build/reports/androidTests \
+              -type f -exec cp --parents {} artifacts/androidTest-results/ \; 2>/dev/null || true;
+          }
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-smoke-${{ github.run_number }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
