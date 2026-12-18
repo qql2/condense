@@ -3,9 +3,13 @@ package com.qql2.condense.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -76,12 +80,24 @@ fun MentionText(
             }
         }
     }
-    Text(
-        text = annotated,
-        modifier = modifier,
-        style = style,
-        color = color,
-        maxLines = maxLines,
-        overflow = overflow,
-    )
+    // S262：链接只该占它自己那几个字。Compose 的 LinkAnnotation 可点击层默认
+    // 按 48dp 最小触控目标外扩（两个字的中文词只有 ~32dp 宽，左右各多吃 ~10dp），
+    // 点在旁边白字上也会跳走。这里把该文本子树的最小触控目标归零——外层行
+    // 自己的点击区是整行，不受影响；链接语义、下划线和父级展开/长按都不动。
+    val baseConfig = LocalViewConfiguration.current
+    val tightConfig = remember(baseConfig) {
+        object : ViewConfiguration by baseConfig {
+            override val minimumTouchTargetSize: DpSize get() = DpSize.Zero
+        }
+    }
+    CompositionLocalProvider(LocalViewConfiguration provides tightConfig) {
+        Text(
+            text = annotated,
+            modifier = modifier,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = overflow,
+        )
+    }
 }
