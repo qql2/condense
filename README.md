@@ -1,9 +1,11 @@
-# 凝结
+# 凝结 · Condense
 
 **你投入的东西，变成你记住的东西。**
 
 AI 把原材料编译成一张能学、能查、能改的知识图谱。你浏览它——看不懂就跟它聊，
 用**自己的话**讲一遍。讲出来的就是你自己的了：它替换掉 AI 那段，AI 原来写的进构建历史。
+
+> 现状：**维护模式**——不再新增功能，仅修复问题。
 
 ---
 
@@ -20,52 +22,70 @@ AI 把原材料编译成一张能学、能查、能改的知识图谱。你浏�
 
 ---
 
-## 先看原型
+## 仓库结构
 
-| 文件 | 看什么 |
+| 目录 | 是什么 |
 |---|---|
-| `prototype/workflow.html` | **可点击的完整工作流**——浏览图谱 → 对话修订 → 认可 → 复习 |
-| `prototype/why.html` | 为什么需要「我的理解」这一层（用真实节点演示） |
+| `core/` | 平台无关的 Rust 内核：md 节点格式、写回、提取、合并、调度。不读环境变量、不起 HTTP、不认识 Kotlin |
+| `desktop/` | CLI + HTTP 服务（`extract` / `export` / `approve` / `speak` / `serve` / `merge`） |
+| `platform/android/` | 内核的 JNI 封装（`libcondense_android.so`） |
+| `android/` | 安卓原生客户端（Kotlin + Jetpack Compose） |
+| `web-ui/` | Web 前端（React + Vite） |
+| `prototype/` | 可点击的交互原型 |
+| `docs/` | 设计文档 |
+| `scripts/` | 模型探针、mock LLM 等实验脚本 |
 
-打开 `prototype/workflow.html`，点节点「响应式对象」→ 试试点「我没想明白」→ 走完对话 → 存下来 → 然后去「复习」tab。
+依赖方向是单向的：`desktop` / `platform/android` → `core`。
 
 ---
 
 ## 文档
 
-| 文件 | 地位 |
+| 文件 | 内容 |
 |---|---|
-| [`docs/core-design.md`](docs/core-design.md) | **唯一事实源**：核心价值与核心设计 |
-| [`task_plan.md`](task_plan.md) | 做什么 / 不做什么 / 当前队列 |
-| [`findings.md`](findings.md) | 实测数据与真实案例 |
-| [`progress.md`](progress.md) | 工作记录 |
+| [`docs/core-design.md`](docs/core-design.md) | **核心设计**：核心价值与核心设计 |
+| [`docs/data-architecture.md`](docs/data-architecture.md) | 数据组成结构：真相源、派生数据 |
+| [`docs/agent-design.md`](docs/agent-design.md) | Agent 设计（工具、提案、对话链路） |
+| [`docs/android-plan.md`](docs/android-plan.md) | 安卓原生客户端技术方案 |
+| [`docs/kernel-architecture.md`](docs/kernel-architecture.md) | 跨平台内核：架构与迁移 |
+| [`docs/model-config.md`](docs/model-config.md) | 模型接入配置 |
+| [`docs/context-panel-design.md`](docs/context-panel-design.md) | 上下文面板设计 |
+| [`docs/granularity-trial.md`](docs/granularity-trial.md) | 知识点粒度的试错记录 |
+| [`docs/sync-setup.md`](docs/sync-setup.md) | 多端同步（微力同步 / Syncthing）配置 |
 
 ---
 
-## 状态
+## 快速开始
 
-**P0-1 已关账，P0-2 已落地。** 11 条设计结论已定，队列见 `task_plan.md`。
+### Rust 内核与桌面端
 
-当前轮到 **P0-3 图谱构建流水线**——把原材料编译成陈述 + 引文 + 边。
+```bash
+cargo test --workspace
+cargo run --release -- serve --port 8080
+```
+
+### Web 前端
+
+```bash
+cd web-ui && npm install && npm run build
+```
+
+### 安卓客户端
+
+```bash
+source android/env.sh          # 本机 JDK / SDK 路径，按需修改
+cd android && ./gradlew :app:assembleDebug
+```
+
+内核 `.so` 由 `android/scripts/build-core-so.sh` 生成（产物不入库）。
 
 ---
 
-## 后端（Rust，零依赖）
+## 原型
 
-| 命令 | 做什么 |
+| 文件 | 看什么 |
 |---|---|
-| `cargo test` | P0-2 验收测试（7 项：写→读拆依据、roundtrip 逐字节幂等、中间插句、引文逐字校验、手改容错、报错路径） |
-| `cargo run --example p02_make_node` | 从 P0-1 探针输出重新生成 `data/nodes/ref().md`，并做引文校验 + roundtrip |
+| `prototype/workflow.html` | 可点击的完整工作流——浏览图谱 → 对话修订 → 认可 → 复习 |
+| `prototype/why.html` | 为什么需要「我的理解」这一层 |
 
-| 文件 | 地位 |
-|---|---|
-| `src/node_file.rs` | 节点文件读写 + 引文校验（P0-2 的本体） |
-| `src/yaml_mini.rs` | frontmatter 的 YAML 子集解析器（手写） |
-| `src/json_mini.rs` | 极简 JSON 解析器（手写，读探针输出用） |
-
----
-
-## 血统
-
-从 [Cortex](https://github.com/qql2/cortex) 分家另起，不继承其既有设计（为避免沉没成本），
-只带走两条实测结论：`raw/` 不可变 + 溯源是通用地基；默认模型 `mimo` 稳定性最差、别再用。
+打开 `prototype/workflow.html`，点节点「响应式对象」→ 试试点「我没想明白」→ 走完对话 → 存下来 → 然后去「复习」tab。

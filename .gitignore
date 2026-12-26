@@ -1,59 +1,25 @@
-# 库项目且零外部依赖，lock 文件没有要锁的东西
-Cargo.lock
+# 依赖与构建产物
+web-ui/node_modules/
 target/
+Cargo.lock
 .DS_Store
 .env
+/android/app/src/main/jniLibs/
+/android/keystore/
+android/*.log
 
-# P2-3 清空归档（可回滚的旧数据副本，不进 git——git 历史里已有）
-data/archive/
-
-# 多仓库运行数据（每个仓库是独立可再生的数据目录）
-data/repos/*
-# D24 例外（qql2 2026-10-22 拍板）：正式知识库随 git 版本化，多机同步零成本；
-# 测试仓库依旧被上面的通配忽略
-!data/repos/xreal-dev/
-# S25：默认库搬进 repos/default 之后，它承接了原来 data/nodes 的地位——
-# 那份是随 git 版本化的正式知识库，忽略掉等于把 500 个节点从版本控制里删了。
-!data/repos/default/
-
-# SSR 渲染冒烟检查产物
-web-ui/.ssr-out/
-
-# 运行日志（可观测：logs/serve-YYYY-MM-DD.log），本地产物不进 git
-logs/
-
-# 本机 agent 的工作目录（会话记忆、临时产物），不进 git
+# 本机数据（笔记库、运行日志、备份、会话记忆）
+/data/
+/logs/
+/backup/
 .workbuddy/
 
-# 快照（v0.9.40）：graph.json 是 nodes/*.md 的派生，**只由服务生成、只从仓库目录读**。
-# 以前这里还提交过 dist/ 和 public/ 两份副本，三份同步靠人工/碰运气，
-# 结果是三次数据串台（v0.9.37、v0.9.39 各一次）。副本这个概念已经取消：
-#   - 服务：GET /graph.json 直接读 data/repos/<repo>/graph.json
-#   - 开发：vite dev 把 /graph.json 代理到 8080（见 vite.config.js）
+# Web 前端派生/构建产物
+web-ui/.ssr-out/
 web-ui/dist/graph.json
 web-ui/public/graph.json
 
-# 同步工具造的冲突副本（微力/Syncthing/Dropbox）：不是节点，是「同一文件两边都改了」
-# 的证据。留在工作区可以，但绝不能进 git——它的 title 与原文件相同，
-# 进了仓库就变成「两个文件同一个 title」，写操作只能命中一个。
+# 同步工具造的冲突副本（不是节点，是「两边都改了」的证据）
 *.sync-conflict-*
 * (conflicted copy*)
 * (冲突副本)*
-
-# 同步基线（每台设备自己的「上次一致时的原文」），不跨设备共享。
-# 放在 nodes/ 的**同级**——放 nodes 里面会被同步工具传出去
-data/repos/*/.sync/
-# 冲突副本的归档（合并是有损的，被丢掉的那一版只在这里）
-data/repos/*/backup/
-
-# Rust 内核产物（S12）：由 android/scripts/build-core-so.sh 生成，不入库。
-# 前导斜杠是内核分支那份的写法（锚定仓库根），比不锚定更准：以后 examples/ 里
-# 出现同名 jniLibs 也不会被误忽略。
-/android/app/src/main/jniLibs/
-
-# 装机前的 App 私有数据备份（S222）：adb exec-out run-as tar 导出的原样快照，
-# 只在换签名/卸载重装前留一份可回滚，内容随机器变化，不入库。
-/backup/
-
-# 构建日志（原提交 960d317 里这行注释是乱码，顺手修正）
-android/*.log
