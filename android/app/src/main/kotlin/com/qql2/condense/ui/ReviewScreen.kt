@@ -130,6 +130,7 @@ import kotlinx.coroutines.withContext
  * 四档评分的颜色走 [LocalRatingColors]（语义色调色板，不受动态取色影响）。
  * 颜色定义在 Theme.kt，和 [LocalChipColors] 放在一起——语义色只有一个入口。
  */
+
 @Composable
 private fun ratingColor(r: Rating): Color {
     val c = LocalRatingColors.current
@@ -226,14 +227,6 @@ fun ReviewScreen(
         return activeGoal?.items?.get(title)?.contains(itemId) == true
     }
 
-    fun toggleGoal(title: String, itemId: String, next: Boolean) {
-        scope.launch {
-            runCatching { onSetItemInGoal(title, itemId, next) }
-                .onSuccess { goalEdits = goalEdits + ("$title\u0000$itemId" to next) }
-                .onFailure { err = "改目标归属失败：${it.message ?: it.javaClass.simpleName}" }
-        }
-    }
-
     fun loadCard() {
         val title = queue.getOrNull(idx) ?: return
         val n = nodes.firstOrNull { it.title == title } ?: return
@@ -269,6 +262,33 @@ fun ReviewScreen(
             Haptics.segmentTick(view)
             idx += 1
             loadCard()
+        }
+    }
+
+    /**
+     * 就地改一条的目标归属（S75 / S274）。
+     *
+     * 卡里的待过条目在 [loadCard] 时冻结、之后不重扫（重扫会让整张卡当场消失）。
+     * 但「移出目标」是用户明确说「这条这轮不背了」——卡里若还留着它，它就既不在
+     * [handled] 里、又排在待过列表上，界面上读起来就是「我刚把它移出，它反而要我
+     * 重新过一遍」，必须再评一次才能前进。
+     *
+     * 所以移出成功后立刻把它从 [cardTodo] 摘掉；摘空了就直接翻页，不留一张空卡
+     * 让人去找按钮。反向（加入目标）不往当前卡里塞条目：那会让这一轮凭空多出一条
+     * 要背的，与「卡内条目冻结」的初衷冲突，交给下一轮队列。
+     */
+    fun toggleGoal(title: String, itemId: String, next: Boolean) {
+        scope.launch {
+            runCatching { onSetItemInGoal(title, itemId, next) }
+                .onSuccess {
+                    goalEdits = goalEdits + ("$title\u0000$itemId" to next)
+                    if (!next && queue.getOrNull(idx) == title) {
+                        val left = removeFromCardTodo(cardTodo, itemId)
+                        cardTodo = left
+                        if (left.isEmpty()) nextCard()
+                    }
+                }
+                .onFailure { err = "改目标归属失败：${it.message ?: it.javaClass.simpleName}" }
         }
     }
 
@@ -555,6 +575,16 @@ private fun SuggestedBadge(s: String?) {
 
 private fun PendingItem.toReviewItem(): ReviewItem =
     if (isStatement) ReviewItem.Statement(id) else ReviewItem.Edge(id)
+
+/**
+ * 「移出目标」之后，当前这张卡里还剩哪些待过条目（S274）。
+ *
+ * 抽成纯函数是为了能单测。这段判断出错的两种后果用户都会直接撞上：
+ * 该删的没删（移出后它仍排在待过列表上，得再评一次才能前进）、
+ * 不该删的删了（把同一张卡里其它没过的条目一起抹掉）。
+ */
+internal fun removeFromCardTodo(todo: List<PendingItem>, removedId: String): List<PendingItem> =
+    todo.filterNot { it.id == removedId }
 
 /* ────────────────── 队列页 ────────────────── */
 
