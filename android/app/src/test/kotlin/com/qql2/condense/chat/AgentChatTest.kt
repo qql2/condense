@@ -1,5 +1,6 @@
 package com.qql2.condense.chat
 
+import com.qql2.condense.test.TestDirs
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -19,11 +20,7 @@ import java.io.File
  */
 class AgentChatTest {
 
-    private fun root(): File = File.createTempFile("agent-chat", "").let {
-        it.delete()
-        it.mkdirs()
-        it
-    }
+    private fun root(): File = TestDirs.tempDir("agent-chat")
 
     private val a = "/tmp/lib-a"
     private val b = "/tmp/lib-b"

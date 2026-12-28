@@ -1,10 +1,12 @@
 package com.qql2.condense.chat
 
+import com.qql2.condense.test.TestDirs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import java.io.File
 
@@ -399,12 +401,7 @@ class AgentLoopTest {
 
     /* ── 记忆 ── */
 
-    private fun tmpRoot(): File =
-        File.createTempFile("agent-mem", "").let { f ->
-            f.delete()
-            f.mkdirs()
-            f
-        }
+    private fun tmpRoot(): File = TestDirs.tempDir("agent-mem")
 
     @Test
     fun `记忆_第一条自动建节`() {
@@ -486,6 +483,8 @@ class AgentLoopTest {
 
     @Test
     fun `记忆_清空后读回空串`() {
+        // S268：本机文件系统会"删了返回成功、文件还在"（同步盘+过滤驱动），这条断言在这类机器上必假红，跳过而不是赖代码
+        Assume.assumeTrue("本机删除不可靠，跳过", TestDirs.canDeleteFiles)
         val root = tmpRoot()
         AgentMemory.append(root, "临时")
         AgentMemory.clear(root)
@@ -533,5 +532,103 @@ class AgentLoopTest {
         AgentLoop.pinTurn(h, "看看这张图", "好的", step = 1)
         assertEquals("user", h[0].role)
         assertEquals("看看这张图", h[0].text)
+    }
+
+    /* ── S265：变参打转、无上限、历史膨胀（真机复现的那次「点了系统建议没回复」） ── */
+
+    @Test
+    fun `同一个只读工具换个参数也算原地打转`() {
+        // 现场就是这么绕过去的：graph.search 每轮 limit+1，参数永远"不重复"。
+        val counts = HashMap<String, Int>()
+        var stoppedAt = -1
+        for (i in 1..20) {
+            counts["graph.search"] = i
+            if (AgentLoop.sameToolExceeded(counts) != null) {
+                stoppedAt = i
+                break
+            }
+        }
+        assertEquals(AgentLoop.SAME_TOOL_LIMIT, stoppedAt)
+        assertEquals("graph.search", AgentLoop.sameToolExceeded(counts))
+        // 还没到线就返回 null，不能一上来就掐
+        assertNull(AgentLoop.sameToolExceeded(mapOf("graph.search" to 7)))
+    }
+
+    @Test
+    fun `不同工具各数各的`() {
+        val counts = mapOf("graph.search" to 7, "node.read" to 7, "goal.list" to 7)
+        assertNull("三个工具都没到线，不该停", AgentLoop.sameToolExceeded(counts))
+    }
+
+    @Test
+    fun `上限为0也要有兜底_不能变成无限`() {
+        // 设置页默认 0 = 不限，旧代码把"不限"直接传进 stopReason，等于没有上限。
+        assertEquals(AgentLoop.HARD_MAX_STEPS, AgentLoop.stepCap(0))
+        assertEquals(AgentLoop.HARD_OBSERVE_CHARS, AgentLoop.observeCap(0))
+        // 用户填了更小的值就听用户的
+        assertEquals(6, AgentLoop.stepCap(6))
+        assertEquals(12_000, AgentLoop.observeCap(12_000))
+        // 硬上限真的会触发 STEP_LIMIT
+        val stop = AgentLoop.stopReason(
+            AgentLoop.HARD_MAX_STEPS, 1, 0,
+            maxSteps = AgentLoop.stepCap(0),
+            maxObserveChars = AgentLoop.observeCap(0),
+        )
+        assertEquals(AgentLoop.Stop.STEP_LIMIT, stop)
+    }
+
+    @Test
+    fun `history 过长会被折叠_首条原话与最近往返都留着`() {
+        val h = mutableListOf<ChatMsg>()
+        h += ChatMsg("user", "请按系统建议处理。")
+        for (i in 1..200) {
+            h += ChatMsg("assistant", "第 $i 轮：调 graph.search")
+            h += ChatMsg("user", "[工具结果 graph.search] 第 $i 轮结果")
+        }
+        assertEquals(401, h.size)
+        AgentLoop.trimHistoryInPlace(h, keep = 24)
+        // 首条原话 + 折叠占位 + 最近 24 条
+        assertEquals(26, h.size)
+        assertEquals("请按系统建议处理。", h[0].text)
+        assertTrue("要告诉模型中间被折掉了", h[1].text.contains("已折叠"))
+        assertEquals("[工具结果 graph.search] 第 200 轮结果", h.last().text)
+        // 短 history 不动
+        val short = mutableListOf(ChatMsg("user", "看看这张图"))
+        AgentLoop.trimHistoryInPlace(short)
+        assertEquals(1, short.size)
+    }
+
+    /* ── S266：被杀之后落在盘上的东西必须是人话，不能是半截协议 ── */
+
+    @Test
+    fun `被杀时落盘的半截围栏不能留到界面上`() {
+        // 真机现场：跑到第 6 步被 force-stop，落盘的草稿正文是没写完的围栏，
+        // 重开会话气泡里就是这段原始协议。读盘时必须清掉。
+        val raw = "我先查一下别名。\n```condense\n{\"op\":\"tool\",\"name\":\"graph.se"
+        val kept = AgentProtocol.historyText(raw)
+        assertFalse("围栏不能露出来", kept.contains("```condense"))
+        assertFalse("协议 JSON 不能露出来", kept.contains("\"op\""))
+        assertEquals("我先查一下别名。", kept)
+
+        // 整轮只有半截工具标记：不能留空气泡，要给一句如实说明
+        val onlyCall = "```condense\n{\"op\":\"tool\",\"name\":\"node.read\"}"
+        assertTrue(AgentProtocol.historyText(onlyCall).isNotBlank())
+
+        // 正常贴出来的 json 示例（不是 op 协议）不能被误删
+        val demo = "示例：\n```json\n{\"a\":1}\n```"
+        assertEquals(demo, AgentProtocol.historyText(demo))
+
+        // 已经是人话的正文，一个字都不动
+        val plain = "库里一共 27 条待入目标，先按可疑程度排序。"
+        assertEquals(plain, AgentProtocol.historyText(plain))
+    }
+
+    @Test
+    fun `草稿只存可见正文_工具块之前才算人话`() {
+        // refreshDraft 存的必须是 liveVisible 的口径：在线时怎么显示，落盘就怎么存。
+        val mid = "先看结构。\n```condense\n{\"op\":\"tool\",\"name\":\"graph.sear"
+        assertEquals("先看结构。", AgentProtocol.liveVisible(mid))
+        // 整段都是工具块 → 空串，正好让 healInterrupted 补「断了」那句
+        assertEquals("", AgentProtocol.liveVisible("```condense\n{\"op\":\"tool\"}"))
     }
 }

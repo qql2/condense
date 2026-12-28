@@ -1,5 +1,6 @@
 package com.qql2.condense.chat
 
+import com.qql2.condense.test.TestDirs
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,12 +65,7 @@ class AgentStopTest {
         return "http://127.0.0.1:${s.address.port}/v1/chat/completions"
     }
 
-    private fun lib(): File = File.createTempFile("condense-stop", "").let {
-        it.delete()
-        it.mkdirs()
-        File(it, "nodes").mkdirs()
-        it
-    }
+    private fun lib(): File = TestDirs.tempDir("condense-stop", "nodes")
 
     private fun req(endpoint: String, root: File, owner: String) = AgentRunner.RunRequest(
         cfg = ChatConfig(endpoint, "test-key", "test-model"),

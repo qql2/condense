@@ -1,8 +1,10 @@
 package com.qql2.condense.data
 
+import com.qql2.condense.test.TestDirs
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 
 /**
@@ -55,6 +57,8 @@ class AtomicWriteTest {
 
     @Test
     fun `写失败要把临时文件收走`() {
+        // S268：本机文件系统会"删了返回成功、文件还在"（同步盘+过滤驱动），这条断言在这类机器上必假红，跳过而不是赖代码
+        Assume.assumeTrue("本机删除不可靠，跳过", TestDirs.canDeleteFiles)
         val dir = tempDir()
         File(dir, "节点.md").writeText("原文")
         // 目标是个目录时 rename 必失败。失败路径上最危险的不是「没写成」，

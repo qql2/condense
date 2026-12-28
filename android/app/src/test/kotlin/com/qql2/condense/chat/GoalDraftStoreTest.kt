@@ -1,9 +1,11 @@
 package com.qql2.condense.chat
 
+import com.qql2.condense.test.TestDirs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import java.io.File
 
@@ -58,6 +60,8 @@ class GoalDraftStoreTest {
 
     @Test
     fun `清掉之后读不到`() {
+        // S268：本机文件系统会"删了返回成功、文件还在"（同步盘+过滤驱动），这条断言在这类机器上必假红，跳过而不是赖代码
+        Assume.assumeTrue("本机删除不可靠，跳过", TestDirs.canDeleteFiles)
         val dir = tmp()
         GoalDraftStore.save(dir, cp())
         GoalDraftStore.clear(dir)

@@ -129,6 +129,7 @@ $body
     /** 清空（界面上的"清空记忆"）。返回是否成功。 */
     fun clear(root: File): Boolean = runCatching {
         val f = file(root)
-        if (f.exists()) f.delete() else true
+        // S268：Windows 上 File.delete() 会偶发返回 false，走 FsUtil（NIO 优先）。
+        FsUtil.deleteFile(f)
     }.getOrDefault(false)
 }

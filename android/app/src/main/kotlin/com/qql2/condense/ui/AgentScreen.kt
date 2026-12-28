@@ -594,14 +594,52 @@ fun AgentScreen(
             usageNote = (scopeNode ?: task).take(24),
         )
         AiJobs.scope.launch {
+            // S265：**先把「进行中」这条落盘**。系统回收进程时 RunResult 永远回不来，
+            // 原来会话里就只剩用户那一句——用户看到的就是"什么都没回复"。
+            // 有了这条草稿，重开至少能看见它跑到哪一步、以及已经流出来的正文。
+            // 顺序要注意：必须放在 req 构造**之后**，req.turns 里不能带它（引擎按
+            // 「最后一条 = 这一轮用户输入」裁上下文，多一条会算错）。
+            val draftTurn = AgentTurn(AgentRunner.newTurnId(), "agent", "", status = AgentTurn.STATUS_RUNNING)
+            rt.turns.value = rt.turns.value + draftTurn
+            runCatching { AgentChat.persist(libraryRoot, rt) }
+            val liveSteps = mutableListOf<AgentStep>()
+            var draftSavedAt = 0L
+            // 限频 1.2 秒写一次：每个 token 都落盘会把主线程卡住，而我们要的只是
+            // "被杀之前的最后一段"。force=true 用于关键节点（步骤、收尾）。
+            fun refreshDraft(force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if (!force && now - draftSavedAt < 1200) return
+                draftSavedAt = now
+                val d = AgentTurn(
+                    id = draftTurn.id,
+                    role = "agent",
+                    // S266：存**可见正文**，不是原始流。真机复现过：中途被杀后重开，
+                    // 气泡里摊着半截 condense 围栏和 op 协议。口径与在线显示一致，
+                    // 整段都是工具块时为空——空白正好让 healInterrupted 补「断了」那句。
+                    text = AgentProtocol.liveVisible(rt.stream.state.text),
+                    steps = liveSteps.toList(),
+                    quotes = quoted,
+                    status = AgentTurn.STATUS_RUNNING,
+                )
+                rt.turns.value = rt.turns.value.map { if (it.id == draftTurn.id) d else it }
+                // 落盘放到协程里：onDelta/onStep 是普通回调，不是 suspend 上下文。
+                AiJobs.scope.launch { runCatching { AgentChat.persist(libraryRoot, rt) } }
+            }
             // 循环已抽到 AgentRunner（S168）：节点里的对话跑的是同一份。
             // 这里只做「把引擎吐出来的东西接到界面状态上」。
             val sink = object : AgentRunner.RunSink {
                 override fun onResetStream() = rt.stream.reset()
-                override fun onDelta(delta: ChatDelta) = rt.stream.onDelta(delta)
+                override fun onDelta(delta: ChatDelta) {
+                    rt.stream.onDelta(delta)
+                    // S265：正文流到哪儿就存到哪儿（限频）。
+                    refreshDraft()
+                }
                 // 步骤与提案最终都装在 result.turn 里一次性上屏——
                 // 与抽引擎之前的行为一模一样（当时也是先攒后放）。
                 override fun onStep(step: AgentStep) {
+                    // S265：步骤也进草稿，被杀之后能看见它转到哪一步、查到了什么。
+                    liveSteps += step
+                    refreshDraft(force = true)
                     // S238：只留最近一条。批量补别名里这是「自动补 60 个别名」这类进度，
                     // 比「思考 N 字」更能说明它在动。
                     rt.liveStep.value = step.summary
@@ -638,15 +676,19 @@ fun AgentScreen(
                 rt.summary.value = out.summary
                 rt.summarized.value = out.summarized
                 out.error?.let { rt.err.value = it }
-                if (out.error == null) {
-                    // 停止也留一条回合（S212）：把停止前已经流出来的正文接上「已停止」，
-                    // 已付过钱的内容不该因为按了停止就消失。
-                    // S256：写回**发起这一轮的那段会话**，不是「现在屏幕上那段」。
-                    rt.turns.value = rt.turns.value + if (out.stopped) {
-                        out.turn.copy(text = AgentRunner.stoppedTurnText(rt.stream.state.text))
-                    } else {
-                        out.turn
-                    }
+                // S265：草稿一律换成收尾回合（报错也换）——留着 status=running 会在
+                // 下次打开时被当成"被系统杀掉"。只有「报错 + 一个字都没有」才整条撤掉，
+                // 那种情况界面上已经有错误提示，再挂一条空回合只是噪音。
+                val done = if (out.stopped) {
+                    out.turn.copy(text = AgentRunner.stoppedTurnText(rt.stream.state.text))
+                } else {
+                    out.turn
+                }
+                val rest = rt.turns.value.filterNot { it.id == draftTurn.id }
+                rt.turns.value = if (out.error == null || done.text.isNotBlank() || done.steps.isNotEmpty()) {
+                    rest + done
+                } else {
+                    rest
                 }
             } finally {
                 rt.busy.value = false
@@ -1128,7 +1170,7 @@ private fun AgentBubble(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val calledSkills = SkillUsage.of(turn)
         if (turn.steps.isNotEmpty() || calledSkills.isNotEmpty()) {
-            StepStrip(turn.steps, calledSkills)
+            StepStrip(turn.steps, calledSkills, interrupted = turn.status == AgentTurn.STATUS_INTERRUPTED)
         }
         // S137：AI 的回答必须能选中——要拿它去核对、去粘到别处、去当下一轮的引用原文。
         // 单独包一层（而不是整列）：下面的提案卡里全是按钮，选中手势会和它们打架。
@@ -1317,18 +1359,25 @@ private fun QuoteChips(
  * @param calledSkills 这一轮用到的 Skill id（落盘的 `turn.skills` 或 [SkillUsage.of] 推断）
  */
 @Composable
-internal fun StepStrip(steps: List<AgentStep>, calledSkills: List<String> = emptyList()) {
+internal fun StepStrip(
+    steps: List<AgentStep>,
+    calledSkills: List<String> = emptyList(),
+    // S266：这一轮是被系统杀掉/进程回收的，摘要不能说「已完成」。
+    interrupted: Boolean = false,
+) {
     var open by remember(steps.size, calledSkills) { mutableStateOf(false) }
     val tools = remember(steps) {
         steps.filter { it.name != "思考" && it.name != "格式" }
     }
     // 只有「思考」、没有一次工具调用、也没带 Skill 时不画摘要行（那就只是普通回答）。
-    if (tools.isEmpty() && calledSkills.isEmpty()) return
+    if (tools.isEmpty() && calledSkills.isEmpty() && !interrupted) return
     val names = SkillUsage.names(calledSkills)
     val head = buildString {
         if (names.isNotEmpty()) {
             append("已调用 Skill · ").append(names.joinToString("、"))
             if (tools.isNotEmpty()) append(" · ${tools.size} 个工具")
+        } else if (interrupted) {
+            append("中断 · ${tools.size} 个工具后被打断")
         } else {
             append("已完成 · ${tools.size} 个工具")
         }

@@ -1,5 +1,6 @@
 package com.qql2.condense.chat
 
+import com.qql2.condense.data.FsUtil
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -94,15 +95,17 @@ object GoalDraftStore {
             val body = json.encodeToString(cp)
             val tmp = File(f.parentFile, "$FILE.tmp")
             tmp.writeText(body)
-            if (tmp.renameTo(f)) return@runCatching
-            // rename 真失败了（极少：跨挂载点/权限异常）才退化。退化也不先删原文件，
+            // S268：`tmp.renameTo(f)` 在 Windows 上目标已存在就返回 false（POSIX 才会覆盖），
+            // 结果是每次覆盖保存都掉进退化分支、还留一个 .tmp。换成 NIO move（原子覆盖）。
+            if (FsUtil.replaceAtomic(tmp, f)) return@runCatching
+            // 真失败了（极少：跨挂载点/权限异常）才退化。退化也不先删原文件，
             // 宁可多留一个 tmp，也不制造"两份都没有"的窗口。
             runCatching { f.writeText(body) }
-            tmp.delete()
+            FsUtil.deleteFile(tmp)
         }
     }
 
     fun clear(root: File) {
-        runCatching { file(root).delete() }
+        runCatching { FsUtil.deleteFile(file(root)) }
     }
 }

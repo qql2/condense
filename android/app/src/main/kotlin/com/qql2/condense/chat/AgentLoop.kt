@@ -121,6 +121,16 @@ object AgentProtocol {
     private val DSML_HEAD = Regex("<\\s*$DSML_BAR\\s*DSML")
 
     /**
+     * 三反引号协议块：```condense / ```json 后面紧跟 `{"op":`（S266）。
+     *
+     * `(?:```|$)` 让它连**没写完**的块一起吃到文末——系统回收进程时落盘的就是这种半截块。
+     * 只认 op 开头，是为了不误伤模型正常贴出来的 json 示例。
+     */
+    private val FENCE_OP = Regex(
+        "```[ \\t]*(?:condense|json)[ \\t]*\\r?\\n?[ \\t]*\\{[ \\t]*\"op\"[\\s\\S]*?(?:```|$)",
+    )
+
+    /**
      * 第三种写法：XML 风格的 `<condense>{...}</condense>`（S154 真机第二轮实测）。
      *
      * 与三反引号分开处理：收尾符不一样（`</condense>` vs ` ``` `），塞进一个正则会把
@@ -289,8 +299,13 @@ object AgentProtocol {
      * 换一句如实说明——空气泡会让人以为 AI 没说话。
      */
     fun historyText(raw: String): String {
-        if (!DSML_HEAD.containsMatchIn(raw)) return raw
-        val kept = DSML_TAG.replace(DSML_INVOKE.replace(DSML_CALLS.replace(raw, ""), ""), "")
+        // S266：旧版只认 DSML，真机上见过另一种残留——中途被杀时把**没写完**的
+        // ```condense 围栏当正文落了盘，重开会话气泡里就是半截 {"op":"tool…。
+        // 这里补一道围栏清理（只清「围栏里紧跟 {"op"」的协议块，正常 json 示例不动）。
+        val fenced = FENCE_OP.replace(raw, "")
+        val hadMark = fenced != raw || DSML_HEAD.containsMatchIn(fenced)
+        if (!hadMark) return raw
+        val kept = DSML_TAG.replace(DSML_INVOKE.replace(DSML_CALLS.replace(fenced, ""), ""), "")
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()
         return kept.ifBlank { "（这一轮的回复只有工具标记，没有正文；标记已隐藏）" }
@@ -459,6 +474,56 @@ object AgentLoop {
 
     /** 旧默认观察预算；运行时用 [AgentLimits.observeChars]，0 = 不限。 */
     const val MAX_OBSERVE_CHARS = 12_000
+
+    /**
+     * S265：兜底硬上限。
+     *
+     * 设置页的 maxSteps / observeChars 默认 0 = 不限，本意是「别把好活儿卡死」，
+     * 真机上却等于**没有边界**：RMX3357（2026-12-19）对着「按系统建议处理」，
+     * 2 分钟发出 6,599 次请求、上下文涨到 69 万字、13,198 条消息，
+     * 最后进程被系统回收，会话里只剩用户那一句——用户看到的是「什么都没回」。
+     * 所以无论设置填什么，循环都不得超过这两条线；用户填了更小的值就按用户的来。
+     */
+    const val HARD_MAX_STEPS = 40
+    const val HARD_OBSERVE_CHARS = 80_000
+
+    /**
+     * 同一个只读工具在一个回合里被调到第 8 次，就不该再买一次。
+     *
+     * 原来只拦「工具名 + 参数完全一致」的第 3 次（见 AgentRunner 的 seenReadCalls），
+     * 模型只要把 limit 从 1 改成 2、关键词多一个空格，就能一直转下去。
+     * 这里按**工具名**计数：参数变了也是同一个工具在同一个库上打转。
+     */
+    const val SAME_TOOL_LIMIT = 8
+
+    /** 设置值 > 0 就听用户的，否则落到硬上限。 */
+    fun stepCap(setting: Int = AgentLimits.maxSteps): Int =
+        if (setting > 0) setting else HARD_MAX_STEPS
+
+    fun observeCap(setting: Int = AgentLimits.observeChars): Int =
+        if (setting > 0) setting else HARD_OBSERVE_CHARS
+
+    /** 哪个工具已经转到不该再转；没有就 null。 */
+    fun sameToolExceeded(counts: Map<String, Int>, limit: Int = SAME_TOOL_LIMIT): String? =
+        counts.entries.firstOrNull { it.value >= limit }?.key
+
+    /**
+     * history 太长就折叠：首条留着（S139 的引用块/用户原话在那里），其余只留最近 [keep] 条，
+     * 被折掉的工具往返换成一行占位——模型知道前面查过东西，但不必为它付 token。
+     *
+     * 不折叠的话每一轮都在原地 `history +=`，实测 13,198 条消息 / 694KB，
+     * 真实网关要么 400（上下文超限）要么超时，两种结果在用户眼里都是「没回复」。
+     */
+    fun trimHistoryInPlace(history: MutableList<ChatMsg>, keep: Int = 24) {
+        if (history.size <= keep + 1) return
+        val head = history.firstOrNull()
+        val tail = history.subList(history.size - keep, history.size).toList()
+        val dropped = history.size - 1 - keep
+        history.clear()
+        if (head != null) history += head
+        history += ChatMsg("user", "（前面 $dropped 条工具往返已折叠，避免上下文撑爆；需要就重新查）")
+        history += tail
+    }
 
     /** 停止原因，UI 要按它给不同文案（"到步数上限"和"做完了"不能长得一样）。 */
     enum class Stop { DONE, STEP_LIMIT, BUDGET }

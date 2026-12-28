@@ -79,7 +79,22 @@ data class AgentTurn(
      * 读回来是空表，[SkillUsage.of] 会用 steps 反推兜底。
      */
     val skills: List<String> = emptyList(),
-)
+    /**
+     * 这一轮的结局（S265）。
+     *
+     * `""` = 正常跑完；[STATUS_RUNNING] = 发起时就落盘、还没收尾；
+     * [STATUS_INTERRUPTED] = 跑到一半进程没了。
+     *
+     * 加这个字段的直接原因：系统回收进程时 RunResult 永远回不来，会话里就只剩用户
+     * 那一句——用户看到的是"什么都没回复"。带上状态，重启后才能把话补上。
+     */
+    val status: String = "",
+) {
+    companion object {
+        const val STATUS_RUNNING = "running"
+        const val STATUS_INTERRUPTED = "interrupted"
+    }
+}
 
 /** 一次工具调用（或一次中间思考）在步骤条里的一行。 */
 @Serializable
@@ -154,6 +169,10 @@ object AgentSessionStore {
         } ?: return emptyList()
         return files
             .mapNotNull { f -> runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }.getOrNull() }
+            // S267：列表也得 heal。真机踩到过——点击列表项走的是 openSession(list 里的对象)，
+            // 只有 load() 做了 heal，于是列表里点进去仍然是「已完成 · 3 个工具」＋空正文，
+            // 用户看到的就是「跑一半没了、什么也没说」。heal 幂等，两处都过一遍最稳。
+            .map(::healInterrupted)
             .map(::repairNodeBinding)
             .sortedByDescending { it.updatedAt }
             .take(MAX_KEPT)
@@ -165,6 +184,7 @@ object AgentSessionStore {
         return runCatching { json.decodeFromString<AgentSessionFile>(f.readText()) }
             .getOrNull()
             ?.let(::hideStrayMarkup)
+            ?.let(::healInterrupted)
             ?.let(::repairNodeBinding)
     }
 
@@ -268,6 +288,33 @@ object AgentSessionStore {
             },
         )
 
+    /**
+     * 给"跑到一半没了"的回合补一句人话（S265）。
+     *
+     * 只改状态和**空正文**，不动 steps：那些步骤是它当时真查到的东西，用户还要看。
+     * 不补的话，会话重开就是「用户问了一句，然后什么都没有」——这正是用户报的现象。
+     */
+    private fun healInterrupted(s: AgentSessionFile): AgentSessionFile {
+        if (s.turns.none { it.status == AgentTurn.STATUS_RUNNING }) return s
+        return s.copy(
+            turns = s.turns.map { t ->
+                if (t.status != AgentTurn.STATUS_RUNNING) t
+                else t.copy(
+                    status = AgentTurn.STATUS_INTERRUPTED,
+                    text = t.text.ifBlank { interruptedNote(t.steps.size) },
+                )
+            },
+        )
+    }
+
+    /** 断在半路时给用户看的话。不带"系统建议"这类内部词，只说发生了什么、能怎么办。 */
+    fun interruptedNote(steps: Int): String = if (steps <= 0) {
+        "这一轮没跑完就断了：还没查到东西，进程就被回收了。再发一次就好。"
+    } else {
+        "这一轮没跑完就断了：跑到第 $steps 步时进程被系统回收，不是它自己停的。" +
+            "下面的步骤是它当时已经查到的东西，可以先看；要继续的话再发一次。"
+    }
+
     fun saveNode(root: File, title: String, s: AgentSessionFile): Boolean = save(
         root,
         s.copy(id = nodeId(title), nodeTitle = title, title = s.title.ifBlank { title }),
@@ -312,10 +359,12 @@ object AgentSessionStore {
     fun delete(root: File, id: String): Boolean = runCatching {
         val d = dir(root)
         val main = file(root, id)
-        var ok = if (main.exists()) main.delete() else true
+        // S268：delete 走 FsUtil（NIO 优先）。Windows 上 `File.delete()` 偶发 false，
+        // 会出现「删了又回来」——正是这段注释在说的事，只是原因换了平台。
+        var ok = FsUtil.deleteFile(main)
         d.listFiles { f ->
             f.isFile && f.name.startsWith("$id.sync-conflict-")
-        }?.forEach { if (!it.delete()) ok = false }
+        }?.forEach { if (!FsUtil.deleteFile(it)) ok = false }
         ok
     }.getOrDefault(false)
 

@@ -1,10 +1,12 @@
 package com.qql2.condense.chat
 
+import com.qql2.condense.test.TestDirs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import java.io.File
 
@@ -18,11 +20,7 @@ import java.io.File
  */
 class AgentSessionTest {
 
-    private fun root(): File = File.createTempFile("agent-sess", "").let {
-        it.delete()
-        it.mkdirs()
-        it
-    }
+    private fun root(): File = TestDirs.tempDir("agent-sess")
 
     private fun session(id: String = "s1", at: Long = 1000, turns: List<AgentTurn> = listOf(AgentTurn(1, "user", "帮我看看"))) =
         AgentSessionFile(
@@ -92,6 +90,8 @@ class AgentSessionTest {
 
     @Test
     fun `列表按更新时间倒序_并且能删`() {
+        // S268：本机文件系统会"删了返回成功、文件还在"（同步盘+过滤驱动），这条断言在这类机器上必假红，跳过而不是赖代码
+        Assume.assumeTrue("本机删除不可靠，跳过", TestDirs.canDeleteFiles)
         val r = root()
         AgentSessionStore.save(r, session("a", at = 100))
         AgentSessionStore.save(r, session("b", at = 300))
@@ -351,6 +351,8 @@ class AgentSessionTest {
 
     @Test
     fun `历史列表不收同步冲突副本_删主文件时副本一起删`() {
+        // S268：本机文件系统会"删了返回成功、文件还在"（同步盘+过滤驱动），这条断言在这类机器上必假红，跳过而不是赖代码
+        Assume.assumeTrue("本机删除不可靠，跳过", TestDirs.canDeleteFiles)
         val r = root()
         assertTrue(AgentSessionStore.save(r, session(id = "s1", at = 1000)))
         // 微力同步 / 网盘留下的冲突副本：同一条会话，文件名多一段 .sync-conflict-…
@@ -371,5 +373,54 @@ class AgentSessionTest {
         assertFalse("主文件要删掉", main.exists())
         assertFalse("冲突副本也要一起删", conflict.exists())
         assertTrue("删完列表里就不该再有它", AgentSessionStore.list(r).isEmpty())
+    }
+    /* ─────────── S267：列表这条路也要 heal ─────────── */
+
+    @Test
+    fun `跑到一半被杀_列表里点进去也是中断态_不能显示已完成`() {
+        // 真机现场：草稿落盘时 status=running、正文为空、steps 有 3 条。
+        // 点列表项走的是 openSession(list 里的对象)，原先只有 load() 做了 heal，
+        // 于是界面上写「已完成 · 3 个工具」、正文一片空白 —— 用户报的「什么也没回复」。
+        val r = root()
+        val dead = session(
+            id = "dead",
+            at = 2000,
+            turns = listOf(
+                AgentTurn(1, "user", "给这个库做一次结构体检，先说结论"),
+                AgentTurn(
+                    id = 2,
+                    role = "agent",
+                    text = "",
+                    status = AgentTurn.STATUS_RUNNING,
+                    steps = listOf(
+                        AgentStep("graph.search", "搜「别名」", "没有命中"),
+                        AgentStep("graph.search", "搜「别名」", "没有命中"),
+                        AgentStep("graph.search", "搜「别名」", "没有命中"),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(AgentSessionStore.save(r, dead))
+
+        val row = AgentSessionStore.list(r).single()
+        val t = row.turns.last()
+        assertEquals(AgentTurn.STATUS_INTERRUPTED, t.status)
+        assertTrue("正文要补成人话，不能空着", t.text.contains("进程被系统回收"))
+        assertTrue("步骤是它真查到的，不许丢", t.steps.size == 3)
+        assertEquals("user 那侧不许动", "给这个库做一次结构体检，先说结论", row.turns.first().text)
+    }
+
+    @Test
+    fun `正常跑完的回合列表里不许被标成中断`() {
+        val r = root()
+        assertTrue(
+            AgentSessionStore.save(
+                r,
+                session(id = "ok", at = 1000, turns = listOf(AgentTurn(1, "user", "问"), AgentTurn(2, "agent", "答"))),
+            ),
+        )
+        val t = AgentSessionStore.list(r).single().turns.last()
+        assertEquals("", t.status)
+        assertEquals("答", t.text)
     }
 }

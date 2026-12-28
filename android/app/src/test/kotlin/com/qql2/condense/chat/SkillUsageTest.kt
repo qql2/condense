@@ -1,5 +1,6 @@
 package com.qql2.condense.chat
 
+import com.qql2.condense.test.TestDirs
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -65,11 +66,7 @@ class SkillUsageTest {
 
     @Test
     fun `skills 随回合落盘读回还在`() {
-        val root = File.createTempFile("skill-usage", "").let {
-            it.delete()
-            it.mkdirs()
-            it
-        }
+        val root = TestDirs.tempDir("skill-usage")
         try {
             val t = turn(steps = listOf(step("goal.batch")), skills = listOf("goal"))
             val s = AgentSessionFile(id = "s251", title = "补目标", turns = listOf(t))

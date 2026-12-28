@@ -369,6 +369,9 @@ object AgentRunner {
         // 上限设 0（不限）后，模型可能反复拉同一份 audit/edges。这不是用户要的"多查几轮"，
         // 是原地打转；同一个只读调用第 3 次出现就停，避免无限烧 token。
         val seenReadCalls = HashMap<String, Int>()
+        // S265：按**工具名**计数。参数微变（limit 1→2、关键词多一个字）绕得过上面那张表，
+        // 绕不过这张——现场就是这么转的：6,599 次请求全是 graph.search。
+        val readCallsByName = HashMap<String, Int>()
         var repeatedRead = false
         var duplicateRounds = 0
         var finalText = ""
@@ -387,6 +390,9 @@ object AgentRunner {
                 break@loop
             }
             step++
+            // S265：上下文也要有边界。每轮原地 `history +=` 下去（实测 13,198 条 / 694KB），
+            // 真实网关会以 400（上下文超限）或超时收场，用户同样看不到回复。
+            AgentLoop.trimHistoryInPlace(history)
             var planReady = false
             sink.onResetStream()
             var r = withContext(Dispatchers.IO) {
@@ -485,6 +491,7 @@ object AgentRunner {
                             val n = (seenReadCalls[callKey] ?: 0) + 1
                             seenReadCalls[callKey] = n
                             if (n >= 3) repeatedRead = true
+                            readCallsByName[call.name] = (readCallsByName[call.name] ?: 0) + 1
                             val st = AgentStep(
                                 name = call.name,
                                 summary = AgentTools.summarize(call.name, call.args),
@@ -551,6 +558,7 @@ object AgentRunner {
                                             // （120/219）就收工，界面还写「这 60 个我一次补完」。
                                             // 这条保险丝盯的是「同一个调用、同一个世界」，写盘就是换世界。
                                             seenReadCalls.clear()
+                                            readCallsByName.clear()
                                         } else {
                                             aliasDeadRounds++
                                         }
@@ -701,16 +709,30 @@ object AgentRunner {
                         }
                         break@loop
                     }
-                    if (repeatedRead) {
+                    // S265：按名字判"原地打转"。参数微变的重复调用在这里落地，
+                    // 否则它会一直买到系统把它杀掉为止（现场：2 分钟 6,599 次请求）。
+                    val stuckTool = AgentLoop.sameToolExceeded(readCallsByName)
+                    if (repeatedRead || stuckTool != null) {
                         // 熔断别把用户扔在一句系统提示上（S201 真机就是这样：卡片好好地在，
                         // 正文却只有「检测到重复调用」）。模型这一轮已经说过判断，就在「思考」步里，
                         // 拿它当正文；真没有才退回提示。
                         val said = steps.lastOrNull { it.name == "思考" && it.result.isNotBlank() }?.result
-                        finalText = said
-                            ?: "检测到同一个工具用相同参数反复调用，已停止继续拉取；先基于已有结果给结论。"
+                        finalText = said ?: if (stuckTool != null) {
+                            "「$stuckTool」这一个工具已经连着调了 ${readCallsByName[stuckTool]} 次，" +
+                                "每次换个参数重来，库里的情况没有再变。先停在这里，" +
+                                "上面那些结果已经够回答你了；要接着查就指名一个方向。"
+                        } else {
+                            "检测到同一个工具用相同参数反复调用，已停止继续拉取；先基于已有结果给结论。"
+                        }
                         break@loop
                     }
-                    val stop = AgentLoop.stopReason(step, reply.calls.size, seenChars)
+                    val stop = AgentLoop.stopReason(
+                        step,
+                        reply.calls.size,
+                        seenChars,
+                        maxSteps = AgentLoop.stepCap(),
+                        maxObserveChars = AgentLoop.observeCap(),
+                    )
                     if (stop != null) {
                         if (stop == AgentLoop.Stop.STEP_LIMIT || stop == AgentLoop.Stop.BUDGET) {
                             obs.append(AgentPrompt.WRAP_UP)

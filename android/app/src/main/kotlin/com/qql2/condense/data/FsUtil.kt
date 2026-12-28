@@ -4,6 +4,8 @@ import com.qql2.condense.core.CoreBridge
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -106,9 +108,9 @@ object FsUtil {
                 fos.flush()
                 fos.fd.sync()
             }
-            if (!tmp.renameTo(target)) throw NodeFileException("rename 失败: $tmp → $target")
+            if (!replaceAtomic(tmp, target)) throw NodeFileException("rename 失败: $tmp → $target")
         } catch (e: Exception) {
-            tmp.delete()
+            deleteFile(tmp)
             if (e is NodeFileException) throw e
             throw NodeFileException("写 ${target.name} 失败: ${e.javaClass.simpleName}: ${e.message}")
         }
@@ -157,6 +159,35 @@ object FsUtil {
         runCatching {
             FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
         }
+    }
+
+    /**
+     * 用 [tmp] 覆盖 [target]（S268）。
+     *
+     * 原来这里只有 `tmp.renameTo(target)`。POSIX 的 rename(2) 对已存在的目标就是原子覆盖，
+     * Android 上一直没问题；但**`File.renameTo` 在 Windows 上目标已存在时直接返回 false**
+     * ——于是「改一个已经存在的文件」在所有非 Android 环境（本机 CI 跑单测、以后可能有的
+     * 桌面端）一律失败，症状是保存返回 false、还留一地 `.tmp`。
+     *
+     * 换成 NIO 的 move：先试 ATOMIC_MOVE（POSIX 上仍然是一条 rename，原子性不变），
+     * 不行再试 REPLACE_EXISTING，最后才回退老路径。三步里任意一步成功就算成功。
+     */
+    internal fun replaceAtomic(tmp: File, target: File): Boolean {
+        val src = tmp.toPath()
+        val dst = target.toPath()
+        if (runCatching { Files.move(src, dst, StandardCopyOption.ATOMIC_MOVE) }.isSuccess) return true
+        if (runCatching { Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING) }.isSuccess) return true
+        return runCatching { tmp.renameTo(target) }.getOrDefault(false)
+    }
+
+    /**
+     * 删一个文件（S268）。`File.delete()` 在 Windows 上偶尔返回 false（句柄刚释放），
+     * NIO 的 deleteIfExists 更稳；两条都试过才算失败。
+     */
+    internal fun deleteFile(f: File): Boolean {
+        if (!f.exists()) return true
+        if (runCatching { Files.deleteIfExists(f.toPath()) }.getOrDefault(false)) return true
+        return runCatching { f.delete() }.getOrDefault(false)
     }
 
     /**
