@@ -137,7 +137,7 @@ internal fun DataSettingsSheet(
             // ── Agent 上限（S171）──
             GroupTitle("Agent")
             Text(
-                "0 = 不限。数字越大越耗 token；改完立即生效，不用重启。",
+                "0 = 不限；越大越耗 token。",
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
@@ -165,7 +165,7 @@ internal fun DataSettingsSheet(
             GroupTitle("知识库")
             SettingRow(
                 title = "当前库",
-                detail = "$libraryLabel · 切换 / 新建 / 改名",
+                detail = libraryLabel,
                 onClick = onOpenLibraries,
             )
             // 和「材料」卡上的「导入」区分开：那个进 raw/（原材料），这个进 nodes/
@@ -175,7 +175,7 @@ internal fun DataSettingsSheet(
                 detail = when {
                     importing -> "导入中…"
                     !importMsg.isNullOrBlank() -> importMsg
-                    else -> "凝结导出过的那种"
+                    else -> "导出过的 .md"
                 },
                 detailAccent = !importMsg.isNullOrBlank(),
                 enabled = !importing,
@@ -210,14 +210,9 @@ internal fun DataSettingsSheet(
                 detail = handedness.label,
                 onClick = onCycleHandedness,
             )
-            Text(
-                "换手后：抽屉里的操作条换到另一侧，主操作贴着拇指。",
-                style = Ty.caption(),
-                modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
-            )
             SwitchRow(
                 title = "退出前确认",
-                desc = "按返回先出「再按一次退出」，两秒内没再按就撤回；关掉则一按即退",
+                desc = "按两次返回才退出",
                 checked = exitConfirm,
                 onCheckedChange = onToggleExitConfirm,
             )
@@ -236,9 +231,7 @@ internal fun DataSettingsSheet(
             // 权限等级完全不同，混在一起会让「随手点点」变成系统级副作用。
             GroupTitle("后台保活")
             Text(
-                "这台手机切到后台约 15 秒就会冻结凝结（实测电池白名单、允许后台高耗电、" +
-                    "前台服务类型都挡不住）。唯一有效的是让系统绑定一个**什么也不做**的" +
-                    "无障碍服务：它不读屏幕内容、不点任何东西，只让系统别冻结本应用。",
+                "切后台约 15 秒会被系统冻结，电池白名单也挡不住；只有挂一个无障碍服务能保住。",
                 style = Ty.caption(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
@@ -247,10 +240,10 @@ internal fun DataSettingsSheet(
                 title = "后台保活（无障碍）",
                 desc = when {
                     // 没授权：只能把用户送到系统页手动开一次。
-                    !keeperGranted -> "点开后会跳到系统「无障碍」，找到「凝结后台保活」打开即可；要关就回这个开关这里关"
+                    !keeperGranted -> "会跳到系统「无障碍」，找到「凝结后台保活」打开"
                     // 有授权：能自己写回，升级 / 强制停止后不会掉。
-                    a11yOn -> "已开启，且升级或被强制停止后会自动写回；关掉只是切后台会暂停提取"
-                    else -> "已授权自动恢复，但当前没开着；点一下直接开"
+                    a11yOn -> "已开启；升级后自动写回"
+                    else -> "已授权，点一下开"
                 },
                 checked = a11yOn,
                 onCheckedChange = { want ->
@@ -277,7 +270,7 @@ internal fun DataSettingsSheet(
             GroupTitle("开发者")
             SwitchRow(
                 title = "调试模式",
-                desc = "打开后多出「手感」页，并在这里显示解析耗时、回传与失败明细",
+                desc = "多出「手感」页与诊断日志",
                 checked = debug,
                 onCheckedChange = onToggleDebug,
             )
@@ -376,16 +369,6 @@ private fun ChunkSizeRow() {
         detail = if (ChunkLimits.isWhole(value)) "整篇（≈不分段）" else "$value 字 / 段",
         onClick = { editing = true },
     )
-    Text(
-        "材料长过这么多字就切成几段、每段发一次请求。调小：单次请求更短、更不容易被掐断，" +
-            "但段数变多、跨段的概念关系会少一些。调大：关系更全，但单次请求更久。" +
-            "「整篇」就是一次把 1M 上下文塞满——质量最好，也最容易被系统掐断" +
-            "（实测四五千字整篇会十几秒断甚至挂死）；掐了会自动退回 900 字分段重跑，不会白等。" +
-            "改完下一次提取生效。",
-        style = Ty.caption(),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
-    )
     if (editing) {
         var text by remember { mutableStateOf(value.toString()) }
         val picked = text.toIntOrNull()
@@ -405,10 +388,6 @@ private fun ChunkSizeRow() {
             dismissButton = { TextButton(onClick = { editing = false }) { Text("取消") } },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "每段多少字。900 是旧默认值（实测出来的），不知道自己该填多少就留 900。",
-                    style = Ty.caption(),
-                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -432,17 +411,11 @@ private fun ChunkSizeRow() {
                         )
                     }
                 }
-                Text(
-                    "整篇 = 约 50 万字（DeepSeek 1M 上下文的 0.5~0.8M token），" +
-                        "现实材料在这一档下永远不会被切开。",
-                    style = Ty.caption(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it.filter(Char::isDigit).take(6) },
                     singleLine = true,
-                    label = { Text("300 起；${ChunkLimits.WHOLE_TARGET} = 整篇") },
+                    label = { Text("${ChunkLimits.MIN_TARGET} 起") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
             }
@@ -554,14 +527,14 @@ private fun UpdateGroup() {
     val curName = cur.first
 
     val detail = when (val s = st) {
-        UpdateState.Idle -> "点这里检查更新"
+        UpdateState.Idle -> "检查更新"
         UpdateState.Checking -> "检查中…"
         is UpdateState.UpToDate -> "已是最新"
-        is UpdateState.Available -> "有新版本 ${s.info.versionName}"
-        is UpdateState.Downloading ->
-            if (s.progress >= 0) "下载中 ${s.progress}%" else "下载中 ${s.bytes / 1024 / 1024} MB"
-        is UpdateState.Ready -> "已下载，点这里安装"
-        is UpdateState.Failed -> s.message
+        is UpdateState.Available -> "更新到 ${s.info.versionName}"
+        is UpdateState.Downloading -> if (s.progress >= 0) "下载中 ${s.progress}%" else "下载中"
+        is UpdateState.Ready ->
+            if (UpdateCenter.canInstall(ctx)) "点这里安装" else "需先允许安装未知应用"
+        is UpdateState.Failed -> shortFail(s.message)
     }
 
     SettingRow(
@@ -580,7 +553,7 @@ private fun UpdateGroup() {
         },
     )
 
-    // 进度条只在真下载时出现：其它状态都是「一句话就说完了」，多一条进度条反而更吵
+    // 进度条只在这一个状态出现：其它状态一句话说完，多一条条就是噪音。
     (st as? UpdateState.Downloading)?.let { d ->
         val mod = Modifier
             .fillMaxWidth()
@@ -592,19 +565,19 @@ private fun UpdateGroup() {
             LinearProgressIndicator(modifier = mod)
         }
     }
-
-    val note = when {
-        // 第一次更新必过这一关：per-app 的「安装未知应用」默认是关的
-        st is UpdateState.Ready && !UpdateCenter.canInstall(ctx) ->
-            "安装前要允许「安装未知应用」：点上面那行会跳到系统页，打开后回来再点一次。"
-        else ->
-            "从 GitHub Release 下载（${com.qql2.condense.update.ReleaseFeed.OWNER}/" +
-                "${com.qql2.condense.update.ReleaseFeed.REPO}）。下载在后台进行，切走也会继续；安装那一步系统会再问一次。"
-    }
-    Text(
-        note,
-        style = Ty.caption(),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 2.dp, top = 4.dp, bottom = 4.dp),
-    )
 }
+
+/**
+ * 失败原因不上界面（S264）：那一行右侧只留两三个字。
+ * 完整原文（域名、端口、HTTP 码）在 logcat / 调试模式里，需要时去看。
+ */
+private fun shortFail(msg: String): String {
+    val m = msg.lowercase()
+    return when {
+        "sha256" in m || "校验" in msg -> "包校验失败 · 重试"
+        "unknownhost" in m || "connect" in m || "timeout" in m || "timed out" in m -> "连不上 · 重试"
+        "403" in m || "404" in m || "找不到" in msg -> "源不可用 · 重试"
+        else -> "失败 · 重试"
+    }
+}
+

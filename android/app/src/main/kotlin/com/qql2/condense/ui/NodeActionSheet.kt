@@ -228,7 +228,7 @@ internal fun CopyMarkdownGroup() {
 
     SwitchRow(
         title = "带上原文",
-        desc = "每条陈述附它的引文原文与《材料:行》；关掉只复制陈述本身",
+        desc = "附引文原文与《材料:行》",
         checked = withSource,
         onCheckedChange = {
             withSource = it
@@ -237,7 +237,7 @@ internal fun CopyMarkdownGroup() {
     )
     SwitchRow(
         title = "带上构建历史",
-        desc = "附每次构建的时间、动作、模型与来源材料；关掉只复制知识本身",
+        desc = "附时间、动作、模型与来源",
         checked = withHistory,
         onCheckedChange = {
             withHistory = it
@@ -251,7 +251,7 @@ internal fun CopyMarkdownGroup() {
 internal fun CopySettingsSheet(onDismiss: () -> Unit) {
     CondenseSheet(
         title = "复制 Markdown",
-        subtitle = "节点的更多菜单里怎么复制",
+        subtitle = "复制节点时带什么",
         onDismiss = onDismiss,
     ) {
         Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 14.dp)) {
