@@ -374,6 +374,12 @@ object AgentRunner {
         val readCallsByName = HashMap<String, Int>()
         var repeatedRead = false
         var duplicateRounds = 0
+        // S269：本轮工具台账。history 折叠时把它摆回去，模型才不会「忘了前面查过什么、
+        // 于是再查一遍」——那正是 6,599 次请求的起点。收尾时也用它来合成结论。
+        val toolLedger = mutableListOf<String>()
+        // 查询身份 → 上一次结果 / 出现次数。换 limit 算同一个查询（AgentLoop.callKey）。
+        val queryLastResult = HashMap<String, String>()
+        val queryTimes = HashMap<String, Int>()
         var finalText = ""
         var error: String? = null
         /** 用户喊停（S212）。与 [error] 互斥：停止不是失败，不该显红字。 */
@@ -381,6 +387,51 @@ object AgentRunner {
 
         fun logResult(res: ChatResult) {
             sink.onUsage("${req.usageTagPrefix}·步骤$step", res)
+        }
+
+        /**
+         * 收尾轮（S269）：工具不再买了，但**结论必须交出来**。
+         *
+         * 三步：① 让模型自己写——它刚看过那些结果，最清楚结论是什么；
+         * ② 写了就用；③ 一个字没写、或又想调工具，就用本地台账合成一段。
+         *
+         * 之所以要第 ③ 步，是因为用户的原话是「用户交出去就有交付结果，而不是停下了熔断」。
+         * 熔断只该停掉工具，不该停掉回答——真机上的老行为就是正文只剩一句「先停在这里」。
+         */
+        suspend fun wrapUp(reason: String, blockedTool: String? = null, seen: String = ""): String {
+            val said = steps.lastOrNull { it.name == "思考" && it.result.isNotBlank() }?.result
+            sink.onResetStream()
+            // 本轮观察必须一起带上：它还不在 history 里（要到下一轮才 `history += pendingInput`），
+            // 只发收尾指令等于让它凭记忆答——真机上是"结论空着"的主要来源。
+            val ask = listOf(seen, reason, AgentPrompt.WRAP_UP)
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+            val w = withContext(Dispatchers.IO) {
+                api.chat(
+                    system,
+                    history.toList(),
+                    ask,
+                    stream = true,
+                    onDelta = ::emit,
+                )
+            }
+            if (w is ChatResult.Ok) {
+                val wr = AgentProtocol.parse(w.reply)
+                val vis = wr.visible.trim()
+                // 只有「真结论」能直接当交付物：带工具块的、或者「我先看一下」这种进度话都不算，
+                // 否则熔断文案只是换了个说法，用户拿到的还是过程说明（S269 真机复测暴露）。
+                if (vis.isNotBlank() && wr.calls.isEmpty() && !AgentLoop.looksLikeProgressOnly(vis)) {
+                    return vis
+                }
+            }
+            // 模型这一轮说过判断（「思考」步）也可以当底稿，但它得是结论，不是进度汇报。
+            val keep = said?.takeIf { !AgentLoop.looksLikeProgressOnly(it) }
+            return keep ?: AgentLoop.fallbackConclusion(
+                ledger = toolLedger,
+                blockedTool = blockedTool,
+                totalCalls = toolLedger.size,
+                scannedNodes = nodesNow.size,
+            )
         }
 
         loop@ while (true) {
@@ -392,7 +443,8 @@ object AgentRunner {
             step++
             // S265：上下文也要有边界。每轮原地 `history +=` 下去（实测 13,198 条 / 694KB），
             // 真实网关会以 400（上下文超限）或超时收场，用户同样看不到回复。
-            AgentLoop.trimHistoryInPlace(history)
+            // 折叠时把台账一起塞回去：模型必须知道前面查过什么，否则它会「重新查」。
+            AgentLoop.trimHistoryInPlace(history, ledger = toolLedger)
             var planReady = false
             sink.onResetStream()
             var r = withContext(Dispatchers.IO) {
@@ -472,6 +524,19 @@ object AgentRunner {
                                     "并为每条改动配一个 propose 块。不要只回一句话。"
                             continue@loop
                         }
+                        // S269：模型可以不带工具块收工，但正文必须是**结论**。
+                        // 真机复测暴露：它交了「我先看一下还有哪些线索。」就结束了，用户拿到的是过程。
+                        // 进度话不算交付物——先按这一轮的台账要一次结论，要不到就本地合成。
+                        if (finalText.isBlank() || AgentLoop.looksLikeProgressOnly(finalText)) {
+                            val st = AgentStep(
+                                name = "思考",
+                                summary = "第 $step 轮只给了进度，没有结论",
+                                result = finalText.ifBlank { "（空）" },
+                            )
+                            steps += st
+                            sink.onStep(st)
+                            finalText = wrapUp(AgentLoop.needConclusionNote())
+                        }
                         break@loop
                     }
 
@@ -492,15 +557,30 @@ object AgentRunner {
                             seenReadCalls[callKey] = n
                             if (n >= 3) repeatedRead = true
                             readCallsByName[call.name] = (readCallsByName[call.name] ?: 0) + 1
+                            // S269：同一个查询（同工具同目标，换 limit 也算）第二次出现，
+                            // 就把「结果没变」直接摆到它面前，不再等它数到第 3 次。
+                            // 光靠熔断能停住，但停之前那两次已经白花钱了；而且提前说清
+                            // 才能让它自己收口，而不是被系统掐断。
+                            val qKey = AgentLoop.callKey(call.name, call.args)
+                            val times = (queryTimes[qKey] ?: 0) + 1
+                            queryTimes[qKey] = times
+                            val prev = queryLastResult[qKey]
+                            val shown = if (times >= 2 && prev != null) {
+                                AgentLoop.dupQueryNote(call.name, times, prev)
+                            } else {
+                                read
+                            }
+                            queryLastResult[qKey] = read
+                            toolLedger += AgentLoop.ledgerLine(call.name, call.args, read)
                             val st = AgentStep(
                                 name = call.name,
                                 summary = AgentTools.summarize(call.name, call.args),
-                                result = read,
+                                result = shown,
                             )
                             steps += st
                             sink.onStep(st)
-                            seenChars += read.length
-                            obs.append(AgentLoop.observe(call.name, read)).append("\n\n")
+                            seenChars += shown.length
+                            obs.append(AgentLoop.observe(call.name, shown)).append("\n\n")
                         } else {
                             when (
                                 val pr = AgentTools.proposal(
@@ -713,17 +793,16 @@ object AgentRunner {
                     // 否则它会一直买到系统把它杀掉为止（现场：2 分钟 6,599 次请求）。
                     val stuckTool = AgentLoop.sameToolExceeded(readCallsByName)
                     if (repeatedRead || stuckTool != null) {
-                        // 熔断别把用户扔在一句系统提示上（S201 真机就是这样：卡片好好地在，
-                        // 正文却只有「检测到重复调用」）。模型这一轮已经说过判断，就在「思考」步里，
-                        // 拿它当正文；真没有才退回提示。
-                        val said = steps.lastOrNull { it.name == "思考" && it.result.isNotBlank() }?.result
-                        finalText = said ?: if (stuckTool != null) {
-                            "「$stuckTool」这一个工具已经连着调了 ${readCallsByName[stuckTool]} 次，" +
-                                "每次换个参数重来，库里的情况没有再变。先停在这里，" +
-                                "上面那些结果已经够回答你了；要接着查就指名一个方向。"
+                        // S269：这里原来是直接 break 并把正文写成「先停在这里」。
+                        // 熔断的意义是**别再买工具**，不是别再说话——用户要的是交付结果。
+                        // 所以先向模型要一次收尾；它交了正文就用，交不出来就用本地台账合成。
+                        val why = if (stuckTool != null) {
+                            "（「$stuckTool」在这个库上已经连着调了 ${readCallsByName[stuckTool]} 次，" +
+                                "参数换了但库里没变。工具到这里为止。）"
                         } else {
-                            "检测到同一个工具用相同参数反复调用，已停止继续拉取；先基于已有结果给结论。"
+                            "（同一个调用用相同参数已经重复 3 次，库里没变。工具到这里为止。）"
                         }
+                        finalText = wrapUp(why, stuckTool, obs.toString())
                         break@loop
                     }
                     val stop = AgentLoop.stopReason(
@@ -735,19 +814,8 @@ object AgentRunner {
                     )
                     if (stop != null) {
                         if (stop == AgentLoop.Stop.STEP_LIMIT || stop == AgentLoop.Stop.BUDGET) {
-                            obs.append(AgentPrompt.WRAP_UP)
-                            sink.onResetStream()
-                            val wrap = withContext(Dispatchers.IO) {
-                                api.chat(
-                                    system, history.toList(),
-                                    obs.toString() + "\n\n" + AgentPrompt.WRAP_UP,
-                                    stream = true, onDelta = ::emit,
-                                )
-                            }
-                            if (wrap is ChatResult.Ok) {
-                                val w = AgentProtocol.parse(wrap.reply)
-                                if (w.visible.isNotBlank()) finalText = w.visible
-                            }
+                            // S269：收尾轮统一走 wrapUp——模型不写就本地合成，不留空正文。
+                            finalText = wrapUp(AgentLoop.stopNote(stop, AgentLoop.stepCap()), seen = obs.toString())
                         }
                         break@loop
                     }

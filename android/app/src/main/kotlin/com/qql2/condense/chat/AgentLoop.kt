@@ -508,21 +508,169 @@ object AgentLoop {
         counts.entries.firstOrNull { it.value >= limit }?.key
 
     /**
+     * 展示型参数：只决定「看多少」，不决定「查什么」。
+     *
+     * 同一个查询把 `limit` 从 1 改成 2，在 [callKey] 眼里仍然是同一件事。
+     * 见下面的 S269 说明——这正是旧判据漏掉的整个类别。
+     */
+    private val SHAPE_ARGS = setOf("limit", "from", "full", "depth")
+
+    /**
+     * 一次调用的**查询身份**：同工具 + 同目标，忽略 [SHAPE_ARGS]。
+     *
+     * S269：真机那个 6,599 次请求的循环里，每一步都在换 `limit`（1→2→3→…），
+     * 旧判据「工具名 + 参数完全一致」因此一次都没命中，模型自己还以为在「换个参数再试试」。
+     * 判「是不是同一个查询」不能看它怎么问，要看它问的是不是同一件事。
+     */
+    fun callKey(name: String, args: Map<String, String>): String =
+        name + "\u0000" + args.entries
+            .filter { it.key !in SHAPE_ARGS }
+            .sortedBy { it.key }
+            .joinToString { "${it.key}=${it.value.trim()}" }
+
+    /** 结果第一行、掐短：台账里只放得下这个。 */
+    private fun brief(result: String, max: Int = 60): String =
+        result.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(max) ?: "（空）"
+
+    /** 一行台账：`- graph.search(q=别名,limit=1) → 没有命中「别名」的节点。` */
+    fun ledgerLine(name: String, args: Map<String, String>, result: String): String {
+        val a = args.entries
+            .filter { it.value.isNotBlank() }
+            .sortedBy { it.key }
+            .joinToString(",") { "${it.key}=${it.value.trim().take(24)}" }
+        return "- $name($a) → ${brief(result)}"
+    }
+
+    /**
+     * 台账文本。条数超了就只留最近 [maxLines] 行，但**总数照实写**——
+     * 模型因此知道"已经查过很多次了"，而不是以为这是第一次。
+     */
+    fun ledgerText(log: List<String>, maxLines: Int = 24): String {
+        if (log.isEmpty()) return ""
+        val shown = if (log.size <= maxLines) log else {
+            listOf("- 另有 ${log.size - maxLines} 次调用已省略，本轮合计 ${log.size} 次") +
+                log.takeLast(maxLines)
+        }
+        return shown.joinToString("\n")
+    }
+
+    /**
      * history 太长就折叠：首条留着（S139 的引用块/用户原话在那里），其余只留最近 [keep] 条，
-     * 被折掉的工具往返换成一行占位——模型知道前面查过东西，但不必为它付 token。
+     * 被折掉的工具往返换成一段**台账**——模型知道前面查过什么、结果是什么，但不必为它付 token。
      *
      * 不折叠的话每一轮都在原地 `history +=`，实测 13,198 条消息 / 694KB，
      * 真实网关要么 400（上下文超限）要么超时，两种结果在用户眼里都是「没回复」。
+     *
+     * S269：占位原来写的是「需要就重新查」。折叠刚把结果拿走，紧接着又鼓励它再查一遍——
+     * 真机循环的直接推手就是这一句（模型确实"忘了"，也确实"重新查"了）。
+     * 现在把已做过的调用连同结果摘要一起摆回去，并明说同一查询不要再问。
      */
-    fun trimHistoryInPlace(history: MutableList<ChatMsg>, keep: Int = 24) {
+    fun trimHistoryInPlace(
+        history: MutableList<ChatMsg>,
+        keep: Int = 24,
+        ledger: List<String> = emptyList(),
+    ) {
         if (history.size <= keep + 1) return
         val head = history.firstOrNull()
         val tail = history.subList(history.size - keep, history.size).toList()
         val dropped = history.size - 1 - keep
+        val book = ledgerText(ledger)
+        val note = buildString {
+            append("（前面 $dropped 条工具往返已折叠，只留结论。")
+            if (book.isNotBlank()) {
+                append("本轮**已经做过**的调用与结果如下，这些都已经查过了：\n")
+                append(book)
+                append("\n同一个查询不要再问一次——换 limit、换词序、换近义词都是同一个查询。")
+            }
+            append("答案够写就直接写；真差一块，明确说要查什么。）")
+        }
         history.clear()
         if (head != null) history += head
-        history += ChatMsg("user", "（前面 $dropped 条工具往返已折叠，避免上下文撑爆；需要就重新查）")
+        history += ChatMsg("user", note)
         history += tail
+    }
+
+    /**
+     * 同一个查询第二次出现时的观察文本（S269）。
+     *
+     * 以前这种情况要等它自己数满 3 次（且参数一字不差）才熔断，中间全是白花的钱。
+     * 现在第一次重复就把"结果没变"摆到台面上，并把出路一起给它——
+     * 只说「不要重复」的提示模型会绕（换个参数就当自己没重复）。
+     */
+    fun dupQueryNote(name: String, times: Int, prev: String): String =
+        "（这个 $name 查询本轮已经是第 $times 次了，参数只换了看多少，库里没变，结果还是：\n" +
+            "${brief(prev, 80)}\n" +
+            "不要再调它。要么基于已有结果直接给结论，要么换一个维度（graph.audit / alias.list 之类）。）"
+
+    /** 某一行台账的结果是不是「空的」。收尾时要用它说清"到底是没查到，还是没查完"。 */
+    private fun isBlankResult(line: String): Boolean {
+        val r = line.substringAfter("→", "")
+        return r.contains("没有命中") || r.contains("没有要补的") || r.contains("0 条") ||
+            r.contains("拿不到") || r.contains("（空）") || r.contains("没有这个节点")
+    }
+
+    /**
+     * 这句话是不是「只汇报进度、没有结论」（S269）。
+     *
+     * 收尾时要拿模型说过的话当底稿，但它常常说的是「我先看一下」「还在查」——
+     * 那不是交付物，用它当正文等于把熔断文案换个说法。太短的一律按进度处理。
+     */
+    fun looksLikeProgressOnly(text: String): Boolean {
+        val t = text.trim()
+        if (t.length < 8) return true
+        val progress = listOf("先停在这里", "我继续查", "继续查一下", "还在查", "正在查", "我先看")
+        return t.length < 60 && progress.any { t.contains(it) }
+    }
+    /**
+     * 催促正文（S269）：模型只交了进度话时追加的那一句。
+     *
+     * 用户的原话是「用户交出去就有交付结果，而不是停下了熔断」，
+     * 所以这里不能只写「请给结论」——要把结论该包含什么说清，否则它又回一句「我看一下」。
+     */
+    fun needConclusionNote(): String =
+        "（这一轮没有结论。用户要的是能直接拿走的结果：查到了什么、没查到什么、下一步怎么走。" +
+            "现在就写答案，不要再调工具，也不要写「我继续查」「我先看一下」。）"
+
+
+    /**
+     * 兜底结论（S269）：模型在收尾轮里也一个字没给时，用**本地事实**拼一段能交付的话。
+     *
+     * 这是用户那句「用户交出去就有交付结果，而不是停下了熔断」的最后一道保险。
+     * 所以它必须有实质内容：查了几次、哪几次是空手、库里多大、下一步两条路怎么走。
+     * 只写「已停止」的兜底等于没写——那正是要被替换掉的老行为。
+     */
+    fun fallbackConclusion(
+        ledger: List<String>,
+        blockedTool: String?,
+        totalCalls: Int,
+        scannedNodes: Int,
+    ): String {
+        val blank = ledger.count { isBlankResult(it) }
+        val tool = blockedTool
+            ?: ledger.lastOrNull()?.substringAfter("- ")?.substringBefore("(")
+            ?: "工具"
+        return buildString {
+            if (ledger.isEmpty()) {
+                append("这一轮没有拿到任何工具结果，所以没有可交付的结论。\n")
+                append("再跑一次，或者告诉我具体要看哪个节点，我直接读它。")
+                return@buildString
+            }
+            append("结论先说：")
+            if (blank == ledger.size) {
+                append("我调了 $totalCalls 次工具，**每一次都没有命中**。")
+                append("这不是「还在查」，是这个说法在库里对不上——库里有 $scannedNodes 个节点。\n")
+            } else if (blockedTool != null) {
+                append("「$blockedTool」在同一个库上连着调了太多次，参数换了但库里没变，")
+                append("我按已经拿到的结果收尾（本轮共 $totalCalls 次调用，其中 $blank 次空手）。\n")
+            } else {
+                append("本轮共 $totalCalls 次调用，其中 $blank 次空手，剩下的没有推出新东西。\n")
+            }
+            append("\n我查过的：\n")
+            append(ledgerText(ledger, 12))
+            append("\n\n下一步（说一句我就按这个跑）：\n")
+            append("1. 给我一个库里真正出现过的说法或节点标题，我按标题读原文；\n")
+            append("2. 让我换维度扫一遍（graph.audit / alias.list），先看清库里有什么再下结论。")
+        }
     }
 
     /** 停止原因，UI 要按它给不同文案（"到步数上限"和"做完了"不能长得一样）。 */

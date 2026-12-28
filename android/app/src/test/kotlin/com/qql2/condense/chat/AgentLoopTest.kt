@@ -598,6 +598,81 @@ class AgentLoopTest {
         assertEquals(1, short.size)
     }
 
+    /* ── S269：折叠不能变成"重新查"的邀请，熔断不能变成"没有结论" ── */
+
+    @Test
+    fun `折叠时把台账塞回去_不再写需要就重新查`() {
+        val h = mutableListOf<ChatMsg>()
+        h += ChatMsg("user", "按系统建议处理")
+        for (i in 1..40) {
+            h += ChatMsg("assistant", "第 $i 轮调 graph.search")
+            h += ChatMsg("user", "[工具结果 graph.search] 第 $i 轮")
+        }
+        val ledger = listOf(
+            "- graph.search(q=别名,limit=1) → 没有命中「别名」的节点。",
+            "- graph.search(q=别名,limit=2) → 没有命中「别名」的节点。",
+        )
+        AgentLoop.trimHistoryInPlace(h, keep = 24, ledger = ledger)
+        val note = h[1].text
+        // 关键 1：已做过的调用与结果要摆回去——模型看得见，才不会重查
+        assertTrue("台账要进占位", note.contains("graph.search(q=别名,limit=1)"))
+        assertTrue("结果也要在", note.contains("没有命中"))
+        assertTrue("要明说别再问同一个查询", note.contains("不要再问一次"))
+        // 关键 2：不能再出现"重新查"这种邀请（旧文案的原话）
+        assertFalse("不许鼓励重查", note.contains("需要就重新查"))
+    }
+
+    @Test
+    fun `同一个查询换 limit 也算同一个`() {
+        val a = AgentLoop.callKey("graph.search", mapOf("q" to "别名", "limit" to "1"))
+        val b = AgentLoop.callKey("graph.search", mapOf("q" to "别名", "limit" to "9"))
+        assertEquals("换 limit 不改查询身份", a, b)
+        val c = AgentLoop.callKey("graph.search", mapOf("q" to "别名映射", "limit" to "1"))
+        assertFalse("换了词就是另一个查询", a == c)
+    }
+
+    @Test
+    fun `重复查询的观察要说清是第几次并且结果没变`() {
+        val prev = "没有命中「别名」的节点（已扫全库 219 个节点的标题与陈述）。"
+        val note = AgentLoop.dupQueryNote("graph.search", times = 2, prev = prev)
+        assertTrue(note.contains("第 2 次"))
+        assertTrue("要把上次的结果摆出来", note.contains("没有命中「别名」"))
+        assertTrue("要给退路", note.contains("换一个维度"))
+    }
+
+    @Test
+    fun `兜底结论必须有实质内容_不能只说停在这里`() {
+        val ledger = listOf(
+            "- graph.search(q=别名,limit=1) → 没有命中「别名」的节点。",
+            "- graph.search(q=别名,limit=2) → 没有命中「别名」的节点。",
+        )
+        val out = AgentLoop.fallbackConclusion(ledger, blockedTool = "graph.search", totalCalls = 8, scannedNodes = 219)
+        assertTrue("要说清每次都空手", out.contains("都没有命中"))
+        assertTrue("要报库多大", out.contains("219"))
+        assertTrue("要附上查过的东西", out.contains("graph.search(q=别名,limit=1)"))
+        assertTrue("要给出下一步", out.contains("下一步"))
+        assertFalse("不许只说先停在这里", out.contains("先停在这里"))
+
+        // 一条都没跑过时也不能空白
+        assertTrue(AgentLoop.fallbackConclusion(emptyList(), null, 0, 10).isNotBlank())
+    }
+
+    @Test
+    fun `进度汇报不能当成交付物`() {
+        assertTrue(AgentLoop.looksLikeProgressOnly("我先看一下"))
+        assertTrue(AgentLoop.looksLikeProgressOnly("还在查，稍等"))
+        assertTrue(AgentLoop.looksLikeProgressOnly("好"))
+        // 真机复测（S269）暴露：模型在收尾轮说的原话就是这句，必须当进度话拦掉，改用本地结论
+        assertTrue(AgentLoop.looksLikeProgressOnly("我先看一下还有哪些线索。"))
+        // 催促语不能只是"请给结论"：得说清结论里要有啥，否则模型再回一句「我看一下」
+        assertTrue(AgentLoop.needConclusionNote().contains("不要再调工具"))
+        assertFalse(
+            AgentLoop.looksLikeProgressOnly(
+                "库里没有「别名」这个说法：我搜了全库 219 个节点的标题与陈述都没命中，建议改用 alias.list 看别名。",
+            ),
+        )
+    }
+
     /* ── S266：被杀之后落在盘上的东西必须是人话，不能是半截协议 ── */
 
     @Test

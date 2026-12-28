@@ -948,7 +948,16 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
                 }
             }
         }
-        if (hitTitle.isEmpty() && hitStmt.isEmpty()) return "没有命中「$needle」的节点。"
+        // S269：空结果不能只说"没有命中"。以前模型看到这一句会换个词再搜一遍，
+        // 而 search 是逐字子串匹配——换词本来就不可能命中，它是在花用户的钱撞墙。
+        // 这里把匹配语义、扫描范围、以及「还能做什么」一次说清。
+        if (hitTitle.isEmpty() && hitStmt.isEmpty()) {
+            return "没有命中「$needle」的节点（已扫全库 ${nodes.size} 个节点的标题与陈述）。\n" +
+                "graph.search 是**逐字子串匹配**：换近义词、换词序、加空格都不会命中，" +
+                "同一个意思再问一次结果也一样。\n" +
+                "要么改用节点里真正出现过的词，要么换维度：alias.list 看别名、" +
+                "graph.audit 看结构、graph.overview 看全貌。"
+        }
         val sb = StringBuilder()
         val cap = if (limit > 0) limit else AgentLimits.listLimit
         sb.append("命中 ${hitTitle.size + hitStmt.size} 个节点${if (cap > 0) "（最多列 $cap）" else ""}\n")
@@ -961,7 +970,14 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
 
     private fun read(nodes: List<CondenseNode>, title: String): String {
         val n = nodes.firstOrNull { it.title == title }
-            ?: return "没有这个节点：「$title」。先用 graph.search 找准确标题。"
+            // S269：原来的「先用 graph.search 找准确标题」会让模型 search→read→search 来回跳。
+            // node.read 只认标题逐字一致，别名和近似写法本来就进不来；把这一点写明，
+            // 并给出真正能走通的两条路，它才不会再拿同一串试第二遍。
+            ?: return "没有这个节点：「$title」（库里 ${nodes.size} 个节点的标题都不是它）。\n" +
+                "node.read 只认**标题逐字一致**，别名、简称、加书名号都进不来，" +
+                "同一串再试一次结果一样。\n" +
+                "两条路：alias.list 查这个说法的别名指向哪个标题；" +
+                "或用 graph.search 拿标题里真正出现过的词去找。"
         val sb = StringBuilder()
         sb.append("节点「${n.title}」（${n.status.label}）\n")
         sb.append("陈述 ${n.statements.size} 条：\n")
