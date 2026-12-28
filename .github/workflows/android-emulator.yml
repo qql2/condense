@@ -5,9 +5,12 @@ name: Android Emulator Smoke
 # 为什么在 GitHub Actions 上跑：开发容器里没有 KVM（/dev/kvm 不存在、CPU 无 vmx/svm）、
 # 没有 TUN、没有 X server，模拟器根本起不来。Actions 的 ubuntu-latest runner 自带 KVM。
 #
-# 触发方式：
-#   - 手动（Actions 页面 → Run workflow），可改 api-level / 是否编 native
-#   - push 到 main 且动了 android/ 下的东西
+# 触发方式：**只手动**（Actions 页面 → Run workflow），可改 api-level / 是否编 native。
+#
+# 曾经也挂在 push 上（android/** 变动即跑）。2026-12-25 建仓到 12-28 的三次运行
+# 全部失败，根因是签名：devFixed 的 storeFile 指向 android/keystore/condense-debug.jks，
+# 那是私密文件、不进公开仓库，CI 上 :app:validateSigningDebug 必然 FAILED。
+# 每次推送都红一次通知，却从未产出过 artifact，所以撤掉 push 触发——冒烟要跑时手点。
 #
 # 产物（每次运行都上传，失败也上传）：
 #   artifacts/ 下：screenshot-*.png（真机渲染的界面）、logcat.txt、roborazzi/*.png（JVM 截图）
@@ -24,11 +27,6 @@ on:
         type: boolean
         required: false
         default: false
-  push:
-    branches: [main]
-    paths:
-      - "android/**"
-      - ".github/workflows/android-emulator.yml"
 
 # 同一个分支连推两次，前一次没必要跑完
 concurrency:
@@ -54,6 +52,24 @@ jobs:
           java-version: "21"
 
       - uses: gradle/actions/setup-gradle@v4
+
+      # 仓库固定签名 android/keystore/condense-debug.jks 是私密文件，不进公开仓库；
+      # 而 buildTypes.release/debug 都写着 signingConfig = signingConfigs.getByName("devFixed")，
+      # devFixed 的 storeFile 又硬指这个路径。缺文件时 :app:validateSigningDebug 直接 FAILED，
+      # 三次运行全红就是这个原因（不是模拟器、不是磁盘、不是 KVM）。
+      #
+      # 这里在 CI 现场生成一份**一次性** keystore 顶上，只为让冒烟能装能跑。
+      # 它签出的 APK 与仓库固定证书不同，**不能装机**（覆盖安装会报签名冲突，失败方向是安全的），
+      # 只喂模拟器。本机装机前仍要跑 android/scripts/check-signature.sh 对红线指纹。
+      - name: Provide CI-only debug keystore
+        run: |
+          mkdir -p android/keystore
+          keytool -genkeypair \
+            -keystore android/keystore/condense-debug.jks \
+            -storepass condense-debug -keypass condense-debug \
+            -alias condense-debug -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=condense CI debug, O=condense, C=CN"
+          keytool -list -keystore android/keystore/condense-debug.jks -storepass condense-debug | tail -2
 
       # android/ 是 Gradle 根目录（android/gradlew），后续命令都从这里跑
       - name: Prepare artifact dirs
