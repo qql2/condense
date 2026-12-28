@@ -398,10 +398,31 @@ class GoalToolsTest {
         // 于是整库永远只补第一批。
         val nodes = (1..70).map { node("节点$it", 1) }
         val out = AgentTools.runRead("alias.list", mapOf("full" to "1"), nodes)!!
-        assertTrue("要报还有多少个没列（实际：$out）", out.contains("还有 10 个没列出来"))
+        assertTrue("要报还有多少个没列（实际：$out）", out.contains("另有 10 个也缺别名"))
         assertTrue("要让它补完再读一次（实际：$out）", out.contains("再调一次本工具"))
         assertTrue("不能再写「不要重复调本工具」（实际：$out）", !out.contains("不要重复调本工具"))
         assertTrue("要拦住它去读整库（实际：$out）", out.contains("别再 audit"))
+    }
+
+    /* ─────────── S270：截断提示不能再被读成「节点没进库」 ─────────── */
+
+    @Test
+    fun `缺口超过一批时_清单上限写在清单前面_并否掉节点缺失的读法`() {
+        // 真机（2026-12-26）：111 个节点缺别名，旧文案在 60 行标题之后单独挂一句
+        // 「…还有 51 个没列出来」。用户屏幕上前 60 个标题早滚出去了，只剩这一句，
+        // 于是理解成「有 51 个节点没进入知识库」，还以为是数据坏了。
+        val nodes = (1..111).map { node("节点$it", 1) }
+        val out = AgentTools.runRead("alias.list", mapOf("full" to "1"), nodes)!!
+        val note = out.indexOf("另有 51 个也缺别名")
+        assertTrue("要报另有 51 个（实际：$out）", note >= 0)
+        assertTrue(
+            "截断说明必须在清单之前，不能挂在 60 行标题后面（实际：$out）",
+            note < out.indexOf("- 节点1"),
+        )
+        assertTrue("要说明是清单条数上限（实际：$out）", out.contains("一次最多 60 个"))
+        assertTrue("要明确否掉「节点缺失」（实际：$out）", out.contains("不是节点缺失"))
+        assertTrue("要明确否掉「没进库」（实际：$out）", out.contains("不是没进库"))
+        assertTrue("不能再留裸的「…还有 N 个没列出来」（实际：$out）", !out.contains("…还有"))
     }
 
     @Test

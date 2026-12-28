@@ -728,11 +728,22 @@ lib.copy 是整个节点搬（陈述、别名、出边一起）；本地已有�
             return head + "\n要清单就 alias.list(full=1)，别猜是哪些节点。"
         }
         if (missing.isEmpty()) return head + "\n没有要补的。"
+        val shown = minOf(missing.size, 60)
+        val rest = missing.size - shown
         return buildString {
             append(head)
-            append("\n缺别名（这是本批，最多 60 个，按标题）：\n")
+            // S270：清单上限必须写在**清单前面**。2026-12-26 真机上旧文案把
+            // 「…还有 51 个没列出来」挂在 60 行标题之后，用户屏幕上只剩那一句，
+            // 前面 60 个标题早滚出去了，于是读成「有 51 个节点没进入知识库」。
+            // 同一句话位置不同、结论就不同，所以措辞和位置一起改：
+            // 先说这是「一屏最多 60 个」的显示上限，并明确否掉「节点缺失/没进库」。
+            append("\n缺别名清单（按标题，这次列 $shown 个")
+            if (rest > 0) {
+                append("；另有 $rest 个也缺别名，这一屏没列出来")
+                append("——这是清单的条数上限（一次最多 60 个），不是节点缺失、也不是没进库")
+            }
+            append("）：\n")
             missing.take(60).forEach { append("- ").append(it).append('\n') }
-            if (missing.size > 60) append("…还有 ${missing.size - 60} 个没列出来\n")
             append("\n要补就提 alias.set：entries 一行一个节点，写成 `标题|别名1、别名2`。")
             append("别名至少 2 个字，别用动词/形容词，也别和其它节点标题撞。")
             // S238：以前这里写「清单这一次就够，不要重复调本工具」——缺口超过 60 个时，
