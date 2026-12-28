@@ -272,22 +272,38 @@ fun QuoteSheet(
     title: String,
     subtitle: String,
     quoted: Boolean,
-    onToggleQuote: () -> Unit,
+    /** null = 这条没有可引用的身份（入边之类）：不出现「引用」那一行，菜单里只剩别的动作。 */
+    onToggleQuote: (() -> Unit)?,
     onDismiss: () -> Unit,
     onCopy: (() -> Unit)? = null,
+    /**
+     * 目标归属（S271）：非 null 才出现「加入目标 / 移出目标」那一行。
+     *
+     * [goalInGoal] 是这一条**现在**在不在当前目标里——它决定这行写哪个字、点下去做哪件事。
+     * 两个参数成对出现：只给状态不给动作（或反过来）都会画出一行点了没反应的菜单。
+     */
+    goalInGoal: Boolean? = null,
+    onToggleGoal: ((Boolean) -> Unit)? = null,
     extra: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     CondenseSheet(title = title, subtitle = subtitle, onDismiss = onDismiss) {
-        SheetAction(
-            label = if (quoted) "取消引用" else "引用给 AI",
-            hint = if (quoted) "从引用篮里拿掉，AI 就不再看到它"
-            else "放进 Agent 的引用条，等下可以直接说「把它改成…」",
-            primary = true,
-            onClick = {
-                onToggleQuote()
-                onDismiss()
-            },
-        )
+        if (onToggleQuote != null) {
+            SheetAction(
+                label = if (quoted) "取消引用" else "引用给 AI",
+                hint = if (quoted) "从引用篮里拿掉，AI 就不再看到它"
+                else "放进 Agent 的引用条，等下可以直接说「把它改成…」",
+                primary = true,
+                onClick = {
+                    onToggleQuote()
+                    onDismiss()
+                },
+            )
+        }
+        if (goalInGoal != null && onToggleGoal != null) {
+            // 与节点长按菜单里那两行是**同一个实现**：口径只有一份，
+            // 两处各写一遍的结果是文案或语义迟早对不上（S271）。
+            GoalSheetActions(inGoal = goalInGoal, onToggle = onToggleGoal)
+        }
         if (onCopy != null) {
             SheetAction(
                 label = "复制原文",
@@ -304,6 +320,62 @@ fun QuoteSheet(
 }
 
 /**
+ * 「加入目标 / 移出目标」这一行的**纯逻辑**（S271）：文案、语气、点下去该传什么，
+ * 全在这里定；界面只照着画。抽出来是为了能单测——这三个值只要错一个，
+ * 用户看到的就是"点了没反应"或"点了反而加进去"，而那种错在真机上很难复现。
+ */
+data class GoalAction(
+    val label: String,
+    val hint: String,
+    /** 拿掉东西的动作走危险语气。 */
+    val danger: Boolean,
+    /** 点下去要传给写入方的目标值（true = 进目标）。 */
+    val next: Boolean,
+)
+
+/** 在目标里就只给「移出」，不在就只给「加入」；`next` 永远是当前状态的反面。 */
+fun goalAction(inGoal: Boolean): GoalAction =
+    if (inGoal) {
+        GoalAction(
+            label = "移出目标",
+            hint = "这条不再排进这次目标的复习队列",
+            danger = true,
+            next = false,
+        )
+    } else {
+        GoalAction(
+            label = "加入目标",
+            hint = "放进当前目标，下一轮复习就会排它",
+            danger = false,
+            next = true,
+        )
+    }
+
+/**
+ * 「加入目标 / 移出目标」那一行（S271）。**全系统只有这一份**。
+ *
+ * 用到它的两个入口：复习页长按陈述/关系的菜单（[QuoteSheet]）、节点长按的更多菜单
+ * （NodeActionSheet）。两边要的是同一件事——"这一条（或这个节点）现在在不在这次目标里，
+ * 让我就地改"——所以写一遍，谁也不会漏改另一处。
+ *
+ * 文案跟着状态变、不留两行（一行「加入」+ 一行「移出」会让用户每次先判自己在哪一边）：
+ * 在目标里就只给「移出」，不在就只给「加入」，点完那一行自己会翻面（判据见 [goalAction]）。
+ */
+@Composable
+internal fun GoalSheetActions(
+    inGoal: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val action = goalAction(inGoal)
+    SheetAction(
+        label = action.label,
+        hint = action.hint,
+        danger = action.danger,
+        onClick = { onToggle(action.next) },
+    )
+}
+
+/**
  * 抽屉里的一行动作。比 RowItem 重一点：有主次、有说明。
  *
  * 底层是 M3 [ListItem]：整行都是命中区（原来只有文字高），主次由
@@ -314,6 +386,11 @@ private fun SheetAction(
     label: String,
     hint: String,
     primary: Boolean = false,
+    /**
+     * 危险语气（S271）：把东西**拿掉**的动作（移出目标）走 error 色。
+     * 语气不是装饰——和「引用给 AI」同色并列，用户读不出这两件事的性质不同。
+     */
+    danger: Boolean = false,
     onClick: () -> Unit,
 ) {
     // 主操作右侧那枚徽标：底色走 primaryContainer 容器角色（原来是 primary 叠 14% 半透明），
@@ -357,8 +434,11 @@ private fun SheetAction(
         Text(
             label,
             style = Ty.row(),
-            color = if (primary) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurface,
+            color = when {
+                danger -> MaterialTheme.colorScheme.error
+                primary -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurface
+            },
         )
     }
 }

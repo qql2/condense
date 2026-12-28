@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -908,22 +909,26 @@ private fun CardPage(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
             val ready = allDone
+            // S271：「结束本轮」（回到队列的那一下）不再和主推进**等分**同一份权重。
+            //
+            // 原来三格是 weight(1f) / weight(2.2f) / weight(1f)：窄屏 + 大字号时左格只剩
+            // ~72dp，「结束本轮」四个字 + 按钮内边距根本装不下，而 ActionPill 内部是
+            // `softWrap = false` + 省略号兜底——于是整颗药丸被压成「…」，用户看到的就是
+            // "返回不见了"。权重分配是**猜**得出来的固定宽度，文字宽度却是量出来的；
+            // 所以这里改成：这枚药丸按文字内在宽度排（wrapContent），主推进吃掉剩下的空间。
+            // 代价写清：主推进不再严格居中（它变长、文字仍在按钮里居中）——但"看得见"优先。
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Sp.sm),
             ) {
-                // S133：三段式——主推进严格居中（左右等宽），「结束本轮」靠内不贴边。
-                // 横平竖直：不上抬、不缩放，只降对比度；右侧留等宽空位保证真的居中。
-                // S134：侧格从 0.8 提到 1.0——「结束本轮」四个字在窄屏上会被压到换行。
-                Box(
-                    Modifier.weight(1f).thumbSide(),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    ActionPill(text = "结束本轮", onClick = onEndSession)
-                }
-                CardNextButton(ready, onNext, Modifier.weight(2.2f))
-                Box(Modifier.weight(1f))
+                // S133 那条"次要动作只降对比度、不改尺寸"仍在：thumbSide 只压 alpha。
+                ActionPill(
+                    text = "结束本轮",
+                    onClick = onEndSession,
+                    modifier = Modifier.thumbSide(),
+                )
+                CardNextButton(ready, onNext, Modifier.weight(1f))
             }
         }
         err?.let { m ->
@@ -1205,9 +1210,11 @@ private fun ReviewItemCard(
             }
             .combinedClickable(
                 onClick = { onToggle() },
-                // 长按 = 引用给 AI（S128）。点还是在「展开核对」，两者不抢：
-                // 点的语义是"现在看"，长按的语义是"等下让它改"
-                onLongClick = { if (quote != null) askQuote = true },
+                // 长按 = 这一条的更多菜单。S128 起是「引用给 AI」，S271 扩成菜单：
+                // 引用仍在第一行，后面多了「加入 / 移出目标」。理由很实——判"这条其实
+                // 不用背"最常发生在一眼看完题面的那一刻，不该逼人先展开再去够那枚 chip。
+                // 点仍是「展开核对」，两者不抢：点的语义是"现在看"，长按是"对它做点什么"。
+                onLongClick = { if (quote != null || onToggleGoal != null) askQuote = true },
             )
             .padding(horizontal = 20.dp, vertical = 12.dp)
             .let { if (done) it.padding(vertical = 6.dp) else it },
@@ -1219,9 +1226,11 @@ private fun ReviewItemCard(
                 color = MaterialTheme.colorScheme.primary,
                 // 宽度从 34 加到 42 且不换行（S45）：换成 caption 后字变宽，
                 // 34dp 装不下「陈述」两个字，会竖着排成「陈/述」——比不显示还糟。
+                // S271：定宽改**下限**（widthIn）——大字号下两个字也装不下时，定宽 + 省略号
+                // 只会把它压成一个「…」，而"这是陈述还是关系"正是这一行最关键的两个字。
                 maxLines = 1,
                 softWrap = false,
-                modifier = Modifier.width(42.dp),
+                modifier = Modifier.widthIn(min = 42.dp),
             )
             Text(
                 face,
@@ -1252,16 +1261,30 @@ private fun ReviewItemCard(
                 )
             }
         }
-        // 长按弹出的引用抽屉（S128）
-        if (askQuote && quote != null) {
+        // 长按弹出的更多菜单（S128 是"引用抽屉"，S271 起是一个真正的菜单）
+        if (askQuote) {
             val q = quote
             QuoteSheet(
                 title = if (item.isStatement) "这条陈述" else "这条关系",
                 subtitle = "在《${node.title}》里",
-                quoted = QuoteBasket.has(q),
-                onToggleQuote = {
-                    QuoteBasket.toggle(q)
-                    Haptics.confirm(view)
+                quoted = q != null && QuoteBasket.has(q),
+                // 没有可引用的身份（入边之类）时只留「目标归属」那一行，而不是长按毫无反应：
+                // 菜单是给**这一条**的动作，不是给引用的。
+                onToggleQuote = q?.let {
+                    {
+                        QuoteBasket.toggle(it)
+                        Haptics.confirm(view)
+                    }
+                },
+                // 只有选了目标才给这一行（没目标时"加入目标"加进去也没处可加）。
+                // 状态与动作都来自 ReviewScreen 那一份 inGoalOf/toggleGoal——
+                // 展开态那枚 chip 走的是同一条路，不另写一份。
+                goalInGoal = if (onToggleGoal != null) inGoal else null,
+                onToggleGoal = onToggleGoal?.let { toggle ->
+                    { next ->
+                        Haptics.confirm(view)
+                        toggle(next)
+                    }
                 },
                 onDismiss = { askQuote = false },
             )

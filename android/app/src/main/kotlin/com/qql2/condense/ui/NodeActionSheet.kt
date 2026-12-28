@@ -67,6 +67,15 @@ internal fun NodeActionSheet(
     onOpenDetail: () -> Unit,
     onOpenCopySettings: () -> Unit,
     /**
+     * 目标归属（S271）：非 null 才出现「加入目标 / 移出目标」那一行。
+     *
+     * 这里说的是**整个节点**算不算在当前目标里（与抽屉标题旁那枚规模胶囊同一口径）；
+     * 复习页的陈述/关系菜单改的是"这一条"。两个粒度、**一份实现**（[GoalSheetActions]）：
+     * 文案、语气、点完翻面都必须一致，否则同一个概念在两处说两种话。
+     */
+    inGoal: Boolean? = null,
+    onToggleGoal: (suspend (Boolean) -> Unit)? = null,
+    /**
      * 改名。与详情抽屉走同一份 `NodeSheetActions.rename`：会改全图指向它的边、
      * 旧名进别名、每个被改的文件先备份（判据在数据层，这里只负责问和转达）。
      */
@@ -84,6 +93,8 @@ internal fun NodeActionSheet(
     var renaming by remember(node.title) { mutableStateOf(false) }
     var showRename by remember(node.title) { mutableStateOf(false) }
     var renameErr by remember(node.title) { mutableStateOf<String?>(null) }
+    // 改目标归属要走内核（写 goals.json + 展开 legacy），别让连点发出两笔写
+    var goalBusy by remember(node.title) { mutableStateOf(false) }
     // 引用是整个节点（身份，不是正文）：读引用篮，篮子变了两边一起重组
     val nodeQuote = Quotes.node(node)
     val quoted = QuoteBasket.has(nodeQuote)
@@ -167,6 +178,34 @@ internal fun NodeActionSheet(
                     showRename = true
                 },
             )
+
+            // 目标归属（S271）。放在「引用 / 改名」之后：它不是这个菜单的主语，
+            // 但必须是**能在这里找到**的那一件事——原来它只在抽屉标题旁那枚胶囊里，
+            // 长按节点想"这个节点先不背"时得先摸到那枚小胶囊。
+            val goalNow = inGoal
+            val toggleGoal = onToggleGoal
+            if (goalNow != null && toggleGoal != null) {
+                GoalSheetActions(
+                    inGoal = goalNow,
+                    onToggle = { next ->
+                        if (!goalBusy) {
+                            goalBusy = true
+                            scope.launch {
+                                try {
+                                    toggleGoal(next)
+                                    Haptics.confirm(view)
+                                    flash = if (next) "已加入目标" else "已移出目标"
+                                } catch (e: Exception) {
+                                    Haptics.reject(view)
+                                    flash = "改目标归属失败：${e.message ?: e.javaClass.simpleName}"
+                                } finally {
+                                    goalBusy = false
+                                }
+                            }
+                        }
+                    },
+                )
+            }
 
             flash?.let {
                 Text(

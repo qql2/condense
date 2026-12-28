@@ -1833,6 +1833,14 @@ fun BrainScreen(
                         openSheet(nodes.firstOrNull { it.title == an.title } ?: an)
                     },
                     onOpenCopySettings = { showCopySettings = true },
+                    // 目标归属（S271）：与抽屉里那枚规模胶囊**同一份写入**
+                    // （actions.setGoalWeight：整节点 2 = 进来、0 = 移出，写完 reload）。
+                    // 状态用 Goal.inGoal 那一处口径（items 非空或 legacy ≥ 2），
+                    // 不在这里再判一遍"算不算在目标里"。
+                    inGoal = activeGoal?.inGoal(an.title),
+                    onToggleGoal = { next ->
+                        actions.setGoalWeight(an, if (next) 2 else 0)
+                    },
                     // 改名（S175）：与详情抽屉同一个实现。视图跟不跟走取决于这个节点
                     // 是不是用户当前看的那一个——长按邻居改名，不该把画面抢过去。
                     onRename = actions.rename,
