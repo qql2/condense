@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +44,8 @@ import com.qql2.condense.data.A11yKeep
 import com.qql2.condense.data.A11yKeeper
 import com.qql2.condense.data.AppPrefs
 import com.qql2.condense.data.Diagnostics
+import com.qql2.condense.update.UpdateCenter
+import com.qql2.condense.update.UpdateState
 
 /**
  * 知识库页的「设置」二级抽屉（S70）。
@@ -262,6 +266,12 @@ internal fun DataSettingsSheet(
                     }
                 },
             )
+
+            // ── 关于与更新（S 更新）──
+            // 放这儿而不是首页：更新是「想到了才点一次」的事。但一旦有新版本，
+            // 这一行就是入口本身——状态、进度、安装都在同一行上，不进二级页。
+            GroupTitle("关于与更新")
+            UpdateGroup()
 
             // ── 开发者（只有打开调试才出现）──
             GroupTitle("开发者")
@@ -514,4 +524,87 @@ internal fun SwitchRow(
         trailingContent = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     ) { Text(title, style = Ty.row()) }
+}
+
+/**
+ * 关于与更新（S 更新）：一行版本 + 一条进度。
+ *
+ * ## 为什么所有信息都压在这一行
+ *
+ * 这个抽屉的老毛病是「点进去才知道现在是什么」（见 [SettingRow] 的注释）。更新更是
+ * 如此：用户唯一想知道的是「有没有新版 / 下到哪了 / 该点哪儿」。所以状态写在右侧
+ * `detail` 上，点击的含义**随状态变**：
+ *
+ * - 无新版 → 点一下 = 检查（可重复点，不怕）
+ * - 有新版本 → 点一下 = 开始下载（顺手把「安装未知应用」授权页带出来）
+ * - 下完了 → 点一下 = 拉起系统安装器
+ * - 下载中 → 行不可点（不然就是「点了没反应」或重复起下载）
+ *
+ * ## 为什么不显示「跳过此版本 / 稍后提醒」
+ *
+ * 这个 App 是自用工具，没有「骚扰式升级」的问题；加这些只会多两个要维护的状态。
+ * 真正需要的是「别在我不知道的时候偷偷装」——所以安装那一步永远是用户点的。
+ */
+@Composable
+private fun UpdateGroup() {
+    val ctx = LocalContext.current
+    val st by UpdateCenter.state.collectAsState()
+    // 装上新包会重启进程，所以版本号在一个进程里是常量，记住就行，不用每次重组都查包管理器
+    val cur by remember { mutableStateOf(UpdateCenter.currentVersion(ctx)) }
+    val curName = cur.first
+
+    val detail = when (val s = st) {
+        UpdateState.Idle -> "点这里检查更新"
+        UpdateState.Checking -> "检查中…"
+        is UpdateState.UpToDate -> "已是最新"
+        is UpdateState.Available -> "有新版本 ${s.info.versionName}"
+        is UpdateState.Downloading ->
+            if (s.progress >= 0) "下载中 ${s.progress}%" else "下载中 ${s.bytes / 1024 / 1024} MB"
+        is UpdateState.Ready -> "已下载，点这里安装"
+        is UpdateState.Failed -> s.message
+    }
+
+    SettingRow(
+        title = "版本 $curName",
+        detail = detail,
+        detailAccent = st is UpdateState.Available ||
+            st is UpdateState.Ready ||
+            st is UpdateState.Failed,
+        enabled = st !is UpdateState.Checking && st !is UpdateState.Downloading,
+        onClick = {
+            when (val s = st) {
+                is UpdateState.Available -> UpdateCenter.download(ctx, s.info)
+                is UpdateState.Ready -> UpdateCenter.install(ctx, s.file)
+                else -> UpdateCenter.check(ctx)
+            }
+        },
+    )
+
+    // 进度条只在真下载时出现：其它状态都是「一句话就说完了」，多一条进度条反而更吵
+    (st as? UpdateState.Downloading)?.let { d ->
+        val mod = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp)
+        if (d.progress >= 0) {
+            LinearProgressIndicator(progress = { d.progress / 100f }, modifier = mod)
+        } else {
+            // 总长度未知（GitHub 偶尔不给 content-length）：走不确定态，别假装知道百分比
+            LinearProgressIndicator(modifier = mod)
+        }
+    }
+
+    val note = when {
+        // 第一次更新必过这一关：per-app 的「安装未知应用」默认是关的
+        st is UpdateState.Ready && !UpdateCenter.canInstall(ctx) ->
+            "安装前要允许「安装未知应用」：点上面那行会跳到系统页，打开后回来再点一次。"
+        else ->
+            "从 GitHub Release 下载（${com.qql2.condense.update.ReleaseFeed.OWNER}/" +
+                "${com.qql2.condense.update.ReleaseFeed.REPO}）。下载在后台进行，切走也会继续；安装那一步系统会再问一次。"
+    }
+    Text(
+        note,
+        style = Ty.caption(),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 2.dp, top = 4.dp, bottom = 4.dp),
+    )
 }

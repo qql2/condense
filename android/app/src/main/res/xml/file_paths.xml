@@ -3,4 +3,10 @@
     <!-- 只放导出的 Markdown。见 ChatExport.share()：文件写在 cacheDir/exports，
          分享面板负责把它落到用户选的位置。不暴露 cacheDir 根目录。 -->
     <cache-path name="exports" path="exports/" />
+
+    <!-- 更新包（S 更新）。下载落在 cacheDir/updates，安装时靠这个映射换出
+         content:// 交给系统安装器——Android 7.0 起 file:// 会直接抛
+         FileUriExposedException，必须走 FileProvider。
+         仍然只暴露一个子目录，不是整个 cache。 -->
+    <cache-path name="updates" path="updates/" />
 </paths>

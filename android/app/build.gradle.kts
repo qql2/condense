@@ -75,11 +75,19 @@ android {
             ?: ((System.currentTimeMillis() / 60_000L).toInt())
         versionName = (project.findProperty("appVersionName") as String?)
             ?: runCatching {
-                val repo = file("../").absolutePath
-                val count = providers.exec {
+                // 提交数。这台机器上 `git rev-list --count HEAD` 在 Gradle exec 里
+                // 偶尔吐**空串**——不是报错，runCatching 接不住，versionName 就成了
+                // "0.1."。更新功能要靠它跟远端比大小（见 update/UpdateCenter），
+                // 所以这个坑必须填：空了就换 `git log --format=%H` 数行，
+                // 同一条信息的两种问法，一条被吞还有另一条。
+                fun gitOutput(vararg cmd: String): String = providers.exec {
                     workingDir = file("../")
-                    commandLine("git", "rev-list", "--count", "HEAD")
+                    commandLine(*cmd)
                 }.standardOutput.asText.get().trim()
+                val count = gitOutput("git", "rev-list", "--count", "HEAD")
+                    .takeIf { it.isNotEmpty() }
+                    ?: gitOutput("git", "log", "--format=%H")
+                        .lines().count { it.isNotBlank() }.toString()
                 val dirty = providers.exec {
                     workingDir = file("../")
                     commandLine("git", "status", "--porcelain")

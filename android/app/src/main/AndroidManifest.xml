@@ -35,6 +35,12 @@
          而它属于normal 权限（安装即授予，不用弹窗）。 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- S 更新：从 GitHub Release 拉到的 APK 交给系统安装器安装。
+         这是 per-app 授权（安装时默认关闭），用户要自己去「安装未知应用」里开一次；
+         没有它时 UpdateCenter.canInstall() 为 false，会先把用户送到那个系统页，
+         而下载照常进行——授权的几十秒正好用来下包。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- 知识库要放到 /sdcard/Documents/Condense，同步工具（微力/Syncthing）才读得到。
          APP 私有目录从 Android 11 起对其它应用完全不可见，这是唯一的路。
 
@@ -103,6 +109,13 @@
              dataSync：它跟着 Agent 的网络请求一起活，不读定位、不放音频。 -->
         <service
             android:name=".AgentPanelService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 更新包下载（S 更新）：前台服务 + 常驻通知。dataSync 对应「往本地拉一个文件」，
+             不是媒体播放/定位。下载结束即自停，不会长期占着前台。 -->
+        <service
+            android:name=".UpdateDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
