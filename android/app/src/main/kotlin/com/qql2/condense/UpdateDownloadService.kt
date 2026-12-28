@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.HttpURLConnection
+import java.security.MessageDigest
 import java.net.URL
 
 /**
@@ -55,6 +56,7 @@ class UpdateDownloadService : Service() {
         private const val EXTRA_VERSION = "apk_version"
         private const val EXTRA_CODE = "apk_code"
         private const val EXTRA_SIZE = "apk_size"
+        private const val EXTRA_SHA = "apk_sha256"
 
         /** 从设置页点「更新」时调用（必须在 Activity 交互中，否则会被前台服务限制挡下）。 */
         fun start(ctx: Context, info: ReleaseInfo) {
@@ -64,6 +66,7 @@ class UpdateDownloadService : Service() {
                 putExtra(EXTRA_VERSION, info.versionName)
                 putExtra(EXTRA_CODE, info.versionCode)
                 putExtra(EXTRA_SIZE, info.apkSize)
+                putExtra(EXTRA_SHA, info.apkSha256)
             }
             runCatching { ContextCompat.startForegroundService(ctx, i) }
                 .onFailure { UpdateCenter.onFailed("启动下载失败：${it.message?.take(40)}") }
@@ -92,6 +95,7 @@ class UpdateDownloadService : Service() {
             apkUrl = url,
             apkName = intent.getStringExtra(EXTRA_NAME).orEmpty(),
             apkSize = intent.getLongExtra(EXTRA_SIZE, 0L),
+            apkSha256 = intent.getStringExtra(EXTRA_SHA).orEmpty(),
             notes = "",
             pageUrl = "",
         )
@@ -158,6 +162,16 @@ class UpdateDownloadService : Service() {
                 part.delete()
             }
             pushProgress(info, read, if (total > 0) total else read)
+            // 从网上下一个包然后拿它自安装，只有「长度对」不够。GitHub 页面给了 sha256，
+            // 有就核对——不匹配宁可报错，也不能让用户点开一个被替换过的安装包。
+            // 页面没给（拿不到）时跳过，这是已知的宽松分支，不是漏做。
+            if (info.apkSha256.isNotBlank()) {
+                val got = sha256Of(target)
+                if (!got.equals(info.apkSha256, ignoreCase = true)) {
+                    target.delete()
+                    throw IllegalStateException("校验不通过：包可能已损坏或被替换")
+                }
+            }
             UpdateCenter.onReady(info, target)
             notifyDone(info, target)
         } catch (t: Throwable) {
@@ -236,6 +250,20 @@ class UpdateDownloadService : Service() {
             .setContentIntent(pi)
             .build()
         runCatching { nm.notify(DONE_NOTIF_ID, n) }
+    }
+
+    /** 流式算 sha256，24MB 的包不整个读进内存。 */
+    private fun sha256Of(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun mb(b: Long): String = "%.1f MB".format(b / 1024.0 / 1024.0)
