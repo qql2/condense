@@ -33,8 +33,20 @@ KS="$ANDROID_DIR/keystore/condense-debug.jks"
 source "$ANDROID_DIR/env.sh" >/dev/null 2>&1
 
 BT="$(ls -d "$ANDROID_HOME/build-tools/"* 2>/dev/null | tail -1)"
-[ -n "$BT" ] && [ -x "$BT/apksigner" ] || {
-    echo "✗ 找不到 apksigner（$ANDROID_HOME/build-tools/*/apksigner）"
+
+# apksigner 的形态跟着平台走：macOS/Linux 给的是无扩展名的可执行脚本，Windows 只给
+# apksigner.bat，而 NTFS 上没有执行位——`[ -x ]` 对两者都可能为假。所以挑「文件在不在」，
+# 不挑执行位，否则同一份 SDK 换个系统就变成「找不到 apksigner」。
+APKSIGNER=""
+if [ -n "$BT" ]; then
+    if [ -x "$BT/apksigner" ]; then
+        APKSIGNER="$BT/apksigner"
+    elif [ -f "$BT/apksigner.bat" ]; then
+        APKSIGNER="$BT/apksigner.bat"
+    fi
+fi
+[ -n "$APKSIGNER" ] || {
+    echo "✗ 找不到 apksigner（$ANDROID_HOME/build-tools/*/apksigner 或 apksigner.bat）"
     exit 1
 }
 
@@ -43,7 +55,7 @@ EXPECT="$("$JAVA_HOME/bin/keytool" -list -v -keystore "$KS" -storepass condense-
     | awk '/SHA256:/ {print tolower($2); exit}' | tr -d ':')"
 [ -n "$EXPECT" ] || { echo "✗ 读不出 keystore 里的证书指纹（${KS}）"; exit 1; }
 
-GOT="$("$BT/apksigner" verify --print-certs "$APK" 2>/dev/null \
+GOT="$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null \
     | awk '/SHA-256 digest/ {print tolower($NF); exit}')"
 [ -n "$GOT" ] || { echo "✗ 这个 APK 没有 v2/v3 签名：$APK"; exit 1; }
 
